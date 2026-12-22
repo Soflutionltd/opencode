@@ -59,7 +59,7 @@
   "command.session.delete": "Удалить сессию",
   "command.session.export": "Экспортировать сессию",
   "command.session.export.description": "Экспортировать полную историю сессии в формате JSON",
-  "command.session.fork": "Создать ответвление",
+  "command.session.fork": "Создать ответвление из сообщения",
   "command.session.fork.description": "Создать новую сессию из сообщения",
   "command.session.import": "Импортировать сессию",
   "command.session.jumpToMessage.description": "Поиск отправленных запросов в этой сессии",
