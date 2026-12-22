@@ -10,6 +10,12 @@ import { it } from "../../core/test/lib/effect"
 import { isolatedEnv } from "./fixture/environment"
 import { tmpdir } from "./fixture/tmpdir"
 
+test("saved service settings cannot redirect private project text", () => {
+  expect(ServiceConfig.processEnv({ ARCCODE_EMBEDDER: "/outside", XDG_STATE_HOME: "/other", KEEP: "1" })).toEqual({
+    KEEP: "1",
+  })
+})
+
 it.live("keeps the managed service's tab layout and separates remote base paths", () =>
   Effect.gen(function* () {
     const fs = yield* FileSystem.FileSystem

@@ -2,6 +2,12 @@
 
 Release notes for OpenCode V2, newest first.
 
+## Soflution Desktop 0.0.11 (2026-12-22)
+
+- Combine full-text search and local macOS sentence and word embeddings for ArcCode project recall, including archived conversations. Rank results by message before grouping them by session.
+- Build the local vector cache progressively in the project memory mode. Invalidate entries when source text changes or is deleted. Keep keyword search available for unsupported languages and explicit full-text expressions.
+- Keep the embedding helper under desktop control and keep the external memory profile separate.
+
 ## Soflution Desktop 0.0.10 (2026-12-22)
 
 - Bundle the ArcCode engine with its own local service and history database. Existing OpenCode databases stay separate.

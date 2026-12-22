@@ -1,5 +1,5 @@
 import { describe, expect } from "bun:test"
-import { eq } from "drizzle-orm"
+import { eq, sql } from "drizzle-orm"
 import { DateTime, Effect, Schema } from "effect"
 import { TestClock } from "effect/testing"
 import { Agent } from "@opencode/core/agent"
@@ -13,6 +13,7 @@ import { AbsolutePath } from "@opencode/core/schema"
 import { Session } from "@opencode/core/session"
 import { SessionMessage } from "@opencode/core/session/message"
 import { Workspace } from "@opencode/schema/workspace"
+import { SemanticMemory } from "@opencode/core/session/semantic-memory"
 import { SessionSearch } from "@opencode/core/session/search"
 import { SessionSearchIndex } from "@opencode/core/session/search-index"
 import { SessionMessageTable, SessionPartTable, SessionTable } from "@opencode/core/session/sql"
@@ -179,6 +180,86 @@ describe("SessionSearch", () => {
       expect(page.messages[0]?.text).toBe("visible answer")
       expect(page.messages[0]?.calls).toBeUndefined()
       expect((yield* search.read({ ...request, caller: ses("source") })).messages).toEqual(page.messages)
+    }),
+  )
+
+  it.effect("ranks cached vectors by model and removes them on changes and deletes", () =>
+    Effect.gen(function* () {
+      const { db, addSession, addMessages, addParts, buildIndex } = yield* setup
+      yield* addSession({ id: "archive" })
+      yield* addSession({ id: "outside", directory: "/outside" })
+      yield* addMessages("archive", [
+        assistant("answer", []),
+        user("other", "Other topic"),
+        user("lang", "Different model"),
+      ])
+      yield* addParts("archive", "answer", [
+        toolPart("shell", "shell", {}, "hidden output"),
+        textPart("Reset credentials"),
+      ])
+      yield* addMessages("outside", [user("private", "Private note")])
+      yield* buildIndex
+      const scope = yield* Effect.scope
+      const seen: string[] = []
+      const recall = SemanticMemory.create(db, scope, (sentences) => {
+        seen.push(...sentences)
+        return Effect.succeed(
+          sentences.map((sentence) => ({
+            model: sentence === "Different model" ? "fr:1" : "en:1",
+            bytes: Buffer.from(sentence === "Other topic" ? [0, 100] : [100, 0]).toString("base64"),
+          })),
+        )
+      })
+      const query = () => recall("reader", "Lost password", sql`session_v2.directory = '/project'`, 5)
+      expect((yield* query()).map((hit) => hit.source_id)).toEqual([msg("answer")])
+      expect(seen.sort()).toEqual(["Different model", "Lost password", "Other topic", "Reset credentials"])
+      seen.length = 0
+      yield* query()
+      expect(seen).toEqual(["Lost password"])
+      yield* db
+        .update(SessionPartTable)
+        .set({ data: encodePart(textPart("Other topic")) })
+        .where(eq(SessionPartTable.type, "text"))
+        .run()
+      expect(yield* query()).toEqual([])
+      yield* db
+        .delete(SessionTable)
+        .where(eq(SessionTable.id, ses("archive")))
+        .run()
+      expect(yield* db.all(sql`SELECT source_id FROM arc_embedding`)).toEqual([])
+    }),
+  )
+
+  it.effect("keeps split emoji valid for the native decoder and drains older batches", () =>
+    Effect.gen(function* () {
+      const { db, addSession, addMessages, buildIndex } = yield* setup
+      yield* addSession({ id: "archive" })
+      yield* addMessages(
+        "archive",
+        Array.from({ length: 19 }, (_, i) => user("note" + i, "a".repeat(383) + "📌" + "z".repeat(383))),
+      )
+      yield* buildIndex
+      const scope = yield* Effect.scope
+      const batches: string[][] = []
+      const recall = SemanticMemory.create(db, scope, (sentences) => {
+        batches.push(sentences)
+        return Effect.succeed(sentences.map(() => null))
+      })
+      yield* recall("reader", "📌" + "b".repeat(383), sql`session_v2.directory = '/project'`, 5)
+      yield* TestClock.adjust("1 second")
+      expect(batches).toHaveLength(2)
+      expect(batches.flat().every((text) => text.isWellFormed())).toBe(true)
+      expect(yield* db.all(sql`SELECT source_id FROM arc_embedding`)).toHaveLength(19)
+    }),
+  )
+
+  it.effect("fuses by message and preserves the exact order when semantic recall is unavailable", () =>
+    Effect.sync(() => {
+      const exact = { source_id: "one", session_id: "first" }
+      const both = { source_id: "two", session_id: "second" }
+      const paraphrase = { source_id: "three", session_id: "third", offset: 384 }
+      expect(SemanticMemory.fuse([exact, both], [paraphrase, both])).toEqual([both, exact, paraphrase])
+      expect(SemanticMemory.fuse([exact, both], [])).toEqual([exact, both])
     }),
   )
 

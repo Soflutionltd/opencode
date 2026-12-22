@@ -10,6 +10,7 @@ import type { Tool } from "@opencode/schema/tool"
 import { Database } from "../database/database.js"
 import { SessionHistory } from "./history.js"
 import { SessionMessage } from "./message.js"
+import { SemanticMemory } from "./semantic-memory.js"
 import { SessionSearchIndex } from "./search-index.js"
 import { SessionMessageTable, SessionTable } from "./sql.js"
 
@@ -126,6 +127,8 @@ interface Boundary {
 
 export interface SearchInput extends Boundary {
   readonly query?: string
+  /** Original natural-language request, only for ArcCode project recall. */
+  readonly semantic?: string
   /** Only sessions in this project. Ignored when `sessionID` is set. */
   readonly projectID?: Project.ID
   readonly sessionID?: Session.ID
@@ -155,10 +158,12 @@ export const layer = Layer.effect(
   Effect.gen(function* () {
     const db = (yield* Database.Service).db
 
+    const scope = yield* Effect.scope
+    const semantic = SemanticMemory.create(db, scope)
     const search = Effect.fn("SessionSearch.search")(function* (input: SearchInput = {}) {
       const query = input.query?.trim()
       if (!query) return yield* listSessions(db, input)
-      return yield* searchSessions(db, { ...input, query })
+      return yield* searchSessions(db, { ...input, query }, semantic)
     })
 
     const read = Effect.fn("SessionSearch.read")(function* (input: ReadInput) {
@@ -207,6 +212,7 @@ const listSessions = Effect.fnUntraced(function* (
 const searchSessions = Effect.fnUntraced(function* (
   db: DatabaseService,
   input: SearchInput & { readonly query: string },
+  semantic: ReturnType<typeof SemanticMemory.create>,
 ): Effect.fn.Return<SearchOutput, IndexUnavailableError> {
   const folded = SessionSearchIndex.foldText(input.query)
   const fallback = plainOrQuery(folded)
@@ -241,7 +247,7 @@ const searchSessions = Effect.fnUntraced(function* (
     `)
 
   const raw = hasFtsSyntax(folded) ? folded : fallback
-  const hits = yield* runMatch(raw).pipe(
+  const lexical = yield* runMatch(raw).pipe(
     Effect.catch((error) => {
       if (!SessionSearchIndex.isQueryError(error)) return Effect.die(error)
       if (raw !== fallback) {
@@ -256,6 +262,16 @@ const searchSessions = Effect.fnUntraced(function* (
     }),
   )
 
+  const similar =
+    input.caller && input.semantic && !hasFtsSyntax(folded) && /\p{L}+\s+\p{L}+/u.test(input.semantic)
+      ? yield* semantic(input.caller, input.semantic, and(...filters)!, hitLimit).pipe(
+          Effect.catch(() =>
+            Effect.logWarning("ArcCode semantic recall unavailable, using full-text matches").pipe(Effect.as([])),
+          ),
+        )
+      : []
+  const hits = SemanticMemory.fuse(lexical, similar)
+  const offsets = new Map(hits.map((hit) => [hit.source_id, hit.offset]))
   const grouped = new Map<Session.ID, string[]>()
   for (const hit of hits) {
     const sessionID = Session.ID.make(hit.session_id)
@@ -286,7 +302,12 @@ const searchSessions = Effect.fnUntraced(function* (
       : yield* db
           .select()
           .from(SessionMessageTable)
-          .where(inArray(SessionMessageTable.id, messageIDs))
+          .where(
+            and(
+              inArray(SessionMessageTable.id, messageIDs),
+              input.caller ? gt(SessionMessageTable.seq, lastMove(sql`${SessionMessageTable.session_id}`)) : undefined,
+            ),
+          )
           .all()
           .pipe(Effect.orDie)
   const messageMap = new Map(
@@ -310,14 +331,14 @@ const searchSessions = Effect.fnUntraced(function* (
         continue
       }
       const decoded = messageMap.get(SessionMessage.ID.make(source))
-      if (!decoded) continue
+      if (!decoded || decoded.row.session_id !== sessionID) continue
       const text = extractIndexedText(decoded.message)
       if (!text) continue
       matches.push({
         messageID: decoded.row.id,
         type: decoded.row.type,
         time: formatTime(decoded.row.time_created),
-        snippet: makeSnippet(text, terms),
+        snippet: makeSnippet(text, terms, offsets.get(source)),
       })
     }
     if (matches.length === 0) continue
@@ -681,7 +702,11 @@ function parseSnippetTerms(query: string) {
   ).toSorted((a, b) => b.length - a.length)
 }
 
-function makeSnippet(text: string, terms: ReadonlyArray<string>) {
+function makeSnippet(text: string, terms: ReadonlyArray<string>, offset?: number) {
+  if (offset !== undefined) {
+    const end = offset + 2 * SNIPPET_CONTEXT
+    return `${offset ? "…" : ""}${text.slice(offset, end).toWellFormed().replace(/\s+/g, " ").trim()}${end < text.length ? "…" : ""}`
+  }
   const { normalized, offsets } = normalizeWithOffsets(text)
   const exact = terms.map((term) => normalized.indexOf(term)).find((at) => at >= 0)
   const stemmed =

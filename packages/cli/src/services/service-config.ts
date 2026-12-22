@@ -153,7 +153,8 @@ const paths = Effect.gen(function* () {
 // look for it in the wrong place, so the service keeps the state directory it was launched with.
 export function processEnv(env: Info["env"]) {
   if (env === undefined) return undefined
-  const { XDG_STATE_HOME: _state, ...rest } = env
+  // Only Desktop can select the native helper that receives project text.
+  const { XDG_STATE_HOME: _state, ARCCODE_EMBEDDER: _embedder, ...rest } = env
   return rest
 }
 

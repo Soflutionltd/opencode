@@ -707,6 +707,10 @@ if [ -n "$ICON_DIR" ] && [ -z "${OPENCODE_RUNE_ICON:-}" ] && [ -d "$ICON_DIR/ico
   rm -rf "$icon_build"
 fi
 if [ "$BUNDLE_ID" = com.soflution.opencode.live ]; then
+  embedder="$APP/Contents/MacOS/arccode-embedding"
+  xcrun swiftc -O -warnings-as-errors -target "${expected_arch}-apple-macosx13.0" \
+    "$ROOT/apps/desktop/scripts/arccode-embedding.swift" -o "$embedder"
+  codesign --force --sign - "$embedder"
   # The registry CLI does not contain ArcCode's project boundaries or memory hooks.
   cli_dir=$(mktemp -d "$(cd "$OUT" && pwd)/arccode-cli.XXXXXXXX")
   trap 'rm -rf "$cli_dir"' EXIT

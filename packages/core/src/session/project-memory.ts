@@ -44,11 +44,15 @@ export const recall = (search: SessionSearch.Interface, event: SessionHooks["con
     if (request?.role !== "user") return
     const team = yield* search.search({ caller, active: true, limit: 8, subagents: true }).pipe(Effect.orDie)
     const active = team.sessions?.map(({ sessionID, title }) => ({ sessionID, title: title.slice(0, 96) })) ?? []
-    const query = keywords(request.content.map((part) => (part.type === "text" ? part.text : "")).join(" "))
+    const text = request.content
+      .map((part) => (part.type === "text" ? part.text : ""))
+      .join(" ")
+      .trim()
+    const query = keywords(text)
     const matches = []
     if (memory && query && !request.metadata?.sessionOrigin) {
       const history = yield* search
-        .search({ caller, query, limit: 3 })
+        .search({ caller, query, semantic: text, limit: 3 })
         .pipe(
           Effect.catchTag("SessionSearch.IndexUnavailableError", () =>
             Effect.logWarning("ArcCode project index unavailable").pipe(Effect.as({ results: [] })),
@@ -61,7 +65,7 @@ export const recall = (search: SessionSearch.Interface, event: SessionHooks["con
           sessionID: entry.sessionID,
           messageID: match.messageID,
           time: match.time,
-          excerpt: match.snippet.slice(0, 320),
+          excerpt: match.snippet.slice(0, 320).toWellFormed(),
         })
       }
     }

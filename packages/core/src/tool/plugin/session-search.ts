@@ -83,7 +83,7 @@ export const Plugin = {
         editor.add({
           name: "search",
           description: mode
-            ? "Find related history, decisions and archived messages in this project folder. Use distinctive keywords, then session.read with the returned IDs. All scopes stay in this project."
+            ? "Find related history, decisions and archived messages in this project folder. Describe the decision or use distinctive keywords, then session.read with the returned IDs. All scopes stay in this project."
             : 'Find the user\'s past sessions, in this project unless scope is "all". With query: full-text search over session titles, user and assistant messages, and compaction summaries. Matches any query word, ranked so messages with more and rarer words come first; supports "exact phrase", prefix*, AND, OR, NOT. Returns the best-matching sessions with up to 3 snippets and messageIDs each. Without query: lists sessions, most recently updated first. Filter either way by directory. Follow up with opencode.session.read({ sessionID, messageID }).',
           input: SearchInput,
           output: SessionSearch.SearchOutput,
@@ -92,6 +92,7 @@ export const Plugin = {
             search
               .search({
                 ...input,
+                semantic: mode === "project" ? input.query : undefined,
                 caller: mode ? context.sessionID : undefined,
                 projectID: mode || input.scope === "all" ? undefined : ctx.location.project.id,
               })

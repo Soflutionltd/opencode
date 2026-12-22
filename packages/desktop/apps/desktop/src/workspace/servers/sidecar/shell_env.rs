@@ -96,6 +96,16 @@ fn apply_service_overrides(env: &mut BTreeMap<String, String>, isolated: bool) {
     env.insert("OPENCODE_EXPERIMENTAL_FILEWATCHER".into(), "true".into());
     env.insert("OPENCODE_CLIENT".into(), "desktop".into());
 
+    // The staged service runs outside the app bundle. Only trust the helper beside the desktop executable.
+    #[cfg(target_os = "macos")]
+    if crate::view::arc::enabled() {
+        env.remove("ARCCODE_EMBEDDER");
+        if let Ok(exe) = std::env::current_exe() {
+            let helper = exe.with_file_name("arccode-embedding");
+            env.insert("ARCCODE_EMBEDDER".into(), helper.to_string_lossy().into_owned());
+        }
+    }
+
     if isolated && let Some(data) = super::host::data_dir() {
         env.insert("XDG_STATE_HOME".into(), data.to_string_lossy().into_owned());
     }
@@ -179,9 +189,10 @@ pub(super) fn saved_service_env(
     let text = std::fs::read_to_string(config_dir.join(name)).ok()?;
     let mut saved = serde_json::from_str::<SavedServiceConfig>(&text).ok()?.env?;
     // Like the CLI, keep the state directory Desktop looks in: a saved one would move the
-    // registration away from it.
+    // registration away from it. A saved environment must not redirect private text to another program.
     saved.retain(|k, _| {
         !k.is_empty()
+            && !k.eq_ignore_ascii_case("ARCCODE_EMBEDDER")
             && if cfg!(windows) {
                 !k.eq_ignore_ascii_case("XDG_STATE_HOME")
             } else {
