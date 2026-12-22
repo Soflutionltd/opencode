@@ -142,7 +142,7 @@ pub(crate) fn draft_page(s: &App, p: &Pal, panel_sz: (f32, f32)) -> El {
     // (`width > 560.0`) depends on panel width, so wide-window sidebar toggles still update
     // `egg::view::wordmark` with exact `width` (preserving `#3720` splash alignment and egg
     // pointer geometry) while reusing the entire composer + location subtree untouched.
-    let show_folder = width > 560.0;
+    let show_folder = !super::arc::enabled() && width > 560.0;
     let missing = crate::location_missing::replaces_composer(s);
     let egg = egg_live(s);
     if let Some(slot) = s.kernel.slots.try_untracked(&super::composer::COMPOSER_EDITOR_REGION) {

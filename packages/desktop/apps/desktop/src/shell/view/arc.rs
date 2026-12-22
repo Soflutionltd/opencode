@@ -1,4 +1,4 @@
-//! Arc Code's combined navigation, scoped to the local Live bundle.
+//! ArcCode's combined navigation, scoped to the local Live bundle.
 use super::*;
 use opencode_i18n::t;
 use opencode_ui::popup::{self, Item, Menu, MenuButton as _};
@@ -22,6 +22,30 @@ pub(crate) use usage::poll;
 #[cfg(target_os = "macos")]
 pub(crate) use usage::register;
 pub(super) use usage::{footer, stamp};
+
+const BRAND: &str = "ArcCode";
+const BRAND_WEIGHT: f32 = 640.0;
+
+pub(crate) fn draft_wordmark(width: f32, height: f32, dark: bool) -> Option<El> {
+    if !enabled() {
+        return None;
+    }
+    let ink = if dark { rune::Color::WHITE.alpha(0.10) } else { rune::Color::BLACK.alpha(0.075) };
+    let size = (width * 0.21).min(height * 1.18).max(1.0);
+    Some(
+        row()
+            .size(width, height)
+            .center_y()
+            .justify_center()
+            .child(
+                text(BRAND)
+                    .font(TextStyle::new(size, BRAND_WEIGHT).lh(size * 1.2))
+                    .color(ink)
+                    .nowrap(),
+            )
+            .a11y_hidden(),
+    )
+}
 
 pub(super) const MIN_WIDTH: f32 = 235.0;
 pub(crate) fn enabled() -> bool {
@@ -147,13 +171,13 @@ pub(super) fn brand(s: &App, p: &Pal) -> El {
         .h(32.0)
         .child(mark(p))
         .child(
-            text("Arc Code")
-                .font(TextStyle::new(17.0, 640.0).lh(22.0))
+            text(BRAND)
+                .font(TextStyle::new(17.0, BRAND_WEIGHT).lh(22.0))
                 .color(p.text),
         )
         .child(icon(&ic::CHEVRON_DOWN, 12.0).color(p.faint))
         .menu_button("arc-home", |s: &mut App, tx: &mut Tx| {
-            let menu = Menu::new("Arc Code")
+            let menu = Menu::new(BRAND)
                 .item(Item::new("home", t!("home.title")))
                 .item(Item::new("automations", t!("automations.title")))
                 .item(Item::new("chrome", t!("rune.arc.chrome")))

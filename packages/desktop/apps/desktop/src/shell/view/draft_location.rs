@@ -48,8 +48,8 @@ pub(in crate::shell::view) fn used_state() -> Option<bool> {
 }
 
 /// The row (`view.tsx:321`): at least 36 tall, 8 in and 6 from the end, 12 between the
-/// pickers and the folder. `show_folder` is `width > 560.0`: at 560 or less the folder goes
-/// (`@max-[560px]:hidden`).
+/// pickers and the folder. ArcCode keeps the project picker but omits the absolute path.
+/// Other layouts hide it at 560 pt or less (`@max-[560px]:hidden`).
 pub(in crate::shell::view) fn location(s: &App, p: &Pal, show_folder: bool) -> El {
     let dir = s.draft_dir();
     let creates = s.draft_creates();

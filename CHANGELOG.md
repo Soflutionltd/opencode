@@ -2,6 +2,12 @@
 
 Release notes for OpenCode V2, newest first.
 
+## Soflution Desktop 0.0.7 (2026-12-22)
+
+- Show ArcCode as one word in the macOS Live sidebar and as a subtle monochrome wordmark above new conversations.
+- Keep the project and branch selectors without displaying the absolute folder path below the prompt.
+- Use fixed-size graphics and audio buffer chunks in the new-session animation.
+
 ## Soflution Desktop 0.0.6 (2026-12-22)
 
 - Bring the Arc Code V4 project sidebar, history controls and horizontal tabs to macOS Live.

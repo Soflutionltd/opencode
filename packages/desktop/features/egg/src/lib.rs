@@ -45,6 +45,10 @@ pub trait EggHost: opencode_kernel::AppEnv {
     fn is_draft_route(&self) -> bool;
     fn interface_sounds(&self) -> bool;
     fn focus_composer(&mut self);
+    /// Optional host branding for the idle page, in the existing stage bounds.
+    fn draft_wordmark(&self, _width: f32, _height: f32, _dark: bool) -> Option<rune::El> {
+        None
+    }
     /// Whether this window is currently presenting on the GPU renderer.
     fn is_gpu_renderer(&self) -> bool {
         gpu::on_gpu()

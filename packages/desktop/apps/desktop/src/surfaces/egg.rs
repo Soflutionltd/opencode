@@ -40,6 +40,10 @@ mod native {
             self.composer.focused = true;
         }
 
+        fn draft_wordmark(&self, width: f32, height: f32, dark: bool) -> Option<rune::El> {
+            crate::view::arc::draft_wordmark(width, height, dark)
+        }
+
         fn is_gpu_renderer(&self) -> bool {
             self.active_renderer().is_gpu()
         }

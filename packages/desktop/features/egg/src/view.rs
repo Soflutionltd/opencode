@@ -38,7 +38,10 @@ fn wordmark_parts(s: &dyn EggHost, p: &Pal, width: f32, top: Option<f32>, dark: 
     let mut boxed = el().key("wordmark-box").w(bw as f32).h(bh as f32).instant_changes();
     let (stem, weak) = letter_colors(p);
     let (stem, weak) = (stem.alpha(stem.a * 0.16), weak.alpha(weak.a * 0.16));
-    let still = logo_at(k, stem, weak).key("wordmark").absolute(at[0], at[1]);
+    let still = match s.draft_wordmark(bw as f32, bh as f32, dark) {
+        Some(brand) => brand.key("wordmark").absolute(0.0, 0.0),
+        None => logo_at(k, stem, weak).key("wordmark").absolute(at[0], at[1]),
+    };
     // While the egg draws the letters (or the board stands in for them), the page's own hide at
     // once, in the frame the egg's show: never both, never a fade between.
     boxed = boxed.child(match live {
