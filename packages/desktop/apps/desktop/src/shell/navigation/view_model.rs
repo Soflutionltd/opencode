@@ -377,10 +377,20 @@ pub fn project(input: &ViewInput, settings: &NavigationSettings, prev: Option<&L
             // packages/app/src/shell/navigation/view.ts buckets only unshelved sessions. That
             // loses the project (and its menu) as soon as its last visible session starts.
             // Count shelved roots in tray order, but keep each row in just one place.
+            if input.servers.iter().any(|server| server.key.is_sidecar()) {
+                for group in input.groups.iter() {
+                    let server = opencode_kit::servers::ServerKey::sidecar();
+                    buckets.insert(Some((opencode_kit::servers::ServerKey::SIDECAR, &group.id)), ProjectBucket {
+                        rank: 0, server: Some(server), project_id: Some(group.id.clone()),
+                        name: group.name.clone(), list: Vec::new(), shelf: None,
+                    });
+                }
+            }
             let shelved = shelf_entries.iter().filter(|e| e.depth == 0 && input.sessions[e.idx].project_id.is_some());
             for (idx, on_shelf) in body_sessions.into_iter().map(|i| (i, false)).chain(shelved.map(|e| (e.idx, true))) {
                 let s = &input.sessions[idx];
-                let pid = s.project_id.as_deref();
+                let group = s.server.is_sidecar().then(|| crate::view::arc::projects::find(&input.groups, &s.directory)).flatten();
+                let pid = group.map(|g| g.id.as_str()).or(s.project_id.as_deref());
                 let bucket = buckets
                     .entry(pid.map(|pid| (s.server.as_str(), pid)))
                     .or_insert_with(|| match pid {
@@ -495,7 +505,9 @@ pub fn project(input: &ViewInput, settings: &NavigationSettings, prev: Option<&L
         .into_iter()
         .filter_map(|item| {
             let empty = item.entries.is_empty();
-            if empty && !matches!(item.heading, Some(SectionHeading::Project { shelf: Some(_), .. })) {
+            let named = matches!(&item.heading, Some(SectionHeading::Project { project_id: Some(id), .. })
+                if input.groups.iter().any(|group| &group.id == id));
+            if empty && !named && !matches!(item.heading, Some(SectionHeading::Project { shelf: Some(_), .. })) {
                 return None;
             }
             let mut sec = finish(item, input, &requests, &status_of, &make_session_row);
@@ -516,7 +528,7 @@ pub fn project(input: &ViewInput, settings: &NavigationSettings, prev: Option<&L
             order.push(r.uid().to_owned());
         }
     }
-    let empty = base_count == 0 && input.drafts.is_empty();
+    let empty = base_count == 0 && input.drafts.is_empty() && sections.is_empty();
     let shelf_idx = (!empty).then(|| sections.iter().position(|sec| sec.kind == SectionKind::Working)).flatten();
     let (lines_inline, lines_shelf) = if empty {
         let empty_lines: Rc<[NavLine]> = Rc::from([]);

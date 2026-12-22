@@ -2,6 +2,12 @@
 
 Release notes for OpenCode V2, newest first.
 
+## Soflution Desktop 0.0.13 (2026-12-22)
+
+- Keep a single New chat action in the fixed ArcCode sidebar header, separated from the scrolling list by a divider. Hide empty draft rows while retaining drafts with content.
+- Create named local projects with multiple source folders. Select a single folder for each new chat and group sessions without moving files or changing server permissions.
+- Archive or restore chats across the grouped folders, move them to a section, or ungroup the folders without deleting chats or files.
+
 ## Soflution Desktop 0.0.12 (2026-12-22)
 
 - Enable chats without a project by default in both ArcCode profiles, respecting explicit settings.

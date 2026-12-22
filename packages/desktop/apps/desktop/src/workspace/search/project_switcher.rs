@@ -137,7 +137,19 @@ impl ProjectSwitcherHost for App {
     }
 
     fn open_project_dialog(&mut self, tx: &mut Tx) {
-        App::open_project_dialog(self, tx);
+        crate::view::arc::projects::create(self, tx);
+    }
+
+    fn source_folders(&self) -> Option<Vec<(String, String, String)>> {
+        use crate::view::arc::projects;
+        projects::local(self).then(|| projects::groups(self).iter()
+            .flat_map(|group| group.folders.iter().map(|dir| (group.name.clone(), dir.clone(), projects::label(&group.folders, dir).to_owned())))
+            .collect())
+    }
+
+    fn choose_folder(&mut self, directory: String, tx: &mut Tx) {
+        self.close_project_switcher(false);
+        crate::view::arc::projects::select(self, directory, tx);
     }
 
     fn enqueue_branch_dir(&mut self, directory: String) {

@@ -212,6 +212,7 @@ pub struct UserSection {
 
 #[derive(Clone)]
 pub struct ViewInput {
+    pub(crate) groups: Rc<Vec<crate::view::arc::projects::Group>>,
     pub sessions: SharedSlice<Rc<NavSession>>,
     pub drafts: SharedSlice<NavDraft>,
     pub pins: SharedSlice<String>,
@@ -239,6 +240,7 @@ impl ViewInput {
         self.now == other.now
             && self.selected == other.selected
             && self.sessions.len() == other.sessions.len()
+            && rc_eq(&self.groups, &other.groups)
             && Rc::ptr_eq(&self.projects, &other.projects)
             && (self.pins.ptr_eq(&other.pins) || self.pins == other.pins)
             && (self.drafts.ptr_eq(&other.drafts) || self.drafts == other.drafts)

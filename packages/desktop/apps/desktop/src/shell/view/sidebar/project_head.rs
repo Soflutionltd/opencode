@@ -109,6 +109,10 @@ pub(crate) fn open_menu(s: &mut App, g: Group, at: PopupAnchor, tx: &mut Tx) {
             .item(Item::new("pin-project", if pinned { t!("rune.arc.unpinProject") } else { t!("rune.arc.pinProject") }))
             .item(Item::new("edit", t!("rune.arc.projectSettings")).icon(&ic::SETTINGS_GEAR))
             .separator();
+        if g.server.is_sidecar() && crate::view::arc::projects::local(s)
+            && crate::view::arc::projects::find(crate::view::arc::projects::groups(s), &project.directory).is_none() {
+            menu = menu.item(Item::new("folders", t!("rune.arc.manageFolders")));
+        }
         if !chats.is_empty() && matches!(&g.clear, Clear::Hide(_)) {
             let mut destinations = Menu::new(t!("rune.arc.sectionChats"))
                 .item(Item::new("section-new", t!("rune.sections.new")).icon(&ic::PLUS));
@@ -125,7 +129,7 @@ pub(crate) fn open_menu(s: &mut App, g: Group, at: PopupAnchor, tx: &mut Tx) {
         }
         menu = menu.separator();
     }
-    if g.place.is_some() {
+    if g.place.is_some() && !crate::view::arc::enabled() {
         menu = menu.item(Item::new("new", t!("command.session.new"))).separator();
     }
     if !g.unread.is_empty() {
@@ -165,6 +169,14 @@ pub(crate) fn open_menu(s: &mut App, g: Group, at: PopupAnchor, tx: &mut Tx) {
             _ => None,
         };
         match picked {
+            "folders" => {
+                if let Some(project) = project {
+                    let group = crate::view::arc::projects::Group {
+                        id: String::new(), name: project.name.clone(), folders: vec![project.directory.clone()],
+                    };
+                    crate::view::arc::projects::edit(s, Some(group), tx);
+                }
+            }
             "pin-project" => {
                 if let Some(key) = group_key {
                     crate::tabs::sections::sessions::toggle_project_pin(s, key);

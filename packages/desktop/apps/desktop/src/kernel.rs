@@ -399,6 +399,7 @@ fn register_core_systems(b: &mut KernelBuilder<App>) {
     b.register_slot(&crate::shell::perf::PERF);
     #[cfg(target_os = "macos")]
     crate::view::arc::register(b);
+    crate::view::arc::projects::register(b);
     b.register_slot(&WORKING_STAMP);
     b.register_slot(&DOCK_MORPH_STAMP);
     b.register_slot(&crate::keep_awake::KEEP_AWAKE);

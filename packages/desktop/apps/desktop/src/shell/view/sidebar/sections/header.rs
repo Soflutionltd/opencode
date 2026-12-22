@@ -256,7 +256,7 @@ pub(super) fn header(s: &App, p: &Pal, section: &Section, tabs: &[usize], hidden
         rune::memo(head_key, ver, || {
             let head = header_shell(p, section, count, &hd, target || hidden_sec, head_key);
             let label = section_head::heading(section.name.clone(), if target { p.text } else { section_head::heading_ink(p) }, (!target).then_some(p.muted), group);
-            let action = match group.then(|| group_place(s, section, tabs, project)).flatten() {
+            let action = match (group && !crate::view::arc::enabled()).then(|| group_place(s, section, tabs, project)).flatten() {
                 Some((server, place)) => Some(project_head::new_button(p, super::row::SLOT, server, place)),
                 None => (!group).then(|| remove_button(p, &section.id)),
             };

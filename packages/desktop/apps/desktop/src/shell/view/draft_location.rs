@@ -56,7 +56,8 @@ pub(in crate::shell::view) fn location(s: &App, p: &Pal, show_folder: bool) -> E
     let source = s.draft_branch_dir();
     let project = s.draft_project();
     let projectless = dir.is_empty() || path::is_scratch(dir);
-    let name = if projectless { t!("session.new.project.trigger.tooltip").to_owned() } else { project_or_dir(project, dir) };
+    let group = arc::projects::local(s).then(|| arc::projects::find(arc::projects::groups(s), dir)).flatten();
+    let name = if let Some(group) = group { group.name.clone() } else if projectless { t!("session.new.project.trigger.tooltip").to_owned() } else { project_or_dir(project, dir) };
     // Desktop's `TRIGGER`: 28 tall, 6 in and 8 from the end, 4 pt corners, muted words that
     // turn base under the pointer with the hover overlay. It opens the location dialog on its
     // projects (`view.tsx:127`).
@@ -69,7 +70,7 @@ pub(in crate::shell::view) fn location(s: &App, p: &Pal, show_folder: bool) -> E
             tx.instant();
             s.open_project_switcher();
         })
-        .child(if projectless { icon(&ic::FOLDER, 16.0).color(p.icon_muted) } else { crate::icons::badge(s, p, project, &name) })
+        .child(if projectless { icon(&ic::FOLDER, 16.0).color(p.icon_muted) } else { crate::icons::badge(s, p, project.filter(|_| group.is_none()), &name) })
         .child(text(name.clone()).font(UI).color(p.muted).group_color(p.text).truncate_fade())
         .child(icon(&ic::CHEVRON_DOWN, 16.0).color(p.icon_muted));
     let server = crate::servers::runtime::active(s);
@@ -127,6 +128,7 @@ pub(in crate::shell::view) fn location(s: &App, p: &Pal, show_folder: bool) -> E
                 .child(text(label).font(UI).color(p.muted).truncate_fade())
         }))
         .child(button)
+        .children(group.map(|group| arc::projects::folder_button(p, group, dir)))
         .children(branch);
     row()
         .key("location")

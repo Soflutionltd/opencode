@@ -766,6 +766,7 @@ pub fn collect_input(s: &App) -> ViewInput {
         }
     }
     ViewInput {
+        groups: Rc::clone(crate::view::arc::projects::groups(s)),
         sessions: SharedSlice::from(sessions),
         drafts: SharedSlice::from(drafts),
         pins: SharedSlice::from(pin_keys),

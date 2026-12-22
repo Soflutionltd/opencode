@@ -206,6 +206,19 @@ pub(super) fn build_worktree_rows(project: &Project, dirs: impl IntoIterator<Ite
 }
 
 pub(super) fn push_project_footer_rows(host: &dyn ProjectSwitcherHost, out: &mut Vec<SwitcherRow>, matcher: &mut QueryMatcher, other_count: usize) {
+    let named = host.source_folders();
+    if let Some(folders) = named.as_ref() {
+        out.retain(|row| !matches!(&row.kind, RowKind::Project { directory, server, .. }
+            if server.as_ref().is_none_or(ServerKey::is_sidecar) && folders.iter().any(|(_, dir, _)| opencode_kit::path::same_directory(directory, dir))));
+        let sources = folders.iter().filter(|(name, dir, _)| matcher.matches_any(&[name, dir])).map(|(name, dir, label)| SwitcherRow {
+            key: format!("folder:{dir}"),
+            title: name.clone(),
+            subtitle: label.clone(),
+            section: "Projects",
+            kind: RowKind::Folder(dir.clone()),
+        });
+        out.splice(0..0, sources);
+    }
     if matcher.is_empty() && other_count > 0 {
         out.push(SwitcherRow {
             key: "other".into(),
@@ -227,7 +240,7 @@ pub(super) fn push_project_footer_rows(host: &dyn ProjectSwitcherHost, out: &mut
     }
     out.push(SwitcherRow {
         key: "+add".into(),
-        title: t!("session.new.project.add").into(),
+        title: if named.is_some() { t!("rune.arc.newProject") } else { t!("session.new.project.add") }.into(),
         subtitle: String::new(),
         section: "Actions",
         kind: RowKind::Add,

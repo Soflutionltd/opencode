@@ -16,6 +16,7 @@ use super::super::state_mut;
 use crate::App;
 use crate::view::sidebar::project_head::{self, Place};
 use crate::view::sidebar::section_head;
+use crate::view::sidebar::selection::projects::{Action, apply_group};
 
 fn section_title(heading: &SectionHeading) -> String {
     match heading {
@@ -172,8 +173,10 @@ pub(super) fn render_section_header(s: &App, p: &Pal, sec: &Section, options: bo
             })
         };
         let end = section_head::tail(match &place {
-            Some((server, place)) => crate::view::sidebar::sections::project_end_slot(p, status, server.clone(), place.clone()),
-            None => crate::view::sidebar::sections::head_end_slot(p, status, false),
+            Some((server, place)) if !crate::view::arc::enabled() => {
+                crate::view::sidebar::sections::project_end_slot(p, status, server.clone(), place.clone())
+            }
+            _ => crate::view::sidebar::sections::head_end_slot(p, status, false),
         });
         let collapsed_count = section_head::folded_count(s, p, sec.collapsible && sec.collapsed, sec.hidden_sessions.len() + sec.rows.len());
         let mut hdr = section_head::motion(
@@ -252,6 +255,10 @@ pub(super) fn render_section_header(s: &App, p: &Pal, sec: &Section, options: bo
             let server = server.clone();
             let unread = Rc::clone(&sec.unread);
             let read = Rc::clone(&sec.read);
+            let named_id = match heading {
+                SectionHeading::Project { project_id: Some(id), .. } if server.is_sidecar() => Some(id.clone()),
+                _ => None,
+            };
             let (fold_id, folded, name) = (sec.id.clone(), sec.collapsed, label.clone());
             hdr = hdr.on_secondary_press(move |s: &mut App, press, tx| {
                 let fold_id = fold_id.clone();
@@ -261,6 +268,38 @@ pub(super) fn render_section_header(s: &App, p: &Pal, sec: &Section, options: bo
                         c.insert(fold_id.clone());
                     }
                 });
+                if let Some(id) = &named_id
+                    && let Some(group) = crate::view::arc::projects::groups(s).iter().find(|g| &g.id == id).cloned() {
+                    let key = format!("project:{}\0{}", server.as_str(), id);
+                    let sections = crate::tabs::sections::state(s);
+                    let pinned = sections.pinned_groups.contains(&key);
+                    let mut destinations = Menu::new(t!("rune.arc.sectionChats"))
+                        .item(Item::new("section-new", t!("rune.sections.new")).icon(&ic::PLUS));
+                    for section in &sections.doc.sections {
+                        destinations = destinations.item(Item::new(format!("section:{}", section.id), section.name.clone()));
+                    }
+                    let menu = Menu::new(group.name.clone())
+                        .item(Item::new("pin", if pinned { t!("rune.arc.unpinProject") } else { t!("rune.arc.pinProject") }))
+                        .item(Item::new("edit", t!("rune.arc.manageFolders")))
+                        .submenu("section", t!("rune.arc.sectionChats"), destinations)
+                        .separator()
+                        .item(Item::new("archive", t!("rune.arc.archiveChats")).icon(&ic::ARROW_DOWN_TO_LINE))
+                        .item(Item::new("restore", t!("rune.arc.restoreChats")).icon(&ic::RESET))
+                        .separator()
+                        .item(Item::new("fold", if folded { t!("rune.navigation.section.expand") } else { t!("rune.navigation.section.collapse") }));
+                    return popup::open(s, menu, press, tx, move |s: &mut App, picked, tx| match picked {
+                        Some("edit") => crate::view::arc::projects::edit(s, Some(group), tx),
+                        Some("pin") => crate::tabs::sections::sessions::toggle_project_pin(s, key),
+                        Some("archive") => apply_group(s, group, Action::Archive, tx),
+                        Some("restore") => apply_group(s, group, Action::Restore, tx),
+                        Some(action) if action == "section-new" || action.starts_with("section:") => {
+                            let destination = action.strip_prefix("section:").map(str::to_owned);
+                            apply_group(s, group, Action::Section(destination), tx);
+                        }
+                        Some("fold") => fold(s, tx),
+                        _ => {}
+                    });
+                }
                 if project {
                     let group = project_head::Group {
                         server: server.clone(),

@@ -8,6 +8,13 @@ use rune::Tx;
 use super::{BULK_DELETE_OVERLAY_ID, SIDEBAR_SELECTION};
 use crate::{App, Source, servers::runtime, status_toast};
 
+use crate::view::arc::projects::{Group, find, groups};
+
+enum Target {
+    Project(Project),
+    Folders(Group),
+}
+
 pub(crate) enum Action {
     Archive,
     Restore,
@@ -71,7 +78,9 @@ fn belongs(s: &App, project: &Project, chat: &SessionInfo, archived: bool) -> bo
     } else {
         chat.project.as_str() == project.id
     };
-    matches && chat.parent.is_none() && !chat.id.is_empty() && !chat.is_projectless()
+    let grouped = crate::view::arc::projects::local(s)
+        && crate::view::arc::projects::find(crate::view::arc::projects::groups(s), &chat.directory).is_some();
+    matches && !grouped && chat.parent.is_none() && !chat.id.is_empty() && !chat.is_projectless()
         && !crate::view::is_automation(&chat.title) && chat.is_archived() == archived
         && s.project_for_session(chat).is_some_and(|owner| owner.id == project.id)
 }
@@ -81,21 +90,28 @@ fn changed(s: &mut App) {
 }
 
 pub(crate) fn apply(s: &mut App, server: &ServerKey, project: &Project, action: Action, tx: &mut Tx) {
+    schedule(s, server, Target::Project(project.clone()), action, tx);
+}
+
+pub(crate) fn apply_group(s: &mut App, group: Group, action: Action, tx: &mut Tx) {
+    schedule(s, &ServerKey::sidecar(), Target::Folders(group), action, tx);
+}
+
+fn schedule(s: &mut App, server: &ServerKey, target: Target, action: Action, tx: &mut Tx) {
     let restore = matches!(action, Action::Restore);
     let scheduled = runtime::with_server(s, server, |s| {
-        let project = project.clone();
         let server = server.clone();
         match &*s.source {
             Source::Fixture => {
                 let mut roots = s.sessions.to_vec();
                 roots.extend_from_slice(s.inbox_archived());
-                finish(s, server, project, action, roots, tx);
+                finish(s, server, target, action, roots, tx);
             }
             Source::Live { writes: Some(_), .. } => {
                 s.job_async(move |srv| async move {
                     let roots = srv.fetch_chat_roots(restore).await;
                     Box::new(move |s: &mut App, tx: &mut Tx| match roots {
-                        Ok(roots) => finish(s, server, project, action, roots, tx),
+                        Ok(roots) => finish(s, server, target, action, roots, tx),
                         Err(error) => status_toast::failed_wire(s, t!("home.sessions.load.failed"), &error),
                     }) as crate::jobs::Apply
                 });
@@ -108,14 +124,26 @@ pub(crate) fn apply(s: &mut App, server: &ServerKey, project: &Project, action: 
     }
 }
 
-fn finish(s: &mut App, server: ServerKey, project: Project, action: Action, mut roots: Vec<SessionInfo>, tx: &mut Tx) {
-    if runtime::active(s) != &server || s.is_project_closed(&project.id)
-        || s.project(&project.id).is_none_or(|current| current.directory != project.directory)
-    {
+fn finish(s: &mut App, server: ServerKey, target: Target, action: Action, mut roots: Vec<SessionInfo>, tx: &mut Tx) {
+    if runtime::active(s) != &server {
         return changed(s);
     }
+    if crate::view::arc::projects::local(s) && !crate::view::arc::projects::current(s) {
+        return status_toast::fail(s, t!("common.requestFailed"), t!("rune.arc.groupReadError"));
+    }
+    let name = match &target {
+        Target::Project(project) if !s.is_project_closed(&project.id)
+            && s.project(&project.id).is_some_and(|current| current.directory == project.directory) => project.name.as_str(),
+        Target::Folders(group) if server.is_sidecar() && groups(s).contains(group) => group.name.as_str(),
+        _ => return changed(s),
+    };
     let restore = matches!(action, Action::Restore);
-    let member = |chat: &SessionInfo| belongs(s, &project, chat, restore);
+    let member = |chat: &SessionInfo| match &target {
+        Target::Project(project) => belongs(s, project, chat, restore),
+        Target::Folders(group) => chat.parent.is_none() && !chat.id.is_empty() && !chat.is_projectless()
+            && !crate::view::is_automation(&chat.title) && chat.is_archived() == restore
+            && find(groups(s), &chat.directory) == Some(group),
+    };
     roots.retain(&member);
     roots.sort_unstable_by(|left, right| left.id.cmp(&right.id));
     roots.dedup_by(|left, right| left.id == right.id);
@@ -128,6 +156,7 @@ fn finish(s: &mut App, server: ServerKey, project: Project, action: Action, mut 
     }
     match action {
         Action::Confirm | Action::Delete(_) => {
+            let Target::Project(project) = target else { return changed(s) };
             let targets: Vec<_> = roots.iter().map(|chat| (server.clone(), chat.id.to_string())).collect();
             if let Action::Delete(approved) = action {
                 if approved.iter().ne(targets.iter().map(|(_, id)| id)) {
@@ -170,7 +199,7 @@ fn finish(s: &mut App, server: ServerKey, project: Project, action: Action, mut 
         }
         Action::Archive | Action::Restore => {
             if roots.is_empty() {
-                status_toast::say(s, t!("home.sessions.empty"), project.name.as_str());
+                status_toast::say(s, t!("home.sessions.empty"), name);
             }
             for chat in roots {
                 let id = chat.id.clone();

@@ -269,7 +269,8 @@ fn gutter_end(panel: f32, grid_max: f32, pad: f32) -> f32 {
 /// `HomeSessionsView`: the sticky search header, then the sessions grouped by day.
 fn sessions_column(s: &App, p: &Pal, selected: Option<&model::Project>, tier: Tier, scoped: bool, width: f32, window_h: f32) -> El {
     let show_project = selected.is_none();
-    let can_create = selected.is_some() || !s.used_projects().is_empty() || crate::start_location::no_project(s);
+    let can_create = (!super::arc::enabled() || !s.shows_sidebar())
+        && (selected.is_some() || !s.used_projects().is_empty() || crate::start_location::no_project(s));
     let open = s.kernel.slots.get(&crate::restore::RESTORE).inbox.home_automations;
     let groups = s.home_groups(selected);
     let (nav_ids, nav_ids_ver) = row::cached_nav_ids(&groups, open);

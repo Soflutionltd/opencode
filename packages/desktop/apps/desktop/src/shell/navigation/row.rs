@@ -261,6 +261,8 @@ fn render_session_row(
         crate::view::sidebar::selection::is_selected(s, sel_key)
     });
     let hover_none = session_view::style::hover_none();
+    let folder = info.server.is_sidecar().then(|| crate::view::arc::projects::find(crate::view::arc::projects::groups(s), &info.directory))
+        .flatten().map(|group| crate::view::arc::projects::label(&group.folders, &info.directory));
     let age = design.shows_time().then(|| AgeBucket::of(s.now_minute_ms(), info.activity));
     let project_ref = tile.then(|| session_project(s, sr)).flatten();
     let project_key = project_ref
@@ -292,7 +294,7 @@ fn render_session_row(
             (sr.status, sr.depth, sr.subagents, sr.pinned, selected, sr.archived, sr.hidden_until_reply, ArchiveAction::for_row(sr)),
             (drag_offset.to_bits(), drag_lifted),
             (pos, size, under_project, under_server, marked, muted, has_draft, multi_selected, heard),
-            (design, actions, server_label.as_deref(), age),
+            (design, actions, server_label.as_deref(), age, folder),
         )
             .hash(&mut h);
         h.finish()
@@ -327,7 +329,7 @@ fn render_session_row(
             let draft_beside = has_draft && mark.is_some();
             // Time alone on row: with nothing in the status column the age takes it, right-aligned
             // to its end and as wide as it reads, so the title stops before whichever is there.
-            let age_label = age.map(AgeBucket::format);
+            let age_label = folder.map(|name| name.chars().take(12).collect()).or_else(|| age.map(AgeBucket::format));
             let slot_age = design.slot_age(age_label.as_deref(), mark.is_some() || has_draft);
             let slot_w = slot_age.map_or(16.0, |a| slot_age_width(a).max(16.0));
             let trail = slot_w + if draft_beside { 22.0 } else { 0.0 };

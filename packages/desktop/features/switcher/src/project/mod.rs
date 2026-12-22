@@ -47,6 +47,8 @@ pub trait ProjectSwitcherHost: opencode_kernel::AppEnv + opencode_kernel::AppOve
     fn is_draft_route(&self) -> bool;
     fn offers_scratch(&self) -> bool;
     fn choose_scratch(&mut self, tx: &mut Tx);
+    fn source_folders(&self) -> Option<Vec<(String, String, String)>>;
+    fn choose_folder(&mut self, directory: String, tx: &mut Tx);
     fn is_stage(&self) -> bool { false }
     fn open_draft_tab(&mut self, tx: &mut Tx);
     fn set_composer_focused(&mut self, focused: bool);
@@ -243,6 +245,7 @@ pub enum RowKind {
     Branch,
     Other { count: usize },
     Add,
+    Folder(String),
     NoProject,
     /// A server Add project adds to (the Servers step).
     Server { key: ServerKey },
@@ -616,6 +619,7 @@ fn choose_here(host: &mut dyn ProjectSwitcherHost, row: SwitcherRow, worktree: b
             location_event(host, location::Event::Others { active: lit }, tx);
         }
         RowKind::Add => add_project(host, tx),
+        RowKind::Folder(dir) => host.choose_folder(dir, tx),
         RowKind::NoProject => host.choose_scratch(tx),
         RowKind::Server { key } => {
             tx.instant();

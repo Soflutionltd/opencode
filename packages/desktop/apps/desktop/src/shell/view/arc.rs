@@ -5,6 +5,7 @@ use opencode_ui::popup::{self, Item, Menu, MenuButton as _};
 
 #[cfg(target_os = "macos")]
 mod usage;
+pub(crate) mod projects;
 #[cfg(not(target_os = "macos"))]
 mod usage {
     use super::*;
@@ -55,6 +56,7 @@ pub(crate) fn enabled() -> bool {
 
 pub(crate) fn initialize(s: &mut App) {
     use opencode_feature_settings::new_navigation::{GroupBy, NavMode, SidebarSort};
+    projects::load(s);
     if !enabled() || crate::storage::text("arc.live", "navigation.v4").is_some() {
         return;
     }
@@ -226,6 +228,7 @@ pub(super) fn brand(s: &App, p: &Pal) -> El {
                 .child(titlebar::search_button(p, s.search_label())),
         )
         .child(shortcuts(s, p))
+        .child(el().key("arc-divider").mx(8.0).h(1.0).fill(p.border).a11y_hidden())
 }
 
 fn shortcuts(s: &App, p: &Pal) -> El {
@@ -281,12 +284,12 @@ fn shortcuts(s: &App, p: &Pal) -> El {
 }
 
 pub(crate) fn add_project(p: &Pal) -> El {
-    button(p, "arc-add-project", t!("command.project.open"))
+    button(p, "arc-add-project", t!("rune.arc.newProject"))
         .size(24.0, 24.0)
         .center()
         .hover_alone()
         .child(icon(&ic::FOLDER_ADD_LEFT, 15.0).color(p.icon_muted))
-        .on_press(|s: &mut App, tx: &mut Tx| s.open_project_dialog(tx))
+        .on_press(projects::create)
 }
 
 // Keep the native dictation control whenever Hex reports its presence.

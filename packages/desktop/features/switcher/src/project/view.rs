@@ -349,6 +349,10 @@ fn row_main(s: &dyn ProjectSwitcherHost, p: &Pal, r: &SwitcherRow, q: &str, w: f
             .child(icon(&ic::MENU, 16.0).color(p.icon_muted))
             .child(title.shrink().min_w(0.0))
             .child(text(count.to_string()).font(UI.features("\"tnum\"")).color(p.faint)),
+        RowKind::Folder(dir) => main
+            .child(icon(&ic::FOLDER, 16.0).color(p.icon_muted))
+            .child(named(title, 0.55)).child(description(&r.subtitle))
+            .children(s.draft_dir().is_some_and(|active| opencode_kit::path::same_directory(active, dir)).then(|| icon(&ic::CHECK, 16.0).color(p.icon_muted))),
         RowKind::NoProject => main
             .child(icon(&DASHED_SQUARE, 16.0).color(p.icon_muted))
             .child(title.shrink().min_w(0.0))

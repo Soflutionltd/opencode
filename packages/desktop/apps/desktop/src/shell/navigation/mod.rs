@@ -34,6 +34,7 @@ type CellVer = (u64, u64);
 
 #[derive(PartialEq, Eq)]
 struct NavInputStamp {
+    folders: u64,
     source: CellVer,
     sessions: (u8, u64, u64),
     projects: CellVer,
@@ -632,6 +633,7 @@ pub(crate) fn read_cache_stamp(s: &App) -> NavCacheStamp {
     let settings_open = s.settings_open();
     NavCacheStamp {
         rest: NavInputStamp {
+            folders: crate::view::arc::projects::stamp(s),
             source: tracked(&s.source),
             sessions: crate::view::sidebar::list_stamp::stamp(s),
             projects: { let _ = &*s.projects; crate::session_cost::projects_structural_version(s) },
