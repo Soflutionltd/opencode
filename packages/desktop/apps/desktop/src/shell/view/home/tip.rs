@@ -129,7 +129,25 @@ pub(super) fn tip(s: &App, p: &Pal) -> Vec<El> {
 /// The same hint at the new-session page's foot, without the fade (`new-session/view.tsx`'s
 /// `NewSessionTips`): Desktop shows it there as on Home, connecting in-place on the draft without
 /// abandoning it or spawning a second tab.
-pub(crate) fn new_session(s: &App, p: &Pal) -> Option<El> {
+pub(crate) fn new_session(s: &App, p: &Pal, width: f32) -> Option<El> {
+    if crate::view::arc::enabled() {
+        let kit = &crate::palette::kit(p);
+        let connect = crate::widgets::button(t!("command.provider.connect"), ButtonVariant::GhostMuted)
+            .icon(&ic::PLUS)
+            .on_press(|s: &mut App, tx: &mut Tx| s.open_connect(None, false, tx))
+            .build(kit)
+            .key("arc-connect-provider");
+        let manage = crate::widgets::button(t!("dialog.model.manage"), ButtonVariant::GhostMuted)
+            .icon(&ic::OUTLINE_SLIDERS)
+            .on_press(|s: &mut App, tx: &mut Tx| {
+                tx.instant();
+                s.composer_ext.pickers.open_manage();
+            })
+            .build(kit)
+            .key("arc-manage-models");
+        let actions = if width < 460.0 { col() } else { row() };
+        return Some(actions.key("arc-provider-actions").w_full().center().gap(6.0).pb(12.0).child(connect).child(manage));
+    }
     let dir = Some(s.draft_dir()).filter(|d| !d.is_empty());
     render(s, p, false, dir).pop()
 }

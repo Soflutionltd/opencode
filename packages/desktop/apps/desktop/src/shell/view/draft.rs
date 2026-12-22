@@ -243,7 +243,7 @@ pub(crate) fn draft_page(s: &App, p: &Pal, panel_sz: (f32, f32)) -> El {
         .child(above)
         .child(col().key("draft-column").w_full().px(24.0).center().child(content))
         .child(el().key("below").grow(0.7))
-        .children(super::home::tip::new_session(s, p));
+        .children(super::home::tip::new_session(s, p, width));
     #[cfg(not(target_arch = "wasm32"))]
     let root = root.children(crate::egg::view::over(s, p));
     root
