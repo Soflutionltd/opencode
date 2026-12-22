@@ -246,7 +246,7 @@ fn extensions_page_frame(
         .min_h(24.0)
         .gap(8.0)
         .center_y()
-        .wrap()
+        .flex_wrap()
         .child(
             text(t!("settings.extensions.availableAll"))
                 .font(LINE)
@@ -544,6 +544,14 @@ fn mcps(s: &dyn SettingsHost, ops: &dyn ExtensionsOps, p: &Pal) -> Vec<El> {
     let st = &s.settings_pages().extensions;
     let dir = st.active_dir.as_deref().unwrap_or("");
     let list = sorted_mcps(s, dir);
+    if list.is_empty() && !st.sources.failed() {
+        let label = if st.sources.read.is_none() && s.live_server_base().is_some() {
+            t!("common.loading")
+        } else {
+            t!("plugin.details.mcp.empty")
+        };
+        return vec![text(label).font(BODY).color(p.muted).w_full().wrap()];
+    }
     let n = list.len();
     let rows: Vec<El> = list.iter().enumerate().map(|(k, m)| {
         let (dot, name_el, badge, trailing) = ops.mcp_row_parts(s, p, dir, &st.sources, m);
