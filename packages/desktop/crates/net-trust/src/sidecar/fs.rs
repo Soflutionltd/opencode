@@ -64,6 +64,13 @@ pub fn removable_versions<V: Copy + Ord>(versions: &[V], keep: V, rev: impl Fn(V
 fn clear_readonly_bit(path: &Path, meta: &std::fs::Metadata) {
     let mut perms = meta.permissions();
     if perms.readonly() {
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            // Cleanup only requires write access for the owner.
+            perms.set_mode(perms.mode() | 0o200);
+        }
+        #[cfg(not(unix))]
         perms.set_readonly(false);
         std::fs::set_permissions(path, perms).ok();
     }
