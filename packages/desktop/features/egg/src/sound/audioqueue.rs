@@ -155,7 +155,7 @@ extern "C" fn callback(user: *mut c_void, queue: Queue, buffer: *mut QueueBuffer
             FRAMES as usize * 2,
         )
     };
-    for frame in out.chunks_exact_mut(2) {
+    for frame in out.as_chunks_mut::<2>().0 {
         if r.used == 128 {
             let r = &mut *r;
             r.engine.quantum(&mut r.quantum.0, &mut r.quantum.1);
