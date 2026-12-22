@@ -476,7 +476,8 @@ fn strip(
             // Close tab is a Tab stop after its tab, as Desktop's button is.
             .close_tab_stop(true)
             .busy_indicator(|k| session_view::style::tab_busy_glyph(k, 14.0))
-            .matched_prefix(Some(MATCHED))
+            // Live displays both strips at once. Their rows are independent animation targets.
+            .matched_prefix(Some(if !vertical && super::arc::enabled() { "arc-top-tab" } else { MATCHED }))
             .label(if vertical { opencode_i18n::t!("settings.general.row.interfaceMode.side") } else { opencode_i18n::t!("titlebar.tabs") })
             .breaks(sections.breaks)
             // A mouse selects a tab as its button goes down, top or side, as Desktop's do
