@@ -84,7 +84,7 @@ pub(crate) fn name_script(s: &mut App, session: &str, job: &str, code: &str) {
     );
     match t.messages.iter_mut().rev().find_map(|m| if let Message::Assistant(a) = m { Some(a) } else { None }) {
         Some(a) => {
-            a.parts.retain(|p| !matches!(p, Part::Tool(t) if &*t.id == format!("call_{job}")));
+            a.parts.retain(|p| !matches!(p, Part::Tool(t) if *t.id == format!("call_{job}")));
             a.parts.push(call);
         }
         None => t.messages.push(Message::Assistant(Assistant { id: "msg_story_script".into(), parts: vec![call].into(), ..Default::default() })),
