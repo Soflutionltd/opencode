@@ -350,7 +350,7 @@ fn fmt_marker_key<'a>(prefix: &str, mut n: usize, buf: &'a mut [u8; 24]) -> &'a 
 }
 
 fn build_markers(p: &Pal, idx: &OverviewIndex, rail_h: f32, active: bool) -> El {
-    let mut layer = el().key("markers").pin(Some(0.0), Some(0.0), Some(0.0), Some(0.0));
+    let mut layer = el().pin(Some(0.0), Some(0.0), Some(0.0), Some(0.0));
     if rail_h <= 1.0 {
         return layer;
     }
