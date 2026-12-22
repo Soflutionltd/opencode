@@ -99,6 +99,10 @@ pub(super) fn tune_bar<S: PickerHost>(s: &S, p: &Pal, row_item: &Row<'_>, offere
     let crowded = levels.len() > 6 || (menu_w < 350.0 && levels.len() > 4);
     let mut buttons = Vec::with_capacity(levels.len());
     for level in levels {
+        // Persistent changes how a task runs. It is not a higher reasoning effort.
+        if level == "persistent" && !buttons.is_empty() {
+            buttons.push(rune::el().w(1.0).h(16.0).fill(p.border));
+        }
         let on = row_item.preset.variant.as_deref() == Some(level.as_str());
         let face = level_button_face(p, &level, on, crowded);
         buttons.push(face.on_press(move |s: &mut S, tx: &mut Tx| {

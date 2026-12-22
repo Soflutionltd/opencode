@@ -5,14 +5,13 @@ use std::collections::HashSet;
 
 use super::actions::ops;
 use super::state::{
-    Entry, Heading, Row, RowKind, ValidPreset, by_provider, catalog_row_with_prefix, group_rows, listed_models,
-    model_row,
+    Entry, Heading, Row, RowKind, ValidPreset, by_provider, group_rows, listed_models, model_row,
+    model_row_with_prefix, remembered_speed,
 };
-use super::{Preset, same_preset};
+use super::Preset;
 use crate::{PickerHost, Pickers};
 
-/// What starts the id of a row in the account groups. A favorite or a recent model has a row
-/// there too, in its place among its account's models, so starring one moves nothing below.
+/// Prefix for models in the provider groups.
 pub const CATALOG: &str = "all:";
 
 /// Recent rows: few enough that the first account's models show under them without scrolling.
@@ -25,10 +24,10 @@ fn recent_at_open_ops(s: &dyn ops::PresetOps) -> Vec<String> {
     let now = ops::current_preset(s);
     let starred: HashSet<&str> = favorites.iter().map(|f| f.model.key.as_ref()).collect();
     let mut out: Vec<String> = Vec::with_capacity(RECENT_ROWS);
-    if let Some(now) = &now
-        && !favorites.iter().any(|f| same_preset(Some(&f.preset), Some(now)))
+    if let Some(key) = now.map(|preset| preset.key())
+        && !starred.contains(key.as_str())
     {
-        out.push(now.key());
+        out.push(key);
     }
     for key in &pk.prefs.recent {
         if out.len() >= RECENT_ROWS {
@@ -57,27 +56,25 @@ pub(super) fn entries<'a>(
     now: Option<Preset>,
     valid: &[ValidPreset<'a>],
 ) -> Vec<Entry<'a>> {
+    let mut listed_keys = HashSet::new();
     let favorites: Vec<Row<'a>> = valid
         .iter()
+        .filter(|entry| listed_keys.insert(entry.model.key.as_ref()))
         .map(|entry| Row {
             kind: RowKind::Preset(entry.index),
             id: format!("preset:{}", entry.index),
-            preset: entry.preset.clone(),
+            preset: now.as_ref().filter(|cur| cur.same_model(&entry.preset)).unwrap_or(&entry.preset).clone(),
             model: entry.model,
         })
         .collect();
-    let in_favorites = now.as_ref().is_some_and(|now| favorites.iter().any(|f| same_preset(Some(&f.preset), Some(now))));
-
     let mut recent: Vec<Row<'a>> = Vec::new();
     for key in &pk.preset_menu.recent {
         let Some(model) = pk.catalog.models.find_key(key).filter(|m| !m.is_speed()) else { continue };
         let in_use = now.as_ref().is_some_and(|now| now.key() == *key);
-        // Starred since the menu opened, it has moved up to Favorites. The model in use stays
-        // while no favorite is it at this effort and speed, as Desktop keeps a row for it.
-        if favorites.iter().any(|f| f.model.key == model.key) && !(in_use && !in_favorites) {
+        if !listed_keys.insert(model.key.as_ref()) {
             continue;
         }
-        let mut row = model_row(pk, agent, model, pk.prefs.speed(key).map(str::to_owned));
+        let mut row = model_row(pk, agent, model, remembered_speed(pk, key));
         if in_use
             && !pk.preset_menu.tweak.contains_key(&row.id)
             && let Some(now) = &now
@@ -103,14 +100,14 @@ pub(super) fn entries<'a>(
         });
     }
 
-    // Keep account groups stable when starring a model. Offers appear on their own rows.
     let mut listed = by_provider(pk, &[], listed_models(pk));
     // OpenCode's free models last, as the model dialog lists them (`opencode#66847`): their
     // provider is the Console's own, whose first model by name would else decide which leads.
     listed.sort_by_key(|model| model.free());
     let models: Vec<Row<'a>> = listed
         .into_iter()
-        .map(|model| catalog_row_with_prefix(pk, agent, valid, model, None, CATALOG))
+        .filter(|model| listed_keys.insert(model.key.as_ref()))
+        .map(|model| model_row_with_prefix(pk, agent, model, remembered_speed(pk, &model.key), CATALOG))
         .collect();
     out.extend(group_rows(pk, models));
 

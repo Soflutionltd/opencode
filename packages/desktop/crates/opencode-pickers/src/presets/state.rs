@@ -80,7 +80,7 @@ pub struct Row<'a> {
     pub model: &'a Model,
 }
 
-/// The account copy and the original favorite or recent row share effort and speed edits.
+/// Keep effort and speed edits when moving between search and provider groups.
 pub fn own_id(id: &str) -> &str {
     id.strip_prefix(super::list::CATALOG).unwrap_or(id)
 }
@@ -149,11 +149,6 @@ pub fn integration_of<'a>(pk: &'a Pickers, m: &Model) -> Option<&'a str> {
 
 pub(super) fn model_account_str<'a>(pk: &Pickers, m: &'a Model) -> &'a str {
     account_of_str(m.provider(), integration_of(pk, m), m.free())
-}
-
-/// Account key (`"go"`, `"console"`, `"free"`, or provider id) for a catalog model.
-pub fn model_account(pk: &Pickers, m: &Model) -> String {
-    model_account_str(pk, m).to_owned()
 }
 
 /// Account heading label for a catalog model.
@@ -234,15 +229,15 @@ pub(super) fn is_favorite_model(pk: &Pickers, preset: &Preset) -> bool {
 }
 
 pub(super) fn presets_list_inner(pk: &Pickers, agent: &str) -> Vec<Preset> {
+    let mut seen_favs = FxHashSet::default();
     let mut saved: Vec<Preset> = pk
         .presets_store
         .saved()
         .unwrap_or(&[])
         .iter()
         .map(|p| resolve_preset(pk, p))
-        .filter(|p| is_favorite_model(pk, p))
+        .filter(|p| is_favorite_model(pk, p) && seen_favs.insert(p.key()))
         .collect();
-    let mut seen_favs: FxHashSet<String> = FxHashSet::default();
     for raw_key in &pk.prefs.favorites {
         let std_key = pk.standard_key(raw_key);
         if !seen_favs.insert(std_key.clone()) {
@@ -251,12 +246,6 @@ pub(super) fn presets_list_inner(pk: &Pickers, agent: &str) -> Vec<Preset> {
         let Some((prov, id)) = std_key.split_once(':') else {
             continue;
         };
-        if saved
-            .iter()
-            .any(|p| p.provider_id == prov && p.model_id == id)
-        {
-            continue;
-        }
         let eff = pk.inherited_effort(agent, &std_key);
         let variant = (!eff.is_empty()).then_some(eff);
         let speed = pk.favorite_speed(&std_key);
@@ -286,6 +275,7 @@ pub(super) fn valid_presets_inner<'a>(pk: &'a Pickers, agent: &str) -> Vec<Valid
                 .models
                 .find_key(&preset.key())
                 .filter(|m| !m.is_speed() && pk.prefs.visibility(&m.key) != Some(false))?;
+            preset.speed = preset.speed.filter(|speed| pk.speed_model_key(&model.key, Some(speed)).is_some());
             preset.variant = model.resolve_effort(preset.variant.as_deref()).map(str::to_owned);
             Some(ValidPreset {
                 preset,
@@ -456,7 +446,7 @@ fn format_row_id(prefix: &str, kind: &str, tail: &str) -> String {
     id
 }
 
-fn model_row_with_prefix<'a>(
+pub(super) fn model_row_with_prefix<'a>(
     pk: &Pickers,
     agent: &str,
     model: &'a Model,
@@ -497,43 +487,7 @@ pub(super) fn model_row<'a>(
     model_row_with_prefix(pk, agent, model, speed, "")
 }
 
-/// A model's row in a list of models: its preset when it has one (at the speed asked for), else
-/// the model, with `prefix` prepended to `row.id` (e.g. `super::list::CATALOG`).
-pub(super) fn catalog_row_with_prefix<'a>(
-    pk: &Pickers,
-    agent: &str,
-    valid: &[ValidPreset<'a>],
-    model: &'a Model,
-    speed: Option<String>,
-    prefix: &str,
-) -> Row<'a> {
-    if let Some(entry) = valid
-        .iter()
-        .find(|v| v.model.key == model.key && (speed.is_none() || v.preset.speed == speed))
-    {
-        if !pk.preset_menu.tweak.is_empty() {
-            let id = format_row_id(prefix, "model:", &model.key);
-            if let Some(tweaked) = pk.preset_menu.tweak.get(&id[prefix.len()..]) {
-                return Row {
-                    kind: RowKind::Model,
-                    id,
-                    preset: tweaked.clone(),
-                    model,
-                };
-            }
-        }
-        return Row {
-            kind: RowKind::Preset(entry.index),
-            id: format!("{prefix}preset:{}", entry.index),
-            preset: entry.preset.clone(),
-            model: entry.model,
-        };
-    }
-    model_row_with_prefix(pk, agent, model, speed, prefix)
-}
-
-/// A model's row in a list of models: its preset when it has one (at the speed asked for), else
-/// the model.
+/// A search result keeps its star when an explicit speed is requested.
 pub(super) fn catalog_row<'a>(
     pk: &Pickers,
     agent: &str,
@@ -541,7 +495,27 @@ pub(super) fn catalog_row<'a>(
     model: &'a Model,
     speed: Option<String>,
 ) -> Row<'a> {
-    catalog_row_with_prefix(pk, agent, valid, model, speed, "")
+    let Some(entry) = valid.iter().find(|v| v.model.key == model.key) else {
+        return model_row(pk, agent, model, speed);
+    };
+    let mut preset = entry.preset.clone();
+    if speed.is_some() && (pk.preset_menu.tweak.is_empty()
+        || !pk.preset_menu.tweak.contains_key(&format_row_id("", "model:", &model.key)))
+    {
+        preset.speed = speed;
+    }
+    Row {
+        kind: RowKind::Preset(entry.index),
+        id: format!("preset:{}", entry.index),
+        preset,
+        model,
+    }
+}
+
+/// A saved speed may no longer be offered after a change of account or plan.
+pub(super) fn remembered_speed(pk: &Pickers, key: &str) -> Option<String> {
+    let speed = pk.prefs.speed(key)?;
+    pk.speed_model_key(key, Some(speed)).map(|_| speed.to_owned())
 }
 
 pub(super) fn entries_inner<'a>(
@@ -659,14 +633,27 @@ pub(super) fn entries_inner<'a>(
                     || (!has_named_visible && query.matches_named(&[model.group.as_ref()]))
             })
             .collect();
+        let current = current_preset_inner(pk, sel);
+        let search_row = |model: &'a Model, speed: Option<String>| {
+            let explicit = speed.is_some();
+            let mut row = catalog_row(model, speed);
+            if !explicit && !pk.preset_menu.tweak.contains_key(row.tweak_id()) {
+                if let Some(cur) = current.as_ref().filter(|cur| cur.same_model(&row.preset)) {
+                    row.preset = cur.clone();
+                } else if row.kind == RowKind::Model {
+                    row.preset.speed = remembered_speed(pk, &model.key);
+                }
+            }
+            row
+        };
         let hidden_hits: Vec<Row<'a>> = by_provider(pk, &valid, hidden)
             .into_iter()
-            .map(|model| catalog_row(model, None))
+            .map(|model| search_row(model, None))
             .collect();
         let build_rows = |items: Vec<(&'a Model, Option<String>)>| -> Vec<Row<'a>> {
             sort_by_provider(pk, &valid, items, |item| item.0)
                 .into_iter()
-                .map(|(model, speed)| catalog_row(model, speed))
+                .map(|(model, speed)| search_row(model, speed))
                 .collect()
         };
         let hits: Vec<Row<'a>> = if has_named_visible {
@@ -688,15 +675,15 @@ pub(super) fn entries_inner<'a>(
                     .collect(),
             )
         };
-        let speed_count = hits.iter().filter(|r| r.preset.speed.is_some()).count();
-        let rows = group_rows(pk, hits);
-        if let Some(ids) = asked_speeds {
-            let mut out = vec![Entry::Found {
-                speed: ids[0].to_owned(),
-                count: speed_count,
-            }];
-            out.extend(rows);
-            return out;
+        // A manual override wins over the query. Only announce a speed when it
+        // still applies to every match, or when there really are no matches.
+        let banner = asked_speeds.filter(|ids| {
+            hits.iter().all(|row| row.preset.speed.as_deref().is_some_and(|speed| ids.contains(&speed)))
+        });
+        let count = hits.len();
+        let mut rows = group_rows(pk, hits);
+        if let Some(ids) = banner {
+            rows.insert(0, Entry::Found { speed: ids[0].to_owned(), count });
         }
         return rows;
     }

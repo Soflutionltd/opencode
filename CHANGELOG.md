@@ -2,6 +2,10 @@
 
 Release notes for OpenCode V2, newest first.
 
+## Soflution Desktop 0.0.15 (2026-12-22)
+
+- Show one row per provider and model in the ArcCode picker. Choose reasoning effort and available speeds in the bottom controls, keeping the provider's original model IDs. Separate Persistent mode from reasoning levels.
+
 ## Soflution Desktop 0.0.14 (2026-12-22)
 
 - Keep Connect an integration and Manage models available at the bottom of every ArcCode new chat, including after connecting a provider. Stack the two actions in narrow windows.

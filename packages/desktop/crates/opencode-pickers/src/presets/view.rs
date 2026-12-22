@@ -80,17 +80,6 @@ pub(super) fn speed_icon(p: &Pal, bolts: u8) -> El {
     }
 }
 
-fn speed_mark(p: &Pal, speed: &str, bolts: u8) -> El {
-    let title = speed_name(Some(speed));
-    row()
-        .key("speed-mark")
-        .center_y()
-        .help(title.clone())
-        .help_above()
-        .label(title)
-        .child(speed_icon(p, bolts))
-}
-
 fn provider_name<'a>(pk: &Pickers, model: &'a Model) -> &'a str {
     let name = provider_display_name(&model.group, integration_of(pk, model));
     if name.is_empty() { model.provider() } else { name }

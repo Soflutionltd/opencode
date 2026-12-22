@@ -39,6 +39,7 @@ pub(crate) struct RawModel<'a> {
     pub(crate) enabled: bool,
     pub(crate) deprecated: bool,
     pub(crate) id: Option<Cow<'a, str>>,
+    pub(crate) model_id: Option<Cow<'a, str>>,
     pub(crate) provider_id: Option<Cow<'a, str>>,
     pub(crate) provider: Option<Cow<'a, str>>,
     pub(crate) name: Option<Cow<'a, str>>,
@@ -57,7 +58,7 @@ pub(crate) struct RawModel<'a> {
 impl Default for RawModel<'_> {
     fn default() -> Self {
         Self {
-            enabled: true, deprecated: false, id: None, provider_id: None, provider: None,
+            enabled: true, deprecated: false, id: None, model_id: None, provider_id: None, provider: None,
             name: None, family: None, context: None, released: None, cost: None,
             tools: false, inputs: ModelInputs::EMPTY, package: None, variants: Vec::new(), speed: None, promotion: None,
         }
@@ -171,6 +172,9 @@ pub(crate) fn write_slim_model_item(arr: &mut ArrWriter<'_>, raw: &RawModel<'_>)
     arr.item(|buf| {
         write_obj(buf, |m| {
             m.opt_str("id", raw.id.as_deref())?;
+            if raw.model_id != raw.id {
+                m.opt_str("modelID", raw.model_id.as_deref())?;
+            }
             write_raw_provider(m, raw)?;
             m.opt_str("name", raw.name.as_deref().filter(|s| !s.is_empty()))?;
             m.opt_str("family", family)?;
@@ -229,6 +233,7 @@ pub(super) fn write_slim_models(raw: &Value, out: &mut Vec<u8>) -> JsonResult {
             enabled: v["enabled"].as_bool().unwrap_or(true),
             deprecated: v["status"].as_str() == Some("deprecated"),
             id: v["id"].as_str().map(Cow::Borrowed),
+            model_id: v["modelID"].as_str().map(Cow::Borrowed),
             provider_id: v["providerID"].as_str().map(Cow::Borrowed),
             provider: v["provider"].as_str().map(Cow::Borrowed),
             name: v["name"].as_str().map(Cow::Borrowed),

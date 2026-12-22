@@ -5,10 +5,9 @@ use opencode_kit::model::Model;
 use opencode_ui::virtual_key::with_prefixed_key;
 use rune::Tx;
 
-use super::super::list::CATALOG;
 use super::super::state::{
-    Entry, Heading, Row, RowKind, SpeedEvent, ValidPreset, active_row_in, current_model_inner,
-    current_preset_inner, entries_inner, is_favorite_model, listed_models, model_account,
+    Entry, Row, RowKind, SpeedEvent, ValidPreset, active_row_in, current_model_inner,
+    current_preset_inner, entries_inner, is_favorite_model, listed_models,
     own_id, presets_list_inner, rows_from_entries, valid_presets_inner,
 };
 use super::super::{Preset, ordered_speeds, same_models, same_preset, toggle_speed};
@@ -130,9 +129,9 @@ pub(super) fn init_open(s: &mut dyn PresetOps) {
 
 fn prepare_apply_preset(pk: &mut Pickers, preset: &Preset, selected: &mut Selection) -> bool {
     let std_key = preset.key();
-    let target_key = pk
-        .speed_model_key(&std_key, preset.speed.as_deref())
-        .unwrap_or_else(|| std_key.clone());
+    let Some(target_key) = pk.speed_model_key(&std_key, preset.speed.as_deref()) else {
+        return false;
+    };
     let Some(m) = pk.catalog.models.find_key(&target_key) else {
         return false;
     };
@@ -232,6 +231,8 @@ pub(super) fn adjust_row(
                     }
                 }
                 pk.presets_store.save(list);
+                // Keep explicit edits ahead of a speed suggested by the search query.
+                pk.preset_menu.tweak.insert(format!("model:{}", next.key()), next.clone());
             }
         }
         RowKind::Model => {
@@ -390,17 +391,16 @@ pub(in super::super) fn toggle_favorite_row(s: &mut dyn PresetOps, row_id: &str,
         let ro: &dyn PresetOps = s;
         rows(ro).into_iter().find(|r| r.id == row_id).map(|r| {
             let tid = r.tweak_id().to_owned();
-            let group = model_account(ro.pickers(), r.model);
-            (r.kind, r.model.key.to_string(), r.preset, tid, group)
+            (r.kind, r.model.key.to_string(), r.preset, tid)
         })
     };
-    let Some((kind, item_key, preset, tid, group)) = info else {
+    let Some((kind, item_key, preset, tid)) = info else {
         return;
     };
     // The row moves between Favorites and its group, so its card would be left beside another.
     super::super::details::dismiss(s.pickers_mut());
     if s.pickers().search.text.trim().is_empty() {
-        return toggle_favorite_in_list(s, row_id, kind, &item_key, preset, &tid, &group, tx);
+        return toggle_favorite_in_list(s, row_id, kind, &item_key, preset, &tid, tx);
     }
     match kind {
         RowKind::Preset(index) => {
@@ -423,30 +423,7 @@ pub(in super::super) fn toggle_favorite_row(s: &mut dyn PresetOps, row_id: &str,
     }
 }
 
-fn pick_toggle_list_next(
-    list: &[Row<'_>],
-    in_catalog: bool,
-    model_key: &str,
-    kind: RowKind,
-    place: usize,
-) -> String {
-    let same = list
-        .iter()
-        .find(|r| r.is_catalog_row() == in_catalog && r.model.key.as_ref() == model_key);
-    let fallback = list.get(place.min(list.len().saturating_sub(1)));
-    let pick = match kind {
-        // Unstarred at the top: its model may not be listed there any more.
-        RowKind::Preset(_) if !in_catalog => fallback,
-        _ => same.or(fallback),
-    };
-    pick.map(|r| r.id.clone()).unwrap_or_default()
-}
-
-/// Stars or unstars a row of the one list (`super::super::list`), keeping the highlight where the
-/// person is. A model's row among its account's models stays in place and takes the highlight with
-/// it; a Recent row moves up to the end of Favorites and the highlight follows it; a favorite that
-/// is unstarred leaves the list's top, and the highlight takes the row that moves into its place.
-#[allow(clippy::too_many_arguments)]
+/// Follow a model to its new section, or keep the nearest row if it is now hidden.
 fn toggle_favorite_in_list(
     s: &mut dyn PresetOps,
     row_id: &str,
@@ -454,15 +431,8 @@ fn toggle_favorite_in_list(
     model_key: &str,
     preset: Preset,
     tid: &str,
-    group: &str,
     tx: &mut Tx,
 ) {
-    let in_catalog = row_id.starts_with(CATALOG);
-    // Starring a model among its account's models adds a row to Favorites, above it: the list
-    // holds its account's heading where it is, so the row stays under the pointer.
-    if in_catalog {
-        tx.keep_on_screen(super::super::view::heading_key(Heading::Account(group)));
-    }
     let place = rows(s).iter().position(|r| r.id == row_id).unwrap_or(0);
     match kind {
         RowKind::Preset(index) => unfavorite_at(s, index),
@@ -473,9 +443,13 @@ fn toggle_favorite_in_list(
     }
     let next = {
         let list = rows(s);
-        pick_toggle_list_next(&list, in_catalog, model_key, kind, place)
+        list.iter()
+            .find(|row| row.model.key.as_ref() == model_key)
+            .or_else(|| list.get(place.min(list.len().saturating_sub(1))))
+            .map(|row| row.id.clone())
+            .unwrap_or_default()
     };
-    if !in_catalog && !next.is_empty() {
+    if !next.is_empty() {
         with_prefixed_key("model-presets-row-", &next, |row| {
             tx.scroll_into_view_in("model-presets-scroll", row);
         });

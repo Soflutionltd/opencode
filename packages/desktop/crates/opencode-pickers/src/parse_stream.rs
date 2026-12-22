@@ -102,10 +102,12 @@ map_fields!('de, WireProvider, |map, out| {
     "integrationID" => out.integration_id = map.next_value::<Atom<'de>>()?.into_string(),
 });
 
+type ProviderFields = (HashMap<String, String>, Box<[String]>, HashMap<String, String>);
+
 struct ProvidersVisitor;
 impl<'de> Visitor<'de> for ProvidersVisitor {
     lenient_arms!(
-        (HashMap<String, String>, Box<[String]>, HashMap<String, String>),
+        ProviderFields,
         (HashMap::new(), Box::new([]), HashMap::new())
     );
     fn visit_map<A: MapAccess<'de>>(self, map: A) -> Result<Self::Value, A::Error> {
@@ -127,13 +129,13 @@ impl<'de> Visitor<'de> for ProvidersVisitor {
     }
 }
 
-pub(super) fn parse_providers_str(raw: &str) -> (HashMap<String, String>, Box<[String]>, HashMap<String, String>) {
+pub(super) fn parse_providers_str(raw: &str) -> ProviderFields {
     decode_str(raw, ProvidersVisitor, || (HashMap::new(), Box::new([]), HashMap::new()))
 }
 
 pub(super) fn parse_providers_value(
     providers: &Value,
-) -> (HashMap<String, String>, Box<[String]>, HashMap<String, String>) {
+) -> ProviderFields {
     let Ok(raw) = serde_json::to_string(providers) else {
         return (HashMap::new(), Box::new([]), HashMap::new());
     };
@@ -481,6 +483,7 @@ map_fields!('de, WireExperimental, |map, out| {
 
 #[derive(Default)]
 struct WireModel {
+    model_id: Option<String>,
     id: Option<String>,
     provider_id: Option<String>,
     provider_fallback: Option<String>,
@@ -502,6 +505,16 @@ struct WireModel {
     family: Option<String>,
 }
 
+// Older catalogs expose service tiers as separate IDs without experimental.speed.
+// Only fold a known tier when the provider also reports its exact underlying model.
+fn linked_speed(id: &str, model_id: Option<&str>) -> Option<ModelSpeed> {
+    let (base, tier) = id.rsplit_once('-')?;
+    if base.is_empty() || Some(base) != model_id || !matches!(tier, "fast" | "ultrafast") {
+        return None;
+    }
+    Some(ModelSpeed { base: base.to_owned(), id: tier.to_owned(), faster: true })
+}
+
 struct WireModelSeed(bool);
 
 impl<'de> de::DeserializeSeed<'de> for WireModelSeed {
@@ -519,6 +532,7 @@ impl<'de> de::DeserializeSeed<'de> for WireModelSeed {
                 while let Some(k) = map.next_key::<KeyStr<'de>>()? {
                     match &*k {
                         "id" => m.id = map.next_value::<Atom<'de>>()?.into_string(),
+                        "modelID" => m.model_id = map.next_value::<Atom<'de>>()?.into_string(),
                         "providerID" => m.provider_id = map.next_value::<Atom<'de>>()?.into_string(),
                         "provider" => m.provider_fallback = map.next_value::<Atom<'de>>()?.into_string(),
                         "group" if self.0 => m.group = map.next_value::<Atom<'de>>()?.into_string(),
@@ -619,7 +633,8 @@ impl<'de> Visitor<'de> for ModelsVisitor<'_> {
         };
 
         while let Some(entry) = seq.next_element_seed(WireModelSeed(fixture))? {
-            let speed = entry.exp_speed.or(entry.top_speed).flatten();
+            let explicit_speed = entry.exp_speed.or(entry.top_speed);
+            let speed = explicit_speed.as_ref().and_then(Option::as_ref);
             let promotion = entry.exp_promotion.or(entry.top_promotion).flatten();
             let family_arc = entry.family.as_deref().map(|fam| {
                 family_pool.get(fam).cloned().unwrap_or_else(|| {
@@ -653,7 +668,7 @@ impl<'de> Visitor<'de> for ModelsVisitor<'_> {
                         listed_aux.push(ListedAux {
                             released: entry.released.filter(|&r| r != 0.0),
                             family: family_arc.clone(),
-                            speed_base_id: speed.as_ref().map(|sp| (sp.base.clone(), sp.id.clone())),
+                            speed_base_id: speed.map(|sp| (sp.base.clone(), sp.id.clone())),
                         });
                         Some(idx)
                     } else {
@@ -687,6 +702,8 @@ impl<'de> Visitor<'de> for ModelsVisitor<'_> {
                     };
                     meta_updates.push(StreamedModelMeta { target, limit: entry.context_limit, input_cost: entry.cost.input, is_paid: entry.cost.paid });
                 }
+                // Keep legacy tiers in the recency calculation until the base is known.
+                let speed = explicit_speed.unwrap_or_else(|| linked_speed(id, entry.model_id.as_deref()));
                 if speed.is_some() || promotion.is_some() || family_arc.is_some() {
                     let key: Box<str> = format!("{meta_provider}:{id}").into_boxed_str();
                     if let Some(sp) = speed { speeds.insert(key.clone(), sp); }

@@ -132,11 +132,6 @@ fn list_section_inner(
                             || window.is_none_or(|w| w.contains(y, PRESET_ROW_H))
                         {
                             group = flush_gap(group, &mut skipped);
-                            let offered = if r.preset.speed.is_some() {
-                                pk.speeds_for(&r.model.key)
-                            } else {
-                                Vec::new()
-                            };
                             let offer = row_offer(pk, r.model, r.preset.speed.as_deref());
                             group = group.child(render_row(PresetRowData {
                                 r,
@@ -146,7 +141,6 @@ fn list_section_inner(
                                 is_cur,
                                 highlight_q,
                                 drag,
-                                offered: &offered,
                                 offer: offer.as_ref(),
                             }));
                         } else {

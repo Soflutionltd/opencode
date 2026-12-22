@@ -5,20 +5,19 @@ use std::hash::{Hash, Hasher};
 use std::ops::Range;
 use std::rc::Rc;
 
-use opencode_kit::model::effort_label;
 use opencode_search::case_fold::{contains_fold, lower_query};
 use opencode_ui::palette::Pal;
 use opencode_ui::virtual_key::{with_prefixed_key, with_u64_key};
 use rune::{Color, El, PointerEvent, Span, TextStyle, Tx, col, el, icon, rich, row, text};
 use rustc_hash::FxHasher;
 
-use super::{ROW_TEXT, keys_label, maker_icon, mod_label, offer_name, offer_tag, speed_mark};
+use super::{ROW_TEXT, keys_label, maker_icon, mod_label, offer_name, offer_tag};
 use crate::presets::actions::{choose_row, toggle_favorite_row};
 use crate::presets::details;
 use crate::presets::reorder::{self, Placement, ROW_H};
 use crate::presets::state::{Row, RowKind};
 use crate::presets::{
-    Offer, STAR, STAR_FILLED, Speed, bolts_of, dated_offer_label, short_offer_label,
+    Offer, STAR, STAR_FILLED, dated_offer_label, short_offer_label,
 };
 use crate::{PickerHost, Pickers};
 
@@ -32,7 +31,6 @@ pub(super) struct PresetRowData<'a> {
     pub(super) is_cur: bool,
     pub(super) highlight_q: &'a str,
     pub(super) drag: Option<(usize, Placement)>,
-    pub(super) offered: &'a [Speed],
     pub(super) offer: Option<&'a Offer>,
 }
 
@@ -85,17 +83,8 @@ fn preset_row_hash(
         mark.as_ref().map(|m| (m.start, m.end)),
         d.offer
             .map(|o| (o.free, o.off.to_bits(), o.until.as_deref())),
-        d.offered.len(),
     )
         .hash(&mut h);
-    d.r.preset
-        .speed
-        .as_deref()
-        .map(|sp| bolts_of(sp, d.offered))
-        .hash(&mut h);
-    for sp in d.offered {
-        (sp.id.as_str(), sp.faster, sp.factor.map(f64::to_bits)).hash(&mut h);
-    }
     (mark, h.finish())
 }
 
@@ -124,13 +113,6 @@ fn preset_row_inner(
         .min_w(0.0)
         .shrink()
         .child(name_el);
-    if let Some(variant) = d.r.preset.variant.as_deref() {
-        let eff = effort_label(variant);
-        name_group = name_group.child(text(eff).font(ROW_TEXT).color(super::effort_ink(p)));
-    }
-    if let Some(sp) = d.r.preset.speed.as_deref() {
-        name_group = name_group.child(speed_mark(p, sp, bolts_of(sp, d.offered)));
-    }
     if let Some(provider) = d.provider {
         name_group = name_group.child(
             text(["·  ", provider].concat())
