@@ -125,7 +125,9 @@ pub(super) fn on_live_connected(
     // Home's provider tip waits for the default location's integrations (`home::tip`), which
     // are otherwise read only when Connect or Settings opens: with only the free models, read
     // them now on synchronous launches (deferred launches hydrate Tier-1 catalogs below).
-    if !deferred() && !s.composer_ext.pickers.catalog.models.iter().any(|m| m.provider() != "opencode") {
+    // Live needs the connection method before the model picker is opened, including on deferred launches.
+    let live_usage = crate::view::arc::enabled() && active_srv.is_sidecar() && s.integrations(None).is_none();
+    if live_usage || (!deferred() && !s.composer_ext.pickers.catalog.models.iter().any(|m| m.provider() != "opencode")) {
         s.sync_catalogs(None);
     }
     super::super::onboarding::first_launch(s, tx);

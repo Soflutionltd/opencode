@@ -112,7 +112,7 @@ pub(crate) const PAD_END: f32 = 4.0;
 pub(crate) fn end(s: &App, p: &Pal, head: El, end: El, marked: bool, options: bool, collapsed: bool) -> (El, f32) {
     use crate::shell::navigation::customize;
     let on_hover = options && collapsed && !session_view::style::hover_none() && !s.popup.open_at(customize::ANCHOR);
-    let btn = options.then(|| if on_hover { customize::revealed_button(s, p).group_opacity(0.0, 1.0) } else { customize::button(s, p) });
+    let btn = options.then(|| if crate::view::arc::enabled() { crate::view::arc::add_project(p) } else if on_hover { customize::revealed_button(s, p).group_opacity(0.0, 1.0) } else { customize::button(s, p) });
     let (lead_end, options, trail_end, pad_end) = match btn {
         Some(btn) if marked => (None, Some(btn), Some(end), PAD_END),
         Some(btn) => (Some(end), Some(btn), None, 2.0),
@@ -146,7 +146,7 @@ pub(crate) fn list_header(s: &App, p: &Pal) -> El {
         .center_y()
         .child(label(title.to_owned(), heading_ink(p), false))
         .child(el().grow(1.0))
-        .child(crate::shell::navigation::customize::button(s, p))
+        .child(if crate::view::arc::enabled() { crate::view::arc::add_project(p) } else { crate::shell::navigation::customize::button(s, p) })
 }
 
 /// Collapsible `Pinned` section header at the top of `pinned_area`, folded via `navigation::state`.

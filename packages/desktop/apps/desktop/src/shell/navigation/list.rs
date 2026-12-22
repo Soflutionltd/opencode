@@ -618,7 +618,7 @@ pub fn view(s: &App, p: &Pal) -> El {
         .grow(1.0)
         .shrink()
         .min_h(0.0)
-        .child(actions)
+        .children((!crate::view::arc::enabled()).then_some(actions))
         .child(el().key("nav-actions-gap").w_full().h(section_head::NAV_GAP))
         .child(panes)
 }

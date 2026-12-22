@@ -470,9 +470,7 @@ impl App {
         }
         let had_first = first.is_some();
         if let Some(first) = first { self.apply_first(first); }
-        if let Some(z) = tabs::load_zoom() {
-            *self.zoom = clamp_zoom(z);
-        }
+        if let Some(z) = tabs::load_zoom() { *self.zoom = clamp_zoom(z); }
         *self.layout = layout_state::Shell::at_rest(self.settings.effective_tab_layout());
         crate::pickers::saved::restore(self);
         let boot_previews_deferred = !is_settings && deferred && !local_disabled;
@@ -490,6 +488,7 @@ impl App {
                 }
             }
             launch::saved::page_tab::note(self);
+            crate::view::arc::initialize(self);
         }
         *self.fixture_run.base_ms = wall_ms();
         *self.now_ms = *self.fixture_run.base_ms;

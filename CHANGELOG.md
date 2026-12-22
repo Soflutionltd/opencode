@@ -2,6 +2,16 @@
 
 Release notes for OpenCode V2, newest first.
 
+## Soflution Desktop 0.0.6 (2026-12-22)
+
+- Bring the Arc Code V4 project sidebar, history controls and horizontal tabs to macOS Live.
+- Put approval choices on the left of the composer and keep the model next to dictation.
+- Offer the built-in Hex and OpenCode Browse setup links without installing external tools.
+- Show remaining ChatGPT and Claude subscription limits from the local CodexBar CLI with reset details.
+- Discard expired quota readings when the sidebar reopens.
+- Restrict Unix sidecar cleanup to owner write access and improve TLS provider diagnostics.
+- Simplify browser path validation and name the home cache type without changing engine behavior.
+
 ## Soflution Desktop 0.0.5 (2026-12-22)
 
 - Separate browser cookie operations, frame events, prompt handlers and download storage into focused modules.

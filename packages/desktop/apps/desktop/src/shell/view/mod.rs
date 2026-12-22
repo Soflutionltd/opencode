@@ -17,6 +17,7 @@ use crate::{App, Route, TabStatus};
 use crate::pickers::Kind;
 
 mod chrome;
+pub(crate) mod arc;
 mod composer;
 mod draft;
 pub(crate) mod draft_location;

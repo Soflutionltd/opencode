@@ -397,6 +397,8 @@ fn register_core_systems(b: &mut KernelBuilder<App>) {
     b.register_slot(&crate::session_viewed::VIEWING);
     b.register_slot(&crate::view::home::tip::PROVIDER_TIP);
     b.register_slot(&crate::shell::perf::PERF);
+    #[cfg(target_os = "macos")]
+    crate::view::arc::register(b);
     b.register_slot(&WORKING_STAMP);
     b.register_slot(&DOCK_MORPH_STAMP);
     b.register_slot(&crate::keep_awake::KEEP_AWAKE);
@@ -612,6 +614,7 @@ fn register_core_systems(b: &mut KernelBuilder<App>) {
     b.schedule(stage::REACT_SHELL, "home_hover.poll", crate::view::home::list::poll_home_hover);
     b.schedule(stage::REACT_SHELL, "tab_hints.poll", crate::tab_hints::poll);
     // Known: reads `tab_layout()` and `settings_open()` settled by `layout_state.poll` -> `narrow.poll`.
+    b.schedule(stage::REACT_SHELL, "arc.usage", |s, _, tx| crate::view::arc::poll(s, tx));
     b.schedule(stage::REACT_SHELL, "nav.settle_moves", |s, _, tx| crate::shell::navigation::list::settle_moves(s, tx))
         .after("session_status.poll");
     b.schedule(stage::REACT_SHELL, "session_status.poll", crate::session_status::poll)

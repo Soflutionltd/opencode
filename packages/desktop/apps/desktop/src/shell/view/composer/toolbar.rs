@@ -175,7 +175,7 @@ pub(super) fn items(s: &App, p: &Pal, scope: &str, queues: bool) -> Vec<El> {
         session_view::style::dock_w().to_bits(),
         session_view::scroller::device_scale().to_bits(),
         (session_view::style::hover_none(), session_view::style::touch_controls()),
-        (s.narrow(), s.layout.narrow.sm()),
+        (s.narrow(), s.layout.narrow.sm(), arc::enabled() && s.auto_accepting()),
         crate::keymap::overrides::version(),
         crate::speech::listening(s),
         (
@@ -276,7 +276,7 @@ fn items_inner(
 ) -> Vec<El> {
     let m = meta.measured(s);
     let model = &meta.selected.model;
-    let has_mic = crate::dictation::toolbar(s, p).is_some();
+    let has_mic = crate::dictation::toolbar(s, p).is_some() || (arc::enabled() && !s.narrow());
     let dictating = crate::dictation::is_active(s) || crate::dictation::has_error(s);
     let shell_w = shell_exit_w(s);
     let fold_with = |effort_w: Option<f32>| {
@@ -292,7 +292,12 @@ fn items_inner(
     });
     let hidden = |el: El| crate::add_menu::shell_hidden(s, el);
     let mut out = vec![crate::add_menu::trigger(s, p)];
+    let arc_layout = arc::enabled() && !s.narrow();
+    if arc_layout {
+        out.push(hidden(arc::approvals(s, p, session_view::style::dock_w() < 530.0)));
+    }
     out.extend(agent.map(hidden));
+    let model_start = out.len();
     if meta.presets {
         out.push(hidden(opencode_pickers::presets::view::trigger(s, p, fold.chevrons).shrink().min_w(0.0)));
     } else {
@@ -330,7 +335,8 @@ fn items_inner(
     if !s.kernel.slots.get(&crate::add_menu::ADD_MENU).shell() {
         out.extend(crate::plugin_host::composer_toolbar_slots(s, p, s.layout.narrow.sm()));
     }
-    out.push(spacer().key("room").h(28.0).min_w(0.0).justify_end().center_y().children(actions));
+    let room = spacer().key("room").h(28.0).min_w(0.0).justify_end().center_y().children(actions);
+    if arc_layout { out.insert(model_start, room); } else { out.push(room); }
     out
 }
 
@@ -339,7 +345,8 @@ const MIC_GAP: f32 = 6.0;
 
 fn trailing_inner(s: &App, p: &Pal, scope: &str, meta: &ToolbarModelMeta) -> Vec<El> {
     let shell = s.kernel.slots.get(&crate::add_menu::ADD_MENU).shell();
-    let mic = crate::dictation::toolbar(s, p);
+    let mic = crate::dictation::toolbar(s, p)
+        .or_else(|| (arc::enabled() && !s.narrow() && !crate::dictation::is_active(s)).then(|| arc::setup_mic(p)));
     let dictating = crate::dictation::is_active(s) || crate::dictation::has_error(s);
     let mut out = Vec::new();
     // Shell mode keeps Exit 12 pt before Send (`me-3`: 10 pt + 2 pt toolbar gap), unless a

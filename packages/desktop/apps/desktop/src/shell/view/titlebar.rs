@@ -86,7 +86,7 @@ pub(super) fn titlebar(s: &App, p: &Pal, cx: &mut Cx<App>) -> Option<El> {
         return None;
     }
     let insets = cx.chrome_insets();
-    let top = chrome.layout == TabLayout::Horizontal;
+    let top = chrome.layout == TabLayout::Horizontal || super::arc::enabled();
     let mut bar = WindowTitlebar::from_insets(insets)
         .key("titlebar")
         .height(chrome.row_h)
@@ -160,7 +160,9 @@ pub(super) fn titlebar(s: &App, p: &Pal, cx: &mut Cx<App>) -> Option<El> {
         auto_open,
         s.search_label(),
     );
-    let nav = rune::memo("titlebar-nav", nav_ver, || {
+    let nav = if super::arc::enabled() && s.shows_sidebar() {
+        super::arc::navigation(s, p, insets.leading)
+    } else { rune::memo("titlebar-nav", nav_ver, || {
         row()
             .gap(2.0)
             .mr(-2.0)
@@ -169,7 +171,7 @@ pub(super) fn titlebar(s: &App, p: &Pal, cx: &mut Cx<App>) -> Option<El> {
             .child(home_button(p, home_open))
             .child(search_button(p, s.search_label()))
             .child(automations_button(p, auto_open))
-    });
+    }) };
     let pinned_bar = super::sidebar::pinned_area::horizontal(s, p);
     let (visible_indices, sections) = crate::shell::navigation::tabs::horizontal_strip_indices(s);
     // Floor-quantize overflowing strip widths to 8 pt steps so the budget never exceeds the
@@ -248,7 +250,7 @@ fn home_button(p: &Pal, open: bool) -> El {
         })
 }
 
-fn search_button(p: &Pal, label: &'static str) -> El {
+pub(super) fn search_button(p: &Pal, label: &'static str) -> El {
     nav_button(p, "search", label, &ic::MAGNIFYING_GLASS, false)
         .help(label).help_keys(crate::keymap::Bind::SessionSearch.keycaps())
         .matched(NAV_SEARCH).matched_crop().motion(GLIDE)
