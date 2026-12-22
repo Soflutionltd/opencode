@@ -7,6 +7,7 @@ Release notes for OpenCode V2, newest first.
 - Resolve the 172 strict Clippy diagnostics in the macOS Live configuration.
 - Keep large session and window payloads out of common paths and account for their memory in diagnostics.
 - Handle background worker startup failures, connection timeouts and local service errors explicitly.
+- Load the built-in Microsoft Office plugin only when its host service is enabled.
 
 ## Soflution Desktop 0.0.3 (2026-12-22)
 

@@ -52,6 +52,11 @@ pub(crate) fn register_host_chunks() {
     }
 }
 
+// The Office plugin requires a host service omitted from lightweight development builds.
+fn builtin_enabled(id: &str) -> bool {
+    cfg!(feature = "office") || id != "microsoft-office"
+}
+
 #[cfg(disk_builtins)]
 mod disk {
     use std::path::Path;
@@ -75,6 +80,9 @@ mod disk {
                     continue;
                 }
                 let Some(name) = dir.file_name().map(|n| n.to_string_lossy().into_owned()) else { continue };
+                if !super::builtin_enabled(&name) {
+                    continue;
+                }
                 let files = opencode_plugin_runtime::sources::read_files_matching(
                     &dir,
                     |rel| rel != "locales",
@@ -179,6 +187,13 @@ mod disk {
 #[cfg(all(debug_assertions, not(disk_builtins), not(target_arch = "wasm32")))]
 fn repo_root() -> &'static Path {
     Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/../../plugins"))
+}
+
+#[cfg(all(not(target_arch = "wasm32"), any(disk_builtins, debug_assertions)))]
+fn scan_builtins(root: &Path) -> Vec<Found> {
+    let mut plugins = opencode_plugin_runtime::sources::scan(Tier::Bundled, root);
+    plugins.retain(|plugin| builtin_enabled(&plugin.manifest.id));
+    plugins
 }
 
 #[cfg(all(not(target_arch = "wasm32"), any(disk_builtins, debug_assertions)))]
@@ -390,8 +405,9 @@ fn embedded_builtins() -> &'static [EmbeddedBuiltin] {
         embedded::BUILTINS
             .iter()
             .filter_map(|&(id, files, psbc, catalogs)| {
-                #[cfg(not(bundle_assets))]
-                let _ = id;
+                if !builtin_enabled(id) {
+                    return None;
+                }
                 let found = opencode_plugin_runtime::sources::read_embedded(files, psbc, catalogs)?;
                 #[cfg(bundle_assets)]
                 let lazy_catalog = embedded::CATALOG_SIZES.iter().any(|(name, _)| *name == id).then_some(
@@ -420,13 +436,13 @@ fn embedded_builtins() -> &'static [EmbeddedBuiltin] {
 pub fn builtins() -> Vec<Found> {
     #[cfg(disk_builtins)]
     {
-        opencode_plugin_runtime::sources::scan(Tier::Bundled, disk::root())
+        scan_builtins(disk::root())
     }
     #[cfg(not(disk_builtins))]
     {
         #[cfg(all(debug_assertions, not(target_arch = "wasm32")))]
         {
-            let mut out = opencode_plugin_runtime::sources::scan(Tier::Bundled, repo_root());
+            let mut out = scan_builtins(repo_root());
             let embedded: Vec<Found> = {
                 let repo_ids: rustc_hash::FxHashSet<&str> = out.iter().map(|f| f.manifest.id.as_str()).collect();
                 embedded_builtins()
@@ -448,10 +464,13 @@ pub fn builtins() -> Vec<Found> {
 /// Looks up a single built-in plugin by manifest `id`, preferring the repository folder in debug
 /// builds and cloning only the matched cached embedded manifest otherwise.
 pub fn builtin_by_id(id: &str) -> Option<Found> {
+    if !builtin_enabled(id) {
+        return None;
+    }
     #[cfg(disk_builtins)]
     {
         read_dir_builtin(disk::root(), id).or_else(|| {
-            opencode_plugin_runtime::sources::scan(Tier::Bundled, disk::root())
+            scan_builtins(disk::root())
                 .into_iter()
                 .find(|f| f.manifest.id == id)
         })
@@ -645,7 +664,7 @@ pub(super) fn psbc_pack_hash(id: &str) -> Option<&'static str> {
 /// so `prebaked::seed` skips directory-backed built-ins and preserves their SHA-256 records.
 #[cfg(all(debug_assertions, not(disk_builtins), not(target_arch = "wasm32")))]
 pub(super) fn repo_builtin_ids() -> rustc_hash::FxHashSet<String> {
-    opencode_plugin_runtime::sources::scan(Tier::Bundled, repo_root())
+    scan_builtins(repo_root())
         .into_iter()
         .map(|f| f.manifest.id)
         .collect()
@@ -673,7 +692,7 @@ pub fn builtin_ids() -> impl Iterator<Item = &'static str> {
     }
     #[cfg(not(disk_builtins))]
     {
-        embedded::BUILTINS.iter().map(|(id, _, _, _)| *id)
+        embedded::BUILTINS.iter().map(|(id, _, _, _)| *id).filter(|id| builtin_enabled(id))
     }
 }
 
