@@ -1,15 +1,10 @@
 //! Contribution specs and the records nested in them.
 //! Generated from crates/opencode-plugin-spec/contract.json by `cargo run -p opencode-plugin-spec -- --write`. Do not edit.
 
-#![allow(unused_imports)]
-
-use std::collections::BTreeMap;
-
 use serde::{Deserialize, Serialize};
-use serde_json::Value;
 
 use super::*;
-use crate::{ColorSpec, impl_record};
+use crate::impl_record;
 
 /// A command's slash form in the composer.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
@@ -402,9 +397,9 @@ pub struct ThemeVariant {
     /// Direct palette colors (alternative or complement to `seeds`).
     pub palette: Option<ThemePalette>,
     /// Exact values for single tokens of the app's theme file format.
-    pub overrides: Option<BTreeMap<String, String>>,
+    pub overrides: Option<std::collections::BTreeMap<String, String>>,
     /// Exact values for v2 theme tokens.
-    pub v2_overrides: Option<BTreeMap<String, String>>,
+    pub v2_overrides: Option<std::collections::BTreeMap<String, String>>,
 }
 impl_record!(ThemeVariant, ["seeds", "palette", "overrides", "v2Overrides"], [], []);
 
@@ -497,7 +492,7 @@ pub struct McpToolSpec {
     /// What it does, for the model.
     pub description: String,
     /// Its arguments' JSON Schema.
-    pub input_schema: BTreeMap<String, Value>,
+    pub input_schema: std::collections::BTreeMap<String, serde_json::Value>,
 }
 impl_record!(McpToolSpec, ["name", "description", "inputSchema"], ["call"], []);
 

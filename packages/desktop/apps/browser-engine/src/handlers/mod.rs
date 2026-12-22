@@ -22,8 +22,10 @@ pub(crate) use render::{
     clear_macos_tab_accepted_frame, note_macos_tab_accepted_frame, reset_macos_accepted_frames,
     seen_macos_tab_accepted_frame, seen_macos_tab_attempted_accel_frame,
 };
-pub use render::{Failures, FrameRing, TabRenderHandler, ViewRectState};
-pub use request::{TabExtPolicy, TabRequestHandler, TabResourceRequestHandler};
+#[cfg(target_os = "linux")]
+pub use render::Failures;
+pub use render::{FrameRing, TabRenderHandler, ViewRectState};
+pub use request::{TabExtPolicy, TabRequestHandler};
 
 fn is_about_blank(url: &str) -> bool {
     url.trim().eq_ignore_ascii_case("about:blank")

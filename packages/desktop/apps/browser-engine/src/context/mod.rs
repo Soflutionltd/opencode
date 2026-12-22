@@ -54,10 +54,9 @@ mod prefs;
 
 pub use extensions::{
     DefaultRequestContextHandler, canonical_extension_load_path, disallow_extension_file_access,
-    generate_id_for_normalized_path, lockdown_global_native_messaging,
-    verify_extension_file_access_disabled,
+    lockdown_global_native_messaging, verify_extension_file_access_disabled,
 };
-pub use isolated::{ContextHooks, ResourceHook};
+pub use isolated::ContextHooks;
 pub use prefs::{
     disable_non_proxied_udp, lock_chrome_services, proxy_matches_challenge, validate_proxy,
 };

@@ -177,7 +177,7 @@ pub(super) struct ExecutionContextMeta {
     pub frame_id: Option<String>,
 }
 
-use self::cdp::{AttachGate, AttachGateEffect, AttachGateEvent, ShimState};
+use self::cdp::{AttachGate, AttachGateEvent, ShimState};
 
 #[derive(Debug)]
 pub(super) struct AttachedSession {
@@ -192,8 +192,8 @@ pub(super) struct AttachedSession {
     pub main_frame_id: Option<String>,
     pub last_popup_size: Option<(u32, u32)>,
     pub attach_started: Instant,
-    pub gate: AttachGate,
-    pub shim: ShimState,
+    gate: AttachGate,
+    shim: ShimState,
 }
 
 impl AttachedSession {

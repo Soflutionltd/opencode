@@ -18,7 +18,7 @@ use crate::prompts::{
     TabPermissionHandler, TabPrompts,
 };
 use crate::tab_client::SidecarTabClient;
-use crate::wire::{ContextKind, CursorKind, EngineMsg, HostMsg, TabSnapshot};
+use crate::wire::{ContextKind, CursorKind, EngineMsg, TabSnapshot};
 
 const MAX_PENDING_EXT_OPENS: usize = 16;
 const MAX_UNMANAGED_EXT_TABS: usize = 16;

@@ -14,8 +14,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use serde_json::{Value, json};
 
 pub use super::shared::integrity::{
-    derive_id_from_manifest_bytes, extension_tree_digest_and_manifest, open_regular_no_follow,
-    read_regular_file_bounded,
+    extension_tree_digest_and_manifest, read_regular_file_bounded,
 };
 use super::shared::integrity::{
     MAX_MANIFEST_BYTES, copy_dir_safe, create_dir_user_only, is_hex_sha256, is_real_dir,

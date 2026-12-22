@@ -1,275 +1,7 @@
-//! Data the host and plugins pass each other (part 2).
+//! Contract data, part 3.
 //! Generated from crates/opencode-plugin-spec/contract.json by `cargo run -p opencode-plugin-spec -- --write`. Do not edit.
 
-#![allow(unused_imports)]
-
-use std::collections::BTreeMap;
-
-use serde::{Deserialize, Serialize};
-use serde_json::Value;
-
 use super::*;
-use crate::{ColorSpec, impl_record};
-
-/// Options for `Audio.SpeakAsync`.
-#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct AudioSpeakOptions {
-    /// Optional platform voice name.
-    pub voice: Option<String>,
-    /// Speech rate multiplier (1.0 is normal speed).
-    pub rate: Option<f64>,
-}
-impl_record!(AudioSpeakOptions, ["voice", "rate"], [], []);
-
-/// Options for `Audio.PlayFileAsync` and `Audio.PlayBytesAsync`.
-#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct AudioPlayOptions {
-    /// Audio gain in `[0, 1]`. Defaults to 1.
-    pub volume: Option<f64>,
-}
-impl_record!(AudioPlayOptions, ["volume"], [], []);
-
-/// An installed OS text-to-speech voice returned by `Audio.VoicesAsync`.
-#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct AudioVoice {
-    /// Platform voice identifier accepted by `Audio.SpeakAsync`.
-    pub id: String,
-    /// Human-readable voice name.
-    pub name: String,
-    /// Voice locale tag, such as `en-US` or `en_US`.
-    pub locale: String,
-}
-impl_record!(AudioVoice, ["id", "name", "locale"], [], []);
-
-/// An audio capture device returned by `Audio.ListInputDevicesAsync`.
-#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct AudioInputDevice {
-    /// Device identifier accepted by `Audio.StartCaptureAsync`.
-    pub id: String,
-    /// Human-readable microphone name.
-    pub name: String,
-    /// Whether this is the system default input device.
-    pub is_default: bool,
-}
-impl_record!(AudioInputDevice, ["id", "name", "isDefault"], [], []);
-
-/// Options for `Audio.StartCaptureAsync`.
-#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct AudioCaptureOptions {
-    /// Optional input device id from `Audio.ListInputDevicesAsync`. Defaults to the system default microphone.
-    pub device_id: Option<String>,
-    /// Target sample rate in Hz (clamped to 8000..48000). Defaults to 16000.
-    pub sample_rate: Option<i64>,
-    /// Target channel count (1 mono or 2 stereo). Defaults to 1.
-    pub channels: Option<i64>,
-    /// Output buffer encoding (`wav` or `pcm16`). Defaults to `wav`.
-    pub format: Option<AudioCaptureFormat>,
-    /// Maximum recording duration in seconds (clamped to 1..600). Defaults to 120.
-    pub max_seconds: Option<i64>,
-}
-impl_record!(AudioCaptureOptions, ["deviceId", "sampleRate", "channels", "format", "maxSeconds"], [], []);
-
-/// One line of the plugin console.
-#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct ConsoleLine {
-    /// The plugin that wrote it.
-    pub plugin: String,
-    /// How serious it is.
-    pub level: ConsoleLevel,
-    /// What it says. An error's traceback follows its first line.
-    pub message: String,
-    /// The `.js` file the message names, such as `init.js`.
-    pub file: Option<String>,
-    /// The line in `file`.
-    pub line: Option<i64>,
-    /// A `file://` link to that line, when the plugin runs from a folder.
-    pub href: Option<String>,
-    /// How many times it was written in a row.
-    pub count: i64,
-}
-impl_record!(ConsoleLine, ["plugin", "level", "message", "file", "line", "href", "count"], [], []);
-
-/// What `Console.Eval` gave back.
-#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct ConsoleEvalResult {
-    /// It ran without an error.
-    pub ok: bool,
-    /// Its value as text.
-    pub value: Option<String>,
-    /// The error it raised.
-    pub error: Option<String>,
-}
-impl_record!(ConsoleEvalResult, ["ok", "value", "error"], [], []);
-
-/// A plugin's live costs.
-#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct PluginMetrics {
-    /// JavaScript heap in KB.
-    pub memory_kb: f64,
-    /// The last render's cost in microseconds.
-    pub render_us: f64,
-    /// Share of memo lookups that reused their subtree, 0 to 1.
-    pub memo_hit_rate: f64,
-}
-impl_record!(PluginMetrics, ["memoryKb", "renderUs", "memoHitRate"], [], []);
-
-/// One tab an instance panel lists.
-#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct PanelTab {
-    /// The instance id.
-    pub instance: String,
-    /// The accessible name, and the label without a `label` render.
-    pub title: String,
-    /// Listed before every other tab, never closed or dragged.
-    pub pinned: Option<bool>,
-    /// Struck through, such as a deleted file.
-    pub missing: Option<bool>,
-    /// The workspace file the tab shows.
-    pub file: Option<String>,
-    /// Its icon, instead of the panel's. A tab showing `file` defaults to the file's type icon.
-    pub icon: Option<String>,
-    /// A launcher tab: the next preview replaces it, and closing it keeps nothing in Recently closed.
-    pub transient: Option<bool>,
-    /// Drags between panes. Defaults to true.
-    pub draggable: Option<bool>,
-    /// Selected when the selected tab closes.
-    pub fallback: Option<bool>,
-    /// Listed but not drawn in the strip: it holds a restored selection until the panel can show it.
-    pub hidden: Option<bool>,
-}
-impl_record!(PanelTab, ["instance", "title", "pinned", "missing", "file", "icon", "transient", "draggable", "fallback", "hidden"], [], []);
-
-/// What a titlebar item shows.
-#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct TitlebarItemView {
-    /// The visible label.
-    pub label: String,
-    /// The accessible name, when it differs from the label.
-    pub title: Option<String>,
-    /// Its icon. Defaults to a download arrow.
-    pub icon: Option<String>,
-    /// Shows a spinner and disables it.
-    pub busy: Option<bool>,
-    /// Shows it pressed.
-    pub pressed: Option<bool>,
-}
-impl_record!(TitlebarItemView, ["label", "title", "icon", "busy", "pressed"], [], []);
-
-/// Current window route reported by `App.Route()` and `App.RouteChanged`.
-#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct RouteInfo {
-    /// One of `"home"`, `"draft"`, `"session"`, `"automations"`, or `"settings"`.
-    pub kind: String,
-    /// Active server key, when applicable.
-    pub server: Option<String>,
-    /// Active session id on `"session"` route.
-    pub session_id: Option<String>,
-    /// Workspace directory, when applicable.
-    pub directory: Option<String>,
-    /// Active settings page id when `kind` is `"settings"`.
-    pub settings_page: Option<String>,
-}
-impl_record!(RouteInfo, ["kind", "server", "sessionId", "directory", "settingsPage"], [], []);
-
-/// Ownership annotation set via `Sessions.SetOwner(sessionId, spec)`.
-#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct SessionOwnerSpec {
-    /// Hide this session from the sidebar session/tab list while owned.
-    pub hide_from_list: Option<bool>,
-    /// Optional custom icon name stored with ownership metadata for future sidebar icon rendering.
-    pub icon: Option<String>,
-    /// Optional short badge label for owned session rows.
-    pub badge: Option<String>,
-}
-impl_record!(SessionOwnerSpec, ["hideFromList", "icon", "badge"], [], []);
-
-/// Payload fired by `Composer.Submitted` when a prompt is submitted.
-#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct ComposerSubmittedEvent {
-    /// Target session id, if submitting inside a session.
-    pub session_id: Option<String>,
-    /// Workspace directory of the composer.
-    pub directory: Option<String>,
-    /// Submit mode (`"default"`, `"alternate"`, `"in-place"`, or `"queue-first"`).
-    pub mode: String,
-}
-impl_record!(ComposerSubmittedEvent, ["sessionId", "directory", "mode"], [], []);
-
-/// Context passed to `MentionProviderSpec.query`.
-#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct MentionProviderContext {
-    /// Active session id, if any.
-    pub session_id: Option<String>,
-    /// Active composer workspace directory, if any.
-    pub directory: Option<String>,
-}
-impl_record!(MentionProviderContext, ["sessionId", "directory"], [], []);
-
-/// One suggestion returned by `MentionProviderSpec.query`.
-#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct MentionItem {
-    /// Stable id within the provider.
-    pub id: String,
-    /// Primary display label.
-    pub label: String,
-    /// Optional muted secondary detail.
-    pub description: Option<String>,
-    /// Text inserted into the composer (defaults to `@<label>`).
-    pub text: Option<String>,
-    /// Optional structured note automatically attached on selection.
-    pub note: Option<String>,
-}
-impl_record!(MentionItem, ["id", "label", "description", "text", "note"], [], []);
-
-/// One row of the menu a composer pill opens.
-#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct ComposerPillRow {
-    /// Its id within the pill.
-    pub id: String,
-    /// Its text.
-    pub label: String,
-    /// Its icon.
-    pub icon: Option<String>,
-    /// Colors its icon.
-    pub tone: Option<Tone>,
-    /// Muted text at its end.
-    pub detail: Option<String>,
-}
-impl_record!(ComposerPillRow, ["id", "label", "icon", "tone", "detail"], ["run"], []);
-
-/// What a composer pill shows above one session's composer.
-#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct ComposerPillView {
-    /// The capsule's text.
-    pub label: String,
-    /// The capsule's icon.
-    pub icon: Option<String>,
-    /// Colors the icon.
-    pub tone: Option<Tone>,
-    /// The accessible name, when it differs from `label`. It names the popover `renderMenu` fills, which has no heading of the host's.
-    pub title: Option<String>,
-    /// The menu it opens, when the pill has no `renderMenu`.
-    #[serde(default, deserialize_with = "crate::lenient::opt_seq")]
-    pub rows: Option<Vec<ComposerPillRow>>,
-}
-impl_record!(ComposerPillView, ["label", "icon", "tone", "title", "rows"], [], []);
 
 /// An MCP tool result with an image: a text part and the image.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
@@ -342,7 +74,7 @@ pub struct ServerRequestOptions {
     /// Optional workspace directory scope sent as the request location.
     pub directory: Option<String>,
     /// Optional extra HTTP request headers (authorization and hop-by-hop headers are ignored).
-    pub headers: Option<BTreeMap<String, String>>,
+    pub headers: Option<std::collections::BTreeMap<String, String>>,
     /// Optional request timeout in seconds, clamped to 1..300.
     pub timeout: Option<f64>,
 }
@@ -517,7 +249,7 @@ impl_record!(EditorSelection, ["start", "stop"], [], []);
 #[serde(rename_all = "camelCase")]
 pub struct WsConnectOptions {
     /// Additional HTTP headers sent on the upgrade handshake.
-    pub headers: Option<BTreeMap<String, String>>,
+    pub headers: Option<std::collections::BTreeMap<String, String>>,
     /// WebSocket subprotocols requested via `Sec-WebSocket-Protocol`.
     #[serde(default, deserialize_with = "crate::lenient::opt_seq")]
     pub protocols: Option<Vec<String>>,
@@ -665,7 +397,7 @@ pub struct EmbedCreateOptions {
     /// Initial logical viewport height in points.
     pub height: Option<f64>,
     /// Optional background color (semantic token or hex) painted behind the embed surface before first load.
-    pub background_color: Option<ColorSpec>,
+    pub background_color: Option<crate::ColorSpec>,
     /// Optional initial CSS injected into the embed once its document loads.
     pub css: Option<String>,
 }

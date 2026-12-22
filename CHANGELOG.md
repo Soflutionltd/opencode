@@ -2,6 +2,12 @@
 
 Release notes for OpenCode V2, newest first.
 
+## Soflution Desktop 0.0.5 (2026-12-22)
+
+- Separate browser cookie operations, frame events, prompt handlers and download storage into focused modules.
+- Generate plugin records, enums and service descriptors in size-bounded modules without changing the plugin contract.
+- Clear browser engine compiler warnings and update its source revision from 76 to 77.
+
 ## Soflution Desktop 0.0.4 (2026-12-22)
 
 - Resolve the 172 strict Clippy diagnostics in the macOS Live configuration.

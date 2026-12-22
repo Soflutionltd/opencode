@@ -19,9 +19,11 @@ use serde_json::Value;
 use sha2::{Digest, Sha256};
 
 #[cfg(not(target_arch = "wasm32"))]
+pub use super::icon::within_root;
+// Only the standalone crate exposes the icon API via its public manifest module.
+#[cfg(all(use_rune_sha, not(target_arch = "wasm32")))]
 pub use super::icon::{
-    closest_icon, extension_icon_data_url, inspect_raster_icon, read_icon_data_url,
-    rgba_to_png_data_url, within_root,
+    closest_icon, extension_icon_data_url, inspect_raster_icon, read_icon_data_url, rgba_to_png_data_url,
 };
 #[cfg(feature = "install")]
 pub use super::review::{

@@ -36,7 +36,11 @@ fn main() -> ExitCode {
         }
     };
     let expected: std::collections::HashSet<&str> = files.iter().map(|(p, _)| p.as_str()).collect();
-    let stale = stale_generated(&root, "crates/opencode-plugin-runtime/src/generated", &expected);
+    let mut stale = stale_generated(&root, "crates/opencode-plugin-runtime/src/generated", &expected);
+    for group in ["data", "enums", "services"] {
+        let dir = format!("crates/opencode-plugin-spec/src/generated/{group}");
+        stale.extend(stale_generated(&root, &dir, &expected));
+    }
     let drifted: Vec<&str> = files
         .iter()
         .filter(|(path, content)| std::fs::read_to_string(root.join(path)).map(|old| old.replace("\r\n", "\n")).ok().as_deref() != Some(content.as_str()))

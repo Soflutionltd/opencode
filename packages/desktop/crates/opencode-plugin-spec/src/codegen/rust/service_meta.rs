@@ -83,12 +83,13 @@ fn escape_str(s: &str) -> String {
 }
 
 /// Static `ServiceSpec` tables for all services in `contract.json` (`opencode-plugin-spec`).
-pub fn service_meta(c: &Contract) -> Result<String, String> {
+pub fn service_meta(c: &Contract, files: &mut Vec<(String, String)>) -> Result<String, String> {
     let mut o = Out::default();
     head(&mut o, "Static service, method, signal, and field descriptors for every contract service.");
     o.line("use crate::{Capability, FieldSpec, Half, MethodSpec, ParamSpec, ServiceName, ServiceSpec, SignalSpec};");
-    o.blank();
+    let mut blocks = Vec::new();
     for s in &c.services {
+        let mut o = Out::default();
         let fields: Vec<String> = s
             .members
             .iter()
@@ -142,8 +143,10 @@ pub fn service_meta(c: &Contract) -> Result<String, String> {
         }
         o.line(&format!("    signals: &[{}],", signals.join(", ")));
         o.line("};");
-        o.blank();
+        blocks.push(o.finish());
     }
+    super::parts(files, "services", &mut o, blocks)?;
+    o.blank();
     o.line("impl ServiceName {");
     o.line("    /// Static contract descriptor for this service.");
     o.line("    pub fn spec(self) -> &'static ServiceSpec {");

@@ -12,7 +12,7 @@ use std::path::Path;
 use serde_json::Value;
 
 pub use super::shared::icon::{
-    closest_icon, read_icon_data_url, rgba_to_png_data_url, within_root,
+    closest_icon, read_icon_data_url, rgba_to_png_data_url,
 };
 pub use super::shared::manifest::{
     DISALLOWED_REQUIRED_PERMS, checked_string_array, extension_label, extension_page_url,

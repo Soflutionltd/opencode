@@ -22,25 +22,84 @@ pub fn files(c: &Contract) -> Result<Vec<(String, String)>, String> {
     let specs = spec_records(c);
     let (spec_types, data_types): (Vec<&TypeDef>, Vec<&TypeDef>) =
         c.types.iter().filter(|t| t.rust && t.kind == TypeKind::Record).partition(|t| specs.contains(t.name.as_str()));
-    let mid = data_types.len().div_ceil(2);
-    let (data_a, data_b) = data_types.split_at(mid);
-    Ok(vec![
+    let mut files = vec![
         ("mod.rs".to_owned(), module()),
         ("tokens.rs".to_owned(), tokens(c)),
-        ("enums.rs".to_owned(), enums(c)),
         ("handles.rs".to_owned(), handles(c)),
-        ("specs.rs".to_owned(), records(c, "Contribution specs and the records nested in them.", &spec_types, false)?),
-        ("data.rs".to_owned(), records(c, "Data the host and plugins pass each other (part 1).", data_a, true)?),
-        ("data_ext.rs".to_owned(), records(c, "Data the host and plugins pass each other (part 2).", data_b, true)?),
         ("nodes.rs".to_owned(), nodes(c)?),
         ("registry.rs".to_owned(), registry(c)),
-        ("services.rs".to_owned(), service_meta::service_meta(c)?),
         ("manifest.rs".to_owned(), manifest(c)?),
-    ])
+    ];
+    let mut enums = Out::default();
+    head(&mut enums, "The contract's string enums.");
+    enums.line("use crate::string_enum;");
+    parts(&mut files, "enums", &mut enums, enum_blocks(c))?;
+    files.push(("enums.rs".to_owned(), enums.finish()));
+
+    let mut records = Out::default();
+    head(&mut records, "Data the host and plugins pass each other.");
+    let blocks = record_blocks(c, &data_types, true)?;
+    record_imports(&mut records);
+    parts(&mut files, "data", &mut records, blocks)?;
+    files.push(("data.rs".to_owned(), records.finish()));
+
+    let mut specs = Out::default();
+    head(&mut specs, "Contribution specs and the records nested in them.");
+    let blocks = record_blocks(c, &spec_types, false)?;
+    record_imports(&mut specs);
+    for block in blocks {
+        specs.blank();
+        specs.line(block.trim_end());
+    }
+    files.push(("specs.rs".to_owned(), specs.finish()));
+    let services = service_meta::service_meta(c, &mut files)?;
+    files.push(("services.rs".to_owned(), services));
+    Ok(files)
+}
+
+// Keep declarations intact and leave room for the generated banner and imports.
+fn parts(
+    files: &mut Vec<(String, String)>,
+    name: &str,
+    parent: &mut Out,
+    blocks: Vec<String>,
+) -> Result<(), String> {
+    const BODY_LINES: usize = 750;
+    let total: usize = blocks.iter().map(|block| block.lines().count() + 1).sum();
+    let target = total.div_ceil(total.div_ceil(BODY_LINES).max(1));
+    let mut number = 0;
+    let mut lines = 0;
+    let mut part = Out::default();
+    for block in blocks {
+        let size = block.lines().count() + 1;
+        if size > BODY_LINES {
+            return Err(format!("{name}: a single declaration needs {size} lines, limit is {BODY_LINES}"));
+        }
+        if lines >= target || lines + size > BODY_LINES {
+            files.push((format!("{name}/part_{number}.rs"), part.finish()));
+            part = Out::default();
+            lines = 0;
+        }
+        if lines == 0 {
+            number += 1;
+            head(&mut part, &format!("Contract {name}, part {number}."));
+            part.line("use super::*;");
+            parent.blank();
+            parent.line(&format!("mod part_{number};"));
+            parent.line(&format!("pub use part_{number}::*;"));
+        }
+        part.blank();
+        part.line(block.trim_end());
+        lines += size;
+    }
+    if number != 0 {
+        files.push((format!("{name}/part_{number}.rs"), part.finish()));
+    }
+    Ok(())
 }
 
 fn module() -> String {
-    const MODS: &[&str] = &["data", "data_ext", "enums", "handles", "manifest", "nodes", "registry", "services", "specs", "tokens"];
+    const MODS: &[&str] = &["data", "enums", "handles", "manifest", "nodes", "registry", "services", "specs", "tokens"];
     let mut o = Out::default();
     head(&mut o, "The contract's generated Rust types.");
     for m in MODS {
@@ -84,12 +143,10 @@ fn tokens(c: &Contract) -> String {
     o.finish()
 }
 
-fn enums(c: &Contract) -> String {
-    let mut o = Out::default();
-    head(&mut o, "The contract's string enums.");
-    o.line("use crate::string_enum;");
+fn enum_blocks(c: &Contract) -> Vec<String> {
+    let mut blocks = Vec::new();
     for e in c.enums.iter().filter(|e| e.rust) {
-        o.blank();
+        let mut o = Out::default();
         o.line("string_enum! {");
         o.line(&format!("    /// {}", e.doc));
         o.line(&format!("    pub enum {} {{", e.name));
@@ -99,8 +156,9 @@ fn enums(c: &Contract) -> String {
         }
         o.line("    }");
         o.line("}");
+        blocks.push(o.finish());
     }
-    o.finish()
+    blocks
 }
 
 fn handles(c: &Contract) -> String {
@@ -149,20 +207,17 @@ fn spec_records(c: &Contract) -> HashSet<&str> {
     set
 }
 
-fn records(c: &Contract, doc: &str, list: &[&TypeDef], exhaustive: bool) -> Result<String, String> {
-    let mut o = Out::default();
-    head(&mut o, doc);
-    o.line("#![allow(unused_imports)]");
-    o.blank();
-    o.line("use std::collections::BTreeMap;");
-    o.blank();
+fn record_imports(o: &mut Out) {
     o.line("use serde::{Deserialize, Serialize};");
-    o.line("use serde_json::Value;");
     o.blank();
     o.line("use super::*;");
-    o.line("use crate::{ColorSpec, impl_record};");
+    o.line("use crate::impl_record;");
+}
+
+fn record_blocks(c: &Contract, list: &[&TypeDef], exhaustive: bool) -> Result<Vec<String>, String> {
+    let mut blocks = Vec::new();
     for t in list {
-        o.blank();
+        let mut o = Out::default();
         o.line(&format!("/// {}", t.doc));
         o.line("#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]");
         o.line("#[serde(rename_all = \"camelCase\")]");
@@ -203,8 +258,9 @@ fn records(c: &Contract, doc: &str, list: &[&TypeDef], exhaustive: bool) -> Resu
             quote_list(&callbacks),
             quote_list(&handles),
         ));
+        blocks.push(o.finish());
     }
-    Ok(o.finish())
+    Ok(blocks)
 }
 
 fn nodes(c: &Contract) -> Result<String, String> {

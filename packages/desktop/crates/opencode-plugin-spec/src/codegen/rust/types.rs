@@ -45,7 +45,7 @@ fn data(c: &Contract, ty: &str) -> Result<String, String> {
     if let Some(body) = ty.strip_prefix('{').and_then(|t| t.strip_suffix('}')) {
         let body = body.trim();
         if let Some(value) = body.strip_prefix("[string]:") {
-            return Ok(format!("BTreeMap<String, {}>", data(c, value.trim())?));
+            return Ok(format!("std::collections::BTreeMap<String, {}>", data(c, value.trim())?));
         }
         return Ok(format!("Vec<{}>", data(c, body)?));
     }
@@ -63,8 +63,8 @@ fn data(c: &Contract, ty: &str) -> Result<String, String> {
         "number" => "f64".to_owned(),
         "integer" => "i64".to_owned(),
         "boolean" => "bool".to_owned(),
-        "any" => "Value".to_owned(),
-        "Color" => "ColorSpec".to_owned(),
+        "any" => "serde_json::Value".to_owned(),
+        "Color" => "crate::ColorSpec".to_owned(),
         name => match (c.enum_def(name), c.type_def(name)) {
             (Some(e), _) if e.rust => name.to_owned(),
             (_, Some(t)) if t.rust && t.kind == TypeKind::Record => name.to_owned(),

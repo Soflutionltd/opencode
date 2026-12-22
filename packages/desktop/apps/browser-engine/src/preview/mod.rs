@@ -157,7 +157,7 @@ impl PreviewGrant {
 
     pub fn try_acquire_io_slot(&self, cap: usize) -> bool {
         self.in_flight_io
-            .fetch_update(Ordering::AcqRel, Ordering::Acquire, |cur| (cur < cap).then_some(cur + 1))
+            .try_update(Ordering::AcqRel, Ordering::Acquire, |cur| (cur < cap).then(|| cur + 1))
             .is_ok()
     }
 

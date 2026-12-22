@@ -2,7 +2,6 @@
 //! Generated from crates/opencode-plugin-spec/contract.json by `cargo run -p opencode-plugin-spec -- --write`. Do not edit.
 
 mod data;
-mod data_ext;
 mod enums;
 mod handles;
 mod manifest;
@@ -13,7 +12,6 @@ mod specs;
 mod tokens;
 
 pub use data::*;
-pub use data_ext::*;
 pub use enums::*;
 pub use handles::*;
 pub use manifest::*;
