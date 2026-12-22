@@ -324,7 +324,7 @@
   "rune.files.video.exitFullscreen": "Sair da tela cheia",
   "rune.files.video.unsupported": "Não é possível reproduzir este vídeo aqui",
   "rune.files.video.unsupportedHint": "Este formato ou codec não é compatível com o reprodutor integrado.",
-  "rune.files.workspace": "Workspace",
+  "rune.files.workspace": "Espaço de trabalho",
   "rune.find.close": "Fechar localizar",
   "rune.fork.slow": "Aguardando o servidor…",
   "rune.home.automation.done": "{{count}} concluídas",
