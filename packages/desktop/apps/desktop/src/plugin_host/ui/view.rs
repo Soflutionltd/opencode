@@ -139,7 +139,7 @@ pub fn settings_section(s: &App, p: &Pal) -> Option<El> {
             (format!("plugin-{}", lp.manifest.id), title.as_str(), status(lp, dev), controls(p, lp, dev))
         });
         let list = crate::settings::settings_card(p, "plugins-list", rows);
-        root = root.child(crate::settings::section(p, "Plugins", list));
+        root = root.child(crate::settings::section(p, opencode_i18n::t!("settings.extensions.tab.plugins"), list));
     }
     Some(root.children(own))
 }
@@ -173,7 +173,12 @@ fn status(lp: &Plugin, dev: bool) -> String {
         }
     }
     parts.extend(lp.life.why().map(str::to_owned));
-    if dev || lp.tier != Tier::Bundled {
+    if crate::view::arc::enabled() {
+        if lp.tier != Tier::Bundled {
+            let origin = lp.origin.describe();
+            parts.push(opencode_kit::path::tilde(&origin, &opencode_kit::path::infer_home(&origin)));
+        }
+    } else if dev || lp.tier != Tier::Bundled {
         parts.push(lp.origin.describe());
     }
     parts.join("\n")
