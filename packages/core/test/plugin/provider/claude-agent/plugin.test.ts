@@ -3,6 +3,7 @@ import type { LanguageModelV3, LanguageModelV3Prompt } from "@ai-sdk/provider"
 import type { AccountInfo } from "@anthropic-ai/claude-agent-sdk"
 import { AISDK } from "@opencode/core/aisdk"
 import { Agent } from "@opencode/core/agent"
+import { App } from "@opencode/core/app"
 import { Bus } from "@opencode/core/bus"
 import type { ClaudeIO } from "@opencode/core/plugin/provider/claude-agent/claude/io"
 import { ClaudeSessions } from "@opencode/core/plugin/provider/claude-agent/claude/sessions"
@@ -25,6 +26,7 @@ import { PluginHooks } from "@opencode/core/plugin/hooks"
 import { PluginHost } from "@opencode/core/plugin/host"
 import { ID, make } from "@opencode/core/plugin/provider/claude-agent/index"
 import { Provider } from "@opencode/core/provider"
+import { Rpc } from "@opencode/core/rpc"
 import { Session } from "@opencode/core/session"
 import { SessionInbox } from "@opencode/core/session/inbox"
 import { describe, expect } from "bun:test"
@@ -120,6 +122,50 @@ const sonnetCost = Effect.fn(function* (account: AccountInfo, env?: Record<strin
 })
 
 describe("ClaudeAgentPlugin", () => {
+  it.live("checks the live Claude subscription on every ArcCode quota read", () =>
+    Effect.gen(function* () {
+      const account: AccountInfo = { apiProvider: "firstParty", subscriptionType: "max", email: "one@example.com" }
+      const claude = FakeClaude.make([
+        FakeClaude.expectStartup({ account }),
+        FakeClaude.expectStartup({ account }),
+        FakeClaude.expectStartup({ account: { ...account, email: "two@example.com" } }),
+        FakeClaude.expectStartup({ account: { ...account, email: undefined } }),
+        FakeClaude.expectStartup({ account: { ...account, ...apiKey } }),
+      ])
+      const registry = ClaudeSessions.registry()
+      yield* Effect.addFinalizer(() => registry.close())
+      const plugin = yield* Plugin.Service
+      const host = yield* PluginHost.make(plugin, ID)
+      yield* make(FakeIO.make({ claude }), registry).effect({ ...host, app: App.make({ channel: "arccode-internal" }) })
+      const credential = yield* connect
+      yield* eventually(claudeModels, (models) => models.some((model) => model.id === "sonnet"))
+      const providers = yield* Provider.Service
+      yield* providers.transform((editor) => {
+        editor.models.update(ClaudeProvider.ID, Model.ID.make("sonnet"), (model) => {
+          model.variants = [{ id: Model.VariantID.make("low"), settings: { headerTimeout: 5000 } }]
+        })
+      })
+      const rpc = yield* Rpc.Service
+      const matches = (email: string, credentialID: string = credential.id) =>
+        rpc.call("arccode.claude", "matches", { credentialID, email, modelID: "sonnet" })
+      expect(yield* matches("one@example.com", "different")).toBe(false)
+      expect(yield* matches("")).toBe(false)
+      expect(yield* matches(" ONE@example.com ")).toBe(true)
+      // Same external credential, but Claude Code has switched to the second account.
+      expect(yield* matches("one@example.com")).toBe(false)
+      // Missing email and API authentication must both fail closed.
+      expect(yield* matches("one@example.com")).toBe(false)
+      expect(yield* matches("one@example.com")).toBe(false)
+      yield* providers.transform((editor) => {
+        editor.update(ClaudeProvider.ID, (provider) => {
+          provider.settings = { configDir: ["~/.claude", "~/.claude-work"] }
+        })
+      })
+      expect(yield* matches("one@example.com")).toBe(false)
+      claude.check()
+    }),
+  )
+
   it.live("skips where opencode cannot start local processes", () =>
     Effect.gen(function* () {
       const claude = FakeClaude.make([])

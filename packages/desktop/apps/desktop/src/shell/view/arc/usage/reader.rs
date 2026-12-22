@@ -2,15 +2,22 @@
 use serde_json::Value;
 use std::time::{Duration, Instant};
 
+#[derive(PartialEq)]
+pub(super) enum Account {
+    ChatGpt(String),
+    Claude { id: String, model: String },
+}
+
+#[derive(PartialEq)]
+pub(super) struct Target {
+    pub directory: String,
+    pub account: Account,
+}
+
 #[derive(Default)]
 pub(super) struct Snapshot {
     pub profile: String,
-    pub chatgpt_id: Option<String>,
-    pub codex: Option<Plan>,
-    pub claude: Option<Plan>,
-}
-pub(super) struct Plan {
-    pub account: Option<String>,
+    pub target: Option<Target>,
     pub windows: Vec<Window>,
 }
 pub(super) struct Window {
@@ -21,7 +28,7 @@ pub(super) struct Window {
 }
 const MAX_AGE: Duration = Duration::from_secs(360);
 
-fn cli() -> Option<Vec<u8>> {
+fn cli(provider: &str) -> Option<Vec<u8>> {
     use std::os::unix::process::CommandExt;
     use std::{
         io::Read,
@@ -32,7 +39,7 @@ fn cli() -> Option<Vec<u8>> {
         .args([
             "usage",
             "--provider",
-            "both",
+            provider,
             "--source",
             "cli",
             "--no-credits",
@@ -177,7 +184,13 @@ fn window(raw: &Value, scope: Option<String>, now: u64) -> Option<Window> {
     })
 }
 
-fn plan(records: &[Value], provider: &str, source: &str, now: u64) -> Option<Plan> {
+fn verified_windows(target: &Target, server: &opencode_kit::client::Server) -> Option<Vec<Window>> {
+    let (provider, source, rpc, credential) = match &target.account {
+        Account::ChatGpt(id) => ("codex", "codex-cli", "arccode.chatgpt", id),
+        Account::Claude { id, .. } => ("claude", "claude", "arccode.claude", id),
+    };
+    let records = serde_json::from_slice::<Vec<Value>>(&cli(provider)?).ok()?;
+    let now = u64::try_from(crate::wall_ms() / 1000).ok()?;
     let mut entries = records.iter().filter(|entry| entry["provider"] == provider);
     let entry = entries.next()?;
     if entries.next().is_some() || entry["source"] != source || !entry["error"].is_null() {
@@ -190,17 +203,15 @@ fn plan(records: &[Value], provider: &str, source: &str, now: u64) -> Option<Pla
     }
     let identity = usage["identity"]["accountEmail"].as_str().map(str::trim);
     let reported = usage["accountEmail"].as_str().map(str::trim);
-    if provider == "codex"
-        && identity
-            .zip(reported)
-            .is_some_and(|(a, b)| !a.eq_ignore_ascii_case(b))
+    if identity
+        .zip(reported)
+        .is_some_and(|(a, b)| !a.eq_ignore_ascii_case(b))
     {
         return None;
     }
-    let account = identity
+    let email = identity
         .or(reported)
-        .filter(|s| s.contains('@') && s.len() <= 254)
-        .map(str::to_owned);
+        .filter(|s| s.contains('@') && s.len() <= 254)?;
     let mut windows: Vec<_> = ["primary", "secondary"]
         .into_iter()
         .filter_map(|key| window(&usage[key], None, now))
@@ -220,29 +231,25 @@ fn plan(records: &[Value], provider: &str, source: &str, now: u64) -> Option<Pla
             }
         }
     }
-    (!windows.is_empty()).then_some(Plan { windows, account })
-}
+    if windows.is_empty() {
+        return None;
+    }
 
-fn verified_codex(
-    records: &[Value],
-    now: u64,
-    credential: &str,
-    server: &opencode_kit::client::Server,
-    directory: &str,
-) -> Option<Plan> {
-    let mut plan = plan(records, "codex", "codex-cli", now)?;
-    // The local provider owns the signed-in identity. Only its verdict is cached.
-    let email = plan.account.take()?;
-    let mut path = String::from("/api/rpc/arccode.chatgpt/matches");
-    if !directory.is_empty() {
+    // Only the local provider checks the identity. Never cache the returned email.
+    let mut path = format!("/api/rpc/{rpc}/matches");
+    if !target.directory.is_empty() {
         path.push('?');
         path.push_str(
             &url::form_urlencoded::Serializer::new(String::new())
-                .append_pair("location[directory]", directory)
+                .append_pair("location[directory]", &target.directory)
                 .finish(),
         );
     }
-    let body = serde_json::json!({ "input": { "credentialID": credential, "email": email } });
+    let mut body = serde_json::json!({ "input": { "credentialID": credential, "email": email } });
+    if let Account::Claude { model, .. } = &target.account {
+        body["input"]["modelID"] = Value::String(model.clone());
+    }
+    let unavailable = format!("RPC is unavailable: {rpc}");
     // A new directory can answer before the provider has registered its RPC.
     // Retry only that startup error, never a negative identity check.
     for delay in [0, 150, 450, 1000] {
@@ -252,10 +259,9 @@ fn verified_codex(
             &path,
             Some(body.clone()),
         )) {
-            Ok(reply) => return (reply["output"] == true).then_some(plan),
+            Ok(reply) => return (reply["output"] == true).then_some(windows),
             Err(error)
-                if error.status() == Some(400)
-                    && error.message() == Some("RPC is unavailable: arccode.chatgpt") =>
+                if error.status() == Some(400) && error.message() == Some(unavailable.as_str()) =>
             {
                 continue;
             }
@@ -266,9 +272,8 @@ fn verified_codex(
 }
 
 pub(super) fn read(
-    chatgpt_id: Option<String>,
+    target: Option<Target>,
     server: Option<opencode_kit::client::Server>,
-    directory: String,
 ) -> Snapshot {
     let profile = std::process::Command::new("/usr/bin/id")
         .arg("-F")
@@ -277,21 +282,13 @@ pub(super) fn read(
         .filter(|out| out.status.success())
         .and_then(|out| String::from_utf8(out.stdout).ok())
         .unwrap_or_default();
-    let mut snapshot = Snapshot {
+    let windows = target
+        .as_ref()
+        .zip(server.as_ref())
+        .and_then(|(selected, local)| verified_windows(selected, local));
+    Snapshot {
         profile: profile.trim().chars().take(80).collect(),
-        chatgpt_id,
-        ..Snapshot::default()
-    };
-    let Some(records) = cli().and_then(|bytes| serde_json::from_slice::<Vec<Value>>(&bytes).ok())
-    else {
-        return snapshot;
-    };
-    let Ok(now) = u64::try_from(crate::wall_ms() / 1000) else {
-        return snapshot;
-    };
-    if let (Some(credential), Some(server)) = (&snapshot.chatgpt_id, server) {
-        snapshot.codex = verified_codex(&records, now, credential, &server, &directory);
+        target,
+        windows: windows.unwrap_or_default(),
     }
-    snapshot.claude = plan(&records, "claude", "claude", now);
-    snapshot
 }

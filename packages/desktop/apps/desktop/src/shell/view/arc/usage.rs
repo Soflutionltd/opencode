@@ -4,7 +4,7 @@ use opencode_kernel::Slot;
 use std::sync::mpsc::{self, Receiver, TryRecvError};
 use std::time::{Duration, Instant};
 mod reader;
-use reader::{Plan, Snapshot, Window};
+use reader::{Account, Snapshot, Target, Window};
 
 const INTERVAL: Duration = Duration::from_secs(300);
 const RETRY: Duration = Duration::from_secs(45);
@@ -34,31 +34,46 @@ enum Event {
     Complete(Instant, Box<Snapshot>),
 }
 
-fn connection<'a>(
-    s: &'a App,
-    integration: &str,
-) -> Option<&'a opencode_kit::integration::Connection> {
-    let directory = s.composer_directory();
-    s.integrations(Some(&directory))
-        .or_else(|| s.integrations(None))?
-        .iter()
-        .find(|item| item.id == integration)?
-        .connections
-        .first()
-        .filter(|conn| conn.credential)
-}
-
-fn chatgpt_id(s: &App) -> Option<&str> {
+fn target(s: &App) -> Option<Target> {
     if !crate::servers::runtime::is_local_sidecar(crate::servers::runtime::active(s)) {
         return None;
     }
-    let conn = connection(s, "openai")?;
-    (conn.method == "oauth" && conn.status.is_none() && !conn.id.is_empty())
-        .then_some(conn.id.as_str())
+    let directory = s.composer_directory();
+    let integrations = s
+        .integrations(Some(&directory))
+        .or_else(|| s.integrations(None))?;
+    let account = s.with_selection(|_, provider, model, _| {
+        let integration = s
+            .composer_ext
+            .pickers
+            .catalog
+            .provider_integrations
+            .get(provider)
+            .map_or(provider, String::as_str);
+        let conn = integrations
+            .iter()
+            .find(|item| item.id == integration)?
+            .connections
+            .first()?;
+        if !conn.credential || conn.status.is_some() || conn.id.is_empty() {
+            return None;
+        }
+        match (provider, integration, conn.method.as_str()) {
+            ("openai" | "openai-plan" | "chatgpt", "openai", "oauth") => {
+                Some(Account::ChatGpt(conn.id.clone()))
+            }
+            ("claude-agent", "claude-agent", "external") => Some(Account::Claude {
+                id: conn.id.clone(),
+                model: model.to_owned(),
+            }),
+            _ => None,
+        }
+    })?;
+    Some(Target { directory, account })
 }
 
 fn interval(snapshot: &Snapshot) -> Duration {
-    if snapshot.chatgpt_id.is_some() && snapshot.codex.is_none() {
+    if snapshot.target.is_some() && snapshot.windows.is_empty() {
         return RETRY;
     }
     INTERVAL
@@ -69,13 +84,12 @@ fn step(s: &mut App, event: Event, tx: &mut Tx) {
         Event::Refresh => {
             let (send, recv) = mpsc::sync_channel(1);
             let wake = rune::Tracked::untracked(&s.waker).clone();
-            let account = chatgpt_id(s).map(str::to_owned);
+            let selected = target(s);
             let server = crate::servers::runtime::own_server().filter(|server| server.is_local());
-            let directory = s.composer_directory();
             let worker = std::thread::Builder::new()
                 .name("arc-usage".into())
                 .spawn(move || {
-                    let snapshot = reader::read(account, server, directory);
+                    let snapshot = reader::read(selected, server);
                     if send.send((Instant::now(), snapshot)).is_ok()
                         && let Some(wake) = wake
                     {
@@ -104,16 +118,14 @@ pub(crate) fn poll(s: &mut App, tx: &mut Tx) -> bool {
     }
     let event = match s.kernel.slots.untracked(&CACHE) {
         Cache::Ready(at, snapshot)
-            if at.elapsed() < interval(snapshot)
-                && snapshot.chatgpt_id.as_deref() == chatgpt_id(s) =>
+            if at.elapsed() < interval(snapshot) && snapshot.target == target(s) =>
         {
             return false;
         }
         Cache::Fetching(rx) => match rx.try_recv() {
             // The sidebar may have been collapsed while the worker was reading.
             Ok((read_at, snapshot))
-                if read_at.elapsed() >= interval(&snapshot)
-                    || snapshot.chatgpt_id.as_deref() != chatgpt_id(s) =>
+                if read_at.elapsed() >= interval(&snapshot) || snapshot.target != target(s) =>
             {
                 Event::Refresh
             }
@@ -121,7 +133,7 @@ pub(crate) fn poll(s: &mut App, tx: &mut Tx) -> bool {
             Err(TryRecvError::Disconnected) => Event::Complete(
                 Instant::now(),
                 Box::new(Snapshot {
-                    chatgpt_id: chatgpt_id(s).map(str::to_owned),
+                    target: target(s),
                     ..Snapshot::default()
                 }),
             ),
@@ -161,51 +173,20 @@ fn matched<'a>(
     id: &str,
     snapshot: &'a Snapshot,
 ) -> Result<Quota<'a>, &'static str> {
-    let missing = t!("rune.arc.missing");
-    if !crate::servers::runtime::active(s).is_sidecar() {
-        return Err(missing);
-    }
-    let (name, plan) = match provider {
-        "openai" | "openai-plan" | "chatgpt" => ("ChatGPT", snapshot.codex.as_ref()),
-        "claude-agent" => ("Claude", snapshot.claude.as_ref()),
-        _ => return Err(missing),
+    let Some(selected) = &snapshot.target else {
+        return Err(t!("rune.arc.missing"));
     };
-    let Plan { account, windows } = plan.ok_or(t!("rune.arc.unknown"))?;
-    let integration = s
-        .composer_ext
-        .pickers
-        .catalog
-        .provider_integrations
-        .get(provider)
-        .map_or(provider, String::as_str);
-    let mut identity = t!("rune.arc.unconfirmed");
-    if provider != "claude-agent" {
-        if integration != "openai"
-            || snapshot.chatgpt_id.as_deref() != Some(chatgpt_id(s).ok_or(missing)?)
-        {
-            return Err(missing);
-        }
-        identity = t!("rune.arc.local");
-    } else if let Some(conn) = connection(s, integration) {
-        if conn.status.is_some() || !matches!(conn.method.as_str(), "oauth" | "external") {
-            return Err(missing);
-        }
-        if let Some(email) = conn
-            .label
-            .split([' ', '<', '>', '(', ')'])
-            .find(|part| part.contains('@'))
-        {
-            if !account
-                .as_deref()
-                .is_some_and(|actual| email.eq_ignore_ascii_case(actual))
-            {
-                return Err(missing);
-            }
-            identity = t!("rune.arc.local");
-        }
+    if target(s).as_ref() != Some(selected) {
+        return Err(t!("rune.arc.missing"));
     }
+    let name = match (&selected.account, provider) {
+        (Account::ChatGpt(_), "openai" | "openai-plan" | "chatgpt") => "ChatGPT",
+        (Account::Claude { model, .. }, "claude-agent") if model == id => "Claude",
+        _ => return Err(t!("rune.arc.missing")),
+    };
     let model = id.to_ascii_lowercase();
-    let mut visible: Vec<_> = windows
+    let mut visible: Vec<_> = snapshot
+        .windows
         .iter()
         .filter(|w| w.scope.as_ref().is_none_or(|tag| model.contains(tag)))
         .collect();
@@ -216,7 +197,7 @@ fn matched<'a>(
     Ok(Quota {
         provider: name,
         windows: visible,
-        identity,
+        identity: t!("rune.arc.local"),
     })
 }
 

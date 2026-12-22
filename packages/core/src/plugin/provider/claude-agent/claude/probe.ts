@@ -41,7 +41,7 @@ function atLeast(version: string, minimum: string) {
 }
 
 // The input never sends a message, so no model call is made and no tokens are used.
-export const run = Effect.fn("ClaudeProbe.run")(function* (options: Options) {
+export const run = Effect.fn("ClaudeProbe.run")(function* (options: Options, scope: "catalog" | "account" = "catalog") {
   const stop = Promise.withResolvers<void>()
   return yield* Effect.acquireUseRelease(
     Effect.tryPromise({
@@ -66,7 +66,7 @@ export const run = Effect.fn("ClaudeProbe.run")(function* (options: Options) {
         // The version is checked when a chat starts, and that chat's error tells the user to update.
         const version = init.claude_code_version
         const models: Model[] = init.models.map((model) => ({ ...model }))
-        if (supportsContext(version)) yield* discoverContext(session, models)
+        if (scope === "catalog" && supportsContext(version)) yield* discoverContext(session, models)
         return { version, account: init.account, models } satisfies Result
       }),
     (session) =>

@@ -2,6 +2,10 @@
 
 Release notes for OpenCode V2, newest first.
 
+## Soflution Desktop 0.0.18 (2026-12-23)
+
+- Check Claude quotas from CodexBar against the Claude Code subscription used by ArcCode. Hide readings for unmatched accounts, ambiguous configurations and API connections.
+
 ## Soflution Desktop 0.0.17 (2026-12-23)
 
 - Match CodexBar readings to the active ChatGPT sign-in in ArcCode. Discard readings on account changes, hide ambiguous or unverified quotas, and retry unavailable readings sooner.
