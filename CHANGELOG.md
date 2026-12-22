@@ -2,6 +2,14 @@
 
 Release notes for OpenCode V2, newest first.
 
+## Soflution Desktop 0.0.10 (2026-12-22)
+
+- Bundle the ArcCode engine with its own local service and history database. Existing OpenCode databases stay separate.
+- Keep archived conversations searchable and restore them with their history. Retrieve up to three relevant excerpts from the same project, folder and workspace, across sidebar sections.
+- Let agents discover active teammates and queue attributed notes across models. Restrict session tools to the current project boundary and reserve moves for the user.
+- Exclude private system messages, tool arguments and messages before a folder change from shared recall.
+- Default to project recall for customers and external memory for local and dev builds. Set ARCCODE_MEMORY to project or external before starting the service to override the default. External memory tools remain separately configured.
+
 ## Soflution Desktop 0.0.9 (2026-12-22)
 
 - Add reversible chat archiving to the Live sidebar for individual conversations, selections and projects.

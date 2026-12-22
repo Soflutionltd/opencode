@@ -12,6 +12,7 @@ import { Provider } from "@opencode/core/provider"
 import { AbsolutePath } from "@opencode/core/schema"
 import { Session } from "@opencode/core/session"
 import { SessionMessage } from "@opencode/core/session/message"
+import { Workspace } from "@opencode/schema/workspace"
 import { SessionSearch } from "@opencode/core/session/search"
 import { SessionSearchIndex } from "@opencode/core/session/search-index"
 import { SessionMessageTable, SessionPartTable, SessionTable } from "@opencode/core/session/sql"
@@ -143,6 +144,119 @@ const setup = Effect.gen(function* () {
 })
 
 describe("SessionSearch", () => {
+  it.effect("never exposes private system anchors or tool arguments in project memory", () =>
+    Effect.gen(function* () {
+      const { search, addSession, addMessages, addParts } = yield* setup
+      yield* addSession({ id: "reader" })
+      yield* addSession({ id: "source" })
+      yield* addMessages("source", [
+        SessionMessage.System.make({
+          id: msg("system"),
+          type: "system",
+          text: "internal only",
+          time: { created: DateTime.makeUnsafe(NOW) },
+        }),
+        SessionMessage.CompactionRunning.make({
+          id: msg("partial"),
+          type: "compaction",
+          status: "running",
+          reason: "auto",
+          summary: "incomplete summary",
+          time: { created: DateTime.makeUnsafe(NOW) },
+        }),
+        assistant("answer", []),
+      ])
+      yield* addParts("source", "answer", [
+        toolPart("call_1", "shell", { command: "private command" }, "private output"),
+        textPart("visible answer"),
+      ])
+      const request = { sessionID: ses("source"), caller: ses("reader"), full: true }
+      expect(yield* search.read({ ...request, messageID: msg("system") }).pipe(Effect.flip)).toBeInstanceOf(
+        SessionSearch.MessageNotFoundError,
+      )
+      const page = yield* search.read(request)
+      expect(page.messages).toHaveLength(1)
+      expect(page.messages[0]?.text).toBe("visible answer")
+      expect(page.messages[0]?.calls).toBeUndefined()
+      expect((yield* search.read({ ...request, caller: ses("source") })).messages).toEqual(page.messages)
+    }),
+  )
+
+  it.effect("keeps the owner's archive while confining agent recall to the current project, workspace and folder", () =>
+    Effect.gen(function* () {
+      const { db, search, addSession, addMessages, buildIndex } = yield* setup
+      const caller = ses("caller")
+      yield* addSession({ id: "caller" })
+      yield* addSession({ id: "peer" })
+      yield* addSession({ id: "nested", directory: "/project/other" })
+      yield* addSession({ id: "remote" })
+      yield* addSession({ id: "other" })
+      const project = Project.ID.make("prj_other")
+      yield* db
+        .insert(ProjectTable)
+        .values({ id: project, worktree: AbsolutePath.make("/elsewhere"), sandboxes: [] })
+        .run()
+      yield* db
+        .update(SessionTable)
+        .set({ project_id: project })
+        .where(eq(SessionTable.id, ses("other")))
+        .run()
+      yield* db
+        .update(SessionTable)
+        .set({ workspace_id: Workspace.ID.make("wrk_remote") })
+        .where(eq(SessionTable.id, ses("remote")))
+        .run()
+      yield* db
+        .update(SessionTable)
+        .set({ time_archived: NOW, time_busy: NOW })
+        .where(eq(SessionTable.id, ses("peer")))
+        .run()
+      for (const id of ["peer", "nested", "remote", "other", "caller"])
+        yield* addMessages(id, [user(id, "cetacean notes")])
+      yield* buildIndex
+      expect((yield* search.search({ query: "cetacean" })).results).toHaveLength(5)
+      expect((yield* search.search({ caller, query: "cetacean" })).results?.map((row) => row.sessionID)).toEqual([
+        ses("peer"),
+      ])
+      expect((yield* search.search({ caller, active: true })).sessions).toEqual([])
+      for (const id of ["nested", "remote", "other"]) {
+        const sessionID = ses(id)
+        expect((yield* search.search({ caller, sessionID })).sessions).toEqual([])
+        expect((yield* search.search({ caller, sessionID, query: "cetacean" })).results).toEqual([])
+        expect(yield* search.read({ caller, sessionID }).pipe(Effect.flip)).toBeInstanceOf(
+          SessionSearch.SessionNotFoundError,
+        )
+      }
+      const sessionID = ses("peer")
+      yield* db.update(SessionTable).set({ time_archived: null }).where(eq(SessionTable.id, sessionID)).run()
+      expect((yield* search.search({ caller, active: true })).sessions?.[0]?.sessionID).toBe(sessionID)
+      expect((yield* search.read({ caller, sessionID })).messages[0]?.text).toBe("cetacean notes")
+      yield* addMessages(
+        "peer",
+        [
+          SessionMessage.LocationSwitched.make({
+            id: msg("move"),
+            type: "location-switched",
+            location: { directory: AbsolutePath.make("/project") },
+            time: { created: DateTime.makeUnsafe(NOW) },
+          }),
+          user("new", "ocean after move"),
+        ],
+        2,
+      )
+      expect((yield* search.search({ caller, query: "cetacean" })).results).toEqual([])
+      expect((yield* search.read({ caller, sessionID })).messages.map((message) => message.text)).toEqual([
+        "ocean after move",
+      ])
+      expect(yield* search.read({ caller, sessionID, messageID: msg("peer") }).pipe(Effect.flip)).toBeInstanceOf(
+        SessionSearch.MessageNotFoundError,
+      )
+      expect((yield* search.read({ sessionID })).messages).toHaveLength(2)
+      yield* db.delete(SessionTable).where(eq(SessionTable.id, sessionID)).run()
+      expect((yield* search.search({ query: "ocean" })).results).toEqual([])
+    }),
+  )
+
   it.effect("fails with IndexUnavailableError when searching before the index exists, while listing still works", () =>
     Effect.gen(function* () {
       const { search, addSession } = yield* setup

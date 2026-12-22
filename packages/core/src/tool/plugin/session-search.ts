@@ -6,6 +6,7 @@ import { Session } from "@opencode/schema/session"
 import { Effect, Schema } from "effect"
 import { Flag } from "../../flag.js"
 import { SessionMessage } from "../../session/message.js"
+import { ProjectMemory } from "../../session/project-memory.js"
 import { SessionSearch } from "../../session/search.js"
 
 export const SearchInput = Schema.Struct({
@@ -13,10 +14,10 @@ export const SearchInput = Schema.Struct({
     description: "Distinctive keywords, names, numbers or phrases. Omit to list sessions.",
   }),
   scope: Schema.optionalKey(Schema.Literals(["project", "all"])).annotate({
-    description: 'Which sessions to cover: "project" (default) for this project, "all" for every project.',
+    description: 'Which sessions to cover: "project" (default) for this project, "all" for all accessible projects.',
   }),
   sessionID: Schema.optionalKey(Session.ID).annotate({
-    description: "Search only inside this session, in any project.",
+    description: "Search only inside this session within the permitted scope.",
   }),
   directory: Schema.optionalKey(Schema.String).annotate({
     description: "Only sessions in this directory or below it.",
@@ -45,7 +46,7 @@ export const ReadInput = Schema.Struct({
     description: "Number of messages. Default 7, at most 50.",
   }),
   full: Schema.optionalKey(Schema.Boolean).annotate({
-    description: "Show each tool call's full input, output and error, and include system messages. Default false.",
+    description: "Request tool details and system messages when allowed. Default false.",
   }),
 })
 
@@ -54,34 +55,61 @@ export const Plugin = {
   effect: Effect.fn("SessionSearchTools.Plugin")(function* (ctx: Context) {
     const search = yield* SessionSearch.Service
     const flags = yield* Flag.Service
-    const enabled = () => flags.current().sqlite_fts.enabled
+    const mode = ProjectMemory.mode()
+    const enabled = () => (mode ? mode === "project" : flags.current().sqlite_fts.enabled)
+    if (mode) {
+      yield* ctx.session.hook("context", (event) => ProjectMemory.recall(search, event, mode === "project"))
+    }
     const failure = (error: { readonly message: string }) => new ToolFailure({ message: error.message, error })
 
     yield* ctx.tool
       .transform((editor) => {
+        if (mode) {
+          editor.add({
+            name: "team",
+            description:
+              "List other active sessions in this project folder to coordinate work, across models and sections.",
+            input: Schema.Struct({}),
+            output: SessionSearch.SearchOutput,
+            options: { namespace: "opencode.session", codemode: { idempotent: true } },
+            execute: (_, context) =>
+              search.search({ caller: context.sessionID, active: true, subagents: true }).pipe(
+                Effect.map((output) => ({ output })),
+                Effect.mapError(failure),
+              ),
+          })
+        }
         if (!enabled()) return
         editor.add({
           name: "search",
-          description:
-            'Find the user\'s past sessions, in this project unless scope is "all". With query: full-text search over session titles, user and assistant messages, and compaction summaries. Matches any query word, ranked so messages with more and rarer words come first; supports "exact phrase", prefix*, AND, OR, NOT. Returns the best-matching sessions with up to 3 snippets and messageIDs each. Without query: lists sessions, most recently updated first. Filter either way by directory. Follow up with opencode.session.read({ sessionID, messageID }).',
+          description: mode
+            ? "Find related history, decisions and archived messages in this project folder. Use distinctive keywords, then session.read with the returned IDs. All scopes stay in this project."
+            : 'Find the user\'s past sessions, in this project unless scope is "all". With query: full-text search over session titles, user and assistant messages, and compaction summaries. Matches any query word, ranked so messages with more and rarer words come first; supports "exact phrase", prefix*, AND, OR, NOT. Returns the best-matching sessions with up to 3 snippets and messageIDs each. Without query: lists sessions, most recently updated first. Filter either way by directory. Follow up with opencode.session.read({ sessionID, messageID }).',
           input: SearchInput,
           output: SessionSearch.SearchOutput,
           options: { namespace: "opencode.session", codemode: { idempotent: true } },
-          execute: (input) =>
-            search.search({ ...input, projectID: input.scope === "all" ? undefined : ctx.location.project.id }).pipe(
-              Effect.map((output) => ({ output })),
-              Effect.mapError(failure),
-            ),
+          execute: (input, context) =>
+            search
+              .search({
+                ...input,
+                caller: mode ? context.sessionID : undefined,
+                projectID: mode || input.scope === "all" ? undefined : ctx.location.project.id,
+              })
+              .pipe(
+                Effect.map((output) => ({ output })),
+                Effect.mapError(failure),
+              ),
         })
         editor.add({
           name: "read",
-          description:
-            'Read messages from one session, including history from before compaction. With messageID (from opencode.session.search), returns messages around it; direction "before" or "after" reads only one side. Without messageID, reads the newest messages, or the oldest with direction "after". Tool calls are one-line summaries in calls unless full is true. To keep reading, pass older as messageID with direction "before", or newer with direction "after"; pages never repeat.',
+          description: mode
+            ? "Read user and assistant text and completed summaries from the current project folder. Use a messageID from session.search as an anchor. System messages, commands and tool details are private."
+            : 'Read messages from one session, including history from before compaction. With messageID (from opencode.session.search), returns messages around it; direction "before" or "after" reads only one side. Without messageID, reads the newest messages, or the oldest with direction "after". Tool calls are one-line summaries in calls unless full is true. To keep reading, pass older as messageID with direction "before", or newer with direction "after"; pages never repeat.',
           input: ReadInput,
           output: SessionSearch.ReadOutput,
           options: { namespace: "opencode.session", codemode: { idempotent: true } },
-          execute: (input) =>
-            search.read(input).pipe(
+          execute: (input, context) =>
+            search.read({ ...input, caller: mode ? context.sessionID : undefined }).pipe(
               Effect.map((output) => ({ output })),
               Effect.mapError(failure),
             ),

@@ -118,7 +118,13 @@ export const ReadOutput = Schema.Struct({
 })
 export type ReadOutput = typeof ReadOutput.Type
 
-export interface SearchInput {
+interface Boundary {
+  /** Internal capability derived from the calling tool, never accepted from model input. */
+  readonly caller?: Session.ID
+  readonly active?: boolean
+}
+
+export interface SearchInput extends Boundary {
   readonly query?: string
   /** Only sessions in this project. Ignored when `sessionID` is set. */
   readonly projectID?: Project.ID
@@ -129,7 +135,7 @@ export interface SearchInput {
   readonly offset?: number
 }
 
-export interface ReadInput {
+export interface ReadInput extends Boundary {
   readonly sessionID: Session.ID
   readonly messageID?: SessionMessage.ID
   readonly direction?: "around" | "before" | "after"
@@ -178,6 +184,8 @@ const listSessions = Effect.fnUntraced(function* (
   const conditions = sessionConditions({
     sessionID: input.sessionID,
     projectID: input.sessionID ? undefined : input.projectID,
+    caller: input.caller,
+    active: input.active,
     directory: input.directory,
     subagents: input.sessionID ? true : (input.subagents ?? false),
   })
@@ -209,9 +217,17 @@ const searchSessions = Effect.fnUntraced(function* (
   const filters = sessionConditions({
     sessionID: input.sessionID,
     projectID: input.sessionID ? undefined : input.projectID,
+    caller: input.caller,
+    active: input.active,
     directory: input.directory,
     subagents: input.sessionID ? true : (input.subagents ?? true),
   })
+  if (input.caller !== undefined) {
+    filters.push(sql`(d.source_id = d.session_id OR EXISTS (
+      SELECT 1 FROM session_message AS hit WHERE hit.id = d.source_id AND hit.session_id = d.session_id
+        AND hit.seq > ${lastMove(sql`d.session_id`)}
+    ))`)
+  }
   const runMatch = (expression: string) =>
     db.all<{ source_id: string; session_id: string; score: number }>(sql`
       SELECT d.source_id AS source_id, d.session_id AS session_id,
@@ -254,8 +270,9 @@ const searchSessions = Effect.fnUntraced(function* (
   if (grouped.size === 0) return { results: [] }
 
   const sessionIDs = Array.from(grouped.keys())
+  const visible = and(inArray(SessionTable.id, sessionIDs), ...boundary(input))
   const sessionMap = new Map(
-    (yield* db.select().from(SessionTable).where(inArray(SessionTable.id, sessionIDs)).all().pipe(Effect.orDie)).map(
+    (yield* db.select().from(SessionTable).where(visible).all().pipe(Effect.orDie)).map(
       (row) => [row.id, row] as const,
     ),
   )
@@ -323,14 +340,25 @@ const readSession = Effect.fnUntraced(function* (
   const session = yield* db
     .select()
     .from(SessionTable)
-    .where(eq(SessionTable.id, input.sessionID))
+    .where(and(eq(SessionTable.id, input.sessionID), ...boundary(input)))
     .get()
     .pipe(Effect.orDie)
   if (!session) return yield* new SessionNotFoundError({ sessionID: input.sessionID })
 
-  const full = input.full === true
-  const visible = full ? VISIBLE_WITH_SYSTEM : VISIBLE_TYPES
-  const filter = and(eq(SessionMessageTable.session_id, input.sessionID), inArray(SessionMessageTable.type, visible))
+  const full = input.caller ? "text" : input.full === true
+  const visible =
+    full === "text" ? (["user", "assistant", "compaction"] as const) : full ? VISIBLE_WITH_SYSTEM : VISIBLE_TYPES
+  const scope = and(
+    eq(SessionMessageTable.session_id, input.sessionID),
+    input.caller ? gt(SessionMessageTable.seq, lastMove(sql`${input.sessionID}`)) : undefined,
+  )
+  const filter = and(
+    scope,
+    inArray(SessionMessageTable.type, visible),
+    input.caller
+      ? sql`(${SessionMessageTable.type} <> 'compaction' OR json_extract(${SessionMessageTable.data}, '$.status') = 'completed')`
+      : undefined,
+  )
   const limit = clamp(input.limit ?? 7, 1, 50)
   const direction = input.direction ?? "around"
   const pageRows = (dir: "older" | "newer", seq: number | undefined, count: number) =>
@@ -351,7 +379,7 @@ const readSession = Effect.fnUntraced(function* (
     ? yield* db
         .select()
         .from(SessionMessageTable)
-        .where(and(eq(SessionMessageTable.session_id, input.sessionID), eq(SessionMessageTable.id, input.messageID)))
+        .where(and(input.caller ? filter : scope, eq(SessionMessageTable.id, input.messageID)))
         .get()
         .pipe(Effect.orDie)
     : undefined
@@ -430,7 +458,7 @@ const decodeWindowRows = (
 function formatReadOutput(
   session: typeof SessionTable.$inferSelect,
   rows: ReadonlyArray<DecodedRow>,
-  full: boolean,
+  full: boolean | "text",
   older: SessionMessage.ID | undefined,
   newer: SessionMessage.ID | undefined,
 ): ReadOutput {
@@ -445,7 +473,7 @@ function formatReadOutput(
 function formatMessage(
   row: typeof SessionMessageTable.$inferSelect,
   message: SessionMessage.MediaInfo,
-  full: boolean,
+  full: boolean | "text",
 ): ReadMessage {
   const base: {
     messageID: SessionMessage.ID
@@ -493,6 +521,7 @@ function formatMessage(
       .join("\n\n")
     const text = nonEmpty(joined)
     if (text !== undefined) base.text = text
+    if (full === "text") return base
     const calls = message.content.flatMap((part) => (part.type === "tool" ? [formatCall(part, full)] : []))
     if (calls.length > 0) base.calls = calls
     return base
@@ -572,13 +601,39 @@ function formatTime(ms: number) {
   return DateTime.formatIso(DateTime.makeUnsafe(ms)).slice(0, 16).replace("T", " ")
 }
 
-function sessionConditions(input: {
-  readonly sessionID?: Session.ID
-  readonly projectID?: Project.ID
-  readonly directory?: string
-  readonly subagents: boolean
-}) {
-  const conditions: SQL[] = []
+// A manual move keeps the owner's transcript. Other sessions can retrieve only newer messages.
+function lastMove(session: SQL) {
+  return sql`coalesce((SELECT max(marker.seq) FROM session_message AS marker
+    WHERE marker.session_id = ${session} AND marker.type = 'location-switched'), -1)`
+}
+
+function boundary(input: Boundary & { readonly sessionID?: Session.ID }) {
+  if (input.caller === undefined) return []
+  const conditions = [
+    sql`${SessionTable.project_id} = (SELECT project_id FROM session_v2 WHERE id = ${input.caller})`,
+    sql`EXISTS (SELECT 1 FROM session_v2 AS source WHERE source.id = ${input.caller}
+      AND source.directory <> ''
+      AND source.project_id = ${SessionTable.project_id}
+      AND source.directory = ${SessionTable.directory}
+      AND source.workspace_id IS ${SessionTable.workspace_id})`,
+  ]
+  if (input.active || input.caller !== input.sessionID) conditions.push(sql`${SessionTable.id} <> ${input.caller}`)
+  if (input.active) {
+    conditions.push(isNull(SessionTable.time_archived))
+    conditions.push(sql`${SessionTable.time_busy} > coalesce(${SessionTable.time_idle}, -1)`)
+  }
+  return conditions
+}
+
+function sessionConditions(
+  input: Boundary & {
+    readonly sessionID?: Session.ID
+    readonly projectID?: Project.ID
+    readonly directory?: string
+    readonly subagents: boolean
+  },
+) {
+  const conditions = boundary(input)
   if (input.sessionID) conditions.push(eq(SessionTable.id, input.sessionID))
   if (input.projectID) conditions.push(eq(SessionTable.project_id, input.projectID))
   if (input.directory) {

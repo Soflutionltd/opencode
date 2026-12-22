@@ -659,6 +659,10 @@ fn spawn_verify(attempt: Attempt, cancel: Arc<AtomicBool>) {
     }
 }
 
+pub(crate) fn registered_profile() -> Option<Server> {
+    current().or_else(|| probe_initial().map(|service| server_from_http(&service.http)))
+}
+
 /// Fast non-spawning initial probe (packages/desktop/src/main/service/sidecar-probe.ts,
 /// background-service.ts:44-50).
 fn probe_initial() -> Option<ConnectedService> {
@@ -683,9 +687,17 @@ fn probe_initial() -> Option<ConnectedService> {
 fn server_flags() -> (bool, bool) {
     let packaged = !cfg!(debug_assertions);
     let flag = |k: &str| std::env::var_os(k).is_some_and(|v| v == "1");
-    let reuse = !packaged && flag("OPENCODE_DESKTOP_REUSE_SERVER");
+    let reuse = !packaged && !crate::view::arc::enabled() && flag("OPENCODE_DESKTOP_REUSE_SERVER");
     let isolated = !packaged && !reuse && flag("OPENCODE_DESKTOP_ISOLATED_SERVER");
     (reuse, isolated)
+}
+
+// Never adopt a customer service (and its automatic recall) from an internal build.
+fn arc_channel() -> &'static str {
+    match option_env!("OPENCODE_RUNE_BUILD_CHANNEL") {
+        Some("local" | "dev") | None => "arccode-internal",
+        _ => "arccode",
+    }
 }
 
 fn registration_file(reuse: bool, isolated: bool, env: Option<&BTreeMap<String, String>>) -> Option<PathBuf> {
@@ -697,6 +709,9 @@ fn registration_file(reuse: bool, isolated: bool, env: Option<&BTreeMap<String, 
         return service::state_dir_with(var).map(|d| d.join("opencode").join("service.json"));
     }
     let state = if isolated { host::data_dir()? } else { service::state_dir_with(var)? };
+    if crate::view::arc::enabled() {
+        return Some(state.join("opencode").join(format!("service-{}.json", arc_channel())));
+    }
     let name = opencode_kit::local_service::registration_filename(var);
     Some(state.join("opencode").join(name))
 }

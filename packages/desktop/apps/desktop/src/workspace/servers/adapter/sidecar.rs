@@ -55,6 +55,8 @@ pub(super) fn probe_native(
     let (mut server, mut accepted) = if managed {
         managed_sidecar_candidate(sidecar_gen, unversioned_idle)
             .map_or_else(|| (server, false), |c| (c, true))
+    } else if discover_sidecar && crate::view::arc::enabled() {
+        sidecar::registered_profile().map_or_else(|| (server, false), |profile| (profile, true))
     } else if discover_sidecar {
         (
             opencode_kit::local_service::discover_local_server(&server),
@@ -70,6 +72,7 @@ pub(super) fn probe_native(
     };
     let mut from_fallback = false;
     if unversioned_idle
+        && !crate::view::arc::enabled()
         && (!accepted || matches!(result, ProbeResult::Unreachable | ProbeResult::Unauthorized))
         && !sidecar::is_starting()
     {

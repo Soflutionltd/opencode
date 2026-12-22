@@ -706,6 +706,21 @@ if [ -n "$ICON_DIR" ] && [ -z "${OPENCODE_RUNE_ICON:-}" ] && [ -d "$ICON_DIR/ico
   fi
   rm -rf "$icon_build"
 fi
+if [ "$BUNDLE_ID" = com.soflution.opencode.live ]; then
+  # The registry CLI does not contain ArcCode's project boundaries or memory hooks.
+  cli_dir=$(mktemp -d "$(cd "$OUT" && pwd)/arccode-cli.XXXXXXXX")
+  trap 'rm -rf "$cli_dir"' EXIT
+  cli_target=$([ "$target_triple" = "x86_64-apple-darwin" ] && echo darwin-x64-baseline || echo darwin-arm64)
+  case "$OPENCODE_RUNE_BUILD_CHANNEL" in
+    local|dev) arc_channel=arccode-internal ;;
+    *) arc_channel=arccode ;;
+  esac
+  (cd "$ROOT/../cli" && OPENCODE_CHANNEL="$arc_channel" OPENCODE_VERSION="$OPENCODE_RUNE_VERSION" \
+    OPENCODE_TARGET="$cli_target" bun run script/build.ts --skip-web-ui --skip-install --outdir="$cli_dir")
+  export OPENCODE_RUNE_CLI_BIN="$cli_dir/cli-$cli_target/bin/opencode"
+  export OPENCODE_CLI_VERSION="$OPENCODE_RUNE_VERSION"
+  export OPENCODE_RUNE_BUNDLE_CLI=1
+fi
 if [ "${OPENCODE_RUNE_BUNDLE_CLI:-1}" != "0" ]; then
   cli_target=$([ "$target_triple" = "x86_64-apple-darwin" ] && echo darwin-x64 || echo darwin-arm64)
   bash "$ROOT/scripts/guardrails/run-js.sh" "$ROOT/scripts/fetch-cli.mjs" \

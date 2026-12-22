@@ -1,5 +1,11 @@
 import { describe, expect } from "bun:test"
 import { DateTime, Effect, Layer, Schema } from "effect"
+import { Message } from "@opencode/ai/effect"
+import { Agent } from "@opencode/core/agent"
+import { PluginHooks } from "@opencode/core/plugin/hooks"
+import { Provider } from "@opencode/core/provider"
+import { Model } from "@opencode/schema/model"
+import { withEnv } from "./fixture/env"
 import { Bus } from "@opencode/core/bus"
 import { Config } from "@opencode/core/config"
 import { Database } from "@opencode/core/database/database"
@@ -52,6 +58,94 @@ const runCode = (registry: Tool.Interface, code: string) =>
   })
 
 describe("SessionSearchTools", () => {
+  for (const mode of ["project", "external"]) {
+    it.effect(`ArcCode ${mode} mode scopes model context and team discovery`, () =>
+      withEnv({ ARCCODE_MEMORY: mode }, () =>
+        Effect.gen(function* () {
+          const db = (yield* Database.Service).db
+          const hooks = yield* PluginHooks.Service
+          const tools = yield* Tool.Service
+          const config = yield* Config.Test
+          yield* config.setEntries(documents(mode === "external"))
+          yield* SessionSearchTools.Plugin.effect(yield* PluginHost.make(yield* Plugin.Service, "test"))
+          const catalog = yield* paths(tools)
+          expect(catalog).toContain("opencode.session.team")
+          expect(catalog.includes("opencode.session.search")).toBe(mode === "project")
+          expect(catalog.includes("opencode.session.read")).toBe(mode === "project")
+          const project = Project.ID.global
+          yield* db
+            .insert(ProjectTable)
+            .values({ id: project, worktree: AbsolutePath.make("/project"), sandboxes: [] })
+            .onConflictDoNothing()
+            .run()
+          const foreign = Session.ID.make("ses_other")
+          for (const id of [callerSession, targetSession, foreign, Session.ID.make("ses_active")]) {
+            yield* db
+              .insert(SessionTable)
+              .values({
+                id,
+                project_id: project,
+                directory: id === foreign ? "/other" : "/project",
+                slug: id,
+                title: id,
+                version: "test",
+                time_created: 100,
+                time_updated: 200,
+                time_archived: id === targetSession ? 300 : null,
+                time_busy: id === targetSession ? null : 150,
+              })
+              .run()
+            const message = SessionMessage.User.make({
+              id: SessionMessage.ID.make("msg_" + id),
+              type: "user",
+              text: "walrus " + id,
+              time: { created: DateTime.makeUnsafe(100) },
+            })
+            const { id: _, type, ...body } = encode(message)
+            yield* db
+              .insert(SessionMessageTable)
+              .values({
+                id: message.id,
+                type,
+                session_id: id,
+                seq: 1,
+                time_created: 100,
+                time_updated: 100,
+                data: body,
+              })
+              .run()
+          }
+          yield* SessionSearchIndex.ensure(db)
+          while (!(yield* SessionSearchIndex.buildChunk(db)).done) {}
+          const event = {
+            sessionID: callerSession,
+            agent: Agent.defaultID,
+            model: Model.Ref.make({ providerID: Provider.ID.make("test"), id: Model.ID.make("test") }),
+            system: [],
+            messages: [Message.user("walrus")],
+            tools: {},
+            options: {},
+          }
+          yield* hooks.trigger("session", "context", event)
+          const context = JSON.stringify(event.messages)
+          expect(context).toContain("ses_active")
+          expect(context.includes(targetSession)).toBe(mode === "project")
+          expect(context).not.toContain(foreign)
+          expect(JSON.stringify(event.system)).not.toContain(targetSession)
+          expect(event.messages.at(-1)).toEqual(Message.user("walrus"))
+          if (mode === "external") return
+          const response = yield* runCode(
+            tools,
+            'return await tools.opencode.session.search({ query: "walrus", scope: "all" })',
+          )
+          expect(response.status).toBe("completed")
+          expect(JSON.stringify(response.content)).toContain(targetSession)
+          expect(JSON.stringify(response.content)).not.toContain(foreign)
+        }),
+      ),
+    )
+  }
+
   it.live("registers session_search and session_read only when sqlite_fts is enabled, and reloads on config.updated", () =>
     Effect.gen(function* () {
       const bus = yield* Bus.Service

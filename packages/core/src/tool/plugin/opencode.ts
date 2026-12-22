@@ -8,6 +8,7 @@ import { AbsolutePath } from "@opencode/schema/schema"
 import { Session } from "@opencode/schema/session"
 import { FSUtil } from "@opencode/util/fs-util"
 import { Effect, Schema } from "effect"
+import { ProjectMemory } from "../../session/project-memory.js"
 import { toolFailure } from "../runtime.js"
 import { Environment } from "../../environment/index.js"
 import { FileAccess } from "../../file-access.js"
@@ -104,7 +105,7 @@ export const Plugin = {
     const environment = yield* Environment.Service
     const hook = (event: SessionHooks["context"]) =>
       Effect.sync(() => {
-        if (!environment.local) return
+        if (!environment.local || ProjectMemory.mode()) return
         const text =
           "execute" in event.tools
             ? "When you create a worktree outside the current working directory and intend to use it as your primary working directory, consider using `execute` to call `tools.opencode.session.move` and make the worktree the session's working directory."
@@ -132,6 +133,8 @@ export const Plugin = {
           options: { namespace: "opencode.session", codemode: true },
           execute: (input, context) => {
             const sessionID = input.sessionID ?? context.sessionID
+            if (ProjectMemory.mode() && sessionID !== context.sessionID)
+              return Effect.fail(new ToolFailure({ message: "Only the current session can be renamed by its agent." }))
             const title = input.title.trim()
             if (!title) return Effect.fail(new ToolFailure({ message: "Session title must not be empty" }))
             return ctx.session.update({ sessionID, title }).pipe(
@@ -145,7 +148,7 @@ export const Plugin = {
         })
         // Worktrees and directory-based session moves require the server's local host filesystem,
         // so non-local environments (workspace sandboxes and bare runtimes) never register them.
-        if (environment.local) {
+        if (environment.local && !ProjectMemory.mode()) {
           draft.add({
             name: "move",
             description:

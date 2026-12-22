@@ -9,6 +9,7 @@ import { Global } from "@opencode/util/global"
 import { Cause, Clock, DateTime, Effect, Option, Schema, Semaphore } from "effect"
 import path from "path"
 import { Environment } from "../environment/index.js"
+import { ProjectMemory } from "../session/project-memory.js"
 import { Flag } from "../flag.js"
 import { Reference } from "../reference.js"
 
@@ -71,7 +72,7 @@ ${transcripts}
 export const Plugin = define({
   id: "opencode.home-memory",
   effect: Effect.fn("HomeMemoryPlugin")(function* (ctx) {
-    if (!(yield* Flag.enabled("home_memory"))) return
+    if (ProjectMemory.mode() || !(yield* Flag.enabled("home_memory"))) return
     const environment = yield* Effect.serviceOption(Environment.Service)
     if (Option.isSome(environment) && !environment.value.local) return
     const global = yield* Global.Service

@@ -21,6 +21,7 @@ import { Effect } from "effect"
 import fs from "fs"
 import os from "os"
 import path from "path"
+import { withEnv } from "./fixture/env"
 import { testEffect } from "./lib/effect"
 import { executeTool, toolIdentity } from "./lib/tool"
 import { makePluginTestLayer } from "./plugin/fixture"
@@ -65,6 +66,41 @@ const setup = Effect.gen(function* () {
 })
 
 describe("cross-session tools", () => {
+  it.live("ArcCode queues notes between different models and refuses self, archived or foreign recipients", () =>
+    withEnv({ ARCCODE_MEMORY: "project" }, () =>
+      Effect.gen(function* () {
+        const { run } = yield* setup
+        const sessions = yield* Session.Service
+        const db = (yield* Database.Service).db
+        const create = (provider: string) =>
+          sessions.create({
+            location: ref,
+            model: Model.Ref.make({ providerID: Provider.ID.make(provider), id: Model.ID.make(provider) }),
+          })
+        const first = yield* create("alpha")
+        const second = yield* create("beta")
+        const other = yield* sessions.create({
+          location: Location.Ref.make({ directory: AbsolutePath.make(os.tmpdir()) }),
+        })
+        const outside = yield* run(
+          first.id,
+          `tools.opencode.session.create({ directory: ${JSON.stringify(os.tmpdir())} })`,
+        )
+        expect(outside).toContain("current active project folder")
+        const send = (id: Session.ID) =>
+          run(first.id, `tools.opencode.session.prompt({ sessionID: "${id}", text: "I am editing the parser" })`)
+        expect(JSON.parse(yield* send(second.id))).toEqual({ delivered: true })
+        expect(yield* SessionInbox.list(db, second.id)).toMatchObject([
+          { delivery: "queue", payload: { metadata: { sessionOrigin: { sessionID: first.id } } } },
+        ])
+        expect((yield* sessions.get(second.id)).model).toEqual(second.model)
+        yield* sessions.archive(second.id)
+        for (const id of [first.id, second.id, other.id]) expect(yield* send(id)).toContain("another active session")
+        expect(yield* SessionInbox.list(db, other.id)).toEqual([])
+      }),
+    ),
+  )
+
   it.effect("create delivers its prompt with the calling session as the origin", () =>
     Effect.gen(function* () {
       const { root, run } = yield* setup

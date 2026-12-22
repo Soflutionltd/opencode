@@ -3,6 +3,7 @@ export * as ConfigSessionSearchPlugin from "./session-search.js"
 import { define } from "@opencode/plugin/effect/plugin"
 import { Effect, Stream } from "effect"
 import { Flag } from "../../flag.js"
+import { ProjectMemory } from "../../session/project-memory.js"
 import { SessionSearchBuild } from "../../session/search-build.js"
 
 /** Starts the session search build once this location has the `sqlite_fts` flag on. Goes away with the flag. */
@@ -10,6 +11,9 @@ export const Plugin = define({
   id: "opencode.config.session-search",
   effect: Effect.fn(function* () {
     const build = yield* SessionSearchBuild.Service
+    const mode = ProjectMemory.mode()
+    if (mode === "project") return yield* build.start
+    if (mode === "external") return
     const flags = yield* Flag.Service
     const apply = flags.enabled("sqlite_fts").pipe(Effect.flatMap((on) => (on ? build.start : Effect.void)))
     yield* flags.changes().pipe(
