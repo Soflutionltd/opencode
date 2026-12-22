@@ -2,6 +2,10 @@
 
 Release notes for OpenCode V2, newest first.
 
+## Soflution Desktop 0.0.16 (2026-12-22)
+
+- Show a crossed-out circle in the ArcCode sidebar and quota panel when a subscription reading is unavailable. Keep the reason accessible and retain manual refresh.
+
 ## Soflution Desktop 0.0.15 (2026-12-22)
 
 - Show one row per provider and model in the ArcCode picker. Choose reasoning effort and available speeds in the bottom controls, keeping the provider's original model IDs. Separate Persistent mode from reasoning levels.

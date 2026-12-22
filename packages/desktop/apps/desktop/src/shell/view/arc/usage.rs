@@ -286,6 +286,14 @@ pub(in crate::shell::view) fn footer(s: &App, p: &Pal) -> El {
         }
         Err(reason) => format!("{name} · {reason}"),
     };
+    let quota_status = |reason: &'static str| {
+        if matches!(cache, Cache::Ready(..)) {
+            return icon(&ic::CIRCLE_BAN_SIGN, 21.0)
+                .color(p.icon_muted)
+                .label(reason);
+        }
+        text(reason).truncate_fade().font(UI_SMALL).color(p.muted)
+    };
     let mut trigger = button(p, "arc-quota", &summary)
         .h(32.0)
         .gap(7.0)
@@ -301,17 +309,9 @@ pub(in crate::shell::view) fn footer(s: &App, p: &Pal) -> El {
                     .color(p.text),
             )
         }
-        Err(_) => trigger
-            .child(
-                text(if matches!(cache, Cache::Fetching(_)) {
-                    t!("rune.arc.loading")
-                } else {
-                    t!("rune.arc.unknown")
-                })
-                .truncate_fade()
-                .font(UI_SMALL)
-                .color(p.muted),
-            )
+        Err(reason) => trigger
+            .help(title)
+            .child(quota_status(reason))
             .shrink()
             .min_w(0.0),
     };
@@ -382,7 +382,7 @@ pub(in crate::shell::view) fn footer(s: &App, p: &Pal) -> El {
                     .child(text(info.identity).font(UI_SMALL).color(p.muted));
             }
             Err(reason) => {
-                panel = panel.child(text(reason).font(UI_SMALL).color(p.muted));
+                panel = panel.child(quota_status(reason));
             }
         }
         if !matches!(cache, Cache::Fetching(_)) {
