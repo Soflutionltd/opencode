@@ -13,6 +13,7 @@ set -euo pipefail
 
 ROOT="$(cd "$(dirname "$0")/.." && pwd -P)"
 cd "$ROOT"
+source "$ROOT/scripts/dev-macos-env.sh"
 
 # Keep English embedded and load the other locales on demand from `target/dev-fast/i18n/`
 # without enabling `apps/desktop`'s macOS font-bundle `cfg(bundle_assets)`.

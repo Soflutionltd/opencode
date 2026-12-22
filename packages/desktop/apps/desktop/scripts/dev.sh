@@ -21,6 +21,7 @@ done
 if [ "$PROFILE" = dev-fast ] \
   && [ "${OPENCODE_RUNE_PACKAGED:-}" != 1 ] \
   && [ "${OPENCODE_RUNE_BUILD_CHANNEL:-local}" = local ]; then
+  source "$ROOT/scripts/dev-macos-env.sh"
   # Skip `embed-plugins` (host-side `.psbc` precompilation) in local `dev-fast` builds unless an
   # env override forces embedding; `build.rs` emits `disk_builtins` and loads `plugins/` from disk.
   if [ "${OPENCODE_RUNE_EMBED_PLUGINS:-}" != 1 ]; then
@@ -39,7 +40,9 @@ pids() { local p; for p in $(pgrep -x opencode-desktop); do ps -o command= -p "$
 overlaps() { local p; for p in $1; do case " $2 " in *" $p "*) return 0;; esac; done; return 1; }
 
 start=$SECONDS
-bin="$ROOT/target/$PROFILE/opencode-desktop"
+target_dir=${CARGO_TARGET_DIR:-$ROOT/target}
+[[ "$target_dir" = /* ]] || target_dir="$ROOT/$target_dir"
+bin="$target_dir/$PROFILE/opencode-desktop"
 ( cd "$ROOT" && cargo build -p opencode-desktop ${CARGO_FLAGS[@]+"${CARGO_FLAGS[@]}"} ) || { say "build failed"; exit 1; }
 test -x "$bin" || { say "no binary at $bin after build"; exit 1; }
 sha=$(shasum "$bin" | cut -d" " -f1)

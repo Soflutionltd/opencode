@@ -8,15 +8,14 @@
 pub(crate) mod split;
 pub(crate) mod undo;
 
+#[cfg(feature = "perf-monitor")]
+pub use opencode_feature_composer_input::attachments::uploads;
+#[cfg(all(not(target_arch = "wasm32"), feature = "stories"))]
+pub use opencode_feature_composer_input::attachments::view_image;
 pub use opencode_feature_composer_input::attachments::{
-    Attach, AttachMut, AttachQueue, AttachRef, AttachmentsHost, ContextFile, Copied, FailKind,
-    Failed, MAX_BYTES, MediaStore, PendingHandleEntry, PendingHandlePhase, PendingHandles,
-    PreparedImage, from_path, head, identity, inline_images, inputs, mime_for, name_of,
-    native_mime, native_mime_for, path_lines, prepare_images, push_unique, reconcile, uploads,
-    view_image, viewer,
+    Attach, AttachMut, AttachQueue, AttachRef, AttachmentsHost, MAX_BYTES, MediaStore, PreparedImage,
+    identity, inline_images, name_of, native_mime, path_lines, prepare_images, reconcile, viewer,
 };
-#[cfg(not(target_arch = "wasm32"))]
-pub use opencode_feature_composer_input::attachments::attach_handles;
 
 use std::path::Path;
 

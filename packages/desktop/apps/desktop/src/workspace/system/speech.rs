@@ -28,7 +28,6 @@ use rune::{LiveRegion, Tracked, Tx};
 use serde_json::Value;
 
 use crate::App;
-use crate::settings::ScreenReaderMode;
 
 /// The least time between two tools said for one run, in seconds.
 const TOOL_GAP: f64 = 4.0;
@@ -476,10 +475,6 @@ pub fn poll(app: &mut App, tx: &mut Tx) -> bool {
 pub fn listening(app: &App) -> bool {
     matches!(app.kernel.slots.get(&SPEECH).mode, Mode::Listening(_))
 }
-
-/// Resolves whether assistive speech is active for `mode` and a runtime probe result.
-#[inline]
-pub const fn resolve_listening(mode: ScreenReaderMode, detected: bool) -> bool { mode.resolve(detected) }
 
 /// Whether assistive speech and timelines should be active for `app`.
 #[inline]

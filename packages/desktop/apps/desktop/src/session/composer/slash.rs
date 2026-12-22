@@ -1,8 +1,10 @@
 //! Desktop host adapter for `opencode-feature-composer-input::slash`
 //! (`features/composer-input`).
 
+#[cfg(all(target_arch = "wasm32", rune_wasm_split))]
+pub use opencode_feature_composer_input::slash::parse_slash;
 pub use opencode_feature_composer_input::slash::{
-    BuiltinSlashCommand, Command, CommandRead, Item, Slash, SlashHost, commands, parse_slash,
+    BuiltinSlashCommand, CommandRead, Item, Slash, SlashHost, commands,
 };
 
 use opencode_kit::client::Server;

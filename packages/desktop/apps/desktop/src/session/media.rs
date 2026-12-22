@@ -54,6 +54,7 @@ impl State {
         }
     }
 
+    #[cfg(feature = "perf-monitor")]
     pub(crate) fn estimated_bytes(&self) -> usize {
         self.key().map_or(0, |k| k.session.len())
             + match &self.phase {

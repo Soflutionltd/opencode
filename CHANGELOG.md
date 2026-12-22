@@ -2,6 +2,12 @@
 
 Release notes for OpenCode V2, newest first.
 
+## Soflution Desktop 0.0.3 (2026-12-22)
+
+- Compile web, storybook and memory diagnostics helpers only where they are used.
+- Remove unused desktop adapters and align maintenance state visibility with its owner.
+- Use compact unwind information for macOS development builds to keep panic handling within the linker’s offset limit.
+
 ## Soflution Desktop 0.0.2 (2026-12-22)
 
 - Keep the sticky header state private to the session view’s recall module to fix a Rust visibility warning.
