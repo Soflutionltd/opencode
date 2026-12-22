@@ -15,7 +15,7 @@ use super::{DeliveredPage, Key, Page, PageResult, bridge::ReadOf};
 /// Owned message payload carried alongside a [`Page`] with guaranteed single ownership.
 pub(super) enum OwnedMessages {
     /// Worker-prepared `Transcript` with pre-shrunk `Vec<Message>`, restamped parts, and pre-built `TranscriptIndex`.
-    Prepared(opencode_kit::model::Transcript),
+    Prepared(Box<opencode_kit::model::Transcript>),
     /// Plain owned `Vec<Message>` (history pages, fixture pages, bridge joins, or duplicate/empty IDs).
     Raw(Vec<Message>),
 }
@@ -34,7 +34,7 @@ impl OwnedMessages {
 /// Sole-owner page plus optional off-UI prepared `Transcript`, eliminating dual-`Arc` clone races.
 pub(super) struct OwnedPage {
     pub(super) page: Page,
-    pub(super) prepared: Option<opencode_kit::model::Transcript>,
+    pub(super) prepared: Option<Box<opencode_kit::model::Transcript>>,
 }
 
 impl OwnedPage {
@@ -190,12 +190,12 @@ pub(super) fn should_store(ready: &ReadyCache, page: &Page) -> bool {
     })
 }
 
-fn remove_id_entries(entries: &mut VecDeque<ReadyEntry>, id: &str, evicted: &mut Vec<Box<OwnedPage>>) {
+fn remove_id_entries(entries: &mut VecDeque<ReadyEntry>, id: &str, evicted: &mut impl Extend<Box<OwnedPage>>) {
     let mut i = 0;
     while i < entries.len() {
         if entries[i].page().key.id == id {
             if let Some(ReadyEntry::Cached { entry, .. }) = entries.remove(i) {
-                evicted.push(entry);
+                evicted.extend([entry]);
             }
         } else {
             i += 1;
@@ -207,7 +207,7 @@ fn evict_cached_over_cap(
     entries: &mut VecDeque<ReadyEntry>,
     body_cap: usize,
     byte_cap: usize,
-    evicted: &mut Vec<Box<OwnedPage>>,
+    evicted: &mut impl Extend<Box<OwnedPage>>,
 ) {
     loop {
         let (mut count, mut bytes) = (0usize, 0usize);
@@ -224,7 +224,7 @@ fn evict_cached_over_cap(
             break;
         };
         if let Some(ReadyEntry::Cached { entry, .. }) = entries.remove(pos) {
-            evicted.push(entry);
+            evicted.extend([entry]);
         }
     }
 }
@@ -238,7 +238,7 @@ pub(super) fn insert_awaiting(
     entry: Box<OwnedPage>,
     body_cap: usize,
     byte_cap: usize,
-    evicted: &mut Vec<Box<OwnedPage>>,
+    evicted: &mut impl Extend<Box<OwnedPage>>,
 ) -> DeliveredOutcome {
     let bytes = entry.page.bytes;
     if bytes > byte_cap {
@@ -284,7 +284,7 @@ pub(super) fn settle_unadopted_delivery(
     slot_id: u64,
     body_cap: usize,
     byte_cap: usize,
-    evicted: &mut Vec<Box<OwnedPage>>,
+    evicted: &mut impl Extend<Box<OwnedPage>>,
 ) {
     let Some(PendingDelivery { entry, loaded_at }) = ready.deliveries.remove(&slot_id) else {
         return;
@@ -303,7 +303,7 @@ pub(super) fn settle_unadopted_delivery(
         if let Some(at) = pos {
             ready.entries.remove(at);
         }
-        evicted.push(entry);
+        evicted.extend([entry]);
     }
 }
 
@@ -318,10 +318,10 @@ pub(super) fn cache_delivered(
     loaded_at: Instant,
     body_cap: usize,
     byte_cap: usize,
-    evicted: &mut Vec<Box<OwnedPage>>,
+    evicted: &mut impl Extend<Box<OwnedPage>>,
 ) {
     if entry.page.epoch != epoch || entry.page.bytes > byte_cap || !should_store(ready, &entry.page) {
-        evicted.push(entry);
+        evicted.extend([entry]);
         return;
     }
     remove_id_entries(&mut ready.entries, &entry.page.key.id, evicted);
@@ -373,7 +373,7 @@ pub(super) fn adopt_meta(
     ready: &mut ReadyCache,
     protected: &HashSet<String>,
     page: &Page,
-    evicted: &mut Vec<Box<OwnedPage>>,
+    evicted: &mut impl Extend<Box<OwnedPage>>,
 ) {
     if page.history || !should_store(ready, page) {
         return;
@@ -383,7 +383,7 @@ pub(super) fn adopt_meta(
         let same_stub = matches!(existing, ReadyEntry::Adopted(s) if s.epoch == page.epoch && s.key == page.key && s.explicit_open == page.explicit_open && s.cursor == page.cursor);
         if !same_stub {
             if let ReadyEntry::Cached { entry, .. } = std::mem::replace(existing, ReadyEntry::Adopted(meta_stub(page))) {
-                evicted.push(entry);
+                evicted.extend([entry]);
             }
             changed = true;
         }
@@ -398,22 +398,22 @@ pub(super) fn adopt_meta(
 
 /// Removes cache entries for session `id` from `ready.entries` without touching `ready.deliveries`,
 /// so an unrelated failed read or invalidation never drops an undelivered newer `slot_id`.
-pub(super) fn evict_id(ready: &mut ReadyCache, id: &str, evicted: &mut Vec<Box<OwnedPage>>) {
+pub(super) fn evict_id(ready: &mut ReadyCache, id: &str, evicted: &mut impl Extend<Box<OwnedPage>>) {
     remove_id_entries(&mut ready.entries, id, evicted);
 }
 
 /// Removes all ready entries AND pending deliveries for sessions rejected by `keep` (`rest` / `forget`).
-pub(super) fn evict_unkept(ready: &mut ReadyCache, keep: impl Fn(&str) -> bool, dropped: &mut Vec<Box<OwnedPage>>) {
+pub(super) fn evict_unkept(ready: &mut ReadyCache, keep: impl Fn(&str) -> bool, dropped: &mut impl Extend<Box<OwnedPage>>) {
     let mut i = 0;
     while i < ready.entries.len() {
         if keep(&ready.entries[i].page().key.id) {
             i += 1;
         } else if let Some(ReadyEntry::Cached { entry, .. }) = ready.entries.remove(i) {
-            dropped.push(entry);
+            dropped.extend([entry]);
         }
     }
     for (_, d) in ready.deliveries.extract_if(|_, d| !keep(&d.entry.page.key.id)) {
-        dropped.push(d.entry);
+        dropped.extend([d.entry]);
     }
 }
 
@@ -645,8 +645,10 @@ impl super::State {
                 total = total
                     .saturating_add(j.key.id.capacity())
                     .saturating_add(j.cursor.as_ref().map_or(0, String::capacity));
-                if let Some((wire, _, _)) = &j.preloaded {
+                if let Some(preloaded) = j.preloaded.as_deref() {
+                    let (wire, _, _) = preloaded;
                     total = total
+                        .saturating_add(std::mem::size_of_val(preloaded))
                         .saturating_add(wire.messages.capacity().saturating_mul(size_of::<Message>()))
                         .saturating_add(
                             wire.stubs
@@ -740,6 +742,7 @@ fn owned_page_bytes(
     let mut total = page_bytes(&owned.page, seen_bytes, message_bytes);
     if let Some(t) = &owned.prepared {
         total = total
+            .saturating_add(std::mem::size_of_val(t.as_ref()))
             .saturating_add(t.session.capacity())
             .saturating_add(t.messages.capacity().saturating_mul(size_of::<Message>()))
             .saturating_add(t.index_bytes())

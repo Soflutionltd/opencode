@@ -121,13 +121,22 @@ pub(crate) fn saved_mac_titlebar() -> Titlebar {
     mac_titlebar(layout, eff, false)
 }
 
+pub(crate) struct ChromeLayout {
+    pub layout: TabLayout,
+    pub narrow: bool,
+    pub bottom: bool,
+    pub notch: bool,
+    pub reserve_row: bool,
+}
+
 /// Notes the window's chrome for this frame's view (`view::app`), drawn at the app's `zoom`.
 /// The insets and `scale` are the view's (`Cx::chrome_insets`, `Cx::env`), at the zoom. On Windows the row
 /// is the titlebar's height (`titlebar_height`), so it lines up with the caption buttons at
 /// every zoom: 44pt zoomed out (`44 / min(zoom, 1)` in the shell, as Desktop's), and 44 shell
 /// points zoomed in.
 /// `notch`: the browser reports a top safe area (a phone's status bar or camera housing).
-pub(crate) fn set_chrome(insets: ChromeInsets, zoom: f32, scale: f32, layout: TabLayout, narrow: bool, bottom: bool, notch: bool, reserve_row: bool) {
+pub(crate) fn set_chrome(insets: ChromeInsets, zoom: f32, scale: f32, options: ChromeLayout) {
+    let ChromeLayout { layout, narrow, bottom, notch, reserve_row } = options;
     // Rune's own frame on Linux reports the titlebar's height, as Windows' does; a native frame
     // reports none.
     let caption_row = WINDOWS || (cfg!(target_os = "linux") && insets.height > 0.0);

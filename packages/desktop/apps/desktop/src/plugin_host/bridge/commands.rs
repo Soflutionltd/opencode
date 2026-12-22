@@ -203,6 +203,8 @@ pub fn run(app: &mut App, id: &str, input: Option<&str>, tx: &mut Tx) -> bool {
     }
 }
 
+type CommandCompletion = Box<dyn FnOnce(&mut App) + 'static>;
+
 /// Runs plugin command `id` with `input`, returning the exact [`SlashRun`] outcome and invoking
 /// `on_ran` only once synchronous execution succeeds (including after `wasm32` cold-load replay).
 /// When `restore_input` is `Some`, `wasm32` cold-load cancellation/failure restores that
@@ -215,7 +217,7 @@ pub(in crate::plugin_host) fn run_with_on_ran(
     restore_input: Option<&str>,
     tx: &mut Tx,
     #[cfg_attr(not(target_arch = "wasm32"), allow(unused_mut))]
-    mut on_ran: Option<Box<dyn FnOnce(&mut App) + 'static>>,
+    mut on_ran: Option<CommandCompletion>,
 ) -> SlashRun {
     // The palette's and Settings' Check for Updates run the host's own check with its progress
     // toast, as the app menu's does, without waking `updater`'s VM.

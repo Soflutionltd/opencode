@@ -299,7 +299,7 @@ struct Job {
     had_resident: bool,
     one: bool,
     retry: worker::RetryState,
-    preloaded: Option<(WireMessagePage, Instant, Instant)>,
+    preloaded: Option<Box<(WireMessagePage, Instant, Instant)>>,
     flight: Option<shared::PageFlight>,
 }
 
@@ -559,14 +559,14 @@ impl Pages {
                 cb_job.epoch = cb_spec.0;
                 cb_job.flight = Some(shared.begin_flight());
                 Box::new(move |answer, ended| {
-                    if let Some(value) = answer { cb_job.preloaded = Some((value, asked, ended)); }
+                    if let Some(value) = answer { cb_job.preloaded = Some(Box::new((value, asked, ended))); }
                     #[cfg(not(target_arch = "wasm32"))] let _ = opencode_kit::async_task::block_on_fast(worker::read(&shared, &fetch, &out, &wake, &images, true, cb_job));
                     #[cfg(target_arch = "wasm32")] let _ = opencode_kit::async_task::spawn_async("session-pages", async move { let _ = worker::read(&shared, &fetch, &out, &wake, &images, true, cb_job).await; });
                 })
             }) {
                 early::Claim::Ready { value, asked, ended } => {
                     rune::marks::mark("session.read.sent");
-                    job.preloaded = Some((value, asked, ended));
+                    job.preloaded = Some(Box::new((value, asked, ended)));
                 }
                 early::Claim::Attached => {
                     rune::marks::mark("session.read.sent");
@@ -652,9 +652,9 @@ impl crate::App {
                 crate::attachments::reconcile(echoes, t, &prepared.messages);
                 let delivered: Vec<_> = prepared.messages.iter().map(|m| m.id().to_owned()).collect();
                 let dirty = if stale_cache {
-                    t.adopt_prepared(prepared)
+                    t.adopt_prepared(*prepared)
                 } else {
-                    match stream_gap { Some(gapped) => t.merge_caught_prepared(prepared, gapped), None => t.adopt_prepared(prepared) }
+                    match stream_gap { Some(gapped) => t.merge_caught_prepared(*prepared, gapped), None => t.adopt_prepared(*prepared) }
                 };
                 return ((dirty != usize::MAX).then_some(dirty), (first, delivered, 0usize));
             }

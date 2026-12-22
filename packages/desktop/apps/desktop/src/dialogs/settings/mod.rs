@@ -657,7 +657,7 @@ pub(super) fn restore_focus_after_settings_close_app(s: &mut App, tx: &mut Tx) {
         && focus != "prompt"
     {
         tx.return_focus(focus, tx.focus_visible());
-    } else if let crate::Route::Session { id, .. } = &*rune::Tracked::untracked(&s.route)
+    } else if let crate::Route::Session { id, .. } = rune::Tracked::untracked(&s.route)
         && crate::speech::system_screen_reader_active(s, tx)
     {
         let heading = if s.session_untracked(id).is_some_and(|info| info.parent.is_some()) { "title" } else { "title-heading" };

@@ -164,7 +164,7 @@ pub fn disable() {
     }
     let env = shell_env::cached_service_env(isolated);
     let Some(file) = registration_file(false, isolated, Some(&env)) else { return };
-    let _ = std::thread::Builder::new().name("opencode-sidecar-stop".into()).spawn(move || {
+    if let Err(err) = std::thread::Builder::new().name("opencode-sidecar-stop".into()).spawn(move || {
         let _guard = STOP_LOCK.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
         if !host::local_server_disabled() {
             return;
@@ -172,7 +172,9 @@ pub fn disable() {
         if let Err(err) = service::stop(&file, service::PtyMode::Clear, service::DEFAULT_TIMING) {
             eprintln!("opencode-rune: failed to stop local background service: {err}");
         }
-    });
+    }) {
+        eprintln!("opencode-rune: failed to schedule service stop: {err}");
+    }
 }
 
 /// Waits for (or starts) the local background service (BackgroundService.connection).
@@ -586,9 +588,16 @@ fn dispatch_with(m: &Manager, event: Event, meta: DispatchMeta) {
 }
 
 fn spawn_connect(attempt: Attempt, mode: ConnectMode, policy: VersionPolicy, cancel: Arc<AtomicBool>) {
-    let _ = std::thread::Builder::new().name("opencode-sidecar".into()).spawn(move || {
+    let Some(m) = MANAGER.get() else { return };
+    let failed = move |error: String| {
+        let meta = match policy {
+            VersionPolicy::RequireBundled => DispatchMeta::RestartFailed(version_notice::classify_restart_error(&error)),
+            VersionPolicy::Standard => DispatchMeta::None,
+        };
+        dispatch_with(m, Event::ConnectFailed { attempt, error }, meta);
+    };
+    if let Err(err) = std::thread::Builder::new().name("opencode-sidecar".into()).spawn(move || {
         procwatch::alloc::tag_thread("desktop.server_sse");
-        let Some(m) = MANAGER.get() else { return };
         // Wait for any in-flight `disable()` stop to finish before probing or spawning.
         drop(STOP_LOCK.lock().unwrap_or_else(std::sync::PoisonError::into_inner));
         if cancel.load(Ordering::Acquire) || m.disposed.load(Ordering::Acquire) {
@@ -615,22 +624,19 @@ fn spawn_connect(attempt: Attempt, mode: ConnectMode, policy: VersionPolicy, can
             Err(error) => {
                 if !cancel.load(Ordering::Acquire) && !m.disposed.load(Ordering::Acquire) {
                     eprintln!("opencode-rune: local background service failed: {error}");
-                    let meta = if policy == VersionPolicy::RequireBundled {
-                        DispatchMeta::RestartFailed(version_notice::classify_restart_error(&error))
-                    } else {
-                        DispatchMeta::None
-                    };
-                    dispatch_with(m, Event::ConnectFailed { attempt, error }, meta);
+                    failed(error);
                 }
             }
         }
-    });
+    }) {
+        failed(err.to_string());
+    }
 }
 
 fn spawn_verify(attempt: Attempt, cancel: Arc<AtomicBool>) {
-    let _ = std::thread::Builder::new().name("opencode-sidecar-verify".into()).spawn(move || {
+    let Some(m) = MANAGER.get() else { return };
+    if let Err(err) = std::thread::Builder::new().name("opencode-sidecar-verify".into()).spawn(move || {
         procwatch::alloc::tag_thread("desktop.server_sse");
-        let Some(m) = MANAGER.get() else { return };
         if cancel.load(Ordering::Acquire) || m.disposed.load(Ordering::Acquire) {
             return;
         }
@@ -648,7 +654,9 @@ fn spawn_verify(attempt: Attempt, cancel: Arc<AtomicBool>) {
                 }
             }
         }
-    });
+    }) {
+        dispatch(m, Event::VerifyFailed { attempt, error: err.to_string() });
+    }
 }
 
 /// Fast non-spawning initial probe (packages/desktop/src/main/service/sidecar-probe.ts,

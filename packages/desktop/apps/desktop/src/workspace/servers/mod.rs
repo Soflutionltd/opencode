@@ -158,15 +158,16 @@ pub fn sync_local_server_disabled(disabled: bool, persists: bool) -> bool {
     let prev = LOCAL_SERVER_DISABLED_SETTING.swap(disabled, std::sync::atomic::Ordering::AcqRel);
     #[cfg(not(target_arch = "wasm32"))]
     if persists && let Some(path) = boot_marker_path() {
-        if disabled {
-            if !path.is_file() {
-                if let Some(parent) = path.parent() {
-                    let _ = std::fs::create_dir_all(parent);
-                }
-                let _ = std::fs::write(&path, b"1");
-            }
-        } else if path.exists() {
-            let _ = std::fs::remove_file(&path);
+        let update = if disabled && !path.is_file() {
+            path.parent().map_or(Ok(()), std::fs::create_dir_all)
+                .and_then(|()| std::fs::write(&path, b"1"))
+        } else if !disabled && path.exists() {
+            std::fs::remove_file(&path)
+        } else {
+            Ok(())
+        };
+        if let Err(err) = update {
+            eprintln!("opencode-rune: failed to update local server boot marker: {err}");
         }
     }
     #[cfg(target_arch = "wasm32")]

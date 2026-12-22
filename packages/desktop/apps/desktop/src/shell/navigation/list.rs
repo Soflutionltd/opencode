@@ -194,7 +194,7 @@ fn push_section_stops(out: &mut Vec<FocusStop>, sec: &Section, shelf: bool) {
             && !sr.more.is_empty()
         {
             let mut mores = sr.more.clone();
-            mores.sort_unstable_by(|a, b| b.depth.cmp(&a.depth));
+            mores.sort_unstable_by_key(|a| std::cmp::Reverse(a.depth));
             for m in mores {
                 push(&|| r.vkey(&sec.id), m.element_key(), false);
             }

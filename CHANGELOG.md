@@ -2,6 +2,12 @@
 
 Release notes for OpenCode V2, newest first.
 
+## Soflution Desktop 0.0.4 (2026-12-22)
+
+- Resolve the 172 strict Clippy diagnostics in the macOS Live configuration.
+- Keep large session and window payloads out of common paths and account for their memory in diagnostics.
+- Handle background worker startup failures, connection timeouts and local service errors explicitly.
+
 ## Soflution Desktop 0.0.3 (2026-12-22)
 
 - Compile web, storybook and memory diagnostics helpers only where they are used.

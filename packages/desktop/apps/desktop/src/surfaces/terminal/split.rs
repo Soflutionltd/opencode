@@ -200,8 +200,8 @@ pub(crate) fn init_eager(s: &mut App) {
 }
 
 pub(super) fn register_global_hooks() {
-    let _ = PERSIST_FLUSH.set(feat::persist::flush);
-    let _ = SET_CUSTOM_FONT.set(feat::set_custom_font);
+    PERSIST_FLUSH.get_or_init(|| feat::persist::flush);
+    SET_CUSTOM_FONT.get_or_init(|| feat::set_custom_font);
     #[cfg(target_arch = "wasm32")]
     feat::split_bridge::install_core_for::<App>();
 }
@@ -221,7 +221,7 @@ pub(crate) fn ready_module(_s: &App) -> Option<TerminalSurfaceModule> {
 
 pub(crate) fn split_needs_poll(s: &App) -> bool {
     #[cfg(not(all(target_arch = "wasm32", rune_wasm_split)))]
-    { let _ = s; return false; }
+    { let _ = s; false}
     #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
     {
         s.kernel.slots.try_untracked(&TERMINAL_SURFACE_SPLIT).is_some_and(TerminalSurfaceSplit::needs_poll)
@@ -376,7 +376,7 @@ fn on_tab_closing_with_origin(s: &mut App, sid: &str, id: &str, origin: ActionOr
 /// Polls the split loader, settles permanent failures, initializes `TERMINAL`, and drains valid queued actions.
 pub(crate) fn poll(s: &mut App, tx: &mut Tx) -> bool {
     #[cfg(not(all(target_arch = "wasm32", rune_wasm_split)))]
-    { let _ = (s, tx); return false; }
+    { let _ = (s, tx); false}
     #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
     {
         let mut stale_dropped = Vec::new();
@@ -508,7 +508,7 @@ pub(crate) fn poll_system(s: &mut App, tx: &mut Tx) -> bool {
 /// Renders the terminal surface directly on native/`-Dev`, or through [`LazyView`] on split web.
 pub(crate) fn render_lazy(s: &App, p: &Pal, key: &str, f: impl FnOnce(TerminalSurfaceModule) -> El) -> El {
     #[cfg(not(all(target_arch = "wasm32", rune_wasm_split)))]
-    { let _ = (s, p, key); return f(eager_module()); }
+    { let _ = (s, p, key); f(eager_module())}
     #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
     {
         let split = s.kernel.slots.get(&TERMINAL_SURFACE_SPLIT);

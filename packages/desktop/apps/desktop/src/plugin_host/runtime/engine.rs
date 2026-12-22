@@ -192,6 +192,10 @@ pub(crate) type MarkdownCodeBlockFn = fn(
     ui::surfaces::CodeBlockInput<'_>,
 ) -> Option<El>;
 
+type EvalComposerPillFn = fn(&dyn LiveVm, &JsFn, &str, &str, bool) -> Option<(opencode_plugin_spec::ComposerPillView, Vec<Option<JsFn>>)>;
+
+type RenderOptLazyFn = fn(&App, &Pal, usize, &str, &JsFn, u64, &mut dyn FnMut() -> Data) -> Option<El>;
+
 /// `Copy` vtable of plain function pointers returned across `#[rune::split("psychoscript")]`.
 #[derive(Clone, Copy)]
 pub(crate) struct PsychoscriptEngine {
@@ -215,14 +219,13 @@ pub(crate) struct PsychoscriptEngine {
     pub(crate) fire_named: fn(&App, usize, &str, Data) -> bool,
     pub(crate) sync_editor_watches: fn(&App, usize, usize),
     pub(crate) eval_fn: fn(&dyn LiveVm, &JsFn, &[Data]) -> Option<Data>,
-    pub(crate) eval_composer_pill: fn(&dyn LiveVm, &JsFn, &str, &str, bool) -> Option<(opencode_plugin_spec::ComposerPillView, Vec<Option<JsFn>>)>,
+    pub(crate) eval_composer_pill: EvalComposerPillFn,
     pub(crate) spawn_fn: fn(&dyn LiveVm, &JsFn, &[Data], Option<&mut Tx>),
     pub(crate) run_command_fn: fn(&mut App, usize, &JsFn, Option<&str>, &mut Tx) -> bool,
     pub(crate) run_mcp_call: fn(&mut App, usize, &JsFn, McpCall, &str, &str, &mut Tx),
     pub(crate) run_server_source:
         fn(&dyn LiveVm, &JsFn, &str, Option<server_sources::Settle>, &mut Tx),
-    pub(crate) render_opt_lazy:
-        fn(&App, &Pal, usize, &str, &JsFn, u64, &mut dyn FnMut() -> Data) -> Option<El>,
+    pub(crate) render_opt_lazy: RenderOptLazyFn,
     pub(crate) live_titlebar_pills: fn(&App, &Pal, bool, bool, &mut Vec<El>),
     pub(crate) live_composer_pills: fn(&App, &Pal, &str) -> Vec<El>,
     pub(crate) reconcile_pill_menu: fn(&mut App, &mut Tx) -> bool,
@@ -287,8 +290,10 @@ pub(crate) async fn load_psychoscript_engine() -> PsychoscriptEngine {
         eval_fn: |vm, f, args| as_script(vm).and_then(|s| s.eval_fn(f, args).ok()),
         eval_composer_pill: ui::overlays::eval_composer_pill_impl,
         spawn_fn: |vm, f, args, tx| {
-            if let Some(s) = as_script(vm) {
-                let _ = s.spawn_fn(f, args, tx);
+            if let Some(s) = as_script(vm)
+                && s.spawn_fn(f, args, tx).is_err()
+            {
+                eprintln!("opencode-rune: plugin callback failed to start");
             }
         },
         run_command_fn: commands::run_fn_impl,

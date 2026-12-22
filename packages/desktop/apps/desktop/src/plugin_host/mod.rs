@@ -741,7 +741,7 @@ impl Drop for PluginHost {
             }
         }
         if withdrew {
-            let _ = EPOCH.try_with(|e| e.set(e.get().wrapping_add(1)));
+            EPOCH.try_with(|e| e.set(e.get().wrapping_add(1))).ok();
         }
         dormant::close(self);
         if !crate::flag("--plugin-metrics") {

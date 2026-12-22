@@ -293,9 +293,12 @@ pub(super) fn spawn_clean_stages(
     }
     let Some(staged) = resolved.staged_binary.clone() else { return };
     let running_version = running_version.map(str::to_owned);
-    let _ = std::thread::Builder::new()
+    if let Err(err) = std::thread::Builder::new()
         .name("opencode-cli-clean".into())
-        .spawn(move || clean_stages(&staged, running_version.as_deref(), pid, adopted_existing));
+        .spawn(move || clean_stages(&staged, running_version.as_deref(), pid, adopted_existing))
+    {
+        eprintln!("opencode-rune: failed to schedule CLI cleanup: {err}");
+    }
 }
 
 /// cleanStages (packages/desktop/src/main/service/cli-stages.ts:6-31): removes old staged
@@ -320,7 +323,7 @@ pub(super) fn clean_stages(staged_binary: &Path, running_version: Option<&str>, 
         }
         let target = entry.path();
         if target.is_dir() {
-            let _ = fs::remove_dir_all(&target);
+            fs::remove_dir_all(&target).ok();
         } else {
             super::staging::remove_stale_entry(root, &target, name_str);
         }
@@ -442,8 +445,11 @@ fn run_version(binary: &Path) -> Result<String, String> {
         .name("opencode-cli-ver".into())
         .spawn(move || {
             let mut buf = Vec::new();
-            if let Some(ref mut out) = stdout {
-                let _ = out.take(64 << 10).read_to_end(&mut buf);
+            if let Some(ref mut out) = stdout
+                && let Err(err) = out.take(64 << 10).read_to_end(&mut buf)
+            {
+                eprintln!("opencode-rune: failed to read CLI version: {err}");
+                return;
             }
             tx.send(buf).ok();
         })
@@ -554,7 +560,7 @@ fn write_stage_cache(cli_root: &Path, entry: &StageCache) {
     }
     let temp = cli_root.join(format!("{STAGE_CACHE_FILE}.{}.tmp", std::process::id()));
     if fs::write(&temp, bytes).is_err() || fs::rename(&temp, cli_root.join(STAGE_CACHE_FILE)).is_err() {
-        let _ = fs::remove_file(&temp);
+        fs::remove_file(&temp).ok();
     }
 }
 

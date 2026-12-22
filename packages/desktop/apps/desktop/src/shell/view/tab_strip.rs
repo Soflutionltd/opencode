@@ -105,7 +105,7 @@ pub(super) struct StripCtx<'a> {
 pub(crate) fn tab_strip(s: &App, p: &Pal, key: &str, orientation: TabOrientation, viewport: Option<f32>, trailing: Option<El>) -> El {
     // A tab Undo brought back waits out of the strip until its page has opened (`strip_motion`).
     let all: Vec<usize> = (0..s.tabs.len()).filter(|&i| s.tab_in_strip(&s.tabs[i])).collect();
-    tab_strip_filtered(s, p, key, orientation, viewport, trailing, &all, Sections::default())
+    tab_strip_filtered(s, p, key, orientation, viewport, trailing, (&all, Sections::default()))
 }
 
 /// [`tab_strip`] over a subset of tab indices (e.g. unpinned top tabs under Tabs), keeping
@@ -117,8 +117,7 @@ pub(crate) fn tab_strip_filtered(
     orientation: TabOrientation,
     viewport: Option<f32>,
     trailing: Option<El>,
-    indices: &[usize],
-    sections: Sections,
+    (indices, sections): (&[usize], Sections),
 ) -> El {
     strip(s, p, key, orientation, viewport, trailing, indices, false, sections, true)
 }
@@ -246,7 +245,7 @@ fn strip(
     let settings_open = s.settings_open();
     let current = if settings_open { None } else { s.current_tab_str() };
     let vertical = orientation == TabOrientation::Vertical;
-    let tabs_ref: &[crate::tabs::Tab] = &*s.tabs;
+    let tabs_ref: &[crate::tabs::Tab] = &s.tabs;
     let tabs_cell = rune::Tracked::id(&s.tabs);
     let tabs_ver = rune::Tracked::version(&s.tabs);
     let here = s.checkout.active_untracked();

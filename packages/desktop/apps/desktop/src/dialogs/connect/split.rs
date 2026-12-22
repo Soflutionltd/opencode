@@ -458,7 +458,7 @@ fn poll_connect(s: &mut App, tx: &mut Tx) -> bool {
             touched || had_nonmodal
         }
         PollOutcome::Ready { module: m, prev_modal, actions } => {
-            let _ = LOADED_MODULE.set(m);
+            LOADED_MODULE.get_or_init(|| m);
             let drained = !actions.is_empty();
             replay_actions(s, m, actions, tx);
             if let Some(ov) = prev_modal && !has_direct_open_untracked(s, ov) {

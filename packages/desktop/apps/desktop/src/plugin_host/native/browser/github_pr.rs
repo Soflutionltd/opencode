@@ -357,7 +357,8 @@ pub fn load(url: &str, waker: Option<rune::Waker>) {
     if !spawn {
         return;
     }
-    let _ = rune::task::spawn("browser-github-pr", move || {
+    let key = pr.key.clone();
+    if rune::task::spawn("browser-github-pr", move || {
         let endpoint = format!("https://api.github.com/repos/{}/{}/pulls/{}", pr.owner, pr.repo, pr.number);
         static AGENT: OnceLock<ureq::Agent> = OnceLock::new();
         let agent = AGENT.get_or_init(|| {
@@ -390,7 +391,10 @@ pub fn load(url: &str, waker: Option<rune::Waker>) {
         if let Some(w) = waker {
             w();
         }
-    });
+    }).is_err() {
+        let mut guard = cache().lock().unwrap_or_else(|e| e.into_inner());
+        guard.entries.remove(&key);
+    }
 }
 
 /// Seeds deterministic PR metadata for offline fixture scenes.

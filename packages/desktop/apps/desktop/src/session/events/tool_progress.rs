@@ -742,9 +742,15 @@ impl Heard {
                     .saturating_add(
                         e.done
                             .deleted_parent
-                            .as_ref()
-                            .map_or(0, String::capacity),
+                            .as_deref()
+                            .map_or(0, str::len),
                     )
+                    .saturating_add(e.done.queued_face.as_deref().map_or(0, |face| {
+                        std::mem::size_of_val(face)
+                            .saturating_add(face.id.capacity())
+                            .saturating_add(face.row.capacity())
+                            .saturating_add(face.face.capacity())
+                    }))
                     .saturating_add(
                         e.done
                             .selected

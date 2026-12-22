@@ -677,7 +677,9 @@ pub(super) fn ensure(opts: &EnsureOptions<'_>, disposed: &AtomicBool) -> Result<
                         (opts.on_retry)(RetryNotice::Competing);
                     }
                     pool.evict(svc.info.pid);
-                    let _ = stop(opts.file, pty, opts.timing);
+                    if let Err(err) = stop(opts.file, pty, opts.timing) {
+                        eprintln!("opencode-rune: failed to stop previous service: {err}");
+                    }
                     backoff.reset();
                 }
                 Decision::Wait => {}
@@ -768,8 +770,10 @@ fn terminate(file: &Path, info: &Info, timing: EnsureTiming) -> Result<(), Strin
     }
     if let Some(latest) = read_info(file)
         && same_info(&latest, info)
+        && let Err(err) = std::fs::remove_file(file)
+        && err.kind() != std::io::ErrorKind::NotFound
     {
-        let _ = std::fs::remove_file(file);
+        return Err(format!("Failed to remove service registration: {err}"));
     }
     Ok(())
 }

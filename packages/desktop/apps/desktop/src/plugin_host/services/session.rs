@@ -776,7 +776,7 @@ fn land(
         r.on_land(prev_payload_gen, landed_bytes);
         let now = rune::time::Instant::now();
         r.touch(next_resource_tick(), now);
-        evict_half_resources(app, &half, &mut map, key, now);
+        evict_half_resources(app, half, &mut map, key, now);
         half.resource_generation.set(generation);
         tx.instant();
     }

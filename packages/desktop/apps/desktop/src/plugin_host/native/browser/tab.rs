@@ -153,7 +153,8 @@ pub(super) fn tab(ctx: &mut HostCtx<'_>, id: u64) -> JsResult<Val> {
         })?;
         Ok(Val::bool(open))
     });
-    let str_fields: [(&str, fn(&BrowserTab) -> &str); 2] = [
+    type TabText = fn(&BrowserTab) -> &str;
+    let str_fields: [(&str, TabText); 2] = [
         ("Url", |t| &t.url),
         ("Title", |t| &t.title),
     ];
@@ -164,7 +165,8 @@ pub(super) fn tab(ctx: &mut HostCtx<'_>, id: u64) -> JsResult<Val> {
             Ok(ctx.new_str(&s))
         });
     }
-    let bool_fields: [(&str, fn(&BrowserTab) -> bool); 4] = [
+    type TabFlag = fn(&BrowserTab) -> bool;
+    let bool_fields: [(&str, TabFlag); 4] = [
         ("Loading", |t| t.loading),
         ("CanGoBack", |t| t.can_go_back),
         ("CanGoForward", |t| t.can_go_forward),

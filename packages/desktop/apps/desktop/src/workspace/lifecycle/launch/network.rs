@@ -282,7 +282,7 @@ pub(super) fn subscribe(wake: rune::Waker) -> Option<Arc<Change>> {
                     opencode_kit::client::Server::wake_reconnects();
                     opencode_kit::client::verify_streams();
                     {
-                        let mut windows = WINDOWS.lock().unwrap();
+                        let mut windows = WINDOWS.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
                         windows.retain(|w| {
                             if let Some(w) = w.upgrade() {
                                 wake_list.push(w);
@@ -307,6 +307,6 @@ pub(super) fn subscribe(wake: rune::Waker) -> Option<Arc<Change>> {
         return None;
     }
     let w = Arc::new(Change { changed: AtomicBool::new(false), _wake: wake });
-    WINDOWS.lock().unwrap().push(Arc::downgrade(&w));
+    WINDOWS.lock().unwrap_or_else(std::sync::PoisonError::into_inner).push(Arc::downgrade(&w));
     Some(w)
 }

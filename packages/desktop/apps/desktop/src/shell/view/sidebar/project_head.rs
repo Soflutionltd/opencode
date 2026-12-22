@@ -31,6 +31,8 @@ pub(crate) enum Clear {
     Close(Vec<String>),
 }
 
+pub(crate) type FoldAction = Rc<dyn Fn(&mut App, &mut Tx)>;
+
 /// What a project header's menu acts on, gathered when it opens.
 pub(crate) struct Group {
     pub server: ServerKey,
@@ -41,7 +43,7 @@ pub(crate) struct Group {
     pub clear: Clear,
     pub collapsed: bool,
     /// Folds or unfolds the group in its own list.
-    pub fold: Rc<dyn Fn(&mut App, &mut Tx)>,
+    pub fold: FoldAction,
 }
 
 /// A new session in `place` on `server`, as the project's own New session does.

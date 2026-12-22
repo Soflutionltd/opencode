@@ -284,6 +284,8 @@ pub enum CatchUp {
 /// from server restarts or config changes while keeping brief transient reconnects lean).
 const CATALOG_REFRESH_OUTAGE_SECS: f64 = 30.0;
 
+type ProbeStamp = (u64, u64, u64, u64, u64, u64);
+
 /// Every server's link (`opencode_kit::servers::link`), many at once, and post-reconnect catch-up.
 #[derive(Default)]
 pub struct Links {
@@ -301,7 +303,7 @@ pub struct Links {
     /// Subagents whose pages were asked for again after a reconnect, by server.
     refreshing: HashMap<ServerId, HashSet<String>>,
     /// Cached `(health, healthy_probe, runtime, checkout, launch, links)` versions for `probed()`.
-    probe_stamp: Cell<Option<(u64, u64, u64, u64, u64, u64)>>,
+    probe_stamp: Cell<Option<ProbeStamp>>,
     retry_wakes: RefCell<RetryWakes>,
     /// Bit `0..=2`: armed `RETRY_WAKE_KEYS`; bit `3`: armed `RECONNECT_IDL_WAKE_KEY` (cleared only in `poll`).
     wake_mask: Cell<u8>,
@@ -610,17 +612,22 @@ enum Probe {
     Unreachable,
 }
 
+fn probe_stamp(s: &App) -> ProbeStamp {
+    (
+        crate::servers::health::version(),
+        crate::servers::health::healthy_probe_version(),
+        crate::servers::runtime::version(),
+        s.checkout.version(),
+        rune::Tracked::version(&s.launch),
+        rune::Tracked::version(&s.services.server_links),
+    )
+}
+
 /// Every checked-out or parked server's launch and health answers, into its link when they
 /// change. A probe that finds nothing doesn't outvote a stream that's up.
 fn probed(s: &mut App, tx: &mut Tx) -> bool {
     use crate::view::server_unavailable::{self as unavailable, Cover};
-    let health_ver = crate::servers::health::version();
-    let healthy_ver = crate::servers::health::healthy_probe_version();
-    let runtime_ver = crate::servers::runtime::version();
-    let checkout_ver = s.checkout.version();
-    let launch_ver = rune::Tracked::version(&s.launch);
-    let links_ver = rune::Tracked::version(&s.services.server_links);
-    let stamp = (health_ver, healthy_ver, runtime_ver, checkout_ver, launch_ver, links_ver);
+    let stamp = probe_stamp(s);
     if rune::Tracked::untracked(&s.services.server_links).probe_stamp.get() == Some(stamp) {
         return false;
     }
@@ -655,14 +662,7 @@ fn probed(s: &mut App, tx: &mut Tx) -> bool {
         s.services.server_links.heard.insert(server.clone(), probe);
         changed |= step_link(s, &server, event, tx);
     }
-    let after = (
-        crate::servers::health::version(),
-        crate::servers::health::healthy_probe_version(),
-        crate::servers::runtime::version(),
-        s.checkout.version(),
-        rune::Tracked::version(&s.launch),
-        rune::Tracked::version(&s.services.server_links),
-    );
+    let after = probe_stamp(s);
     rune::Tracked::untracked(&s.services.server_links).probe_stamp.set(Some(after));
     changed
 }
