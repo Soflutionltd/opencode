@@ -283,31 +283,30 @@ fn step_one_job(mut job: StepRequest, guard: ActiveGuard, budget: StepBudget) ->
     if guard.is_cancelled() {
         return false;
     }
-    enum Checkout {
+    enum CheckoutError {
         Stale,
-        Live(SyntaxSession),
         Missing,
     }
     let checkout = with_pool_lock(|state, _| {
         if state.has_newer(job.key, job.content_id) {
-            Checkout::Stale
+            Err(CheckoutError::Stale)
         } else if state.matches(job.key, job.lang, job.content_id, job.base_line) {
             match state.take_session(job.key) {
-                Some(s) if !s.is_evicted() => Checkout::Live(s),
-                _ => Checkout::Missing,
+                Some(s) if !s.is_evicted() => Ok(s),
+                _ => Err(CheckoutError::Missing),
             }
         } else {
-            Checkout::Missing
+            Err(CheckoutError::Missing)
         }
     });
 
     let mut session = match checkout {
-        Checkout::Stale => return false,
-        Checkout::Live(s) => {
+        Err(CheckoutError::Stale) => return false,
+        Ok(s) => {
             job.source = None;
             s
         }
-        Checkout::Missing => {
+        Err(CheckoutError::Missing) => {
             // Session was LRU-evicted after its queued source was released; signal UI for
             // viewport/recovery jobs so pending chunks re-supply their `Arc<str>`, while
             // `BackgroundDrain` jobs exit quietly without waking UI.
