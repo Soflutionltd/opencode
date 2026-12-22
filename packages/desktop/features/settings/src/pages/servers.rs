@@ -45,7 +45,7 @@ pub struct State {
 /// One server's shells (`ConfigShellOption`: path, name, acceptable) and its configured one.
 #[derive(Clone, Debug, Default)]
 pub struct Shells {
-    pub list: Vec<(String, String, bool)>,
+    pub list: Vec<ShellRow>,
     pub current: String,
 }
 
@@ -88,10 +88,12 @@ pub fn load(s: &mut dyn SettingsHost) {
     }
 }
 
-struct WireShell(Option<(String, String, bool)>);
+type ShellRow = (String, String, bool);
+
+struct WireShell(Option<ShellRow>);
 
 impl SeqItem for WireShell {
-    type Out = (String, String, bool);
+    type Out = ShellRow;
     fn into_out(self) -> Option<Self::Out> {
         self.0
     }
@@ -114,7 +116,7 @@ strict_map!('de, WireShell, WireShell(None), |map| {
 
 /// Streams `GET /api/config/shell` JSON bytes directly into `(path, name, acceptable)` rows without
 /// building a `serde_json::Value` DOM.
-pub fn parse_shells_bytes(bytes: &[u8]) -> Result<Option<Vec<(String, String, bool)>>, String> {
+pub fn parse_shells_bytes(bytes: &[u8]) -> Result<Option<Vec<ShellRow>>, String> {
     opencode_kit::json::from_slice::<StrictOptSeq<WireShell>>(bytes)
         .map(|r| r.0)
         .map_err(|e| e.to_string())
