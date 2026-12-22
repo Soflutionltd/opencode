@@ -2,6 +2,10 @@
 
 Release notes for OpenCode V2, newest first.
 
+## Soflution Desktop 0.0.17 (2026-12-23)
+
+- Match CodexBar readings to the active ChatGPT sign-in in ArcCode. Discard readings on account changes, hide ambiguous or unverified quotas, and retry unavailable readings sooner.
+
 ## Soflution Desktop 0.0.16 (2026-12-22)
 
 - Show a crossed-out circle in the ArcCode sidebar and quota panel when a subscription reading is unavailable. Keep the reason accessible and retain manual refresh.

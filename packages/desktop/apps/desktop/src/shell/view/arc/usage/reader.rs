@@ -5,6 +5,7 @@ use std::time::{Duration, Instant};
 #[derive(Default)]
 pub(super) struct Snapshot {
     pub profile: String,
+    pub chatgpt_id: Option<String>,
     pub codex: Option<Plan>,
     pub claude: Option<Plan>,
 }
@@ -187,9 +188,17 @@ fn plan(records: &[Value], provider: &str, source: &str, now: u64) -> Option<Pla
     if updated > now + 60 || now.saturating_sub(updated) > MAX_AGE.as_secs() {
         return None;
     }
-    let account = usage["identity"]["accountEmail"]
-        .as_str()
-        .or_else(|| usage["accountEmail"].as_str())
+    let identity = usage["identity"]["accountEmail"].as_str().map(str::trim);
+    let reported = usage["accountEmail"].as_str().map(str::trim);
+    if provider == "codex"
+        && identity
+            .zip(reported)
+            .is_some_and(|(a, b)| !a.eq_ignore_ascii_case(b))
+    {
+        return None;
+    }
+    let account = identity
+        .or(reported)
         .filter(|s| s.contains('@') && s.len() <= 254)
         .map(str::to_owned);
     let mut windows: Vec<_> = ["primary", "secondary"]
@@ -214,7 +223,53 @@ fn plan(records: &[Value], provider: &str, source: &str, now: u64) -> Option<Pla
     (!windows.is_empty()).then_some(Plan { windows, account })
 }
 
-pub(super) fn read() -> Snapshot {
+fn verified_codex(
+    records: &[Value],
+    now: u64,
+    credential: &str,
+    server: &opencode_kit::client::Server,
+    directory: &str,
+) -> Option<Plan> {
+    let mut plan = plan(records, "codex", "codex-cli", now)?;
+    // The local provider owns the signed-in identity. Only its verdict is cached.
+    let email = plan.account.take()?;
+    let mut path = String::from("/api/rpc/arccode.chatgpt/matches");
+    if !directory.is_empty() {
+        path.push('?');
+        path.push_str(
+            &url::form_urlencoded::Serializer::new(String::new())
+                .append_pair("location[directory]", directory)
+                .finish(),
+        );
+    }
+    let body = serde_json::json!({ "input": { "credentialID": credential, "email": email } });
+    // A new directory can answer before the provider has registered its RPC.
+    // Retry only that startup error, never a negative identity check.
+    for delay in [0, 150, 450, 1000] {
+        std::thread::sleep(Duration::from_millis(delay));
+        match opencode_kit::async_task::block_on_fast(server.write(
+            "POST",
+            &path,
+            Some(body.clone()),
+        )) {
+            Ok(reply) => return (reply["output"] == true).then_some(plan),
+            Err(error)
+                if error.status() == Some(400)
+                    && error.message() == Some("RPC is unavailable: arccode.chatgpt") =>
+            {
+                continue;
+            }
+            Err(_) => return None,
+        }
+    }
+    None
+}
+
+pub(super) fn read(
+    chatgpt_id: Option<String>,
+    server: Option<opencode_kit::client::Server>,
+    directory: String,
+) -> Snapshot {
     let profile = std::process::Command::new("/usr/bin/id")
         .arg("-F")
         .output()
@@ -224,6 +279,7 @@ pub(super) fn read() -> Snapshot {
         .unwrap_or_default();
     let mut snapshot = Snapshot {
         profile: profile.trim().chars().take(80).collect(),
+        chatgpt_id,
         ..Snapshot::default()
     };
     let Some(records) = cli().and_then(|bytes| serde_json::from_slice::<Vec<Value>>(&bytes).ok())
@@ -233,7 +289,9 @@ pub(super) fn read() -> Snapshot {
     let Ok(now) = u64::try_from(crate::wall_ms() / 1000) else {
         return snapshot;
     };
-    snapshot.codex = plan(&records, "codex", "codex-cli", now);
+    if let (Some(credential), Some(server)) = (&snapshot.chatgpt_id, server) {
+        snapshot.codex = verified_codex(&records, now, credential, &server, &directory);
+    }
     snapshot.claude = plan(&records, "claude", "claude", now);
     snapshot
 }

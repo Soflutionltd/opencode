@@ -23,6 +23,7 @@ import { PluginHooks } from "@opencode/core/plugin/hooks"
 import { ChatGPTPlugin, refresh, revoke, verifyIDToken } from "@opencode/core/plugin/provider/chatgpt"
 import { OpenAIPlugin } from "@opencode/core/plugin/provider/openai"
 import { Provider } from "@opencode/core/provider"
+import { Rpc } from "@opencode/core/rpc"
 import { SessionRunnerRetry } from "@opencode/core/session/runner/retry"
 import { toSessionError } from "@opencode/core/session/to-session-error"
 import { drain } from "../lib/clock"
@@ -260,6 +261,46 @@ describe("ChatGPTPlugin", () => {
       const other = yield* Effect.promise(() => generateKeyPair("RS256"))
       const forged = yield* Effect.promise(() => sign("expected", "oaiapp_issued", expires, other.privateKey))
       expect(yield* Effect.flip(verifyIDToken(forged, "oaiapp_issued", "expected", jwksURL))).toBeInstanceOf(Error)
+    }),
+  )
+
+  it.effect("binds ArcCode quota to the active, unambiguous ChatGPT sign-in, never its label", () =>
+    Effect.gen(function* () {
+      const credentials = yield* Credential.Service
+      const plugin = yield* Plugin.Service
+      const host = yield* PluginHost.make(plugin, ChatGPTPlugin.id)
+      const rpc = yield* Rpc.Service
+      const add = (clientID: string, email?: string) =>
+        credentials.create({
+          integrationID: Integration.ID.make("openai"),
+          label: "other@example.com",
+          value: Credential.OAuth.make({
+            type: "oauth",
+            methodID: Integration.MethodID.make("chatgpt-token-sharing"),
+            access: "test-access",
+            refresh: "test-refresh",
+            expires: 0,
+            metadata: { clientID, email },
+          }),
+        })
+      const first = yield* add("one", "first@example.com")
+      yield* ChatGPTPlugin.effect({ ...host, app: App.make({ channel: "arccode-internal" }) }).pipe(
+        Effect.provideService(HttpClient.HttpClient, unavailableModels),
+      )
+      const matches = (credentialID: string, email: string) =>
+        rpc.call("arccode.chatgpt", "matches", { credentialID, email })
+      expect(yield* matches(first.id, " FIRST@example.com ")).toBe(true)
+      expect(yield* matches(first.id, "other@example.com")).toBe(false)
+      expect(yield* matches(first.id, "")).toBe(false)
+      const second = yield* add("two", "second@example.com")
+      expect(yield* matches(first.id, "first@example.com")).toBe(false)
+      expect(yield* matches(second.id, "second@example.com")).toBe(true)
+      const duplicate = yield* add("three", "second@example.com")
+      expect(yield* matches(duplicate.id, "second@example.com")).toBe(false)
+      const missing = yield* add("four")
+      expect(yield* matches(missing.id, "other@example.com")).toBe(false)
+      yield* credentials.activate(first.id)
+      expect(yield* matches(first.id, "first@example.com")).toBe(true)
     }),
   )
 

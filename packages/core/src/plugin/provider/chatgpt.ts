@@ -12,6 +12,7 @@ import { OauthLoopback } from "../../oauth/loopback.js"
 import { OauthCallbackPage } from "../../oauth/page.js"
 import { OauthRedirect } from "../../oauth/redirect.js"
 import { Provider } from "../../provider.js"
+import { Rpc } from "../../rpc.js"
 import { SessionAffinity } from "../../session/affinity.js"
 import type { PluginInternal } from "../internal.js"
 import { configuredSettings } from "./configured.js"
@@ -106,6 +107,19 @@ const decodeMetadata = Schema.decodeUnknownOption(
     models: Schema.optional(Schema.Array(RemoteModel)),
   }),
 )
+
+const quotaIdentity = Rpc.define({
+  id: "arccode.chatgpt",
+  methods: {
+    matches: {
+      input: Schema.toStandardSchemaV1(
+        Schema.Struct({ credentialID: Schema.String, email: Schema.String.check(Schema.isMaxLength(254)) }),
+      ),
+      output: Schema.toStandardSchemaV1(Schema.Boolean),
+    },
+  },
+  events: {},
+})
 
 const signIn = (app: App.Info, active: () => Credential.OAuth | undefined, storage: Context["storage"]) =>
   ({
@@ -237,6 +251,28 @@ export const ChatGPTPlugin = define({
   id: "opencode.provider.chatgpt",
   effect: Effect.fn(function* (ctx) {
     const credentials = yield* Credential.Service
+    if (ctx.app.channel === "arccode-internal" || ctx.app.channel === "arccode") {
+      // Only compare against the signed-in identity. Labels can be edited, and two
+      // registrations for the same email may point to different workspaces.
+      yield* ctx.rpc
+        .register(quotaIdentity, {
+          matches: ({ credentialID, email }) =>
+            Effect.gen(function* () {
+              const normalized = email.trim().toLowerCase()
+              if (!/^[^\s@]+@[^\s@]+$/.test(normalized)) return false
+              const active = yield* ctx.integration.connection.active(integrationID)
+              if (active?.type !== "credential" || active.id !== credentialID || active.status) return false
+              const registrations = yield* credentials.list(integrationID)
+              const matches = registrations.filter(({ value }) => {
+                if (value.type !== "oauth" || value.methodID !== methodID || Credential.isInvalidated(value)) return false
+                const metadata = Option.getOrUndefined(decodeMetadata(value.metadata))
+                return metadata?.email?.trim().toLowerCase() === normalized
+              })
+              return matches.length === 1 && matches[0].id === credentialID
+            }),
+        })
+        .pipe(Effect.orDie)
+    }
     const loading = Semaphore.makeUnsafe(1)
     let chatgpt: Credential.OAuth | undefined
     let source: Effect.Success<ReturnType<typeof ctx.integration.connection.active>>

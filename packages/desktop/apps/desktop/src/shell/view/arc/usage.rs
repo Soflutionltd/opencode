@@ -7,6 +7,7 @@ mod reader;
 use reader::{Plan, Snapshot, Window};
 
 const INTERVAL: Duration = Duration::from_secs(300);
+const RETRY: Duration = Duration::from_secs(45);
 static CACHE: Slot<Cache> = Slot::new();
 static DETAILS: Slot<Details> = Slot::new();
 
@@ -33,15 +34,48 @@ enum Event {
     Complete(Instant, Box<Snapshot>),
 }
 
+fn connection<'a>(
+    s: &'a App,
+    integration: &str,
+) -> Option<&'a opencode_kit::integration::Connection> {
+    let directory = s.composer_directory();
+    s.integrations(Some(&directory))
+        .or_else(|| s.integrations(None))?
+        .iter()
+        .find(|item| item.id == integration)?
+        .connections
+        .first()
+        .filter(|conn| conn.credential)
+}
+
+fn chatgpt_id(s: &App) -> Option<&str> {
+    if !crate::servers::runtime::is_local_sidecar(crate::servers::runtime::active(s)) {
+        return None;
+    }
+    let conn = connection(s, "openai")?;
+    (conn.method == "oauth" && conn.status.is_none() && !conn.id.is_empty())
+        .then_some(conn.id.as_str())
+}
+
+fn interval(snapshot: &Snapshot) -> Duration {
+    if snapshot.chatgpt_id.is_some() && snapshot.codex.is_none() {
+        return RETRY;
+    }
+    INTERVAL
+}
+
 fn step(s: &mut App, event: Event, tx: &mut Tx) {
     let state = match event {
         Event::Refresh => {
             let (send, recv) = mpsc::sync_channel(1);
             let wake = rune::Tracked::untracked(&s.waker).clone();
+            let account = chatgpt_id(s).map(str::to_owned);
+            let server = crate::servers::runtime::own_server().filter(|server| server.is_local());
+            let directory = s.composer_directory();
             let worker = std::thread::Builder::new()
                 .name("arc-usage".into())
                 .spawn(move || {
-                    let snapshot = reader::read();
+                    let snapshot = reader::read(account, server, directory);
                     if send.send((Instant::now(), snapshot)).is_ok()
                         && let Some(wake) = wake
                     {
@@ -49,15 +83,15 @@ fn step(s: &mut App, event: Event, tx: &mut Tx) {
                     }
                 });
             if worker.is_ok() {
-                tx.wake_after(Duration::from_secs(45));
-                Cache::Fetching(recv)
+                tx.wake_after(RETRY);
             } else {
-                tx.wake_after(INTERVAL);
-                Cache::Ready(Instant::now(), Box::default())
+                // A failed spawn drops the sender. Handle it like a disconnected worker.
+                tx.instant();
             }
+            Cache::Fetching(recv)
         }
         Event::Complete(read_at, snapshot) => {
-            tx.wake_after(INTERVAL.saturating_sub(read_at.elapsed()));
+            tx.wake_after(interval(&snapshot).saturating_sub(read_at.elapsed()));
             Cache::Ready(read_at, snapshot)
         }
     };
@@ -69,12 +103,28 @@ pub(crate) fn poll(s: &mut App, tx: &mut Tx) -> bool {
         return false;
     }
     let event = match s.kernel.slots.untracked(&CACHE) {
-        Cache::Ready(at, _) if at.elapsed() < INTERVAL => return false,
+        Cache::Ready(at, snapshot)
+            if at.elapsed() < interval(snapshot)
+                && snapshot.chatgpt_id.as_deref() == chatgpt_id(s) =>
+        {
+            return false;
+        }
         Cache::Fetching(rx) => match rx.try_recv() {
             // The sidebar may have been collapsed while the worker was reading.
-            Ok((read_at, _)) if read_at.elapsed() >= INTERVAL => Event::Refresh,
+            Ok((read_at, snapshot))
+                if read_at.elapsed() >= interval(&snapshot)
+                    || snapshot.chatgpt_id.as_deref() != chatgpt_id(s) =>
+            {
+                Event::Refresh
+            }
             Ok((read_at, snapshot)) => Event::Complete(read_at, Box::new(snapshot)),
-            Err(TryRecvError::Disconnected) => Event::Complete(Instant::now(), Box::default()),
+            Err(TryRecvError::Disconnected) => Event::Complete(
+                Instant::now(),
+                Box::new(Snapshot {
+                    chatgpt_id: chatgpt_id(s).map(str::to_owned),
+                    ..Snapshot::default()
+                }),
+            ),
             Err(TryRecvError::Empty) => return false,
         },
         _ => Event::Refresh,
@@ -121,10 +171,6 @@ fn matched<'a>(
         _ => return Err(missing),
     };
     let Plan { account, windows } = plan.ok_or(t!("rune.arc.unknown"))?;
-    let directory = s.composer_directory();
-    let integrations = s
-        .integrations(Some(&directory))
-        .or_else(|| s.integrations(None));
     let integration = s
         .composer_ext
         .pickers
@@ -132,11 +178,15 @@ fn matched<'a>(
         .provider_integrations
         .get(provider)
         .map_or(provider, String::as_str);
-    let active = integrations
-        .and_then(|items| items.iter().find(|item| item.id == integration))
-        .and_then(|item| item.connections.iter().find(|conn| conn.credential));
     let mut identity = t!("rune.arc.unconfirmed");
-    if let Some(conn) = active {
+    if provider != "claude-agent" {
+        if integration != "openai"
+            || snapshot.chatgpt_id.as_deref() != Some(chatgpt_id(s).ok_or(missing)?)
+        {
+            return Err(missing);
+        }
+        identity = t!("rune.arc.local");
+    } else if let Some(conn) = connection(s, integration) {
         if conn.status.is_some() || !matches!(conn.method.as_str(), "oauth" | "external") {
             return Err(missing);
         }
@@ -153,8 +203,6 @@ fn matched<'a>(
             }
             identity = t!("rune.arc.local");
         }
-    } else if provider == "openai" {
-        return Err(missing);
     }
     let model = id.to_ascii_lowercase();
     let mut visible: Vec<_> = windows
