@@ -2,6 +2,8 @@
   "rune.arc.voice": "Set up dictation with Hex",
   "rune.arc.chrome": "OpenCode Browse for Chrome",
   "rune.arc.new": "New chat",
+  "rune.arc.scheduled": "Scheduled tasks",
+  "rune.arc.review": "Code review",
   "rune.arc.profile": "Profile",
   "rune.arc.quota": "Remaining quota",
   "rune.arc.current": "Current period",

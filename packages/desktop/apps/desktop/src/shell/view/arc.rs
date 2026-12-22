@@ -220,21 +220,59 @@ pub(super) fn brand(s: &App, p: &Pal) -> El {
                 .child(crate::shell::navigation::customize::button(s, p))
                 .child(titlebar::search_button(p, s.search_label())),
         )
+        .child(shortcuts(s, p))
+}
+
+fn shortcuts(s: &App, p: &Pal) -> El {
+    use crate::keymap::Bind;
+    use crate::settings::pages::{ExtensionsTab, Page};
+    use sidebar::action_row;
+
+    let (new_chat, tasks, review) = match opencode_i18n::locale().id() {
+        "en" | "fr" => (t!("rune.arc.new"), t!("rune.arc.scheduled"), t!("rune.arc.review")),
+        _ => (t!("command.session.new"), t!("automations.title"), t!("plugin.review.tab.title")),
+    };
+    let scheduled = matches!(rune::Tracked::untracked(&s.route), Route::Automations) && !s.settings_open();
+    let selected_tab = s.settings_open().then(|| s.kernel.slots.get(&crate::settings::SETTINGS_PAGES))
+        .filter(|pages| pages.page == Page::Extensions)
+        .map(|pages| pages.tab);
+    let extension = |key: &str, glyph: &'static Icon, label: &str, tab: ExtensionsTab| {
+        action_row(p, key, glyph, label, vec![], selected_tab == Some(tab)).on_press(move |s: &mut App, tx: &mut Tx| {
+            tx.instant();
+            crate::settings::open_settings_tx(s, Page::Extensions, tx);
+            s.kernel.slots.get_mut(&crate::settings::SETTINGS_PAGES).tab = tab;
+        })
+    };
+    col()
+        .key("arc-shortcuts")
+        .w_full()
+        .gap(3.0)
         .child(
-            sidebar::action_row(
-                p,
-                "arc-new",
-                &ic::EDIT,
-                t!("rune.arc.new"),
-                crate::keymap::Bind::TabNew.keycaps(),
-                false,
-            )
-            .h(34.0)
-            .on_press(|s: &mut App, tx: &mut Tx| s.new_session(tx))
-            .on_secondary_press(|s: &mut App, press, tx| {
-                crate::recently_closed::open(s, press, tx)
-            }),
+            action_row(p, "arc-new", &ic::EDIT, new_chat, Bind::TabNew.keycaps(), false)
+                .on_press(|s: &mut App, tx: &mut Tx| s.new_session(tx))
+                .on_secondary_press(|s: &mut App, press, tx| crate::recently_closed::open(s, press, tx)),
         )
+        .child(
+            action_row(p, "arc-scheduled", &crate::automations::CLOCK, tasks, vec![], scheduled)
+                .on_press(crate::automations::toggle),
+        )
+        .child(
+            action_row(p, "arc-workspace", &ic::FOLDER, t!("rune.files.workspace"), Bind::Home.keycaps(), s.home_shown())
+                .on_press(|s: &mut App, tx: &mut Tx| {
+                    s.toggle_home(tx);
+                }),
+        )
+        .children(s.in_root_session().then(|| {
+            action_row(p, "arc-review", &ic::REVIEW, review, vec![], false)
+                .on_press(|s: &mut App, tx: &mut Tx| {
+                    if let Some(id) = s.open_root_session() {
+                        s.close_settings();
+                        s.show_review(&id, tx);
+                    }
+                })
+        }))
+        .child(extension("arc-plugins", &ic::EXTENSIONS, t!("settings.extensions.tab.plugins"), ExtensionsTab::Plugins))
+        .child(extension("arc-mcp", &ic::SERVER, t!("settings.extensions.tab.mcps"), ExtensionsTab::Mcps))
 }
 
 pub(crate) fn add_project(p: &Pal) -> El {

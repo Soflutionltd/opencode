@@ -2,6 +2,16 @@
 
 Release notes for OpenCode V2, newest first.
 
+## Soflution Desktop 0.0.8 (2026-12-22)
+
+- Add direct macOS Live sidebar shortcuts for scheduled tasks, the project and chat workspace, plugins and MCP servers.
+- Show a review shortcut when a root session is open.
+- Hide bundled plugin paths and abbreviate home directories in Live plugin settings.
+- Translate the workspace label in Brazilian Portuguese.
+- Resolve strict lint diagnostics in the settings and code review components.
+- Fit approval controls to split views and show an explicit empty state for MCP servers.
+- Separate simultaneous tab animation identifiers, wrap extension controls and remove a conflicting review marker key.
+
 ## Soflution Desktop 0.0.7 (2026-12-22)
 
 - Show ArcCode as one word in the macOS Live sidebar and as a subtle monochrome wordmark above new conversations.
