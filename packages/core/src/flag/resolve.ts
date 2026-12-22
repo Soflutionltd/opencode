@@ -42,6 +42,7 @@ export function resolve(input: {
       .filter(Boolean)
       .map((item): [string, boolean] => (item.startsWith("-") ? [item.slice(1), false] : [item, true])),
   )
+  const arcCode = input.channel === "arccode" || input.channel === "arccode-internal"
   const all = env.get(ConfigFlag.wildcard) === true
   const experimental = input.entries.findLast(
     (entry): entry is Document => entry.type === "document" && entry.info.experimental !== undefined,
@@ -60,7 +61,7 @@ export function resolve(input: {
         ? [override, "env"]
         : configured !== undefined
           ? [configured, "config"]
-          : [!optInOnly && onByDefault(input.channel), "default"]
+          : [!optInOnly && (onByDefault(input.channel) || (arcCode && key === "no_project")), "default"]
     return { enabled, source }
   })
 }

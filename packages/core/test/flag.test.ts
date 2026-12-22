@@ -42,6 +42,21 @@ const every = (
 })
 
 describe("Flag.resolve", () => {
+  test.each(["arccode", "arccode-internal"])("enables only projectless chats by default on %s", (channel) => {
+    expect(Flag.resolve({ entries: [], channel })).toEqual({
+      ...every({ enabled: false, source: "default" }),
+      no_project: { enabled: true, source: "default" },
+    })
+    expect(Flag.resolve({ entries: [document({ no_project: false })], channel }).no_project).toEqual({
+      enabled: false,
+      source: "config",
+    })
+    expect(Flag.resolve({ entries: [], channel, overrides: "-no_project" }).no_project).toEqual({
+      enabled: false,
+      source: "env",
+    })
+  })
+
   test.each([
     ["local", true],
     ["dev", true],

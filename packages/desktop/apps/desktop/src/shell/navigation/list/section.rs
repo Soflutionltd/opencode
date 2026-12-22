@@ -19,6 +19,10 @@ use crate::view::sidebar::section_head;
 
 fn section_title(heading: &SectionHeading) -> String {
     match heading {
+        SectionHeading::Recent => match opencode_i18n::locale().id() {
+            "en" | "fr" => t!("rune.arc.recent"),
+            _ => t!("navigation.section.recent"),
+        }.to_owned(),
         SectionHeading::Status(StatusBucket::NeedsYou) => t!("navigation.status.unread").to_owned(),
         SectionHeading::Status(StatusBucket::Running) => t!("navigation.section.running").to_owned(),
         SectionHeading::Status(StatusBucket::Idle) => t!("navigation.section.recent").to_owned(),
@@ -61,12 +65,14 @@ pub(super) fn render_section_header(s: &App, p: &Pal, sec: &Section, options: bo
         (rune::Tracked::id(&s.appearance_state.icons), rune::Tracked::version(&s.appearance_state.icons))
     });
     let has_marks = !sec.unread.is_empty();
-    let projectless = matches!(heading, SectionHeading::Project { project_id: None, .. }) && crate::start_location::no_project(s);
+    let recent = matches!(heading, SectionHeading::Recent);
+    let projectless = (recent || matches!(heading, SectionHeading::Project { project_id: None, .. }))
+        && crate::start_location::no_project(s);
     // Recent can be cleared out in one go: each session comes back on its next reply.
     let hide_all = matches!(heading, SectionHeading::Status(StatusBucket::Idle)) && !(sec.unread.is_empty() && sec.read.is_empty());
     // A project's group, in either sort, has the project's + and menu (`project_head`).
     let project = matches!(heading, SectionHeading::Project { .. });
-    let has_context = project || has_marks || hide_all;
+    let has_context = project || has_marks || hide_all || recent;
     let menu_server: Option<&ServerKey> = has_context.then(|| match heading {
         SectionHeading::Project { server: Some(srv), .. } => srv,
         _ => crate::servers::runtime::active(s),
@@ -113,6 +119,7 @@ pub(super) fn render_section_header(s: &App, p: &Pal, sec: &Section, options: bo
             SectionHeading::User { id, name } => (4u8, id.as_str(), name.as_str()).hash(&mut h),
             SectionHeading::Running => 5u8.hash(&mut h),
             SectionHeading::Hidden => 6u8.hash(&mut h),
+            SectionHeading::Recent => 8u8.hash(&mut h),
             SectionHeading::Date(d) => (7u8, d.id()).hash(&mut h),
         }
         sec.unread.len().hash(&mut h);
@@ -131,7 +138,7 @@ pub(super) fn render_section_header(s: &App, p: &Pal, sec: &Section, options: bo
         let proj = parked.as_ref().or(active_proj);
         let place = match (heading, proj, menu_server) {
             (SectionHeading::Project { project_id: Some(_), .. }, Some(pr), Some(srv)) => Some((srv.clone(), Place::Project(pr.clone()))),
-            (SectionHeading::Project { project_id: None, .. }, _, Some(srv)) if projectless => Some((srv.clone(), Place::Scratch)),
+            (_, _, Some(srv)) if projectless => Some((srv.clone(), Place::Scratch)),
             _ => None,
         };
         let sec_id = sec.id.clone();
@@ -226,7 +233,12 @@ pub(super) fn render_section_header(s: &App, p: &Pal, sec: &Section, options: bo
             hdr = if tray {
                 hdr.child(title_el).child(section_head::count_badge(p, sec.hidden_sessions.len() + sec.rows.len())).child(spacer())
             } else {
-                hdr.children(leading).child(title_el).children(collapsed_count).child(spacer())
+                let chevron = recent.then(|| {
+                    icon(&ic::CHEVRON_DOWN, 12.0).color(p.icon_muted)
+                        .icon_rotation(if sec.collapsed { -std::f32::consts::FRAC_PI_2 } else { 0.0 })
+                        .mirror_in_rtl()
+                });
+                hdr.children(leading).child(title_el).children(chevron).children(collapsed_count).child(spacer())
             };
             (hdr, hdr_end) = section_head::end(s, p, hdr, end, marked, options && !tray, sec.collapsed);
         }
@@ -265,12 +277,15 @@ pub(super) fn render_section_header(s: &App, p: &Pal, sec: &Section, options: bo
                 if !unread.is_empty() {
                     menu = menu.item(Item::new("sec:mark-read", t!("navigation.section.markAllRead")));
                 }
-                if hide_all {
+                if recent || hide_all {
                     if !unread.is_empty() {
                         menu = menu.separator();
                     }
                     let fold = if folded { t!("rune.navigation.section.expand") } else { t!("rune.navigation.section.collapse") };
-                    menu = menu.item(Item::new("sec:fold", fold)).submenu(
+                    menu = menu.item(Item::new("sec:fold", fold));
+                }
+                if hide_all {
+                    menu = menu.submenu(
                         "sec:hide-all",
                         t!("rune.navigation.section.hideAll"),
                         super::super::row_actions::hide_menu(t!("rune.navigation.section.hideAll"), false),

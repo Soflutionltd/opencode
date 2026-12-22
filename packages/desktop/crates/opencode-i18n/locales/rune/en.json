@@ -12,6 +12,7 @@
   "rune.arc.deleteProject": "Delete project",
   "rune.arc.moveProject": "Move to project",
   "rune.arc.deleteProjectConfirm": "Delete “{{name}}” and its active chats ({{count}})? Archived chats and files on disk will be kept.",
+  "rune.arc.recent": "Recent",
   "rune.arc.new": "New chat",
   "rune.arc.scheduled": "Scheduled tasks",
   "rune.arc.review": "Code review",

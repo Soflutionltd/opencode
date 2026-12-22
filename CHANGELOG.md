@@ -2,6 +2,11 @@
 
 Release notes for OpenCode V2, newest first.
 
+## Soflution Desktop 0.0.12 (2026-12-22)
+
+- Enable chats without a project by default in both ArcCode profiles, respecting explicit settings.
+- List unfiled chats by latest activity under Recent, independently of collapsed projects. Pinned and manually grouped chats stay in their own sections.
+
 ## Soflution Desktop 0.0.11 (2026-12-22)
 
 - Combine full-text search and local macOS sentence and word embeddings for ArcCode project recall, including archived conversations. Rank results by message before grouping them by session.

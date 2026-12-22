@@ -12,6 +12,7 @@
   "rune.arc.deleteProject": "Supprimer le projet",
   "rune.arc.moveProject": "Déplacer vers un projet",
   "rune.arc.deleteProjectConfirm": "Supprimer « {{name}} » et ses chats actifs ({{count}}) ? Les chats archivés et les fichiers locaux seront conservés.",
+  "rune.arc.recent": "Récents",
   "rune.arc.new": "Nouveau chat",
   "rune.arc.scheduled": "Tâches planifiées",
   "rune.arc.review": "Revue de code",

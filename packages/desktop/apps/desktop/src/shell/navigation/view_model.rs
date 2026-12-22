@@ -397,6 +397,8 @@ pub fn project(input: &ViewInput, settings: &NavigationSettings, prev: Option<&L
                     bucket.list.push(idx);
                 }
             }
+            // ArcCode keeps unfiled chats independent of project order, drag and collapse.
+            let recent = if crate::view::arc::enabled() { buckets.remove(&None) } else { None };
             let mut ordered: Vec<(String, ProjectBucket)> = buckets
                 .into_iter()
                 .map(|(key, bucket)| {
@@ -425,6 +427,14 @@ pub fn project(input: &ViewInput, settings: &NavigationSettings, prev: Option<&L
             for (id, b) in ordered {
                 let heading = SectionHeading::Project { server: b.server, project_id: b.project_id, name: b.name, shelf: b.shelf };
                 specs.push(Spec::sessions(id, SectionKind::Group, Some(heading), build_entries(b.list, &cmp_recent)));
+            }
+            if let Some(bucket) = recent {
+                specs.push(Spec::sessions(
+                    "arc-recent",
+                    SectionKind::Main,
+                    Some(SectionHeading::Recent),
+                    build_entries(bucket.list, &cmp_recent),
+                ));
             }
         }
         GroupBy::Server => {

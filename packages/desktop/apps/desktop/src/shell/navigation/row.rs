@@ -250,7 +250,8 @@ fn render_session_row(
     let design = Design::of(shown, under_project, under_server);
     let nesting = nesting_of(design, under_project);
     // Subagents nest under their parent's tile instead of repeating it.
-    let tile = design.tile() && !under_project && sr.depth == 0;
+    let tile = design.tile() && !under_project && sr.depth == 0
+        && (!crate::view::arc::enabled() || info.project_id.is_some());
     let stacked = design.two_line() || sr.hidden_until_reply;
     let target_mark = Target::on(&info.server, &info.id, Spot::Row);
     let marked = s.kernel.slots.get(&crate::session_menu::MENUS).on.as_ref() == Some(&target_mark);

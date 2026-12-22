@@ -301,6 +301,7 @@ impl DateSection {
 
 #[derive(Clone, Debug)]
 pub enum SectionHeading {
+    Recent,
     Status(StatusBucket),
     Date(DateSection),
     Project { server: Option<ServerKey>, project_id: Option<String>, name: String, shelf: Option<RunningLink> },
