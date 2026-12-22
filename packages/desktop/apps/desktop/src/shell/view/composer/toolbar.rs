@@ -279,8 +279,9 @@ fn items_inner(
     let has_mic = crate::dictation::toolbar(s, p).is_some() || (arc::enabled() && !s.narrow());
     let dictating = crate::dictation::is_active(s) || crate::dictation::has_error(s);
     let shell_w = shell_exit_w(s);
+    let access = approval_layout(s, scope);
     let fold_with = |effort_w: Option<f32>| {
-        folds(scope, shell_w, m.agent_w, m.model_w, m.badge_w, effort_w, has_mic, dictating)
+        folds(scope, access, shell_w, m.agent_w, m.model_w, m.badge_w, effort_w, has_mic, dictating)
     };
     let fold = fold_with(m.effort_w.filter(|_| !m.default_effort));
     let effort_shows =
@@ -292,9 +293,8 @@ fn items_inner(
     });
     let hidden = |el: El| crate::add_menu::shell_hidden(s, el);
     let mut out = vec![crate::add_menu::trigger(s, p)];
-    let arc_layout = arc::enabled() && !s.narrow();
-    if arc_layout {
-        out.push(hidden(arc::approvals(s, p, session_view::style::dock_w() < 530.0)));
+    if let Some((compact, _)) = access {
+        out.push(hidden(arc::approvals(s, p, compact)));
     }
     out.extend(agent.map(hidden));
     let model_start = out.len();
@@ -336,7 +336,7 @@ fn items_inner(
         out.extend(crate::plugin_host::composer_toolbar_slots(s, p, s.layout.narrow.sm()));
     }
     let room = spacer().key("room").h(28.0).min_w(0.0).justify_end().center_y().children(actions);
-    if arc_layout { out.insert(model_start, room); } else { out.push(room); }
+    if access.is_some() { out.insert(model_start, room); } else { out.push(room); }
     out
 }
 
@@ -367,7 +367,20 @@ fn fold_for_mic(s: &App, scope: &str, dictating: bool, meta: &ToolbarModelMeta) 
     let m = meta.measured(s);
     let shell_w = shell_exit_w(s);
     let eff = m.effort_w.filter(|_| !m.default_effort);
-    folds(scope, shell_w, m.agent_w, m.model_w, m.badge_w, eff, true, dictating)
+    folds(scope, approval_layout(s, scope), shell_w, m.agent_w, m.model_w, m.badge_w, eff, true, dictating)
+}
+
+// The review pane can narrow the composer without changing the window or dock width.
+fn approval_layout(s: &App, scope: &str) -> Option<(bool, f32)> {
+    if !arc::enabled() || s.narrow() {
+        return None;
+    }
+    let label = if s.auto_accepting() { t!("rune.arc.auto") } else { t!("rune.arc.ask") };
+    let full = narrow::text_w(label, UI) + 14.0 + 4.0 + 12.0;
+    let compact = rune::memo::layout_with(&super::super::header::scoped(scope, "composer"), move |r| {
+        r[2] < (full + 420.0).max(530.0)
+    }).unwrap_or(true);
+    Some((compact, if compact { 29.0 } else { full }))
 }
 
 fn shell_exit_w(s: &App) -> Option<f32> {
@@ -382,6 +395,7 @@ fn shell_exit_w(s: &App) -> Option<f32> {
 #[allow(clippy::too_many_arguments)]
 fn folds(
     scope: &str,
+    access: Option<(bool, f32)>,
     shell_w: Option<f32>,
     agent_w: Option<f32>,
     // The model's label's `[no_chevron, chevron]` widths (`model_label_w`).
@@ -408,6 +422,8 @@ fn folds(
         };
         if let Some(w) = shell_w {
             push(w);
+        } else if let Some((_, width)) = access {
+            push(width);
         }
         match (agent_w, t.agent) {
             (Some(w), Agent::Name) => push(chip(w, picker_chev)),
