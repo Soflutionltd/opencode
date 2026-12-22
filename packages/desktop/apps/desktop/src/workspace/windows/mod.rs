@@ -122,6 +122,8 @@ pub use adapter::{any_app_handle, focused_main, reopen};
 pub use adapter::{sync_shown, view_scale, visit_other_windows_cached_user_messages, wake_all_windows};
 pub use close::handle;
 #[cfg(not(target_arch = "wasm32"))]
+pub(crate) use open::open_session_window;
+#[cfg(not(target_arch = "wasm32"))]
 pub use open::{launch, open_rest, opened};
 pub use open::{new_window, open_settings_window};
 pub(crate) use registry::fnv1a_64;

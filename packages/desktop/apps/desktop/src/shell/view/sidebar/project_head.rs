@@ -15,6 +15,7 @@ use rune::{El, PopupAnchor, Tx, icon, row};
 use rune_theme_opencode::icons as ic;
 
 use crate::App;
+use super::selection::projects::{self, Action};
 
 /// Where a group's new session starts.
 #[derive(Clone)]
@@ -85,6 +86,45 @@ fn can_reveal(s: &App, server: &ServerKey) -> bool {
 /// Opens project group `g`'s menu at `at`.
 pub(crate) fn open_menu(s: &mut App, g: Group, at: PopupAnchor, tx: &mut Tx) {
     let mut menu = Menu::new(g.name.clone()).min_width(192.0);
+    let mut group_key = None;
+    let mut chats = Vec::new();
+    let mut archived = Vec::new();
+    if crate::view::arc::enabled() && let Some(Place::Project(project)) = &g.place {
+        let sections = crate::tabs::sections::state(s);
+        let key = format!("project:{}\0{}", g.server.as_str(), project.id);
+        let pinned = sections.pinned_groups.contains(&key);
+        group_key = Some(key);
+        // Membership comes from the full model, including folded, pinned and hidden roots.
+        let (input, _) = crate::shell::navigation::cached_view(s);
+        for chat in input.sessions.iter().filter(|chat| {
+            chat.server == g.server && chat.parent_id.is_none() && chat.project_id.as_deref() == Some(project.id.as_str())
+        }) {
+            if chat.archived {
+                archived.push(chat.id.clone());
+            } else {
+                chats.push(chat.id.clone());
+            }
+        }
+        menu = menu
+            .item(Item::new("pin-project", if pinned { t!("rune.arc.unpinProject") } else { t!("rune.arc.pinProject") }))
+            .item(Item::new("edit", t!("rune.arc.projectSettings")).icon(&ic::SETTINGS_GEAR))
+            .separator();
+        if !chats.is_empty() && matches!(&g.clear, Clear::Hide(_)) {
+            let mut destinations = Menu::new(t!("rune.arc.sectionChats"))
+                .item(Item::new("section-new", t!("rune.sections.new")).icon(&ic::PLUS));
+            for section in &sections.doc.sections {
+                destinations = destinations.item(Item::new(format!("section:{}", section.id), section.name.clone()));
+            }
+            menu = menu.submenu("section", t!("rune.arc.sectionChats"), destinations);
+        }
+        if !chats.is_empty() || s.persists() {
+            menu = menu.item(Item::new("archive", t!("rune.arc.archiveChats")).icon(&ic::ARROW_DOWN_TO_LINE));
+        }
+        if !archived.is_empty() || s.persists() {
+            menu = menu.item(Item::new("restore", t!("rune.arc.restoreChats")).icon(&ic::RESET));
+        }
+        menu = menu.separator();
+    }
     if g.place.is_some() {
         menu = menu.item(Item::new("new", t!("command.session.new"))).separator();
     }
@@ -104,11 +144,16 @@ pub(crate) fn open_menu(s: &mut App, g: Group, at: PopupAnchor, tx: &mut Tx) {
         _ => {}
     }
     if let Some(Place::Project(_)) = &g.place {
-        menu = menu.separator().item(Item::new("edit", t!("dialog.project.edit.title")));
+        if group_key.is_none() {
+            menu = menu.separator().item(Item::new("edit", t!("dialog.project.edit.title")));
+        }
         if can_reveal(s, &g.server) {
             menu = menu.item(Item::new("reveal", crate::view::location_card::reveal_label()));
         }
         menu = menu.separator().item(Item::new("close", t!("common.close")));
+        if group_key.is_some() {
+            menu = menu.item(Item::new("delete-project", t!("rune.arc.deleteProject")).icon(&ic::OUTLINE_TRASH).danger(true));
+        }
     }
     tx.instant();
     popup::open(s, menu, at, tx, move |s: &mut App, picked, tx| {
@@ -120,6 +165,27 @@ pub(crate) fn open_menu(s: &mut App, g: Group, at: PopupAnchor, tx: &mut Tx) {
             _ => None,
         };
         match picked {
+            "pin-project" => {
+                if let Some(key) = group_key {
+                    crate::tabs::sections::sessions::toggle_project_pin(s, key);
+                }
+            }
+            "archive" | "restore" | "delete-project" => {
+                if let Some(project) = project {
+                    let action = match picked {
+                        "archive" => Action::Archive,
+                        "restore" => Action::Restore,
+                        _ => Action::Confirm,
+                    };
+                    projects::apply(s, &g.server, project, action, tx);
+                }
+            }
+            action if action == "section-new" || action.starts_with("section:") => {
+                if let Some(project) = project {
+                    let destination = action.strip_prefix("section:").map(str::to_owned);
+                    projects::apply(s, &g.server, project, Action::Section(destination), tx);
+                }
+            }
             "new" => {
                 if let Some(place) = &g.place {
                     new_session(s, &g.server, place, tx);

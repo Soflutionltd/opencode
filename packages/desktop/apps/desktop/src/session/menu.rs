@@ -129,7 +129,18 @@ pub(super) fn session_copy_info(s: &App, server: &ServerKey, id: &str) -> Option
 }
 
 pub(super) fn pin_menu_extra(s: &App, server: &ServerKey, id: &str) -> Vec<Line> {
-    crate::tabs::pins::menu_lines(s, server, id)
+    let mut lines = crate::tabs::pins::menu_lines(s, server, id);
+    if crate::view::arc::enabled() && crate::servers::runtime::active(s) == server
+        && let Some(info) = s.session(id).filter(|info| info.parent.is_none())
+    {
+        let item = if info.is_archived() {
+            popup::Item::new("arc-restore", opencode_i18n::t!("sidebar.inbox.unarchive"))
+        } else {
+            popup::Item::new("arc-archive", opencode_i18n::t!("common.archive"))
+        };
+        lines.push(Line::Extra(item));
+    }
+    lines
 }
 
 pub(super) fn tab_menu_extra(s: &App, uid: &str) -> Vec<Line> {
@@ -139,7 +150,7 @@ pub(super) fn tab_menu_extra(s: &App, uid: &str) -> Vec<Line> {
     if let Some(t) = s.tab(uid)
         && !t.is_draft()
     {
-        let mut lead = crate::tabs::pins::menu_lines(s, &t.server, &t.id);
+        let mut lead = pin_menu_extra(s, &t.server, &t.id);
         lead.extend(out);
         out = lead;
     }
@@ -302,6 +313,10 @@ impl SessionMenuHost for App {
     }
 
     fn run_pin_menu_extra(&mut self, server: &ServerKey, id: &str, menu_id: &str, tx: &mut Tx) -> bool {
+        if matches!(menu_id, "arc-archive" | "arc-restore") {
+            crate::shell::navigation::archive::set_archived(self, server, id, menu_id == "arc-archive", tx);
+            return true;
+        }
         crate::tabs::pins::run_menu(self, server, id, menu_id, tx)
     }
 
@@ -347,6 +362,7 @@ impl SessionMenuHost for App {
     }
 
     fn on_sessions_unhidden(&mut self, server: &ServerKey, session: &str, restored: &[SessionInfo], restore_focus: bool, tx: &mut Tx) {
+        crate::view::sidebar::selection::projects::retained(self, server, session);
         self.on_sessions_unhidden_impl(server, session, restored, restore_focus, tx);
     }
 
@@ -357,6 +373,7 @@ impl SessionMenuHost for App {
 
     fn on_sessions_removed(&mut self, server: &ServerKey, gone: &[String], tx: &mut Tx) {
         self.on_sessions_removed_impl(server, gone, tx);
+        crate::view::sidebar::selection::projects::removed(self, server, gone, tx);
     }
 
     fn on_archive_replied(&mut self, session: String, ok: bool, tx: &mut Tx) {
@@ -364,6 +381,15 @@ impl SessionMenuHost for App {
     }
 
     fn on_unarchive_replied(&mut self, session: String, ok: bool, why: &str, tx: &mut Tx) {
+        if ok && crate::view::arc::enabled() {
+            let server = crate::servers::runtime::active(self).clone();
+            crate::shell::navigation::hide::unhide(self, &server, &session);
+            if let Some(project) = self.session(&session).and_then(|chat| self.project_for_session(chat))
+                && self.is_project_closed(&project.id)
+            {
+                self.touch_project(&project.id.clone());
+            }
+        }
         self.archive_move_replied(&session, false, ok, tx);
         self.switcher_restore_replied(session, ok, why, tx);
     }
@@ -576,15 +602,20 @@ impl Feature<App> for SessionMenuFeature {
             .section("session")
             .when(|s| s.active_session_id().is_some()),
         );
-        // Hide until reply, where Desktop archives (`use-session-commands.tsx` `session.archive`,
+        // ArcCode archives. Other builds hide until reply (`use-session-commands.tsx` `session.archive`,
         // opencode#65428): the open root session leaves the sidebar until it replies, on this
         // machine only. An archived one is brought back (opencode#66327).
         builder.add_command(
             CommandEntry::<App>::from_key(
                 "session.archive",
-                opencode_i18n::key!("rune.navigation.hide.verb.reply"),
+                if crate::view::arc::enabled() {
+                    opencode_i18n::key!("command.session.archive")
+                } else {
+                    opencode_i18n::key!("rune.navigation.hide.verb.reply")
+                },
                 crate::commands::order::SESSION_ARCHIVE,
                 |s, tx| match s.open_root_archived() {
+                    Some((id, false)) if crate::view::arc::enabled() => App::archive_session(s, &id, tx),
                     Some((id, false)) => {
                         let server = crate::servers::runtime::active(s).clone();
                         crate::shell::navigation::apply_hide(s, &server, &id, 0, "hide:reply", tx);

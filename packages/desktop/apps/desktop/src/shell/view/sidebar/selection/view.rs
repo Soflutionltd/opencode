@@ -170,7 +170,10 @@ pub(crate) fn open_bulk_menu(s: &mut App, anchor: PopupAnchor, above: bool, tx: 
         } else if !info.mark_unread_targets.is_empty() {
             menu = menu.item(Item::new("unread", t!("session.markUnread")));
         }
-        if info.hideable.is_empty() && !info.unarchivable.is_empty() {
+        if crate::view::arc::enabled() && info.hideable.iter().any(|target| target.items.iter().all(|item| item.archivable)) {
+            menu = menu.item(Item::new("archive", t!("common.archive")));
+        }
+        if (crate::view::arc::enabled() || info.hideable.is_empty()) && !info.unarchivable.is_empty() {
             menu = menu.item(Item::new("unarchive", t!("sidebar.inbox.unarchive")));
         }
     }
@@ -196,6 +199,7 @@ pub(crate) fn open_bulk_menu(s: &mut App, anchor: PopupAnchor, above: bool, tx: 
         Some("read") => actions::mark_selected_read(s, tx),
         Some("unread") => actions::mark_selected_unread(s, tx),
         Some(hide) if hide.starts_with("hide:") => actions::hide_selected(s, hide, tx),
+        Some("archive") => actions::archive_selected(s, tx),
         Some("unarchive") => actions::unarchive_selected(s, tx),
         Some("close-tabs") => actions::close_selected_tabs(s, tx),
         Some("delete") => actions::confirm_delete_selected(s, tx),
@@ -216,9 +220,19 @@ pub(crate) fn delete_dialog(s: &App, cx: &mut Cx<App>) -> Vec<El> {
     let count = targets.len();
     let p = &crate::palette::pal(s.dark(cx));
     let k = &kit(p);
-    let title = plural!("sidebar.selection.delete.title", count);
-    let confirm_text = plural!("sidebar.selection.delete.confirm", count);
-    let button_label = plural!("sidebar.selection.delete.button", count);
+    let (title, confirm_text, button_label) = if let Some((_, project)) = &s.kernel.slots.get(&SIDEBAR_SELECTION).delete_project {
+        (
+            t!("rune.arc.deleteProject").to_owned(),
+            t!("rune.arc.deleteProjectConfirm", name = project.name.as_str(), count = count),
+            t!("common.delete").to_owned(),
+        )
+    } else {
+        (
+            plural!("sidebar.selection.delete.title", count),
+            plural!("sidebar.selection.delete.confirm", count),
+            plural!("sidebar.selection.delete.button", count),
+        )
+    };
 
     let cancel = button(t!("common.cancel"), ButtonVariant::Ghost)
         .on_press(|s: &mut App, tx: &mut Tx| actions::cancel_delete(s, tx))

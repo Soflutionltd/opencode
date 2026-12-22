@@ -180,6 +180,7 @@ pub(super) fn brand(s: &App, p: &Pal) -> El {
             let menu = Menu::new(BRAND)
                 .item(Item::new("home", t!("home.title")))
                 .item(Item::new("automations", t!("automations.title")))
+                .item(Item::new("archives", t!("rune.command.session.archived")))
                 .item(Item::new("chrome", t!("rune.arc.chrome")))
                 .item(Item::new("settings", t!("sidebar.settings")));
             popup::open_drawn(
@@ -193,6 +194,10 @@ pub(super) fn brand(s: &App, p: &Pal) -> El {
                     }
                     Some("automations") => {
                         crate::automations::toggle(s, tx);
+                    }
+                    Some("archives") => {
+                        s.close_settings();
+                        s.open_archived_search(tx);
                     }
                     Some("chrome") => {
                         harness_log::open_url(tx, opencode_feature_tips::Tip::Browse.url());

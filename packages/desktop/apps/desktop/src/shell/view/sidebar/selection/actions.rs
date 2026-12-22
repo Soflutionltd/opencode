@@ -12,6 +12,14 @@ use crate::tabs::pins;
 use super::model::{HideAction, PinTarget};
 use super::{BULK_DELETE_OVERLAY_ID, SIDEBAR_SELECTION, clear, summary};
 
+pub(crate) fn archive_selected(s: &mut App, tx: &mut Tx) {
+    let targets = summary(s).hideable;
+    clear(s, tx);
+    for target in targets.into_iter().filter(|target| target.items.iter().all(|item| item.archivable)) {
+        crate::shell::navigation::archive::set_archived(s, &target.server, &target.session_id, true, tx);
+    }
+}
+
 pub(crate) fn unarchive_selected(s: &mut App, tx: &mut Tx) {
     let targets = summary(s).unarchivable;
     if targets.is_empty() {
@@ -149,7 +157,9 @@ pub(crate) fn confirm_delete_selected(s: &mut App, tx: &mut Tx) {
     if targets.is_empty() {
         return;
     }
-    s.kernel.slots.get_mut(&SIDEBAR_SELECTION).confirm_delete = Some(targets);
+    let store = s.kernel.slots.get_mut(&SIDEBAR_SELECTION);
+    store.delete_project = None;
+    store.confirm_delete = Some(targets);
     tx.instant();
     s.on_overlay_opened(BULK_DELETE_OVERLAY_ID, None);
 }
@@ -158,7 +168,9 @@ pub(crate) fn cancel_delete(s: &mut App, tx: &mut Tx) {
     if s.kernel.slots.untracked(&SIDEBAR_SELECTION).confirm_delete.is_none() {
         return;
     }
-    s.kernel.slots.get_mut(&SIDEBAR_SELECTION).confirm_delete = None;
+    let store = s.kernel.slots.get_mut(&SIDEBAR_SELECTION);
+    store.delete_project = None;
+    store.confirm_delete = None;
     tx.animated();
     s.on_overlay_closed(BULK_DELETE_OVERLAY_ID);
 }
@@ -169,6 +181,11 @@ pub(crate) fn execute_delete_selected(s: &mut App, tx: &mut Tx) {
     };
     s.on_overlay_closed(BULK_DELETE_OVERLAY_ID);
     clear(s, tx);
-    s.delete_sessions_bulk(targets, tx);
+    if let Some((server, project)) = s.kernel.slots.get_mut(&SIDEBAR_SELECTION).delete_project.take() {
+        let ids = targets.into_iter().map(|(_, id)| id).collect();
+        super::projects::apply(s, &server, &project, super::projects::Action::Delete(ids), tx);
+    } else {
+        s.delete_sessions_bulk(targets, tx);
+    }
     tx.animated();
 }

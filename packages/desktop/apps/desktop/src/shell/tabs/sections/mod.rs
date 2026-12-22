@@ -53,6 +53,7 @@ pub struct SectionsState {
     /// Group by Project's groups in the order they were dragged to (`model::GROUP` ids), saved
     /// beside the folds; a group not in it goes after, by name.
     pub group_order: Vec<String>,
+    pub pinned_groups: Vec<String>,
     /// The tabs open when last looked (`Tab::uid`): one gone leaves its section.
     seen: Vec<String>,
     /// `Tracked::version(&s.tabs)` when `seen` was last synced (skips `Vec<String>` alloc on idle frames).
@@ -449,7 +450,7 @@ pub(crate) fn grouping(s: &App) -> model::Grouping {
         g.of.insert(t.uid(), id);
     }
     // Where they were dragged to, then by name; no project goes last.
-    let rank = |id: &str| state(s).group_order.iter().position(|o| o == id).unwrap_or(usize::MAX);
+    let rank = |id: &str| sessions::ordered_groups(s).position(|o| o == id).unwrap_or(usize::MAX);
     g.groups.sort_by(|a, b| {
         rank(&a.0)
             .cmp(&rank(&b.0))
@@ -539,6 +540,7 @@ pub fn restore(s: &mut App) {
     st.doc = doc;
     st.folded = folded;
     st.group_order = group_order;
+    st.pinned_groups = strings("pinnedGroups");
     st.seen = uids;
     st.seen_tabs_ver.set(Some(tabs_ver));
     if tab_groups_added && crate::attended() {
@@ -562,7 +564,7 @@ pub(crate) fn arrange_tabs(s: &mut App, order: &[String], save: bool) {
 fn save(s: &App) {
     if s.persists() {
         crate::storage::set_json(GLOBAL, ROW, &state(s).doc.to_json());
-        crate::windows::store::save(&s.window, ROW, &serde_json::json!({ "v": 2, "folded": state(s).folded, "groups": state(s).group_order }));
+        crate::windows::store::save(&s.window, ROW, &serde_json::json!({ "v": 2, "folded": state(s).folded, "groups": state(s).group_order, "pinnedGroups": state(s).pinned_groups }));
     }
     crate::windows::sync_sections(&s.window.id, &state(s).doc);
 }

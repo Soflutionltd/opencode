@@ -6,7 +6,9 @@ use rune::{Direction, Key, KeyEvent, Mods, Tx};
 use crate::{SwitcherHost, SwitcherMode, open_file_search, open_with_tx, scope, ui_direction};
 
 /// The modes, in the order their tabs show.
-pub(crate) const MODES: [SwitcherMode; 3] = [SwitcherMode::All, SwitcherMode::Sessions, SwitcherMode::Commands];
+pub(crate) const MODES: [SwitcherMode; 4] = [
+    SwitcherMode::All, SwitcherMode::Sessions, SwitcherMode::Commands, SwitcherMode::Archived,
+];
 
 pub(crate) fn label(mode: SwitcherMode) -> &'static str {
     match mode {

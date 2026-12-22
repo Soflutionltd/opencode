@@ -475,6 +475,21 @@ pub fn launch() {
     );
 }
 
+/// Show an existing conversation without removing the original tab or copying an unsent prompt.
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) fn open_session_window(s: &App, tab: Tab) -> Option<WindowHandle> {
+    let mut window = Window::new(store::new_id(), false);
+    window.seed = Some(Seed {
+        route: tab.route(),
+        tabs: vec![tab],
+        drafts: HashMap::new(),
+        parked: HashMap::new(),
+        shell: Vec::new(),
+        default_dir: (*s.default_dir).clone(),
+    });
+    open(s, window, None, false)
+}
+
 /// New Window: another window of this app, on the same server, showing Home (Desktop's
 /// `window.new`, a fresh window id with nothing saved). Browsers run single-window.
 pub fn new_window(s: &App) -> Option<WindowHandle> {

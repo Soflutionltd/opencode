@@ -2,6 +2,15 @@
 
 Release notes for OpenCode V2, newest first.
 
+## Soflution Desktop 0.0.9 (2026-12-22)
+
+- Add reversible chat archiving to the Live sidebar for individual conversations, selections and projects.
+- Open archived conversations from the ArcCode menu and the search dialog.
+- Pin projects, move their chats to sections, fork conversations and open them in a new window.
+- Confirm project removal with a fresh chat count. Keep archives and files on disk.
+- Move a conversation to another project on the same server without moving any files.
+- Localize the context menu actions in all supported languages.
+
 ## Soflution Desktop 0.0.8 (2026-12-22)
 
 - Add direct macOS Live sidebar shortcuts for scheduled tasks, the project and chat workspace, plugins and MCP servers.

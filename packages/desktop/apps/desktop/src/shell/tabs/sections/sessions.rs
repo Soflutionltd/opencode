@@ -8,6 +8,22 @@ use rune::Tx;
 use super::{Section, naming, naming_step, state, update};
 use crate::App;
 
+pub(crate) fn toggle_project_pin(s: &mut App, key: String) {
+    let pins = &mut super::state_mut(s).pinned_groups;
+    if let Some(index) = pins.iter().position(|id| *id == key) {
+        pins.remove(index);
+    } else {
+        pins.insert(0, key);
+    }
+    super::save(s);
+}
+
+/// Pinned groups precede the manual order without changing it when unpinned.
+pub(crate) fn ordered_groups(s: &App) -> impl Iterator<Item = &String> {
+    let groups = state(s);
+    groups.pinned_groups.iter().chain(groups.group_order.iter().filter(|id| !groups.pinned_groups.contains(id)))
+}
+
 /// Session `uid` to the end of section `id`.
 pub fn add(s: &mut App, uid: &str, id: &str) {
     let doc = &state(s).doc;
@@ -25,9 +41,32 @@ pub fn add(s: &mut App, uid: &str, id: &str) {
 
 /// A new section of session `uid`, after the others, its name field open in its header.
 pub fn create(s: &mut App, uid: &str, tx: &mut Tx) {
+    place_many(s, vec![uid.to_owned()], None, tx);
+}
+
+/// Move a project's chats in one update.
+pub(crate) fn place_many(s: &mut App, members: Vec<String>, destination: Option<&str>, tx: &mut Tx) {
+    if members.is_empty() {
+        return;
+    }
+    if let Some(id) = destination {
+        let Some(section) = state(s).doc.get(id) else { return };
+        // Doc::pull prunes empty sections. Keep existing destination members in place.
+        let existing: std::collections::HashSet<_> = section.members.iter().collect();
+        let additions: Vec<_> = members.into_iter().filter(|uid| !existing.contains(uid)).collect();
+        if !additions.is_empty() {
+            update(s, |doc| {
+                doc.pull(&additions);
+                if let Some(section) = doc.get_mut(id) {
+                    section.members.extend(additions);
+                }
+            });
+        }
+        return;
+    }
     let id = crate::windows::store::new_id();
     let name = state(s).doc.unique_name(t!("rune.sections.new"), &id);
-    let section = Section { id: id.clone(), name: name.clone(), collapsed: false, members: vec![uid.to_owned()] };
+    let section = Section { id: id.clone(), name: name.clone(), collapsed: false, members };
     update(s, |d| {
         d.pull(&section.members);
         d.sections.push(section);

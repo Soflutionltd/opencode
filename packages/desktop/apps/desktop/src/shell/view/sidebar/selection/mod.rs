@@ -9,6 +9,7 @@
 mod actions;
 mod machine;
 mod model;
+pub(crate) mod projects;
 mod view;
 
 use opencode_kernel::{EscapeLayer, Feature, KernelBuilder, OverlayRegistration, Slot};
@@ -71,6 +72,8 @@ enum PruneStamp {
 pub(crate) struct SidebarSelectionStore {
     pub(crate) state: SidebarSelectionState,
     pub(crate) last_mode: Option<NavSurface>,
+    removing: Option<projects::Removal>,
+    delete_project: Option<(ServerKey, opencode_kit::model::Project)>,
     pub(crate) confirm_delete: Option<Vec<(ServerKey, String)>>,
     pub(crate) mod_held: bool,
     prune_stamp: Option<PruneStamp>,
@@ -108,7 +111,7 @@ pub(crate) fn enabled(s: &App) -> bool {
     s.shows_sidebar()
         && s.nav_surface() != NavSurface::Narrow
         && !crate::tabs::sections::on(s)
-        && crate::session::meta::flags::any_server_flag(s, "sidebar_multi_select")
+        && (crate::view::arc::enabled() || crate::session::meta::flags::any_server_flag(s, "sidebar_multi_select"))
 }
 
 /// Whether a sidebar multi-selection is currently non-empty.

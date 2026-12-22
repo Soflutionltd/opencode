@@ -397,6 +397,26 @@ impl Server {
         })
     }
 
+    /// Read all root pages before showing a destructive project count. A partial index
+    /// (the sidebar only loads the latest page) must never be treated as complete.
+    pub async fn fetch_chat_roots(&self, archived: bool) -> Result<Vec<SessionInfo>, WireError> {
+        let mut path = format!("/api/session?parentID=null&archived={archived}&order=desc&limit=500");
+        let mut seen = std::collections::HashSet::new();
+        let mut roots = Vec::new();
+        loop {
+            let (page, next) = self.get_json_within_with(
+                &path, SESSION_GET_TIMEOUT, SessionInfo::parse_sessions_page_bytes,
+            ).await?;
+            let full = page.len() >= 500;
+            roots.extend(page);
+            let Some(cursor) = next.filter(|_| full) else { return Ok(roots) };
+            if !seen.insert(cursor.clone()) {
+                return Err(WireError::new("GET", "/api/session", WireKind::Shape("repeated page cursor".into())));
+            }
+            path = format!("/api/session?cursor={}&limit=500", encode_component(&cursor));
+        }
+    }
+
     /// Reads one session (`GET /api/session/:id`), streaming raw UTF-8 JSON bytes directly into
     /// [`SessionInfo`] without building an intermediate `Value` DOM.
     pub async fn fetch_session(&self, id: &str) -> Result<SessionInfo, WireError> {

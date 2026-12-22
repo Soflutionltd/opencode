@@ -8,6 +8,27 @@ use super::view_model::{ListView, Row};
 use crate::App;
 
 
+/// Use the server archive (including its undo trail and rollback), never the temporary Hide flag.
+pub(crate) fn set_archived(s: &mut App, server: &opencode_kit::servers::ServerKey, id: &str, archive: bool, tx: &mut Tx) {
+    let applied = crate::servers::runtime::with_server(s, server, |s| {
+        let session = s.session(id).or_else(|| s.inbox_archived().iter().find(|info| info.id == id));
+        let Some(info) = session else { return false };
+        if info.parent.is_some() || info.is_archived() == archive {
+            return true;
+        }
+        if archive {
+            s.archive_session(id, tx);
+        } else {
+            s.unarchive_session(id);
+        }
+        true
+    });
+    if applied != Some(true) {
+        let action = if archive { opencode_i18n::t!("command.session.archive") } else { opencode_i18n::t!("command.session.unarchive") };
+        crate::status_toast::fail(s, action, opencode_i18n::t!("common.requestFailed"));
+    }
+}
+
 /// What UID to select when `uid` leaves the list: the next row at `<= depth`, else the one before.
 pub fn next_after_removal(view: &ListView, uid: &str) -> Option<String> {
     let idx = view.order.iter().position(|u| u == uid)?;

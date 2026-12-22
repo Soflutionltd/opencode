@@ -263,7 +263,7 @@ pub(super) fn open_session_menu(
     crate::session_menu::hydrate(s);
     let target = Target::on(server, id, Spot::Row);
     let regenerating = s.kernel.slots.get(&crate::session_menu::MENUS).generating(server, id);
-    let (read, copy_sub, plugins) = crate::servers::runtime::with_server(s, server, |s| {
+    let (mut read, copy_sub, plugins) = crate::servers::runtime::with_server(s, server, |s| {
         (
             crate::session_menu::read_toggle_line(s, &target).and_then(|line| match line {
                 crate::session_menu::Line::Item(i) => Some(Item::new(i.id, i.title)),
@@ -275,8 +275,13 @@ pub(super) fn open_session_menu(
     })
     .unwrap_or_default();
     let muted = crate::session_menu::preferences::muted(server, id);
-    // Rename, Copy and Export first, then everything else.
-    let mut menu = Menu::new(t!("command.category.session")).item(Item::new("rename", t!("common.rename")).enabled(!regenerating));
+    let live = crate::view::arc::enabled();
+    let pin = Item::new("pin", if pinned { t!("sidebar.recent.unpin") } else { t!("sidebar.recent.pin") });
+    let mut menu = Menu::new(t!("command.category.session"));
+    if live {
+        menu = menu.item(pin.clone());
+    }
+    menu = menu.item(Item::new("rename", t!("common.rename")).icon(&ic::EDIT).enabled(!regenerating));
     if let Some(crate::session_menu::Line::Sub { id: sid, title, enabled, menu: sub }) = copy_sub {
         menu = menu.submenu_enabled(sid, title, enabled, sub);
     }
@@ -288,20 +293,52 @@ pub(super) fn open_session_menu(
     if !plugins.is_empty() {
         menu = menu.separator().items(plugins);
     }
-    menu = menu
-        .separator()
-        .item(Item::new("pin", if pinned { t!("sidebar.recent.unpin") } else { t!("sidebar.recent.pin") }));
+    menu = menu.separator();
+    if live {
+        menu = menu.items(read.take());
+    } else {
+        menu = menu.item(pin);
+    }
     // Rune-only (`pin_drag.rs`): official Recent's pinned rows offer these (`sidebar.recent.moveUp`).
     if let Some((at, count)) = super::pin_drag::position(s, server, id).filter(|&(_, count)| count > 1) {
         menu = menu
             .item(Item::new("pin-up", t!("sidebar.recent.moveUp")).enabled(at > 0))
             .item(Item::new("pin-down", t!("sidebar.recent.moveDown")).enabled(at + 1 < count));
     }
+    let destinations = if live && archive_action == ArchiveAction::Archive {
+        crate::servers::runtime::with_server(s, server, |s| {
+            let current = s.session(id).and_then(|chat| s.project_for_session(chat));
+            s.projects.iter()
+                .filter(|project| !project.directory.is_empty() && !s.is_project_closed(&project.id))
+                .filter(|project| current.is_none_or(|here| here.id != project.id && here.directory != project.directory))
+                .map(|project| (project.id.clone(), project.directory.clone(), project.name.clone()))
+                .collect::<Vec<_>>()
+        }).unwrap_or_default()
+    } else {
+        Vec::new()
+    };
+    if !destinations.is_empty() {
+        let title = t!("rune.arc.moveProject");
+        let mut projects = Menu::new(title);
+        for (index, (_, directory, name)) in destinations.iter().enumerate() {
+            let label = if name.is_empty() || destinations.iter().filter(|(_, _, other)| other == name).count() > 1 {
+                let mut parts = directory.rsplit(['/', '\\']).filter(|part| !part.is_empty()).take(2).collect::<Vec<_>>();
+                parts.reverse();
+                parts.join("/")
+            } else {
+                name.clone()
+            };
+            projects = projects.item(Item::new(format!("project:{index}"), label));
+        }
+        menu = menu.submenu("project", title, projects);
+    }
     if !pinned && !archived && !id.is_empty() {
         menu = menu.submenu("sec:add", t!("rune.sections.addTo"), crate::view::sidebar::sections::session_add_to(s, uid));
     }
+    if !live {
+        menu = menu.items(read);
+    }
     menu = menu
-        .items(read)
         .items((!id.is_empty()).then(|| Item::new("mute", if muted { t!("sidebar.recent.unmute") } else { t!("sidebar.recent.mute") })));
     if archive_action == ArchiveAction::ShowAgain {
         menu = menu.item(Item::new("unhide", t!("sidebar.recent.unhide")));
@@ -309,7 +346,19 @@ pub(super) fn open_session_menu(
     if !archived {
         menu = menu.submenu("hide", t!("rune.navigation.rowAction.hide"), hide_menu(t!("rune.navigation.rowAction.hide"), false));
     }
-    menu = menu.item(Item::new("delete", format!("{}\u{2026}", t!("common.delete"))).danger(true));
+    if live && archive_action == ArchiveAction::Archive {
+        menu = menu.separator();
+        let mut fork = Menu::new(t!("rune.arc.fork")).item(Item::new("fork-all", t!("dialog.fork.full")));
+        if s.active_session_id() == Some(id) && crate::servers::runtime::active(s) == server && s.can_fork_session() {
+            fork = fork.item(Item::new("fork-message", t!("command.session.fork")));
+        }
+        menu = menu.submenu_icon("fork", t!("rune.arc.fork"), &ic::FORK, fork);
+        menu = menu.item(Item::new("window", t!("rune.arc.newWindow")).enabled(s.persists()));
+        menu = menu.separator().item(Item::new("archive", t!("common.archive")).icon(&ic::ARROW_DOWN_TO_LINE));
+    } else if live && archive_action == ArchiveAction::Unarchive {
+        menu = menu.item(Item::new("unarchive", t!("sidebar.inbox.unarchive")).icon(&ic::RESET));
+    }
+    menu = menu.item(Item::new("delete", format!("{}\u{2026}", t!("common.delete"))).icon(&ic::OUTLINE_TRASH).danger(true));
     let (srv, sid, suid) = (server.clone(), id.to_owned(), uid.to_owned());
     s.kernel.slots.get_mut(&crate::session_menu::MENUS).on = Some(target.clone());
     tx.instant();
@@ -336,6 +385,64 @@ pub(super) fn open_session_menu(
             "unhide" => super::hide::unhide(s, &srv, &sid),
             hide if apply_hide(s, &srv, &sid, activity, hide, tx) => {}
             section if section.starts_with("sec:") && crate::view::sidebar::sections::run_session_menu(s, &suid, section, tx) => {}
+            "archive" | "unarchive" => super::archive::set_archived(s, &srv, &sid, picked == "archive", tx),
+            #[cfg(not(target_arch = "wasm32"))]
+            "fork-all" => {
+                use crate::session_menu::SessionMenuHost as _;
+                use opencode_feature_history::fork::{fork_target, machine::Target};
+                if crate::servers::runtime::active(s) != &srv {
+                    crate::servers::runtime::switch(s, &srv);
+                }
+                if crate::servers::runtime::active(s) == &srv && s.session(&sid).is_some_and(|info| info.parent.is_none()) {
+                    s.open_session(&srv, &sid, tx);
+                    if s.active_session_id() == Some(sid.as_str()) {
+                        fork_target(s, &sid, Target::Full, tx);
+                    }
+                }
+            }
+            "fork-message" if crate::servers::runtime::active(s) == &srv && s.active_session_id() == Some(sid.as_str()) => {
+                s.open_fork_dialog(tx);
+            }
+            #[cfg(not(target_arch = "wasm32"))]
+            "window" => {
+                let tab = crate::servers::runtime::with_server(s, &srv, |s| {
+                    let info = s.session(&sid)?;
+                    Some(crate::tabs::Tab::session_on(sid.clone(), srv.clone(), info.title.to_string(), info.directory.to_string()))
+                }).flatten();
+                if tab.and_then(|tab| crate::windows::open_session_window(s, tab)).is_none() {
+                    crate::status_toast::fail(s, t!("common.requestFailed"), t!("rune.arc.newWindow"));
+                }
+            }
+            action if action.starts_with("project:") => {
+                let Some((project, directory, _)) = action.strip_prefix("project:")
+                    .and_then(|index| index.parse::<usize>().ok())
+                    .and_then(|index| destinations.get(index)) else { return };
+                let scheduled = crate::servers::runtime::with_server(s, &srv, |s| {
+                    if s.is_project_closed(project) || s.project(project).is_none_or(|p| p.directory != *directory)
+                        || s.session(&sid).is_none_or(|chat| chat.is_archived() || chat.parent.is_some())
+                        || !matches!(&*s.source, crate::Source::Live { writes: Some(_), .. })
+                    {
+                        return false;
+                    }
+                    if s.run_expected(&sid) {
+                        crate::status_toast::fail(s, t!("session.location.moveFailed"), t!("plugin.details.move.running"));
+                        return true;
+                    }
+                    let directory = directory.clone();
+                    s.job_async(move |server| async move {
+                        let moved = server.move_session(&sid, &directory).await;
+                        Box::new(move |s: &mut App, _: &mut Tx| {
+                            if let Err(error) = moved {
+                                crate::status_toast::failed_wire(s, t!("session.location.moveFailed"), &error);
+                            }
+                        }) as crate::jobs::Apply
+                    });
+                    true
+                });
+                if scheduled != Some(true) {
+                    crate::status_toast::fail(s, t!("session.location.moveFailed"), t!("common.retry"));
+                }
+            }
             "delete" => s.ask_delete_on(&srv, &sid),
             other => crate::session_menu::run(s, &target, other, tx),
         }
