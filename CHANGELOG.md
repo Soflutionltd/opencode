@@ -2,6 +2,10 @@
 
 Release notes for OpenCode V2, newest first.
 
+## Soflution Desktop 0.0.19 (2026-12-23)
+
+- Wait for plugins to load before listing MCP servers in the bundled CLI so a cold start does not report an empty configuration prematurely.
+
 ## Soflution Desktop 0.0.18 (2026-12-23)
 
 - Check Claude quotas from CodexBar against the Claude Code subscription used by ArcCode. Hide readings for unmatched accounts, ambiguous configurations and API connections.
