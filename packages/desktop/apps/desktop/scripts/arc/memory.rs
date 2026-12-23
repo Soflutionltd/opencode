@@ -83,6 +83,11 @@ fn main() -> Result<(), String> {
     std::env::set_var("MEMORYPILOT_CROSS_RERANK", "0");
     std::env::set_var("MEMORYPILOT_EMBED_MODEL", "default");
     std::env::set_var("MEMORYPILOT_EMBED_POOL_SIZE", "1");
+    if std::env::args().nth(1).as_deref() == Some(embedding::shared::WORKER) {
+        return embedding::shared::serve().map_err(|error| error.to_string());
+    }
+    // Opening the database from Settings can also backfill missing vectors.
+    embedding::shared::enable()?;
     let path = std::path::PathBuf::from(
         std::env::var_os("MEMORYPILOT_DB").ok_or("Missing project database")?,
     );

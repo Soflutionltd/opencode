@@ -2,6 +2,10 @@
 
 Release notes for OpenCode V2, newest first.
 
+## Soflution Desktop 0.0.31 (2026-12-23)
+
+- Share one local Embed 1 worker across simultaneous agents using bundled MemoryPilot 4.21.5 on macOS, including indexing from Settings. The worker exits after a minute of inactivity. Notes, permissions and query caches remain with each project.
+
 ## Soflution Desktop 0.0.30 (2026-12-23)
 
 - Bundle MemoryPilot 4.21.4 to speed up the first semantic search in a project. Existing notes and cached embeddings remain compatible.
