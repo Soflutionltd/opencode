@@ -43,6 +43,7 @@ import { Tool } from "../tool.js"
 import { SessionAffinity } from "./affinity.js"
 import { SessionHookMessage } from "./hook-message.js"
 import { MediaLimit } from "./media-limit.js"
+import { socketTimeout } from "./runner/agent-policy.js"
 import { SessionModelTransport } from "./model-transport.js"
 import { SessionRunnerModel } from "./runner/model.js"
 import { SessionSchema } from "./schema.js"
@@ -573,8 +574,14 @@ export const layer = Layer.effect(
       const prepared = yield* provider(scope, session.projectID, base)
       // HTTP hooks wrap every HTTP request, including the WebSocket fallback path. The route decides
       // which transport actually carries the request, so both hook families are always offered.
+      const idleTimeout = socketTimeout(
+        input.webSocket === "session",
+        model.transport === "websocket",
+        SessionModelTransport.IDLE_TIMEOUT_MS,
+        model.chunkTimeout === false ? undefined : model.chunkTimeout,
+      )
       const interceptor: SessionModelTransport.Interceptor | undefined =
-        input.webSocket === "session" && model.transport === "websocket"
+        idleTimeout !== null
           ? {
               handshake: (connect) =>
                 hooks
@@ -600,11 +607,11 @@ export const layer = Layer.effect(
         request: prepared.request,
         options: {
           ...prepared.options,
-          ...(interceptor
+          ...(idleTimeout !== null
             ? {
                 webSocket: {
                   session: session.id,
-                  idleTimeout: model.chunkTimeout ?? SessionModelTransport.IDLE_TIMEOUT_MS,
+                  idleTimeout: model.chunkTimeout ?? idleTimeout,
                 },
               }
             : {}),

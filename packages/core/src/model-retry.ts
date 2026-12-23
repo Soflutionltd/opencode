@@ -1,7 +1,8 @@
 export * as ModelRetry from "./model-retry.js"
 
+import { NativeReconnect, nativeNotRun } from "./session/runner/agent-policy.js"
 import { AIError } from "@opencode/ai/effect"
-import { Clock, Duration, Effect, Pull, Schedule } from "effect"
+import { Clock, Duration, Effect, Pull, Random, Schedule } from "effect"
 
 interface Input {
   readonly cause: AIError
@@ -73,6 +74,21 @@ const unreachableSchedule = Schedule.max([
 const MAX_TIMEOUT_RETRIES = 3
 
 export const policy = Effect.gen(function* () {
+  if (NativeReconnect) {
+    const reconnect = new NativeReconnect()
+    return (input: Input) =>
+      Effect.gen(function* () {
+        const reason = input.cause.reason
+        if (isCertificateFailure(reason)) return undefined
+        const now = yield* Clock.currentTimeMillis
+        const random = yield* Random.next
+        const after = reason._tag === "Provider" || reason._tag === "RateLimit" ? reason.retryAfterMs : undefined
+        return (
+          reconnect.decide(now, isUnreachable(input.cause), reason._tag === "Timeout", input.retry, random, after) ??
+          undefined
+        )
+      })
+  }
   const step = yield* Schedule.toStep(schedule)
   const unreachable = yield* Schedule.toStep(unreachableSchedule)
   let attempt = 1
@@ -117,6 +133,16 @@ const ONE_SHOT_RETRIES = 3
 const NOT_SENT_CODES = new Set(["ECONNREFUSED", "ENOTFOUND", "EAI_AGAIN"])
 
 const notRun = (error: AIError) => {
+  if (nativeNotRun) {
+    const reason = error.reason
+    return nativeNotRun(
+      reason._tag,
+      reason.http?.headers["x-should-retry"] ?? "",
+      reason._tag === "Network" && reason.delivery === "not-sent",
+      reason._tag === "Network" ? (reason.code ?? "") : "",
+      reason.http?.status,
+    )
+  }
   if (error.reason._tag === "ContentFilter") return false
   if (error.reason.http !== undefined && error.reason.http.status >= 400) {
     const hint = error.reason.http.headers["x-should-retry"]

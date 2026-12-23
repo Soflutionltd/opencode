@@ -14,7 +14,19 @@ if (
   Zstd.decompress !== binding.decompressSnapshot
 )
   throw new Error("Missing native snapshot codec")
-for (const name of ["StepPolicy", "settle", "DrainPolicy", "inboxReach", "nativePlan"] as const) {
+for (const name of [
+  "ToolBatch",
+  "completeTools",
+  "nativeBounds",
+  "socketTimeout",
+  "nativeNotRun",
+  "NativeReconnect",
+  "StepPolicy",
+  "settle",
+  "DrainPolicy",
+  "inboxReach",
+  "nativePlan",
+] as const) {
   if (typeof binding[name] !== "function" || policy[name] !== binding[name])
     throw new Error("Missing native agent binding: " + name)
 }

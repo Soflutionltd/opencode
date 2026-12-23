@@ -1,7 +1,53 @@
 import { describe, expect, test } from "bun:test"
-import { settle, StepPolicy } from "@opencode/core/session/runner/agent-policy"
+import { completeTools, settle, socketTimeout, StepPolicy, ToolBatch } from "@opencode/core/session/runner/agent-policy"
 
 describe("agent step policy", () => {
+  test("hosted calls leave local slots intact and a late success cannot undo a terminal tool", () => {
+    const batch = new ToolBatch(false)
+    expect(batch.dispatch(true, true)).toBe("hosted")
+    expect(batch.dispatch(false, false)).toBe("execute")
+    expect(batch.dispatch(false, true)).toBe("execute")
+    expect(batch.ended).toBe(false)
+    batch.succeeded(1)
+    expect(batch.ended).toBe(true)
+    batch.succeeded(0)
+    expect(batch.ended).toBe(true)
+    expect(() => batch.succeeded(2)).toThrow()
+  })
+
+  test("the last step blocks local work but still permits its terminal tool", () => {
+    const batch = new ToolBatch(true)
+    expect(batch.dispatch(false, false)).toBe("blocked")
+    expect(batch.dispatch(false, true)).toBe("execute")
+    batch.succeeded(1)
+    expect(batch.ended).toBe(true)
+  })
+
+  test("a declined interaction or an interruption takes precedence over retry", () => {
+    const exits = {
+      retry: true,
+      streamFailed: false,
+      interaction: false,
+      user: false,
+      closed: false,
+      interrupted: false,
+      toolFailed: false,
+      joinFailed: false,
+    }
+    expect(completeTools(exits)).toBe("retry")
+    expect(completeTools({ ...exits, interaction: true, user: true })).toBe("stop")
+    expect(completeTools({ ...exits, interaction: true, closed: true })).toBe("resume")
+    expect(completeTools({ ...exits, interrupted: true, toolFailed: true })).toBe("tool")
+    expect(completeTools({ ...exits, interrupted: true, joinFailed: true })).toBe("join")
+  })
+
+  test("only a session WebSocket receives an idle timeout", () => {
+    expect(socketTimeout(false, true, 500)).toBeNull()
+    expect(socketTimeout(true, false, 500)).toBeNull()
+    expect(socketTimeout(true, true, 500)).toBe(500)
+    expect(socketTimeout(true, true, 500, 0)).toBe(0)
+  })
+
   test("a terminal tool or the last allowed step prevents tool continuation", () => {
     expect(settle("tool-calls", true, true, false, false)).toBe("continue")
     expect(settle("tool-calls", true, true, true, false)).toBe("idle")

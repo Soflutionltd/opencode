@@ -2,6 +2,10 @@
 
 Release notes for OpenCode V2, newest first.
 
+## Soflution Desktop 0.0.27 (2026-12-23)
+
+- Run tool dispatch, completion, output trimming and provider reconnection policies in Rust for internal Mac builds. Preserve host permissions, provider credentials and plugin interception.
+
 ## Soflution Desktop 0.0.26 (2026-12-23)
 
 - Move inbox ordering and session scheduling into a standalone Rust agent engine in internal Mac builds. Preserve queued controls, step limits and session handoffs.

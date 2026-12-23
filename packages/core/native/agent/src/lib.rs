@@ -1,4 +1,5 @@
 //! Node-API adapter. All decisions live in the runtime-independent engine.
+pub mod execution;
 pub mod snapshot;
 
 use arccode_agent_engine::scheduler::{self, Action, Boundary, Drain, Item, Position, Reach};

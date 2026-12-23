@@ -8,6 +8,7 @@ import { makeGlobalNode, makeLocationNode } from "@opencode/util/effect/app-node
 import { FSUtil } from "@opencode/util/fs-util"
 import { Global } from "@opencode/util/global"
 import { Identifier } from "@opencode/schema/identifier"
+import { nativeBounds } from "./session/runner/agent-policy.js"
 import { FileRetention } from "./file-retention.js"
 import { State } from "./state.js"
 
@@ -241,6 +242,32 @@ export function keepEnds(
   maxBytes: number,
   maxLines?: number,
 ) {
+  // The full output is encoded from a JS string. Shell fragments may instead
+  // be partial or binary, so keep their incremental decoder in the host.
+  if (
+    nativeBounds &&
+    head === tail &&
+    size === head.length &&
+    tailFrom === 0 &&
+    maxLines !== undefined &&
+    Number.isInteger(maxLines) &&
+    maxLines >= 0 &&
+    maxLines <= 0xffffffff &&
+    Number.isInteger(maxBytes) &&
+    maxBytes >= 0 &&
+    maxBytes <= 0xffffffff &&
+    isUtf8(head)
+  ) {
+    const [to, from] = nativeBounds(head, maxBytes, maxLines)
+    const start = head.subarray(0, to)
+    const end = tail.subarray(from)
+    return {
+      start,
+      end,
+      endCutsLine: end.length > 0 && from > 0 && tail[from - 1] !== 10,
+      cut: Math.max(0, size - start.length - end.length),
+    }
+  }
   const headSize = Math.min(size, Math.ceil(maxBytes / 2))
   const tailStart = Math.max(0, size - Math.floor(maxBytes / 2))
   const start = head.subarray(
@@ -328,7 +355,6 @@ function endStart(bytes: Buffer, from: number, count: number | undefined) {
 function snapEnd(bytes: Buffer, minFrom: number) {
   if (minFrom === 0 || bytes[minFrom - 1] === 10) return minFrom
   const lineStart = bytes.indexOf(10, minFrom) + 1
-  if (lineStart > 0 && lineStart < bytes.length && lineStart - minFrom < (bytes.length - minFrom) / 2)
-    return lineStart
+  if (lineStart > 0 && lineStart < bytes.length && lineStart - minFrom < (bytes.length - minFrom) / 2) return lineStart
   return splitCharacter(bytes, minFrom, false)?.end ?? minFrom
 }

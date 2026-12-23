@@ -4,7 +4,7 @@ version = 4
 
 [[package]]
 name = "arccode-agent"
-version = "0.0.26"
+version = "0.0.27"
 dependencies = [
  "arccode-agent-engine",
  "napi",
@@ -15,7 +15,7 @@ dependencies = [
 
 [[package]]
 name = "arccode-agent-engine"
-version = "0.0.26"
+version = "0.0.27"
 
 [[package]]
 name = "bitflags"

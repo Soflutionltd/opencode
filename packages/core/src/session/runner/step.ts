@@ -18,7 +18,7 @@ import { SessionUsage } from "../usage.js"
 import { SessionRunnerModel } from "./model.js"
 import { createStreamEventPublisher } from "./publish-stream-event.js"
 import { SessionRunnerRetry } from "./retry.js"
-import { settle } from "./agent-policy.js"
+import { completeTools, settle, ToolBatch } from "./agent-policy.js"
 
 export type Outcome = Data.TaggedEnum<{
   Completed: { readonly needsContinuation: boolean }
@@ -106,7 +106,7 @@ export const make = Effect.gen(function* () {
       pendingSnapshot: Fiber.join(pendingStartSnapshot),
       started,
     })
-    let endsTurn = false
+    const batch = new ToolBatch(input.lastStep === true)
     const toolRuns: Array<{
       readonly call: ToolCall
       readonly fiber: Fiber.Fiber<void, SessionModelRequest.InteractionError>
@@ -127,9 +127,8 @@ export const make = Effect.gen(function* () {
     // A daemon ticket, or with full_codemode a planned Code Mode handoff that issued no ticket: either leaves the
     // interrupted step as a crash would for the next server to settle.
     const handingOff = () => input.handoffPrepared?.() === true
-    const executeTool = (call: ToolCall, cancel: Cancel) => {
-      if (input.lastStep && call.name !== input.endsTurnTool)
-        return new Tool.Error({ message: "Tools are disabled on the last step." })
+    const executeTool = (call: ToolCall, cancel: Cancel, blocked: boolean) => {
+      if (blocked) return new Tool.Error({ message: "Tools are disabled on the last step." })
       return input.prepared.executeTool({
         sessionID: input.sessionID,
         agent: input.agent,
@@ -154,16 +153,19 @@ export const make = Effect.gen(function* () {
           if (!publisher.hasStarted()) yield* Fiber.join(pendingStartSnapshot)
           yield* publisher.publish(event)
           if (firstOutputAt === undefined && publisher.outputStarted()) firstOutputAt = yield* Clock.currentTimeMillis
-          if (event.type !== "tool-call" || event.providerExecuted) return
+          if (event.type !== "tool-call") return
+          const dispatch = batch.dispatch(event.providerExecuted === true, event.name === input.endsTurnTool)
+          if (dispatch === "hosted") return
+          const slot = toolRuns.length
           const cancel = makeCancel()
           toolRuns.push({
             call: event,
             cancel,
             fiber: yield* Effect.uninterruptibleMask((restore) =>
-              restore(executeTool(event, cancel)).pipe(
+              restore(executeTool(event, cancel, dispatch === "blocked")).pipe(
                 Effect.flatMap(toolOutput.truncate),
                 Effect.flatMap((outcome) => {
-                  if (input.endsTurnTool !== undefined && event.name === input.endsTurnTool) endsTurn = true
+                  batch.succeeded(slot)
                   return publisher.toolExecution(event.id, event.name, outcome)
                 }),
                 Effect.catchTag("Tool.Error", (error) =>
@@ -402,28 +404,34 @@ export const make = Effect.gen(function* () {
             })
         }
 
-        if (llmError && retry?.retry && tools.interactions.length === 0 && !tools.interrupted)
+        const completion = completeTools({
+          retry: llmError !== undefined && retry?.retry === true,
+          streamFailed: Exit.isFailure(stream),
+          interaction: tools.interactions.length > 0,
+          user: tools.interactions.some((interaction) => interaction.user),
+          closed: tools.interactions.length > 0 && input.isLocationClosed(),
+          interrupted: tools.interrupted,
+          toolFailed: tools.failure !== undefined,
+          joinFailed: Exit.isFailure(joined),
+        })
+        if (completion === "retry" && llmError && retry?.retry)
           return Outcome.Retry({ error: llmError, decision: retry, freshAssistant: true })
-
-        if (Exit.isFailure(stream)) return yield* Effect.failCause(stream.cause)
-        if (tools.interactions.length > 0) {
-          // A user rejection still stops the session if a sibling was cancelled by a reload.
-          if (tools.interactions.some((interaction) => interaction.user)) {
-            if (input.stopReason) yield* input.stopReason("user")
-            return yield* Effect.interrupt
-          }
-          // Only a closed Location hands off to a new one. Otherwise keep the claim for restart.
-          if (input.isLocationClosed()) return Outcome.Completed({ needsContinuation: true })
+        if (completion === "stream" && Exit.isFailure(stream)) return yield* Effect.failCause(stream.cause)
+        if (completion === "stop") {
+          if (input.stopReason) yield* input.stopReason("user")
           return yield* Effect.interrupt
         }
-        if (tools.interrupted && tools.failure) return yield* Effect.failCause(tools.failure)
-        if (tools.interrupted && Exit.isFailure(joined)) return yield* Effect.failCause(joined.cause)
+        if (completion === "resume") return Outcome.Completed({ needsContinuation: true })
+        if (completion === "interrupt") return yield* Effect.interrupt
+        if (completion === "tool" && tools.failure) return yield* Effect.failCause(tools.failure)
+        if (completion === "join" && Exit.isFailure(joined)) return yield* Effect.failCause(joined.cause)
+        if (completion !== "settle") throw new Error("Invalid tool completion")
         if (record.failure) return yield* new StepFailedError({ error: record.failure })
         const action = settle(
           record.finish?.finish ?? "",
           record.hasVisibleOutput,
           record.needsContinuation,
-          endsTurn,
+          batch.ended,
           input.lastStep === true,
         )
         if (action === "length" || action === "length-continue")

@@ -108,3 +108,70 @@ export class DrainPolicy {
     this.phase = continuing ? "Continue" : "BetweenTurns"
   }
 }
+
+export class ToolBatch {
+  private readonly terminal: boolean[] = []
+  ended = false
+
+  constructor(private readonly lastStep: boolean) {}
+
+  dispatch(hosted: boolean, terminal: boolean) {
+    if (hosted) return "hosted"
+    this.terminal.push(terminal)
+    return this.lastStep && !terminal ? "blocked" : "execute"
+  }
+
+  succeeded(slot: number) {
+    if (this.terminal[slot] === undefined) throw new Error("Unknown tool slot")
+    this.ended ||= this.terminal[slot]
+  }
+}
+
+export function completeTools(exits: {
+  retry: boolean
+  streamFailed: boolean
+  interaction: boolean
+  user: boolean
+  closed: boolean
+  interrupted: boolean
+  toolFailed: boolean
+  joinFailed: boolean
+}) {
+  if (exits.retry && !exits.interaction && !exits.interrupted) return "retry"
+  if (exits.streamFailed) return "stream"
+  if (exits.interaction) {
+    if (exits.user) return "stop"
+    return exits.closed ? "resume" : "interrupt"
+  }
+  if (exits.interrupted && exits.toolFailed) return "tool"
+  if (exits.interrupted && exits.joinFailed) return "join"
+  return "settle"
+}
+
+export function socketTimeout(session: boolean, websocket: boolean, defaultTimeout: number, timeout?: number) {
+  return session && websocket ? (timeout ?? defaultTimeout) : null
+}
+
+export const nativeBounds: ((bytes: Uint8Array, maxBytes: number, maxLines: number) => [number, number]) | undefined =
+  undefined
+
+export const nativeNotRun:
+  | ((kind: string, hint: string, notSent: boolean, code: string, status?: number) => boolean)
+  | undefined = undefined
+
+export const NativeReconnect:
+  | (new () => {
+      decide(
+        now: number,
+        offline: boolean,
+        timeout: boolean,
+        retryable: boolean,
+        random: number,
+        retryAfter?: number,
+      ): {
+        attempt: number
+        delay: number
+        retry: boolean
+      } | null
+    })
+  | undefined = undefined

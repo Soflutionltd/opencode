@@ -1,7 +1,9 @@
 //! One policy per step and one scheduler per session drain. No runtime or I/O dependencies.
 #![forbid(unsafe_code)]
 
+pub mod provider;
 pub mod scheduler;
+pub mod tools;
 
 /// Called only after stream, tool and permission failures have been handled.
 pub fn settle(
