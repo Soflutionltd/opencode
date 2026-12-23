@@ -18,7 +18,7 @@ extract() {
 mkdir -p "$work"
 : > "$work/components.lock"
 extract hub "${ARCCODE_HUB_SOURCE:-$projects/McpHub}" 303ea9754f47ccf86608543f57222ae44a32bc3c
-extract pilot "${ARCCODE_PILOT_SOURCE:-$projects/MemoryPilot}" 9d8ead907ee910e83fa4d8711fa55ed11c295582
+extract pilot "${ARCCODE_PILOT_SOURCE:-$projects/MemoryPilot}" 649bea797c5b569e2eeb3eb2775120798a9cdc90
 model="$bundle/Resources/model-embed-v1"
 mkdir -p "$bundle/MacOS" "$model"
 for file in tokenizer.json encoder.onnx encoder.onnx_data; do

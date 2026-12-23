@@ -2,6 +2,10 @@
 
 Release notes for OpenCode V2, newest first.
 
+## Soflution Desktop 0.0.30 (2026-12-23)
+
+- Bundle MemoryPilot 4.21.4 to speed up the first semantic search in a project. Existing notes and cached embeddings remain compatible.
+
 ## Soflution Desktop 0.0.29 (2026-12-23)
 
 - Bundle MemoryPilot 4.21.3 with its offline Embed 1 model for explicit project notes. Return three compact results by default, with optional detail. Keep project storage separate from the personal vault.
