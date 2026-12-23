@@ -106,6 +106,7 @@ DEFAULT_ICON=$ICON_DIR/icon.icns
 APP_NAME=${OPENCODE_RUNE_APP_NAME:-$PRODUCT_NAME}
 EXE_NAME=${OPENCODE_RUNE_EXECUTABLE:-$DEFAULT_EXE_NAME}
 BUNDLE_ID=${OPENCODE_RUNE_BUNDLE_ID:-$DEFAULT_BUNDLE_ID}
+if [ "$BUNDLE_ID" = com.soflution.opencode.live ]; then export OPENCODE_RUNE_WINDOW_TITLE=ArcCode; fi
 ICON_PATH=${OPENCODE_RUNE_ICON:-$DEFAULT_ICON}
 URL_SCHEME=${OPENCODE_RUNE_URL_SCHEME:-$DEFAULT_URL_SCHEME}
 SQUIRREL_BRIDGE=${OPENCODE_RUNE_SQUIRREL_BRIDGE:-$DEFAULT_SQUIRREL_BRIDGE}
@@ -779,7 +780,12 @@ fi
 cp "$ROOT/LICENSE" "$APP/Contents/Resources/LICENSE"
 cp "$ROOT/THIRD_PARTY_NOTICES.md" "$APP/Contents/Resources/THIRD_PARTY_NOTICES.md"
 
+# Keep the existing app path, executable and identifier for in-place upgrades.
 ESC_NAME=$(xml_escape "$APP_NAME")
+if [ "$BUNDLE_ID" = com.soflution.opencode.live ]; then
+  PRODUCT_NAME=ArcCode
+  ESC_NAME=$PRODUCT_NAME
+fi
 ESC_PRODUCT=$(xml_escape "$PRODUCT_NAME")
 ESC_EXE=$(xml_escape "$EXE_NAME")
 ESC_ID=$(xml_escape "$BUNDLE_ID")

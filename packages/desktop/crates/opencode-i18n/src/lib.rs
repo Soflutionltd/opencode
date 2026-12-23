@@ -54,6 +54,9 @@ pub const BUNDLED_SHARE_FILES: &[&str] = bundle::SHARE_FILES;
 #[cfg(not(bundle_assets))]
 pub const BUNDLED_SHARE_FILES: &[&str] = &[];
 
+/// True for the ArcCode catalog and its corresponding product surfaces.
+pub const ARCCODE: bool = cfg!(arccode);
+
 /// The translator every view reads.
 pub static I18N: rune_i18n::I18n = rune_i18n::I18n::new(&CATALOG);
 

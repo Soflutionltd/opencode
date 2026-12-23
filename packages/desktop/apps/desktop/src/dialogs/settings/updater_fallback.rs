@@ -18,6 +18,7 @@ use rune::{El, Tx};
 
 use crate::App;
 use crate::palette::Pal;
+use crate::updater::msg;
 
 /// Appends the native Updates fallback section when `updater` has not produced its live section,
 /// logging one deduplicated diagnostic line naming every gating state.
@@ -65,13 +66,6 @@ fn log_omission(app: &App, no_plugins: bool, disabled: bool) {
             eprintln!("settings: updater section omitted by plugin_host ({key})");
         }
     });
-}
-
-fn msg(key: &str, fallback: &str) -> String {
-    let lang = opencode_i18n::locale().id();
-    crate::plugin_host::sources::builtin_message("updater", lang, key)
-        .unwrap_or(fallback)
-        .to_owned()
 }
 
 #[derive(serde::Deserialize)]

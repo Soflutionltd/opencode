@@ -992,7 +992,7 @@ dependencies = [
 
 [[package]]
 name = "opencode-desktop"
-version = "0.0.32"
+version = "0.0.33"
 dependencies = [
  "base64",
  "browser-extensions",
@@ -1743,6 +1743,7 @@ name = "opencode-i18n"
 version = "0.0.1"
 dependencies = [
  "rune-i18n",
+ "serde_json",
  "wasm-bindgen",
  "wasm-bindgen-futures",
  "web-sys",

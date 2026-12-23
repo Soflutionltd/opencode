@@ -9,6 +9,7 @@ let fr = false,
   db,
   tab = "mcp",
   library = false,
+  browserOnly = false,
   busy = false
 const t = (en, french) => (fr ? french : en)
 const node = (tag, cls = "", label = "") => {
@@ -41,6 +42,7 @@ async function run(fn) {
       ),
       skill: t("Choose a folder containing SKILL.md.", "Choisissez un dossier contenant SKILL.md."),
       plugin: t("Enter a package with its exact version.", "Précisez le paquet et sa version exacte."),
+      browser: t("Rocketwright is not available on this Mac.", "Rocketwright est indisponible sur ce Mac."),
       connect: t("Connection not confirmed by the provider.", "Connexion non confirmée par le fournisseur."),
       rule: t("Check the server and tool name.", "Vérifiez le nom du serveur et de l’outil."),
     }
@@ -53,7 +55,7 @@ async function run(fn) {
       true,
     )
   } finally {
-    busy = false
+    ;((browserOnly = false), (busy = false))
   }
 }
 function button(label, fn, cls = "") {
@@ -161,6 +163,7 @@ const tabs = () =>
       : {}
 const isProject = () => local && !!db.folder
 function switchPage(key) {
+  browserOnly = false
   page = key
   tab = Object.keys(tabs())[0]
   library = false
@@ -238,6 +241,8 @@ function render() {
     const el = button(
       name,
       () => {
+        if (browserOnly) search.value = ""
+        browserOnly = false
         tab = key
         render()
       },
@@ -276,15 +281,51 @@ function catalog() {
     kind: "plugin",
     name: key + "-artifacts",
     label: { cloudflare: "Cloudflare", s3: "S3", vercel: "Vercel" }[key] + " Artifacts",
-    en: "Publish artifacts · OpenCode",
-    fr: "Publier des fichiers · OpenCode",
+    en: "Publish artifacts",
+    fr: "Publier des fichiers",
     source: "git+https://github.com/anomalyco/opencode.git#path:packages/plugins/" + key + "-artifacts",
   }))
   return [
+    {
+      kind: "mcp",
+      name: "rocketwright",
+      label: t("Browser", "Navigateur"),
+      source: "builtin:rocketwright",
+      en: "Use connected browser profiles with Rocketwright",
+      fr: "Utiliser les profils connectés avec Rocketwright",
+    },
     ...connectors,
     ...skills.map(([name, label, en, fr]) => ({ name, label, en, fr, kind: "skill", source: db.catalog + "/" + name })),
     ...plugins,
   ]
+}
+async function verifyBrowser() {
+  notice(t("Checking browser connection…", "Vérification de la connexion au navigateur…"))
+  const reply = await call("browser")
+  const messages = {
+    offline: t("No browser profile is currently connected.", "Aucun profil de navigateur connecté pour le moment."),
+    unknown: t("Unable to verify the browser connection.", "Impossible de vérifier la connexion au navigateur."),
+    disabled: t("Browser access is disabled.", "L’accès au navigateur est désactivé."),
+    unconfigured: t("Browser access is not configured.", "L’accès au navigateur n’est pas configuré."),
+    launcher: t("Rocketwright is unavailable on this Mac.", "Rocketwright est indisponible sur ce Mac."),
+  }
+  notice(
+    reply.status === "connected"
+      ? t("Connected browser profiles", "Profils de navigateur connectés") + " · " + reply.profiles
+      : (messages[reply.status] ?? messages.unknown),
+    reply.status === "unknown",
+  )
+}
+function managedRow(item) {
+  const hint = item.disabled ? t("Disabled", "Désactivé") : t("Read only", "Lecture seule")
+  if (item.kind !== "mcp" || item.name !== "rocketwright") return row(item.name, hint, item.name[0].toUpperCase())
+  const line = row(
+    t("Browser", "Navigateur"),
+    item.disabled ? hint : t("Managed by your organization", "Géré par votre organisation"),
+    "↗",
+  )
+  if (!item.disabled) line.append(button(t("Verify connection", "Vérifier la connexion"), verifyBrowser, "outline"))
+  return line
 }
 function extensions() {
   if (db.internal)
@@ -297,19 +338,18 @@ function extensions() {
       ),
     )
   const available = catalog()
-  const kindsToShow = search.value ? [tab, ...Object.keys(kinds()).filter((k) => k !== tab)] : [tab]
+  const kindsToShow = search.value && !browserOnly ? [tab, ...Object.keys(kinds()).filter((k) => k !== tab)] : [tab]
   for (const kind of kindsToShow) {
     const filtered = available.filter((i) => i.kind === kind && matches(i.name, i.label, i.en, i.fr, kinds()[kind]))
     const items = (db.internal ? db.managed : db.state.items).filter((i) => i.kind === kind)
     const installed = items.filter(
-      (i) => matches(i.name, i.source, kinds()[kind]) || filtered.some((j) => j.source === i.source),
+      (i) =>
+        matches(i.name, i.source, kinds()[kind]) ||
+        filtered.some((j) => (db.internal ? j.name === i.name : j.source === i.source)),
     )
     if (!library && installed.length) {
       title(kinds()[kind])
-      for (const item of installed)
-        body.append(
-          db.internal ? row(item.name, t("Read only", "Lecture seule"), item.name[0].toUpperCase()) : card(item, true),
-        )
+      for (const item of installed) body.append(db.internal ? managedRow(item) : card(item, true))
     }
     const suggestions = filtered.filter((i) => !items.some((j) => j.source === i.source || j.name === i.name))
     if (suggestions.length && !db.internal) {
@@ -337,7 +377,7 @@ function extensions() {
 function card(item, installed) {
   const info = catalog().find((i) => i.kind === item.kind && i.source === item.source) ?? item
   const el = button("", () => details(item, installed), "item")
-  const badge = node("span", "badge", info.icon ? "" : item.name[0].toUpperCase())
+  const badge = node("span", "badge", info.icon ? "" : (info.label ?? item.name)[0].toUpperCase())
   if (info.icon) {
     const img = node("img")
     img.alt = ""
@@ -395,31 +435,63 @@ function custom() {
 function details(item, installed) {
   const info = catalog().find((i) => i.source === item.source) ?? item
   sheet(info.label ?? item.name)
-  modal.append(
-    paragraph(item.source),
-    paragraph(
-      {
-        mcp: t(
-          "The server receives the arguments sent to its tools. Sign-in may be required.",
-          "Le serveur reçoit les arguments transmis à ses outils. Une connexion peut être nécessaire.",
+  const browser = item.kind === "mcp" && item.source === "builtin:rocketwright"
+  if (browser) {
+    modal.append(
+      paragraph(
+        t(
+          "Rocketwright lets the agent interact with connected browser profiles, including signed-in pages. Enable it only for trusted projects.",
+          "Rocketwright permet à l’agent d’interagir avec les profils connectés, y compris les pages où vous êtes identifié. Réservez cet accès aux projets de confiance.",
         ),
-        skill: t(
-          "These instructions may guide the agent when loaded.",
-          "Ces consignes peuvent guider l’agent une fois chargées.",
+      ),
+    )
+    if (!db.browserAvailable) {
+      modal.append(
+        paragraph(
+          t(
+            "The local Rocketwright launcher was not found. The extension alone does not provide it.",
+            "Le lanceur local Rocketwright est introuvable. L’extension seule ne le fournit pas.",
+          ),
         ),
-        plugin: t(
-          "This plugin can run code with your account permissions. Only enable trusted sources.",
-          "Ce plugin peut exécuter du code avec vos droits. Activez uniquement une source de confiance.",
-        ),
-      }[item.kind],
-    ),
-  )
+      )
+    }
+  } else
+    modal.append(
+      paragraph(item.source),
+      paragraph(
+        {
+          mcp: t(
+            "The server receives the arguments sent to its tools. Sign-in may be required.",
+            "Le serveur reçoit les arguments transmis à ses outils. Une connexion peut être nécessaire.",
+          ),
+          skill: t(
+            "These instructions may guide the agent when loaded.",
+            "Ces consignes peuvent guider l’agent une fois chargées.",
+          ),
+          plugin: t(
+            "This plugin can run code with your account permissions. Only enable trusted sources.",
+            "Ce plugin peut exécuter du code avec vos droits. Activez uniquement une source de confiance.",
+          ),
+        }[item.kind],
+      ),
+    )
   const others = db.state.items.filter((i) => i !== item)
   if (installed) {
     modal.append(
       button(t("Remove from this scope", "Retirer de cette portée"), () => save({ items: others }), "outline"),
     )
-    if (item.kind === "mcp" && !item.disabled && db.folder && (info.label || item.access === "oauth")) {
+    if (browser && !item.disabled) {
+      modal.append(
+        button(
+          t("Verify connection", "Vérifier la connexion"),
+          () => {
+            modal.close()
+            return verifyBrowser()
+          },
+          "outline",
+        ),
+      )
+    } else if (item.kind === "mcp" && !item.disabled && db.folder && (info.label || item.access === "oauth")) {
       modal.append(
         button(
           t("Connect and verify", "Connecter et vérifier"),
@@ -434,6 +506,7 @@ function details(item, installed) {
       )
     }
   }
+  if (browser && !db.browserAvailable && (!installed || item.disabled)) return footer()
   footer(!installed ? t("Add", "Ajouter") : item.disabled ? t("Enable", "Activer") : t("Disable", "Désactiver"), () => {
     const entry = {
       kind: item.kind,
@@ -723,12 +796,28 @@ document.addEventListener("keydown", (event) => {
     search.select()
   }
 })
-search.oninput = draw
+search.oninput = () => {
+  browserOnly = false
+  draw()
+}
 run(async () => {
   const initial = await call("init")
   fr = initial.fr
   document.documentElement.lang = fr ? "fr" : "en"
-  local = !!initial.folder && initial.page !== "extensions"
+  const browser = initial.page === "browser"
+  local = !!initial.folder && (browser || initial.page !== "extensions")
   db = await call("list")
-  switchPage(initial.page)
+  const isBrowser = (item) => item.kind === "mcp" && item.name.toLowerCase() === "rocketwright"
+  if (browser && local && !db.state.items.some(isBrowser) && db.global.items.some(isBrowser)) {
+    local = false
+    db = await call("list")
+  }
+  switchPage(browser ? "extensions" : initial.page)
+  if (browser) {
+    browserOnly = true
+    search.value = t("Browser", "Navigateur")
+    draw()
+    if (db.internal || (db.folder && db.state.items.some((i) => isBrowser(i) && i.source === "builtin:rocketwright")))
+      await verifyBrowser()
+  }
 })

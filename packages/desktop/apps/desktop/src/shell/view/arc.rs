@@ -1,6 +1,7 @@
 //! ArcCode's combined navigation, scoped to the local Live bundle.
 use super::*;
 use opencode_i18n::t;
+use crate::settings::pages::Page;
 use opencode_ui::popup::{self, Item, Menu, MenuButton as _};
 
 #[cfg(target_os = "macos")]
@@ -50,8 +51,7 @@ pub(crate) fn draft_wordmark(width: f32, height: f32, dark: bool) -> Option<El> 
 
 pub(super) const MIN_WIDTH: f32 = 235.0;
 pub(crate) fn enabled() -> bool {
-    cfg!(target_os = "macos")
-        && option_env!("OPENCODE_RUNE_BUNDLE_ID") == Some("com.soflution.opencode.live")
+    opencode_i18n::ARCCODE
 }
 
 pub(crate) fn initialize(s: &mut App) {
@@ -183,7 +183,7 @@ pub(super) fn brand(s: &App, p: &Pal) -> El {
                 .item(Item::new("home", t!("home.title")))
                 .item(Item::new("automations", t!("automations.title")))
                 .item(Item::new("archives", t!("rune.command.session.archived")))
-                .item(Item::new("chrome", t!("rune.arc.chrome")))
+                .item(Item::new("browser", t!("rune.arc.browser")))
                 .item(Item::new("settings", t!("sidebar.settings")));
             popup::open_drawn(
                 s,
@@ -201,8 +201,13 @@ pub(super) fn brand(s: &App, p: &Pal) -> El {
                         s.close_settings();
                         s.open_archived_search(tx);
                     }
-                    Some("chrome") => {
-                        harness_log::open_url(tx, opencode_feature_tips::Tip::Browse.url());
+                    Some("browser") => {
+                        #[cfg(target_os = "macos")]
+                        if opencode_feature_settings::arc::available(s) {
+                            opencode_feature_settings::arc::launch(s, "browser");
+                            return;
+                        }
+                        crate::settings::open_settings_tx(s, Page::Extensions, tx);
                     }
                     Some("settings") => {
                         s.toggle_settings(tx);
@@ -233,7 +238,6 @@ pub(super) fn brand(s: &App, p: &Pal) -> El {
 
 fn shortcuts(s: &App, p: &Pal) -> El {
     use crate::keymap::Bind;
-    use crate::settings::pages::Page;
     use sidebar::action_row;
 
     let (new_chat, tasks, review) = match opencode_i18n::locale().id() {

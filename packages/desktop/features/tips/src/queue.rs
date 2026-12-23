@@ -73,6 +73,11 @@ impl Tip {
     /// Desktop has no local install check for the phone app.
     /// Matches `packages/app/src/tips/model.ts` (`#64583` suppresses Hex on `(hover: none)` devices).
     fn applies(self, installed: &Installed) -> bool {
+        // These link to upstream products. A missing "browse" server tells us
+        // nothing about the profile behind ArcCode's browser connector.
+        if opencode_i18n::ARCCODE && matches!(self, Tip::Browse | Tip::Mobile) {
+            return false;
+        }
         match self {
             Tip::Browse => !installed.browse,
             Tip::Hex => !installed.touch && installed.hex == Some(false),

@@ -48,7 +48,7 @@ if (
     await Bun.stdin.text(),
   ).catch((error: unknown) => ({
     failure:
-      error instanceof Error && /^(folder|name|url|rule|plugin|skill|notes|managed|connect)$/.test(error.message)
+      error instanceof Error && /^(folder|name|url|rule|plugin|skill|notes|managed|connect|browser)$/.test(error.message)
         ? error.message
         : "settings",
   }))

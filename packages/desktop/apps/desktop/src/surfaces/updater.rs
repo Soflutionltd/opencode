@@ -91,7 +91,11 @@ pub enum MenuItem {
 /// The `updater` plugin's message `key` in the current language, else `fallback`.
 pub(crate) fn msg(key: &str, fallback: &str) -> String {
     let lang = opencode_i18n::locale().id();
-    crate::plugin_host::sources::builtin_message("updater", lang, key).unwrap_or(fallback).to_owned()
+    let message = crate::plugin_host::sources::builtin_message("updater", lang, key).unwrap_or(fallback);
+    if opencode_i18n::ARCCODE && !key.starts_with("migration.") {
+        return message.replace("OpenCode", "ArcCode");
+    }
+    message.to_owned()
 }
 
 #[cfg(not(target_arch = "wasm32"))]

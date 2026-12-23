@@ -342,7 +342,6 @@ pub fn dep_version(app: &App) -> u64 {
     pub_version(app)
 }
 
-const PANEL_TITLE: &str = "OpenCode Performance";
 const PREF_NS: &str = "opencode.global.dat";
 const PREF_KEY: &str = "perf.panel";
 
@@ -438,7 +437,7 @@ fn handle_action_inner(app: &mut App, action: PerfAction, tx: &mut Tx) {
                 let gauges = residency::memory_gauges(slot.current_allocator(), heap_live, res.map(|s| s.residency()));
                 let spans = state.recent_host_spans();
                 let attr = PerfAttribution { spans: &spans, gauges: gauges.as_slice() };
-                let mut text = format_summary_text(Some(PANEL_TITLE), &snap, attr);
+                let mut text = format_summary_text(Some(opencode_i18n::t!("rune.performance.title")), &snap, attr);
                 residency::append_summary(&mut text, res);
                 fast_paths::append_summary(&mut text, state.fast_paths().as_ref());
                 let pose_tel = (slot.mode != PanelMode::Seeded)

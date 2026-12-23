@@ -2,6 +2,12 @@
 
 Release notes for OpenCode V2, newest first.
 
+## Soflution Desktop 0.0.33 (2026-12-23)
+
+- Replace the OpenCode Browse promotion with Browser in ArcCode. Check Rocketwright through McpHub without inspecting tabs or treating a disconnected profile as a missing extension.
+- Recognize both managed server configuration formats and distinguish disabled connectors from connected profiles.
+- Use ArcCode in macOS notifications, permission prompts and desktop messages while retaining third-party service names and existing data paths.
+
 ## Soflution Desktop 0.0.32 (2026-12-23)
 
 - Recall recent explicit project decisions from their original user messages in the same folder and workspace. Respect memory settings without copying transcripts to a vault.

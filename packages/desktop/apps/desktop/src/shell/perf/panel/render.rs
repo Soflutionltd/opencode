@@ -10,7 +10,7 @@ use rune_perf_monitor::ui::{
 };
 
 use super::super::{WindowPerf, process};
-use super::{PANEL_TITLE, PERF, PanelMode, SlotEdge, handle_action, perf_theme, residency};
+use super::{PERF, PanelMode, SlotEdge, handle_action, perf_theme, residency};
 use crate::App;
 use crate::palette::Pal;
 
@@ -236,7 +236,7 @@ fn render_edge_inner(
         // snapshot-frame skew).
         let attr = PerfAttribution { spans: &[], gauges: gauges_slice };
         let card = PerfPanel::new(&slot.state)
-            .title(PANEL_TITLE)
+            .title(opencode_i18n::t!("rune.performance.title"))
             .theme(theme)
             .attribution(attr)
             .export_enabled(true)

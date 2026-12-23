@@ -22,6 +22,53 @@ fn write_if_changed(path: &Path, bytes: &[u8]) -> io::Result<()> {
     Ok(())
 }
 
+// Brand application copy before indexing, never interpolated values, service
+// names, legal notices or references to the original import source.
+fn arc_catalog(out: &Path) -> io::Result<PathBuf> {
+    let source = Path::new("locales");
+    let dest = out.join("arc-locales");
+    println!("cargo:rerun-if-changed=locales");
+    std::fs::create_dir_all(&dest)?;
+    let manifest = std::fs::read(source.join("locales.json"))?;
+    write_if_changed(&dest.join("locales.json"), &manifest)?;
+    let spec: serde_json::Value = serde_json::from_slice(&manifest)?;
+    let layers: Vec<String> = serde_json::from_value(spec["layers"].clone())?;
+    for layer in layers {
+        let dir = dest.join(&layer);
+        std::fs::create_dir_all(&dir)?;
+        for entry in std::fs::read_dir(source.join(layer))? {
+            let entry = entry?;
+            let path = entry.path();
+            if !path.extension().is_some_and(|ext| ext == "json") {
+                continue;
+            }
+            let mut messages: BTreeMap<String, String> = serde_json::from_slice(&std::fs::read(path)?)?;
+            for (key, message) in &mut messages {
+                if message.contains("OpenCode") && arc_message(key) {
+                    *message = message.replace("OpenCode", "ArcCode");
+                }
+            }
+            write_if_changed(&dir.join(entry.file_name()), &serde_json::to_vec(&messages)?)?;
+        }
+    }
+    Ok(dest)
+}
+
+fn arc_message(key: &str) -> bool {
+    if matches!(key, "desktop.menu.documentation" | "plugin.updater.migration.description")
+        || key.starts_with("rune.storage.seed")
+    {
+        return false;
+    }
+    [
+        "desktop.", "rune.", "deepLink.", "dialog.mcp.", "dialog.provider.description", "error.chain.",
+        "error.page.", "plugin.browser.", "plugin.details.", "plugin.terminal.", "plugin.updater.",
+        "project.settings.", "provider.connect.apiKey.", "provider.connect.chatgpt", "provider.connect.oauth.",
+        "provider.connect.remote.", "settings.about.description", "settings.about.notices.",
+        "settings.general.", "settings.workspaces.", "voice.assistant",
+    ].iter().any(|prefix| key.starts_with(prefix))
+}
+
 fn main() -> io::Result<()> {
     let out = PathBuf::from(std::env::var_os("OUT_DIR").unwrap_or_default());
     println!("cargo:rustc-check-cfg=cfg(bundle_assets)");
@@ -48,8 +95,18 @@ fn main() -> io::Result<()> {
     let bundled = !is_wasm
         && ((is_macos_or_windows && (bundle_assets || bundle_i18n))
             || (is_linux && (packaged || bundle_assets || bundle_i18n) && !embed_i18n));
+    println!("cargo:rerun-if-env-changed=OPENCODE_RUNE_BUNDLE_ID");
+    println!("cargo:rustc-check-cfg=cfg(arccode)");
+    let locales = if target_os.as_deref() == Some(std::ffi::OsStr::new("macos"))
+        && std::env::var("OPENCODE_RUNE_BUNDLE_ID").as_deref() == Ok("com.soflution.opencode.live")
+    {
+        println!("cargo:rustc-cfg=arccode");
+        arc_catalog(&out)?
+    } else {
+        PathBuf::from("locales")
+    };
     if !bundled {
-        return rune_i18n::codegen::generate(Path::new("locales"), &out);
+        return rune_i18n::codegen::generate(&locales, &out);
     }
     // Packaged macOS (`apps/desktop/scripts/build-app.sh`), Windows
     // (`apps/installer/scripts/package.ps1`), and Linux (`apps/desktop/scripts/package-linux.sh`)
@@ -66,7 +123,7 @@ fn main() -> io::Result<()> {
     let generated = out.join("i18n");
     // Clear previous outputs first so dropped or renamed locales do not linger across rebuilds.
     std::fs::remove_dir_all(&generated).ok();
-    rune_i18n::codegen::generate_later(Path::new("locales"), &out)?;
+    rune_i18n::codegen::generate_later(&locales, &out)?;
 
     // In dev-only `OPENCODE_RUNE_BUNDLE_I18N=1` builds (never in `OPENCODE_RUNE_BUNDLE_ASSETS=1`
     // or packaged builds), expose `OUT_DIR/i18n` so binaries built with a split Cargo

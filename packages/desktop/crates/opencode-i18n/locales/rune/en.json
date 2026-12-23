@@ -1,7 +1,10 @@
 {
   "rune.arc.fork": "Create a fork",
   "rune.arc.voice": "Set up dictation with Hex",
-  "rune.arc.chrome": "OpenCode Browse for Chrome",
+  "rune.performance.title": "OpenCode Performance",
+  "rune.server.noResponse": "No OpenCode server responded at {{address}}",
+  "rune.session.stillTrying": "OpenCode isn't answering. Still trying.",
+  "rune.arc.browser": "Browser",
   "rune.arc.archiveChats": "Archive chats",
   "rune.arc.restoreChats": "Restore chats",
   "rune.arc.pinProject": "Pin project",

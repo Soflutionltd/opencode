@@ -1,7 +1,10 @@
 {
   "rune.arc.fork": "Créer un fork",
   "rune.arc.voice": "Configurer la dictée avec Hex",
-  "rune.arc.chrome": "OpenCode Browse pour Chrome",
+  "rune.performance.title": "Performances d’OpenCode",
+  "rune.server.noResponse": "Aucun serveur OpenCode n’a répondu à l’adresse {{address}}",
+  "rune.session.stillTrying": "OpenCode ne répond pas. Nouvelle tentative en cours.",
+  "rune.arc.browser": "Navigateur",
   "rune.arc.archiveChats": "Archiver les chats",
   "rune.arc.restoreChats": "Restaurer les chats",
   "rune.arc.pinProject": "Épingler le projet",

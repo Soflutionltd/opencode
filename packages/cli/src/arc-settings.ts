@@ -8,7 +8,7 @@ import { createInterface } from "node:readline"
 import { OPENCODE_VERSION } from "./version"
 
 const request = Schema.Struct({
-  op: Schema.Literals(["list", "save", "simulate", "notes", "connect"]),
+  op: Schema.Literals(["list", "save", "simulate", "notes", "connect", "browser"]),
   local: Schema.Boolean,
   state: Schema.optional(ArcControl.Settings),
   action: Schema.optional(Schema.String),
@@ -52,6 +52,17 @@ export async function settings(internal: boolean, folder: string, bin: string, r
       if (!/^[a-zA-Z0-9_-]{1,80}$/.test(item.name) || /^(mcphub|memorypilot)$/i.test(item.name) || seen.has(id))
         throw Error("name")
       seen.add(id)
+      if (item.kind === "mcp" && item.name === "rocketwright" && item.source === ArcControl.browserSource) {
+        const active = state.items.some(
+          (current) =>
+            current.kind === item.kind &&
+            current.name === item.name &&
+            current.source === item.source &&
+            !current.disabled,
+        )
+        if (!active && !item.disabled && !(await ArcControl.browserCommand())) throw Error("browser")
+        continue
+      }
       if (item.kind === "mcp") {
         const url = new URL(item.source)
         if (
@@ -106,12 +117,46 @@ export async function settings(internal: boolean, folder: string, bin: string, r
     }
     throw Error("notes")
   }
+  if (cmd.op === "browser") {
+    if (internal) {
+      const managed = await managedItems()
+      const browser = managed.find((item) => item.kind === "mcp" && item.name === "rocketwright")
+      if (!browser || ("disabled" in browser && browser.disabled))
+        return { status: browser ? "disabled" : "unconfigured" }
+      return hubRequest(
+        {
+          command: [
+            "/usr/bin/env",
+            "-i",
+            "HOME=" + homedir(),
+            "PATH=/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin",
+            "MCPHUB_AUTO_UPDATE=0",
+            path.join(bin, "McpHub"),
+            "stdio",
+          ],
+          cwd: homedir(),
+        },
+        { type: "browser" },
+      )
+    }
+    if (!folder) throw Error("folder")
+    const browser = ArcControl.items(ctx).find(
+      (item) => item.kind === "mcp" && item.name.toLowerCase() === "rocketwright",
+    )
+    if (browser?.source !== ArcControl.browserSource || browser.name !== "rocketwright")
+      return { status: "unconfigured" }
+    if (browser.disabled) return { status: "disabled" }
+    if (!(await ArcControl.browserCommand())) return { status: "launcher" }
+    const config = await ArcControl.configuration(ctx, bin, false)
+    if (!("mcp" in config)) throw Error("folder")
+    return hubRequest(config.mcp.servers.McpHub, { type: "browser" })
+  }
   if (cmd.op === "connect" && folder && !internal) {
     const item = ArcControl.items(ctx).find((i) => i.kind === "mcp" && i.name === cmd.value && !i.disabled)
     if (!item) throw Error("name")
     const config = await ArcControl.configuration(ctx, bin, false)
     if (!("mcp" in config)) throw Error("folder")
-    return connect(config.mcp.servers.McpHub, item.name)
+    return hubRequest(config.mcp.servers.McpHub, { type: "connect", name: item.name })
   }
   const lines = await readFile(path.join(dir, "history.jsonl"), "utf8").catch((error: NodeJS.ErrnoException) => {
     if (error.code === "ENOENT") return ""
@@ -133,6 +178,7 @@ export async function settings(internal: boolean, folder: string, bin: string, r
     folder: path.basename(folder),
     catalog,
     managed: internal ? await managedItems() : [],
+    browserAvailable: !internal && !!(await ArcControl.browserCommand()),
     standard: ArcControl.standard,
     bundled:
       !internal &&
@@ -142,8 +188,7 @@ export async function settings(internal: boolean, folder: string, bin: string, r
 }
 
 // Never pass connection URLs, environment variables or arguments to the view.
-async function managedItems() {
-  const hub = path.join(homedir(), ".McpHub")
+export async function managedItems(hub = path.join(homedir(), ".McpHub")) {
   const visible = (name: string) => /^[\w.-]{1,100}$/.test(name) && !/^(?:memorypilot|mcphub|\.)/i.test(name)
   const entries = async (kind: "skill" | "plugin") => {
     const dirs = await readdir(path.join(hub, "agents", kind + "s"), { withFileTypes: true }).catch(
@@ -155,38 +200,62 @@ async function managedItems() {
     return dirs.filter((i) => i.isDirectory() && visible(i.name)).map((i) => ({ kind, name: i.name }))
   }
   const file = Bun.file(path.join(hub, "config.json"))
-  const servers = (await file.exists())
+  const config = (await file.exists())
     ? Schema.decodeUnknownSync(
         Schema.fromJsonString(
           Schema.Struct({
             mcpServers: Schema.optional(Schema.Record(Schema.String, Schema.Unknown)),
+            servers: Schema.optional(Schema.Record(Schema.String, Schema.Unknown)),
           }),
         ),
-      )(await file.text()).mcpServers
+      )(await file.text())
     : undefined
+  // Match McpHub's precedence when both formats are present.
+  const servers = config?.mcpServers ?? config?.servers ?? {}
   return [
-    ...Object.keys(servers ?? {})
-      .filter(visible)
-      .map((name) => ({ kind: "mcp", name })),
+    ...Object.entries(servers)
+      .filter(([name]) => visible(name) && !name.startsWith("_"))
+      .map(([name, entry]) => ({
+        kind: "mcp" as const,
+        name,
+        disabled: !!entry && typeof entry === "object" && "disabled" in entry && entry.disabled === true,
+      })),
     ...(await entries("skill")),
     ...(await entries("plugin")),
   ]
 }
 
+type Hub = { command: string[]; cwd: string }
+
+export function browserStatus(text: string) {
+  // Discard profile names, labels and all other relay output at the CLI boundary.
+  const profiles = text.split("\n").filter((line) => /^[\w.-]+: Extension connected \(/.test(line)).length
+  if (profiles) return { status: "connected", profiles }
+  if (/^No user browser connected\./m.test(text)) return { status: "offline" }
+  return { status: "unknown" }
+}
+
 // Keep the isolated stdio process alive until OAuth completes or the user cancels.
-async function connect(server: { command: string[]; cwd: string }, name: string) {
+async function hubRequest(server: Hub, request: { type: "connect"; name: string } | { type: "browser" }) {
   const child = spawn(server.command[0], server.command.slice(1), {
     cwd: server.cwd,
     env: {},
-    timeout: 310000,
+    timeout: request.type === "browser" ? 12000 : 310000,
     stdio: ["pipe", "pipe", "ignore"],
   })
   const send = (id: number | undefined, method: string, params: unknown) =>
     child.stdin.write(JSON.stringify({ jsonrpc: "2.0", id, method, params }) + "\n")
-  const call = (tool: string) =>
+  const call = (tool: "connect" | "ready") =>
     send(2, "tools/call", {
       name: "mcphub_call",
-      arguments: { server: "mcphub", tool, arguments: tool === "connect" ? { name } : { server: name } },
+      arguments:
+        request.type === "browser"
+          ? { server: "rocketwright", tool: "fl_extension", arguments: { tabs: false } }
+          : {
+              server: "mcphub",
+              tool,
+              arguments: tool === "connect" ? { name: request.name } : { server: request.name },
+            },
     })
   try {
     send(1, "initialize", {
@@ -201,18 +270,24 @@ async function connect(server: { command: string[]; cwd: string }, name: string)
         result?: { isError?: boolean; content?: { text: string }[] }
       }
       if (!message.id) continue
-      if (message.error || message.result?.isError) throw Error("connect")
+      if (message.error || message.result?.isError) {
+        if (request.type === "browser") return { status: "unknown" }
+        throw Error("connect")
+      }
       if (message.id === 1) {
         send(undefined, "notifications/initialized", {})
         call("connect")
         continue
       }
+      if (message.id !== 2) continue
+      if (request.type === "browser") return browserStatus(message.result?.content?.[0]?.text ?? "")
       const reply = JSON.parse(message.result?.content?.[0]?.text ?? "{}") as { status?: string; ok?: boolean }
       if (reply.status === "ready") return { connected: true }
       if (!reply.ok) throw Error("connect")
       await Bun.sleep(2000)
       call("ready")
     }
+    if (request.type === "browser") return { status: "unknown" }
     throw Error("connect")
   } finally {
     child.stdin.end()

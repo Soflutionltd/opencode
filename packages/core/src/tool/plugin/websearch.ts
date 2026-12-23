@@ -4,6 +4,7 @@ import type { Context } from "@opencode/plugin/effect/plugin"
 import { ToolFailure } from "@opencode/ai/effect"
 import { Effect, Schema, Semaphore } from "effect"
 import { HttpClientError } from "effect/http"
+import { ArcControl } from "@opencode/util/arc-control"
 import { Flag } from "../../flag.js"
 import { Form } from "../../form.js"
 import { Permission } from "../../permission.js"
@@ -43,6 +44,7 @@ export const Plugin = {
     const forms = yield* Form.Service
     const websearch = yield* WebSearch.Service
     const flags = yield* Flag.Service
+    const product = ArcControl.enabled(ctx.app.channel) ? "ArcCode" : "OpenCode"
 
     yield* ctx.tool
       .transform((editor) =>
@@ -88,7 +90,7 @@ export const Plugin = {
                           fields: [
                             {
                               key: "choice",
-                              description: "Allow OpenCode to search the web for up-to-date information?",
+                              description: `Allow ${product} to search the web for up-to-date information?`,
                               type: "string",
                               required: true,
                               custom: false,

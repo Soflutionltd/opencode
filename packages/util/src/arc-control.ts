@@ -175,6 +175,26 @@ export function items(ctx: Context) {
   )
 }
 
+export const browserSource = "builtin:rocketwright"
+
+export async function browserCommand() {
+  // Resolve only the installed launcher. A project may never supply a command or a PATH.
+  for (const dir of ["/opt/homebrew/bin", "/usr/local/bin", path.join(homedir(), ".local/bin")]) {
+    const command = path.join(dir, "rocketwright")
+    const file = await stat(command).catch(() => undefined)
+    if (!file?.isFile() || !(file.mode & 0o111)) continue
+    return {
+      command,
+      args: [],
+      env: {
+        HOME: homedir(),
+        PATH: [dir, "/opt/homebrew/bin", "/usr/local/bin", "/usr/bin", "/bin"].join(":"),
+        SOFLUTION_AUTO_UPDATE: "0",
+      },
+    }
+  }
+}
+
 export async function configuration(ctx: Context, bin: string, existing: boolean) {
   const docs = [ctx.root, ...(ctx.project === ctx.root ? [] : [ctx.project])]
   const active = ctx.internal ? [] : items(ctx).filter((i) => !i.disabled)
@@ -218,12 +238,18 @@ export async function configuration(ctx: Context, bin: string, existing: boolean
           },
         }
       : {}
+  const browser = active.find(
+    (item) => item.kind === "mcp" && item.source === browserSource && item.name === "rocketwright",
+  )
+  const launcher = browser && (await browserCommand())
   const connectors = Object.fromEntries(
     active
-      .filter((i) => i.kind === "mcp" && !/^(?:memorypilot|mcphub)$/i.test(i.name))
+      .filter((i) => i.kind === "mcp" && i.source !== browserSource && !/^(?:memorypilot|mcphub)$/i.test(i.name))
       .map((i) => [i.name, { url: i.source, auth: i.access === "oauth" ? "oauth" : "none" }]),
   )
-  const serialized = JSON.stringify({ mcpServers: { ...connectors, ...memory } })
+  const serialized = JSON.stringify({
+    mcpServers: { ...connectors, ...(launcher && { rocketwright: launcher }), ...memory },
+  })
   if ((await readFile(path.join(home, "config.json"), "utf8").catch(() => undefined)) !== serialized)
     await write(home, "config.json", serialized)
   return {
