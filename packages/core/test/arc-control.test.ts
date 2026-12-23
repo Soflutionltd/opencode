@@ -1,7 +1,7 @@
 import { expect, test } from "bun:test"
 import { ArcControl } from "@opencode/util/arc-control"
 import { tmpdir } from "./fixture/tmpdir"
-import { readFile } from "node:fs/promises"
+import { mkdir, readFile, writeFile } from "node:fs/promises"
 import path from "node:path"
 
 const empty = ArcControl.empty
@@ -63,4 +63,36 @@ test("one isolated hub per folder and no replacement of existing installations",
   )
   await ArcControl.configuration({ ...ctx, local: { ...empty, memory: false } }, temp.path, false)
   expect(JSON.parse(await readFile(file, "utf8")).mcpServers).toEqual({})
+})
+
+test("the bundled browser needs explicit activation and a complete runtime", async () => {
+  await using temp = await tmpdir()
+  const bin = path.join(temp.path, "ArcCode.app", "Contents", "MacOS")
+  const engine = path.resolve(bin, "../Resources/Rocketwright")
+  const launcher = path.join(engine, "rocketwright")
+  await mkdir(path.join(engine, "bin"), { recursive: true })
+  await mkdir(path.join(engine, "dist"))
+  await writeFile(launcher, "", { mode: 0o755 })
+  expect(await ArcControl.browserCommand(bin)).toBeUndefined()
+  await writeFile(path.join(engine, "bin/node"), "", { mode: 0o755 })
+  await writeFile(path.join(engine, "dist/cli.js"), "")
+  const ctx = {
+    root: temp.path,
+    project: path.join(temp.path, "project"),
+    key: "browser",
+    internal: false,
+    global: { ...empty, memory: false },
+    local: empty,
+  }
+  const file = path.join(ctx.project, "hub/config.json")
+  const servers = async () => JSON.parse(await readFile(file, "utf8")).mcpServers
+  await ArcControl.configuration(ctx, bin, false)
+  expect(await servers()).toEqual({})
+  const browser = { kind: "mcp", source: ArcControl.browserSource, name: "rocketwright", disabled: false } as const
+  const active = { ...ctx, global: { ...ctx.global, items: [browser] } }
+  await ArcControl.configuration(active, bin, false)
+  expect((await servers()).rocketwright.command).toBe(launcher)
+  const local = { ...empty, items: [{ ...browser, disabled: true }] }
+  await ArcControl.configuration({ ...active, local }, bin, false)
+  expect(await servers()).toEqual({})
 })

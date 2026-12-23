@@ -60,7 +60,7 @@ export async function settings(internal: boolean, folder: string, bin: string, r
             current.source === item.source &&
             !current.disabled,
         )
-        if (!active && !item.disabled && !(await ArcControl.browserCommand())) throw Error("browser")
+        if (!active && !item.disabled && !(await ArcControl.browserCommand(bin))) throw Error("browser")
         continue
       }
       if (item.kind === "mcp") {
@@ -146,7 +146,7 @@ export async function settings(internal: boolean, folder: string, bin: string, r
     if (browser?.source !== ArcControl.browserSource || browser.name !== "rocketwright")
       return { status: "unconfigured" }
     if (browser.disabled) return { status: "disabled" }
-    if (!(await ArcControl.browserCommand())) return { status: "launcher" }
+    if (!(await ArcControl.browserCommand(bin))) return { status: "launcher" }
     const config = await ArcControl.configuration(ctx, bin, false)
     if (!("mcp" in config)) throw Error("folder")
     return hubRequest(config.mcp.servers.McpHub, { type: "browser" })
@@ -178,7 +178,7 @@ export async function settings(internal: boolean, folder: string, bin: string, r
     folder: path.basename(folder),
     catalog,
     managed: internal ? await managedItems() : [],
-    browserAvailable: !internal && !!(await ArcControl.browserCommand()),
+    browserAvailable: !internal && !!(await ArcControl.browserCommand(bin)),
     standard: ArcControl.standard,
     bundled:
       !internal &&

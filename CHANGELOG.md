@@ -2,6 +2,10 @@
 
 Release notes for OpenCode V2, newest first.
 
+## Soflution Desktop 0.0.34 (2026-12-23)
+
+- Include Rocketwright 2.16.16 with the Mac app. Browser access still requires activation and an approved extension profile. Existing managed connections are preserved.
+
 ## Soflution Desktop 0.0.33 (2026-12-23)
 
 - Replace the OpenCode Browse promotion with Browser in ArcCode. Check Rocketwright through McpHub without inspecting tabs or treating a disconnected profile as a missing extension.

@@ -440,8 +440,8 @@ function details(item, installed) {
     modal.append(
       paragraph(
         t(
-          "Rocketwright lets the agent interact with connected browser profiles, including signed-in pages. Enable it only for trusted projects.",
-          "Rocketwright permet à l’agent d’interagir avec les profils connectés, y compris les pages où vous êtes identifié. Réservez cet accès aux projets de confiance.",
+          "ArcCode includes Rocketwright. Connect the extension in your browser and enable access only for trusted projects. The agent can interact with signed-in pages.",
+          "ArcCode inclut Rocketwright. Connectez l’extension dans votre navigateur et réservez l’accès aux projets de confiance. L’agent peut agir sur les pages où vous êtes connecté.",
         ),
       ),
     )
@@ -449,8 +449,8 @@ function details(item, installed) {
       modal.append(
         paragraph(
           t(
-            "The local Rocketwright launcher was not found. The extension alone does not provide it.",
-            "Le lanceur local Rocketwright est introuvable. L’extension seule ne le fournit pas.",
+            "The browser engine is missing or incomplete. Update or reinstall ArcCode.",
+            "Le moteur du navigateur est absent ou incomplet. Mettez à jour ou réinstallez ArcCode.",
           ),
         ),
       )

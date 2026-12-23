@@ -177,9 +177,18 @@ export function items(ctx: Context) {
 
 export const browserSource = "builtin:rocketwright"
 
-export async function browserCommand() {
-  // Resolve only the installed launcher. A project may never supply a command or a PATH.
-  for (const dir of ["/opt/homebrew/bin", "/usr/local/bin", path.join(homedir(), ".local/bin")]) {
+export async function browserCommand(bin: string) {
+  // Never search the project or the inherited PATH. Prefer the pinned engine when bundled.
+  const bundle = path.isAbsolute(bin) ? path.resolve(bin, "../Resources/Rocketwright") : undefined
+  const bundled = bundle && (await stat(bundle).catch(() => undefined))?.isDirectory()
+  // A damaged bundle must not silently switch browser engines.
+  if (bundled) {
+    const node = await stat(path.join(bundle, "bin/node")).catch(() => undefined)
+    const cli = await stat(path.join(bundle, "dist/cli.js")).catch(() => undefined)
+    if (!node?.isFile() || !(node.mode & 0o111) || !cli?.isFile()) return
+  }
+  const dirs = bundled ? [bundle] : ["/opt/homebrew/bin", "/usr/local/bin", path.join(homedir(), ".local/bin")]
+  for (const dir of dirs) {
     const command = path.join(dir, "rocketwright")
     const file = await stat(command).catch(() => undefined)
     if (!file?.isFile() || !(file.mode & 0o111)) continue
@@ -241,7 +250,7 @@ export async function configuration(ctx: Context, bin: string, existing: boolean
   const browser = active.find(
     (item) => item.kind === "mcp" && item.source === browserSource && item.name === "rocketwright",
   )
-  const launcher = browser && (await browserCommand())
+  const launcher = browser && (await browserCommand(bin))
   const connectors = Object.fromEntries(
     active
       .filter((i) => i.kind === "mcp" && i.source !== browserSource && !/^(?:memorypilot|mcphub)$/i.test(i.name))

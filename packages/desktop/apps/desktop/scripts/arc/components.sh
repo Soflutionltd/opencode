@@ -19,6 +19,8 @@ mkdir -p "$work"
 : > "$work/components.lock"
 extract hub "${ARCCODE_HUB_SOURCE:-$projects/McpHub}" 303ea9754f47ccf86608543f57222ae44a32bc3c
 extract pilot "${ARCCODE_PILOT_SOURCE:-$projects/MemoryPilot}" b4327f4c1fc9b2c6721c156ea2def7e96fc9663b
+extract rocketwright "${ARCCODE_ROCKETWRIGHT_SOURCE:-$projects/rocketwright}" 08132e489744fb9d1580ac599e77826b41e3a1d0
+bash "$work/rocketwright/scripts/stage-macos.sh" "$target" "$bundle/Resources/Rocketwright"
 model="$bundle/Resources/model-embed-v1"
 mkdir -p "$bundle/MacOS" "$model"
 for file in tokenizer.json encoder.onnx encoder.onnx_data; do
