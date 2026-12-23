@@ -2,6 +2,10 @@
 
 Release notes for OpenCode V2, newest first.
 
+## Soflution Desktop 0.0.24 (2026-12-23)
+
+- Move the Mac sidebar's Settings row into the profile menu alongside Connect provider. The quota indicator remains a separate control.
+
 ## Soflution Desktop 0.0.23 (2026-12-23)
 
 - Pin McpHub 5.23.5 for the bundled Mac connector engine. Agents see known tools first and can skip discovery when the tool and arguments are clear. Managed installations receive these instructions from their separate McpHub client.

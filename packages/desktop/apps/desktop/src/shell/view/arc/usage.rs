@@ -292,10 +292,11 @@ pub(in crate::shell::view) fn footer(s: &App, p: &Pal) -> El {
         ),
         _ => ("", Err(t!("rune.arc.loading"))),
     };
-    let first = profile
-        .split_whitespace()
-        .next()
-        .unwrap_or(t!("rune.arc.profile"));
+    let profile_label = match opencode_i18n::locale().id() {
+        "en" | "fr" => t!("rune.arc.profile"),
+        _ => t!("settings.providers.tag.account"),
+    };
+    let first = profile.split_whitespace().next().unwrap_or(profile_label);
     let initials: String = profile
         .split_whitespace()
         .filter_map(|part| part.chars().next())
@@ -344,18 +345,7 @@ pub(in crate::shell::view) fn footer(s: &App, p: &Pal) -> El {
             .shrink()
             .min_w(0.0),
     };
-    let settings = sidebar::action_row(
-        p,
-        "arc-settings",
-        &ic::SETTINGS_GEAR,
-        t!("sidebar.settings"),
-        vec![],
-        s.settings_open(),
-    )
-    .on_press(|s: &mut App, tx: &mut Tx| {
-        s.toggle_settings(tx);
-    });
-    let profile = button(p, "arc-profile", t!("rune.arc.profile"))
+    let profile = button(p, "arc-profile", profile_label)
         .gap(8.0)
         .px(5.0)
         .h(38.0)
@@ -375,7 +365,21 @@ pub(in crate::shell::view) fn footer(s: &App, p: &Pal) -> El {
                 .truncate_fade(),
         )
         .child(icon(&ic::CHEVRON_DOWN, 11.0).color(p.icon_muted))
-        .on_press(|s: &mut App, tx: &mut Tx| s.open_connect(None, false, tx));
+        .menu_button("arc-profile", move |s: &mut App, tx: &mut Tx| {
+            if matches!(s.kernel.slots.untracked(&DETAILS), Details::Open) {
+                toggle(s, tx);
+            }
+            let menu = Menu::new(profile_label)
+                .item(Item::new("settings", t!("sidebar.settings")).icon(&ic::SETTINGS_GEAR))
+                .item(Item::new("connect", t!("session.freeLimit.connect")).icon(&ic::PLUS));
+            popup::open_drawn(s, menu, "arc-profile".to_owned(), tx, |s, choice, tx| {
+                match choice {
+                    Some("settings") => s.toggle_settings(tx),
+                    Some("connect") => s.open_connect(None, false, tx),
+                    _ => {}
+                }
+            });
+        });
     let details = open.then(|| {
         let close = button(p, "arc-close", t!("rune.arc.quotaClose"))
             .size(22.0, 22.0)
@@ -434,7 +438,6 @@ pub(in crate::shell::view) fn footer(s: &App, p: &Pal) -> El {
         .w_full()
         .pr(7.0)
         .gap(8.0)
-        .child(settings)
         .children(details)
         .child(
             row()
