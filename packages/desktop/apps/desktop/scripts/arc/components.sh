@@ -16,7 +16,7 @@ extract() {
   printf '%s %s\n' "$1" "$3" >> "$work/components.lock"
 }
 : > "$work/components.lock"
-extract hub "${ARCCODE_HUB_SOURCE:-$projects/McpHub}" 01060a0052875a7d1694e6f241020fdb735afef3
+extract hub "${ARCCODE_HUB_SOURCE:-$projects/McpHub}" 4735d179b4b4051d69d16e34e15628a5e8f62f12
 extract pilot "${ARCCODE_PILOT_SOURCE:-$projects/MemoryPilot}" 54db79ecdc65d7e0bd296aa53bb7579f7c8b7785
 model="$bundle/Resources/E5"
 mkdir -p "$bundle/MacOS" "$model"
