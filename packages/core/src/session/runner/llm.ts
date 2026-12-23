@@ -37,13 +37,12 @@ import { makeLocationNode } from "@opencode/util/effect/app-node"
 import { aiClient } from "../../effect/app-node-platform.js"
 import { StepFailedError } from "../error.js"
 import { SessionRunnerRetry } from "./retry.js"
+import { StepPolicy } from "./agent-policy.js"
 import { SessionStep } from "./step.js"
 import { PersistentPty } from "../../persistent-pty/index.js"
 import { ToolOutput } from "../../tool-output.js"
 import { Plugin } from "../../plugin.js"
 import { PluginHooks } from "../../plugin/hooks.js"
-
-const MAX_MEDIA_RECOVERIES = 4
 
 const MAX_STEPS_PROMPT =
   "This is your last step: tools won't run. Reply with what you did, what's left, and what to do next."
@@ -313,10 +312,7 @@ const layer = Layer.effect(
       let assistantMessageID = SessionMessage.ID.create()
       const retry = yield* SessionRunnerRetry.make(bus, sessionID)
       let initial: SessionContext.Loaded | undefined = first
-      let recoverOverflow = true
-      let mediaRecoveries = MAX_MEDIA_RECOVERIES
-      let recoverSignature = true
-      let recoverContinuation = true
+      const policy = new StepPolicy()
       let retryAttempt: number | undefined
       let compactedSinceStep = false
       while (true) {
@@ -419,9 +415,9 @@ const layer = Layer.effect(
                 hook: prepared.retry,
                 retry: proposed,
               }),
-            recoverContinuation,
+            recoverContinuation: policy.canRecoverFull,
             recoverOverflow: Effect.suspend(() =>
-              recoverOverflow
+              policy.canCompact
                 ? compaction
                     .compact({ reason: "overflow", context: loaded, estimate })
                     .pipe(Effect.map((result) => result.status === "completed"))
@@ -429,7 +425,7 @@ const layer = Layer.effect(
             ),
             recoverMedia: (failure, request) =>
               Effect.sync(() => {
-                if (mediaRecoveries <= 0) return false
+                if (!policy.canTrimMedia) return false
                 const media = SessionModelRequest.measureMedia(request.messages)
                 if (failure.reason._tag === "MediaLimit") {
                   const detail = [failure.message, failure.reason.body]
@@ -440,30 +436,33 @@ const layer = Layer.effect(
                 return mediaLimits.recordPayloadFailure(sessionID, loaded.model, media.bytes)
               }),
             recoverSignature: Effect.sync(() => {
-              if (!recoverSignature) return false
+              if (!policy.canRequireSignature) return false
               signatures.reject(loaded.model)
               return true
             }),
           })
           .pipe(Effect.provideService(Environment.CurrentWorkingDirectory, activeCwd))
         retryAttempt = undefined
-        const completed = yield* SessionStep.Outcome.$match(outcome, {
-          Completed: Effect.fnUntraced(function* (outcome) {
-            // The Session is about to go idle, which leaves the background summary time to finish.
-            if (!outcome.needsContinuation)
-              yield* compaction.precompute(
-                store.context(sessionID).pipe(Effect.map((messages) => ({ ...loaded, messages }))),
-              )
-            return outcome.needsContinuation
-          }),
-          Retry: Effect.fnUntraced(function* (outcome) {
+        const streak =
+          outcome._tag === "OutputLimit"
+            ? yield* lengthStreak(sessionID)
+            : outcome._tag === "EmptyResponse"
+              ? yield* emptyStreak(sessionID)
+              : 0
+        const action = policy.advance(outcome._tag, "needsContinuation" in outcome && outcome.needsContinuation, streak)
+        switch (action) {
+          case "idle":
+            yield* compaction.precompute(
+              store.context(sessionID).pipe(Effect.map((messages) => ({ ...loaded, messages }))),
+            )
+            return false
+          case "continue":
+            return true
+          case "wait":
+            if (outcome._tag !== "Retry") throw new Error("Missing agent retry decision")
             retryAttempt = outcome.decision.attempt
             yield* retry
-              .wait({
-                decision: outcome.decision,
-                error: outcome.error,
-                assistantMessageID,
-              })
+              .wait({ decision: outcome.decision, error: outcome.error, assistantMessageID })
               .pipe(
                 Effect.onInterrupt(() =>
                   outcome.freshAssistant || interruption?.() === "shutdown"
@@ -472,77 +471,73 @@ const layer = Layer.effect(
                 ),
               )
             if (outcome.freshAssistant) assistantMessageID = SessionMessage.ID.create()
-          }),
-          OutputLimit: Effect.fn("SessionRunner.continueOutputLimit")(function* (outcome) {
-            // The current response is included. User input or any other finish breaks the streak.
-            const recent = yield* db
-              .select({
-                type: SessionMessageTable.type,
-                finish: sql<string | null>`json_extract(${SessionMessageTable.data}, '$.finish')`,
-              })
-              .from(SessionMessageTable)
-              .where(
-                and(
-                  eq(SessionMessageTable.session_id, sessionID),
-                  inArray(SessionMessageTable.type, ["user", "assistant"]),
-                ),
-              )
-              .orderBy(desc(SessionMessageTable.seq))
-              .limit(3)
-              .all()
-              .pipe(Effect.orDie)
-            const exhausted =
-              recent.length === 3 && recent.every((row) => row.type === "assistant" && row.finish === "length")
-            if (exhausted)
-              return yield* new StepFailedError({
-                error: {
-                  type: "output-limit",
-                  message: "Response still truncated after two output token limit continuations",
-                },
-              })
-            if (outcome.needsContinuation) return true
-            yield* bus.publish(SessionEvent.Synthetic, { sessionID, text: CONTINUE_AFTER_OUTPUT_LIMIT })
+            break
+          case "fail-length":
+            return yield* new StepFailedError({
+              error: {
+                type: "output-limit",
+                message: "Response still truncated after two output token limit continuations",
+              },
+            })
+          case "fail-empty":
+            return yield* new StepFailedError({
+              error: { type: "empty-response", message: "Response remained empty after two continuations" },
+            })
+          case "resume-length":
+          case "resume-empty":
+            yield* bus.publish(SessionEvent.Synthetic, {
+              sessionID,
+              text: action === "resume-length" ? CONTINUE_AFTER_OUTPUT_LIMIT : CONTINUE_AFTER_EMPTY_RESPONSE,
+            })
             assistantMessageID = SessionMessage.ID.create()
-          }),
-          EmptyResponse: Effect.fn("SessionRunner.continueEmptyResponse")(function* () {
-            // The current response is included. User input or any step with visible output breaks the streak.
-            const recent = (yield* store.context(sessionID))
-              .filter((message) => message.type === "user" || message.type === "assistant")
-              .slice(-3)
-            const exhausted =
-              recent.length === 3 &&
-              recent.every(
-                (message) =>
-                  message.type === "assistant" && message.finish === "stop" && !hasVisibleAssistantOutput(message),
-              )
-            if (exhausted)
-              return yield* new StepFailedError({
-                error: {
-                  type: "empty-response",
-                  message: "Response remained empty after two continuations",
-                },
-              })
-            yield* bus.publish(SessionEvent.Synthetic, { sessionID, text: CONTINUE_AFTER_EMPTY_RESPONSE })
-            assistantMessageID = SessionMessage.ID.create()
-          }),
-          Compacted: Effect.fnUntraced(function* () {
-            recoverOverflow = false
+            break
+          case "reload":
             mediaLimits.clearSession(sessionID)
             assistantMessageID = SessionMessage.ID.create()
             compactedSinceStep = true
-          }),
-          TrimMedia: Effect.fnUntraced(function* () {
-            mediaRecoveries--
-          }),
-          RequireSignature: Effect.fnUntraced(function* () {
-            recoverSignature = false
-          }),
-          RecoverFull: Effect.fnUntraced(function* () {
-            recoverContinuation = false
-          }),
-        })
-        if (completed !== undefined) return completed
+            break
+          case "retry":
+            break
+          default:
+            throw new Error("Unknown agent step action")
+        }
       }
+    })
+
+    const lengthStreak = Effect.fn("SessionRunner.continueOutputLimit")(function* (sessionID: SessionSchema.ID) {
+      const recent = yield* db
+        .select({
+          type: SessionMessageTable.type,
+          finish: sql<string | null>`json_extract(${SessionMessageTable.data}, '$.finish')`,
+        })
+        .from(SessionMessageTable)
+        .where(
+          and(eq(SessionMessageTable.session_id, sessionID), inArray(SessionMessageTable.type, ["user", "assistant"])),
+        )
+        .orderBy(desc(SessionMessageTable.seq))
+        .limit(3)
+        .all()
+        .pipe(Effect.orDie)
+      let count = 0
+      for (const row of recent) {
+        if (row.type !== "assistant" || row.finish !== "length") break
+        count++
+      }
+      return count
+    })
+
+    const emptyStreak = Effect.fn("SessionRunner.continueEmptyResponse")(function* (sessionID: SessionSchema.ID) {
+      // Only the last three relevant messages can affect the decision.
+      const messages = yield* store.context(sessionID)
+      let count = 0
+      for (let index = messages.length - 1; index >= 0 && count < 3; index--) {
+        const message = messages[index]
+        if (message.type === "user") break
+        if (message.type !== "assistant") continue
+        if (message.finish !== "stop" || hasVisibleAssistantOutput(message)) break
+        count++
+      }
+      return count
     })
 
     const settleStaleCompactions = Effect.fn("SessionRunner.settleStaleCompactions")(function* (

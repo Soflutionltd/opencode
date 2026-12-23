@@ -18,6 +18,7 @@ import { SessionUsage } from "../usage.js"
 import { SessionRunnerModel } from "./model.js"
 import { createStreamEventPublisher } from "./publish-stream-event.js"
 import { SessionRunnerRetry } from "./retry.js"
+import { settle } from "./agent-policy.js"
 
 export type Outcome = Data.TaggedEnum<{
   Completed: { readonly needsContinuation: boolean }
@@ -418,10 +419,19 @@ export const make = Effect.gen(function* () {
         if (tools.interrupted && tools.failure) return yield* Effect.failCause(tools.failure)
         if (tools.interrupted && Exit.isFailure(joined)) return yield* Effect.failCause(joined.cause)
         if (record.failure) return yield* new StepFailedError({ error: record.failure })
-        const needsContinuation = !endsTurn && !input.lastStep && record.needsContinuation
-        if (record.finish?.finish === "length") return Outcome.OutputLimit({ needsContinuation })
-        if (record.finish?.finish === "stop" && !record.hasVisibleOutput) return Outcome.EmptyResponse()
-        return Outcome.Completed({ needsContinuation })
+        const action = settle(
+          record.finish?.finish ?? "",
+          record.hasVisibleOutput,
+          record.needsContinuation,
+          endsTurn,
+          input.lastStep === true,
+        )
+        if (action === "length" || action === "length-continue")
+          return Outcome.OutputLimit({ needsContinuation: action === "length-continue" })
+        if (action === "empty") return Outcome.EmptyResponse()
+        if (action === "idle" || action === "continue")
+          return Outcome.Completed({ needsContinuation: action === "continue" })
+        throw new Error("Unknown agent finish action")
       }),
     )
   }, Effect.scoped)

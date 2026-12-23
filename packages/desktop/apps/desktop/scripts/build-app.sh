@@ -724,12 +724,19 @@ if [ "$BUNDLE_ID" = com.soflution.opencode.live ]; then
   done
   cli_target=$([ "$target_triple" = "x86_64-apple-darwin" ] && echo darwin-x64-baseline || echo darwin-arm64)
   case "$OPENCODE_RUNE_BUILD_CHANNEL" in
-    local|dev) arc_channel=arccode-internal ;;
+    local|dev)
+      arc_channel=arccode-internal
+      cargo build --locked --release --manifest-path "$ROOT/../core/native/agent/Cargo.toml" \
+        --target "$target_triple" --target-dir "$cli_dir/target"
+      agent="$cli_dir/arccode-agent.node"
+      cp "$cli_dir/target/$target_triple/release/libarccode_agent.dylib" "$agent"
+      codesign --force --sign - "$agent"
+      ;;
     *) arc_channel=arccode ;;
   esac
-  (cd "$ROOT/../cli" && OPENCODE_CHANNEL="$arc_channel" OPENCODE_VERSION="$OPENCODE_RUNE_VERSION" \
-    OPENCODE_TARGET="$cli_target" bun run script/build.ts --skip-web-ui --skip-install --outdir="$cli_dir")
-  export OPENCODE_RUNE_CLI_BIN="$cli_dir/cli-$cli_target/bin/opencode"
+  (cd "$ROOT/../cli" && ARCCODE_AGENT_BINARY="${agent:-}" OPENCODE_CHANNEL="$arc_channel" OPENCODE_VERSION="$OPENCODE_RUNE_VERSION" \
+    OPENCODE_TARGET="$cli_target" bun run script/build.ts --skip-web-ui --skip-install --outdir="$cli_dir/out")
+  export OPENCODE_RUNE_CLI_BIN="$cli_dir/out/cli-$cli_target/bin/opencode"
   export OPENCODE_CLI_VERSION="$OPENCODE_RUNE_VERSION"
   export OPENCODE_RUNE_BUNDLE_CLI=1
 fi

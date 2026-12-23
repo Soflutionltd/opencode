@@ -11,6 +11,7 @@ import type { BunPlugin } from "bun"
 import pkg from "../package.json"
 import { discoverPluginRuntimeSpecifiers, pluginRuntimeLoaderCode } from "@opencode/plugin/runtime-modules"
 import { buildAppArchive } from "./app-assets"
+import { agentPolicy } from "./agent-policy"
 import { verifyArtifact, verifySimulationGraph } from "./verify-artifact"
 import { resolveOpencodePty } from "./opencode-pty"
 import { resolveRipgrep } from "./ripgrep"
@@ -198,6 +199,10 @@ export default { path: file, sha256: ${JSON.stringify(ripgrep.sha256)} }`
     },
   }
   const target = targetName(item)
+  const arc = item.os === "darwin" && Script.channel === "arccode-internal"
+  const nativeAgent = process.env.ARCCODE_AGENT_BINARY
+  let bound = false
+  if (arc && !nativeAgent) throw new Error("Missing ArcCode agent module for the Mac build")
   const name = target.replace(binary, "cli")
   const executablePath = await compileExecutable(item)
   console.log(`building ${name}`)
@@ -205,6 +210,7 @@ export default { path: file, sha256: ${JSON.stringify(ripgrep.sha256)} }`
     entrypoints: ["./src/index.ts", "./src/photon-worker.ts", "./src/claude-folder-worker.ts"],
     tsconfig: "./tsconfig.json",
     plugins: [
+      ...(arc && nativeAgent ? [agentPolicy(nativeAgent, () => (bound = true))] : []),
       appAssetsPlugin,
       solidPlugin,
       parcelWatcherPlugin,
@@ -256,6 +262,7 @@ export default { path: file, sha256: ${JSON.stringify(ripgrep.sha256)} }`
     for (const log of result.logs) console.error(log)
     process.exit(1)
   }
+  if (arc && !bound) throw new Error("ArcCode did not bind the native agent policy")
   verifySimulationGraph(simulationInputs)
   const executableName = item.os === "win32" ? `${binary}.exe` : binary
   const binDir = path.join(outdir, name, "bin")

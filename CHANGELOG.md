@@ -2,6 +2,10 @@
 
 Release notes for OpenCode V2, newest first.
 
+## Soflution Desktop 0.0.25 (2026-12-23)
+
+- Run agent step completion, continuation and recovery decisions in Rust in internal Mac builds. Keep provider calls, tool permissions and session storage in the existing host.
+
 ## Soflution Desktop 0.0.24 (2026-12-23)
 
 - Move the Mac sidebar's Settings row into the profile menu alongside Connect provider. The quota indicator remains a separate control.
