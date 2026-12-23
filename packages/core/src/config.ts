@@ -7,6 +7,7 @@ import { isRecord } from "@opencode/util/record"
 import { applyEdits, modify, type ParseError, parse } from "jsonc-parser"
 import { Context, Effect, FiberHandle, FiberMap, Layer, Option, PubSub, Ref, Schema, Semaphore, Stream } from "effect"
 import { Directory, Document, Info, type Patch, type Entry, Event } from "@opencode/schema/config"
+import { ArcControl } from "@opencode/util/arc-control"
 import { App } from "./app.js"
 import { Credential } from "./credential.js"
 import { FlagResolve } from "./flag/resolve.js"
@@ -432,6 +433,22 @@ export const layer = (options?: Options) =>
           ...projectSupplementary,
         ]
         const above = [...content, ...managedSettings]
+        if (ArcControl.enabled(app.channel) && host.available && location.workspaceID === undefined) {
+          const existing = [...below, ...above].some(
+            (entry) =>
+              entry.type === "document" &&
+              Object.keys(entry.info.mcp?.servers ?? {}).some((key) => key.toLowerCase() === "mcphub"),
+          )
+          const ctx = yield* Effect.promise(() =>
+            ArcControl.context(location.directory, app.channel === "arccode-internal"),
+          )
+          const helper = process.env.ARCCODE_EMBEDDER
+          const extra = yield* Effect.promise(() =>
+            ArcControl.configuration(ctx, helper && path.isAbsolute(helper) ? path.dirname(helper) : "", existing),
+          )
+          const info = Schema.decodeUnknownSync(Info)(extra)
+          above.unshift(new Document({ type: "document", info }))
+        }
         // Config can't read the Flag service, which reads Config, so it resolves project_overlay from everything but
         // the overlay itself.
         const overlay = FlagResolve.resolve({ entries: [...below, ...above], channel: app.channel, overrides })

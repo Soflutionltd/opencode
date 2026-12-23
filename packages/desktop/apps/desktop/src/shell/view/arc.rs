@@ -233,7 +233,7 @@ pub(super) fn brand(s: &App, p: &Pal) -> El {
 
 fn shortcuts(s: &App, p: &Pal) -> El {
     use crate::keymap::Bind;
-    use crate::settings::pages::{ExtensionsTab, Page};
+    use crate::settings::pages::Page;
     use sidebar::action_row;
 
     let (new_chat, tasks, review) = match opencode_i18n::locale().id() {
@@ -241,16 +241,6 @@ fn shortcuts(s: &App, p: &Pal) -> El {
         _ => (t!("command.session.new"), t!("automations.title"), t!("plugin.review.tab.title")),
     };
     let scheduled = matches!(rune::Tracked::untracked(&s.route), Route::Automations) && !s.settings_open();
-    let selected_tab = s.settings_open().then(|| s.kernel.slots.get(&crate::settings::SETTINGS_PAGES))
-        .filter(|pages| pages.page == Page::Extensions)
-        .map(|pages| pages.tab);
-    let extension = |key: &str, glyph: &'static Icon, label: &str, tab: ExtensionsTab| {
-        action_row(p, key, glyph, label, vec![], selected_tab == Some(tab)).on_press(move |s: &mut App, tx: &mut Tx| {
-            tx.instant();
-            crate::settings::open_settings_tx(s, Page::Extensions, tx);
-            s.kernel.slots.get_mut(&crate::settings::SETTINGS_PAGES).tab = tab;
-        })
-    };
     col()
         .key("arc-shortcuts")
         .w_full()
@@ -279,8 +269,15 @@ fn shortcuts(s: &App, p: &Pal) -> El {
                     }
                 })
         }))
-        .child(extension("arc-plugins", &ic::EXTENSIONS, t!("settings.extensions.tab.plugins"), ExtensionsTab::Plugins))
-        .child(extension("arc-mcp", &ic::SERVER, t!("settings.extensions.tab.mcps"), ExtensionsTab::Mcps))
+        .child(action_row(p, "arc-extensions", &ic::EXTENSIONS, t!("settings.tab.extensions"), vec![], false)
+            .on_press(|s: &mut App, tx: &mut Tx| {
+                #[cfg(target_os = "macos")]
+                if opencode_feature_settings::arc::available(s) {
+                    opencode_feature_settings::arc::launch(s, "extensions");
+                    return;
+                }
+                crate::settings::open_settings_tx(s, Page::Extensions, tx);
+            }))
 }
 
 pub(crate) fn add_project(p: &Pal) -> El {

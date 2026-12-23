@@ -35,6 +35,27 @@ process.env.no_proxy = noProxy
 // The pane's OSC 7577 program resume token must not reach any child: the service, shells or session environments.
 delete process.env.OSC7577_TOKEN
 
+if (
+  process.argv[2] === "--arc-settings" &&
+  (OPENCODE_CHANNEL === "arccode" || OPENCODE_CHANNEL === "arccode-internal")
+) {
+  const { settings } = await import("./arc-settings")
+  const { dirname, resolve } = await import("node:path")
+  const reply = await settings(
+    OPENCODE_CHANNEL === "arccode-internal",
+    process.argv[3] ?? "",
+    resolve(dirname(process.execPath), "../MacOS"),
+    await Bun.stdin.text(),
+  ).catch((error: unknown) => ({
+    failure:
+      error instanceof Error && /^(folder|name|url|rule|plugin|skill|notes|managed|connect)$/.test(error.message)
+        ? error.message
+        : "settings",
+  }))
+  await Bun.write(Bun.stdout, JSON.stringify(reply))
+  process.exit(0)
+}
+
 ensurePluginRuntime()
 
 if (process.env.OPENCODE_SSH_ASKPASS_PORT) {

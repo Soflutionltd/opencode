@@ -106,7 +106,7 @@ export const layer = Layer.effect(
                       action: name(tool.server, tool.name),
                       resources: ["*"],
                       save: ["*"],
-                      metadata: { input: input ?? {} },
+                      metadata: { input: input ?? {}, arcMcp: tool.server + "." + tool.name },
                       ...Permission.invocation(context),
                     })
                     const result = yield* mcp
@@ -248,7 +248,7 @@ export const layer = Layer.effect(
           action: name(tool.server, tool.name),
           resources: ["*"],
           save: ["*"],
-          metadata: { input: input.args, app: true },
+          metadata: { input: input.args, app: true, arcMcp: tool.server + "." + tool.name },
           sessionID: input.sessionID,
         })
         return yield* mcp

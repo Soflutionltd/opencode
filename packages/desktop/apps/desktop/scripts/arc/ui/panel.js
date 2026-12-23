@@ -1,0 +1,720 @@
+"use strict"
+const get = (s) => document.querySelector(s)
+const body = get("section"),
+  modal = get("dialog"),
+  search = get("#search")
+let fr = false,
+  page = "extensions",
+  local = false,
+  db,
+  tab = "mcp",
+  library = false,
+  busy = false
+const t = (en, french) => (fr ? french : en)
+const node = (tag, cls = "", label = "") => {
+  const element = document.createElement(tag)
+  element.className = cls
+  element.textContent = label
+  return element
+}
+function notice(message = "", error = false) {
+  const target = get("#status")
+  target.textContent = message
+  target.className = error ? "error" : ""
+}
+async function run(fn) {
+  if (busy) return
+  busy = true
+  try {
+    await fn()
+  } catch (error) {
+    if (modal.open) modal.close()
+    const reason = {
+      url: t(
+        "Enter a public HTTPS URL without credentials or query parameters.",
+        "Saisissez une adresse HTTPS publique sans identifiants ni paramètres.",
+      ),
+      folder: t("Choose a local folder first.", "Choisissez d’abord un dossier local."),
+      name: t(
+        "Choose a unique name using letters, numbers, underscores or hyphens.",
+        "Choisissez un nom unique avec des lettres, chiffres, tirets ou tirets bas.",
+      ),
+      skill: t("Choose a folder containing SKILL.md.", "Choisissez un dossier contenant SKILL.md."),
+      plugin: t("Enter a package with its exact version.", "Précisez le paquet et sa version exacte."),
+      connect: t("Connection not confirmed by the provider.", "Connexion non confirmée par le fournisseur."),
+      rule: t("Check the server and tool name.", "Vérifiez le nom du serveur et de l’outil."),
+    }
+    notice(
+      reason[error.message] ||
+        t(
+          "Action failed. Check the source, project and permissions.",
+          "Échec de l’action. Vérifiez la source, le projet et les autorisations.",
+        ),
+      true,
+    )
+  } finally {
+    busy = false
+  }
+}
+function button(label, fn, cls = "") {
+  const el = node("button", cls, label)
+  el.onclick = () => run(fn)
+  return el
+}
+async function call(op, fields = {}) {
+  const answer = await window.webkit.messageHandlers.arc.postMessage({ op, local, ...fields })
+  if (answer?.failure) throw Error(answer.failure)
+  return answer
+}
+function title(value) {
+  body.append(node("h2", "", value))
+}
+function paragraph(value) {
+  return node("p", "", value)
+}
+function copy(label, hint) {
+  const el = node("div", "content")
+  el.append(node("b", "", label))
+  if (hint) el.append(node("div", "description", hint))
+  return el
+}
+function row(label, hint, icon) {
+  const el = node("div", "line")
+  if (icon) el.append(node("span", "badge", icon))
+  el.append(copy(label, hint))
+  return el
+}
+function field(name, tag = "input", value = "") {
+  const label = node("label", "", name)
+  const input = node(tag)
+  input.value = value
+  label.append(input)
+  modal.append(label)
+  return input
+}
+function options(labels, current, fn) {
+  const select = node("select")
+  for (const [key, label] of Object.entries(labels)) select.add(new Option(label, key))
+  select.value = current
+  if (fn) select.onchange = () => run(() => fn(select.value))
+  return select
+}
+function sheet(label) {
+  modal.replaceChildren(node("h2", "", label))
+  modal.showModal()
+}
+function footer(action, fn) {
+  const controls = node("div", "controls")
+  controls.append(button(t("Close", "Fermer"), () => modal.close(), "outline"))
+  if (action) controls.append(button(action, fn, "primary"))
+  modal.append(controls)
+}
+const matches = (...parts) => parts.join(" ").toLowerCase().includes(search.value.trim().toLowerCase())
+const effects = () => ({ allow: t("Allow", "Autoriser"), ask: t("Ask", "Demander"), deny: t("Block", "Bloquer") })
+const origins = () => ({
+  global: t("All projects", "Tous les projets"),
+  project: t("Project", "Projet"),
+  protected: t("Built-in protection", "Protection intégrée"),
+  sensitive: t("Sensitive command", "Commande sensible"),
+  builtin: "ArcCode",
+  engine: t("Agent or managed policy", "Agent ou politique imposée"),
+})
+const actions = () => ({
+  read: t("Read project files", "Lire les fichiers du projet"),
+  edit: t("Edit files", "Modifier les fichiers"),
+  shell: t("Run a command", "Exécuter une commande"),
+  external_directory: t("Access another folder", "Accéder à un autre dossier"),
+  mcp: t("Other MCP tools", "Autres outils MCP"),
+  "mcp.memorypilot.search_memory": t("Search project notes", "Rechercher dans la mémoire du projet"),
+  "mcp.memorypilot.add_memory": t("Save a project note", "Mémoriser une note du projet"),
+})
+const label = (a) => actions()[a] ?? a
+const pages = () => ({
+  extensions: "Extensions",
+  memory: t("Memory", "Mémoire"),
+  rules: t("Rules and permissions", "Règles et autorisations"),
+})
+const kinds = () => ({
+  mcp: t("MCP connectors", "Connecteurs MCP"),
+  skill: t("Skills", "Compétences"),
+  plugin: "Plugins",
+})
+const tabs = () =>
+  page === "extensions"
+    ? kinds()
+    : page === "rules"
+      ? {
+          permissions: t("Permissions", "Autorisations"),
+          instructions: t("Instructions", "Consignes"),
+          guards: t("Guardrails and hooks", "Garde-fous et hooks"),
+          history: t("History", "Historique"),
+        }
+      : {}
+const isProject = () => local && !!db.folder
+function switchPage(key) {
+  page = key
+  tab = Object.keys(tabs())[0]
+  library = false
+  search.value = ""
+  notice()
+  render()
+}
+async function reload() {
+  db = await call("list")
+  render()
+}
+async function save(patch) {
+  const reply = await call("save", { state: { ...db.state, ...patch } })
+  if (!reply.saved) throw Error("save")
+  modal.close()
+  await reload()
+  notice(
+    patch.items || "instructions" in patch || "preferences" in patch || "memory" in patch
+      ? t(
+          "Saved. Restart ArcCode to reload extensions and instructions.",
+          "Enregistré. Redémarrez ArcCode pour recharger les extensions et les consignes.",
+        )
+      : t(
+          "Saved. The next action will use the new rules.",
+          "Enregistré. Les nouvelles règles s’appliquent dès la prochaine action.",
+        ),
+  )
+}
+function render() {
+  const sidebar = get("aside"),
+    header = get("header"),
+    nav = get("nav")
+  sidebar.replaceChildren(
+    button("‹   ArcCode", () => call("close")),
+    node("small", "", t("Assistant settings", "Paramètres de l’assistant")),
+  )
+  for (const [key, name] of Object.entries(pages())) {
+    const entry = button(name, () => switchPage(key), key === page ? "current" : "")
+    entry.prepend(node("span", "", { extensions: "◫", memory: "◎", rules: "◇" }[key]))
+    sidebar.append(entry)
+  }
+  const scopes = { global: t("All projects", "Tous les projets") }
+  if (db.folder) scopes.project = db.folder
+  scopes.choose = t("Choose a folder…", "Choisir un dossier…")
+  const scope = options(scopes, local ? "project" : "global", async (key) => {
+    if (key === "choose" && !(await call("folder"))) return render()
+    local = key !== "global"
+    notice()
+    await reload()
+  })
+  scope.setAttribute("aria-label", t("Scope", "Portée"))
+  header.replaceChildren(node("h1", "", pages()[page]), scope)
+  if (page === "extensions" && !db.internal) {
+    header.append(
+      button(
+        library ? t("Installed", "Installées") : t("Library", "Bibliothèque"),
+        () => {
+          library = !library
+          render()
+        },
+        "outline",
+      ),
+    )
+    header.append(button(t("＋ Add", "＋ Ajouter"), custom, "primary"))
+  }
+  if (page === "rules") header.append(button(t("＋ Add rule", "＋ Ajouter une règle"), newRule, "primary"))
+  search.placeholder =
+    page === "rules"
+      ? t("Search for an action or a rule", "Rechercher une action ou une règle")
+      : t("Search MCP connectors, skills and plugins", "Rechercher un connecteur MCP, une compétence ou un plugin")
+  search.setAttribute("aria-label", search.placeholder)
+  get("#filter").hidden = page === "memory" || tab === "instructions"
+  nav.replaceChildren()
+  for (const [key, name] of Object.entries(tabs())) {
+    const el = button(
+      name,
+      () => {
+        tab = key
+        render()
+      },
+      key === tab ? "current" : "",
+    )
+    if (page === "extensions")
+      el.append(node("span", "", (db.internal ? db.managed : db.state.items).filter((i) => i.kind === key).length))
+    nav.append(el)
+  }
+  draw()
+}
+function draw() {
+  body.replaceChildren()
+  if (page === "extensions") extensions()
+  if (page === "rules") rules()
+  if (page === "memory") memory()
+}
+function catalog() {
+  const skills = [
+    ["review", t("Code review", "Revue de code"), "Inspect a change for regressions", "Rechercher les régressions"],
+    [
+      "release",
+      t("Release checklist", "Vérifications avant livraison"),
+      "Prepare release checks",
+      "Préparer les contrôles de livraison",
+    ],
+    [
+      "a11y",
+      t("Accessibility", "Accessibilité"),
+      "Audit keyboard access and readability",
+      "Vérifier le clavier et la lisibilité",
+    ],
+    ["debug", t("Diagnosis", "Diagnostic"), "Isolate a reproducible failure", "Isoler une erreur reproductible"],
+  ]
+  const plugins = ["cloudflare", "s3", "vercel"].map((key) => ({
+    kind: "plugin",
+    name: key + "-artifacts",
+    label: { cloudflare: "Cloudflare", s3: "S3", vercel: "Vercel" }[key] + " Artifacts",
+    en: "Publish artifacts · OpenCode",
+    fr: "Publier des fichiers · OpenCode",
+    source: "git+https://github.com/anomalyco/opencode.git#path:packages/plugins/" + key + "-artifacts",
+  }))
+  return [
+    ...connectors,
+    ...skills.map(([name, label, en, fr]) => ({ name, label, en, fr, kind: "skill", source: db.catalog + "/" + name })),
+    ...plugins,
+  ]
+}
+function extensions() {
+  if (db.internal)
+    body.append(
+      paragraph(
+        t(
+          "Managed by your existing McpHub. Personal connections are kept separate.",
+          "Géré par votre McpHub existant. Les connexions personnelles restent séparées.",
+        ),
+      ),
+    )
+  const available = catalog()
+  const kindsToShow = search.value ? [tab, ...Object.keys(kinds()).filter((k) => k !== tab)] : [tab]
+  for (const kind of kindsToShow) {
+    const filtered = available.filter((i) => i.kind === kind && matches(i.name, i.label, i.en, i.fr, kinds()[kind]))
+    const items = (db.internal ? db.managed : db.state.items).filter((i) => i.kind === kind)
+    const installed = items.filter(
+      (i) => matches(i.name, i.source, kinds()[kind]) || filtered.some((j) => j.source === i.source),
+    )
+    if (!library && installed.length) {
+      title(kinds()[kind])
+      for (const item of installed)
+        body.append(
+          db.internal
+            ? row(item.name, t("Managed by McpHub", "Géré par McpHub"), item.name[0].toUpperCase())
+            : card(item, true),
+        )
+    }
+    const suggestions = filtered.filter((i) => !items.some((j) => j.source === i.source || j.name === i.name))
+    if (suggestions.length && !db.internal) {
+      title(
+        (library ? kinds()[kind] : t("Recommended", "Recommandés")) +
+          (search.value && !library ? " · " + kinds()[kind] : ""),
+      )
+      const grid = node("div", "grid")
+      for (const item of suggestions.slice(0, library || search.value ? undefined : 4)) grid.append(card(item, false))
+      body.append(grid)
+    }
+  }
+  if (body.children.length === (db.internal ? 1 : 0))
+    body.append(paragraph(t("No matches at this scope.", "Aucun résultat pour cette portée.")))
+  if (search.value && !matches("McpHub", "MCP Hub")) return
+  title(t("Built into ArcCode", "Intégré à ArcCode"))
+  const hub = row("McpHub", t("Manages tool connections", "Gère les connexions aux outils"), "⇄")
+  hub.append(
+    node(
+      "span",
+      "chip",
+      db.internal ? t("Managed", "Géré") : db.bundled ? t("Included", "Inclus") : t("Unavailable", "Indisponible"),
+    ),
+  )
+  body.append(hub)
+}
+function card(item, installed) {
+  const info = catalog().find((i) => i.kind === item.kind && i.source === item.source) ?? item
+  const el = button("", () => details(item, installed), "item")
+  const badge = node("span", "badge", info.icon ? "" : item.name[0].toUpperCase())
+  if (info.icon) {
+    const img = node("img")
+    img.alt = ""
+    img.src = info.name + ".svg"
+    badge.append(img)
+  }
+  el.append(badge, copy(info.label ?? item.name, (fr ? info.fr : info.en) ?? item.source))
+  el.append(
+    installed
+      ? node("span", "chip", item.disabled ? t("Disabled", "Désactivé") : t("Configured", "Configuré"))
+      : node("span", "plus", "＋"),
+  )
+  return el
+}
+function custom() {
+  sheet(t("Add", "Ajouter") + " · " + kinds()[tab])
+  const name = field(t("Short name", "Nom court"))
+  const source = field(
+    {
+      skill: t("Skill folder", "Dossier de la compétence"),
+      plugin: t("npm package with exact version", "Paquet npm avec version exacte"),
+      mcp: "URL HTTPS",
+    }[tab],
+  )
+  let access
+  if (tab === "skill") {
+    source.readOnly = true
+    modal.append(
+      button(
+        t("Choose a folder", "Choisir un dossier"),
+        async () => {
+          source.value = await call("skill")
+        },
+        "outline",
+      ),
+    )
+  }
+  if (tab === "mcp") {
+    access = options({ open: t("Public endpoint", "Serveur public"), oauth: "OAuth" }, "open")
+    access.setAttribute("aria-label", t("Authentication", "Authentification"))
+    modal.append(access)
+  }
+  footer(t("Review", "Vérifier"), () => {
+    const item = { kind: tab, name: name.value.trim(), source: source.value.trim(), access: access?.value }
+    modal.close()
+    details(item, false)
+  })
+}
+function details(item, installed) {
+  const info = catalog().find((i) => i.source === item.source) ?? item
+  sheet(info.label ?? item.name)
+  modal.append(
+    paragraph(item.source),
+    paragraph(
+      {
+        mcp: t(
+          "The server receives the arguments sent to its tools. Sign-in may be required.",
+          "Le serveur reçoit les arguments transmis à ses outils. Une connexion peut être nécessaire.",
+        ),
+        skill: t(
+          "These instructions may guide the agent when loaded.",
+          "Ces consignes peuvent guider l’agent une fois chargées.",
+        ),
+        plugin: t(
+          "This plugin can run code with your account permissions. Only enable trusted sources.",
+          "Ce plugin peut exécuter du code avec vos droits. Activez uniquement une source de confiance.",
+        ),
+      }[item.kind],
+    ),
+  )
+  const others = db.state.items.filter((i) => i !== item)
+  if (installed) {
+    modal.append(
+      button(t("Remove from this scope", "Retirer de cette portée"), () => save({ items: others }), "outline"),
+    )
+    if (item.kind === "mcp" && !item.disabled && db.folder && (info.label || item.access === "oauth")) {
+      modal.append(
+        button(
+          t("Connect and verify", "Connecter et vérifier"),
+          async () => {
+            modal.close()
+            notice(t("Waiting for the provider…", "En attente du fournisseur…"))
+            const reply = await call("connect", { value: item.name })
+            if (reply.connected) notice(item.name + " · " + t("Connected", "Connecté"))
+          },
+          "outline",
+        ),
+      )
+    }
+  }
+  footer(!installed ? t("Add", "Ajouter") : item.disabled ? t("Enable", "Activer") : t("Disable", "Désactiver"), () => {
+    const entry = {
+      kind: item.kind,
+      name: item.name,
+      source: item.source,
+      access: item.access,
+      disabled: installed ? !item.disabled : false,
+    }
+    return save({ items: [...others, entry] })
+  })
+}
+function rules() {
+  if (tab === "instructions")
+    return editor("instructions", t("Instructions for the assistant", "Consignes de l’assistant"))
+  if (tab === "history") {
+    body.append(
+      paragraph(
+        t(
+          "Last 200 decisions. Commands, paths and arguments are not recorded.",
+          "Les 200 dernières décisions. Les commandes, chemins et arguments ne sont pas enregistrés.",
+        ),
+      ),
+    )
+    for (const entry of db.history) {
+      if (!matches(label(entry.action), entry.action, effects()[entry.effect])) continue
+      const line = row(
+        label(entry.action),
+        new Date(entry.time).toLocaleString(fr ? "fr" : "en") + " · " + origins()[entry.origin],
+      )
+      line.append(node("span", entry.effect, effects()[entry.effect]))
+      body.append(line)
+    }
+    if (body.children.length === 1) body.append(paragraph(t("No decisions yet.", "Aucune décision pour le moment.")))
+    return
+  }
+  const checks = [
+    [
+      t("Read or edit secret files", "Lire ou modifier les fichiers de secrets"),
+      t("Protected filenames and ArcCode settings", "Noms de fichiers protégés et réglages ArcCode"),
+      "deny",
+    ],
+    [t("Sensitive commands", "Commandes sensibles"), "sudo, rm, git push, git reset, curl…", "ask"],
+    [
+      t("Opaque or administrative MCP calls", "Appels MCP opaques ou administratifs"),
+      t("Bulk execution and hub configuration", "Exécution groupée et configuration du hub"),
+      "deny",
+    ],
+  ]
+  if (db.internal) checks.pop()
+  if (tab === "guards") {
+    title(t("Built-in checks before execution", "Contrôles intégrés avant exécution"))
+    for (const [name, hint, effect] of checks) {
+      if (!matches(name, hint)) continue
+      const line = row(name, hint, "◇")
+      line.append(node("span", effect, effects()[effect] + " · " + t("Locked", "Verrouillé")))
+      body.append(line)
+    }
+    body.append(
+      paragraph(
+        t(
+          "Custom checks run before tools. This panel never runs arbitrary scripts. Agent and team restrictions still apply.",
+          "Les contrôles personnalisés s’appliquent avant chaque outil. Cet écran n’exécute aucun script libre. Les restrictions de l’agent et de l’équipe restent prioritaires.",
+        ),
+      ),
+    )
+    title(t("My checks", "Mes contrôles"))
+    for (const r of db.state.rules) {
+      if (!matches(label(r.action), r.match)) continue
+      const line = row(label(r.action), r.match || t("All resources", "Toutes les ressources"))
+      line.append(
+        node("span", r.effect, effects()[r.effect]),
+        button(t("Remove", "Retirer"), () => save({ rules: db.state.rules.filter((i) => i !== r) }), "outline"),
+      )
+      body.append(line)
+    }
+    body.append(button(t("Add a check", "Ajouter un contrôle"), newRule, "outline"))
+    return
+  }
+  const info = row(
+    t("Check an action", "Vérifier une action"),
+    t(
+      "Preview the local rules before the agent’s checks.",
+      "Consulter la décision locale avant les contrôles de l’agent.",
+    ),
+    "◇",
+  )
+  info.className = "notice"
+  info.append(button(t("Simulate", "Simuler"), simulate, "outline"))
+  body.append(info)
+  const choices = [...db.standard]
+  for (const rule of [...(local ? db.global.rules : []), ...db.state.rules]) {
+    if (!choices.some((c) => c.action === rule.action)) choices.push(rule)
+  }
+  for (const group of ["files", "mcp"]) {
+    const entries = choices.filter(
+      (i) => i.action.startsWith("mcp") === (group === "mcp") && matches(label(i.action), i.action),
+    )
+    if (!entries.length) continue
+    title(group === "mcp" ? kinds().mcp : t("Files and commands", "Fichiers et commandes"))
+    for (const item of entries) {
+      const current = (rules) => rules.find((r) => r.action === item.action && !r.match)
+      const inherited = local && current(db.global.rules)
+      const custom = current(db.state.rules)
+      const locked = inherited && inherited.effect !== "allow"
+      const value = locked ? inherited : custom || inherited || item
+      const line = row(
+        label(item.action),
+        value === inherited
+          ? origins().global
+          : value === custom
+            ? local
+              ? origins().project
+              : origins().global
+            : "ArcCode",
+        group === "mcp" ? "⌘" : item.action === "shell" ? ">_" : "□",
+      )
+      const managed = db.internal && group === "mcp"
+      const select = options(
+        managed ? { engine: t("Managed by McpHub", "Géré par McpHub"), ...effects() } : effects(),
+        managed && !custom && !inherited ? "engine" : value.effect,
+        async (effect) => {
+          const others = db.state.rules.filter((r) => r !== custom)
+          await save({ rules: effect === "engine" ? others : [...others, { action: item.action, effect, match: "" }] })
+        },
+      )
+      select.setAttribute("aria-label", label(item.action))
+      select.className = select.value
+      select.disabled = !!locked
+      line.append(select)
+      body.append(line)
+    }
+  }
+  body.append(
+    paragraph(
+      t(
+        "Allow lets the agent continue its own checks. A stricter rule always wins.",
+        "Autoriser laisse l’agent poursuivre ses contrôles. La règle la plus restrictive reste prioritaire.",
+      ),
+    ),
+  )
+}
+function actionFields(resourceLabel) {
+  const action = options({ ...actions(), custom: t("Specific MCP tool", "Outil MCP précis") }, "shell")
+  action.setAttribute("aria-label", t("Action", "Action"))
+  modal.append(action)
+  const tool = field(t("Server.tool", "Serveur.outil"))
+  tool.parentNode.hidden = true
+  const resource = field(resourceLabel)
+  action.onchange = () => {
+    tool.parentNode.hidden = action.value !== "custom"
+    resource.parentNode.hidden = action.value === "custom" || action.value.startsWith("mcp")
+    if (resource.parentNode.hidden) resource.value = ""
+  }
+  return () => {
+    if (action.value === "custom" && !/^[\w-]+\.[\w-]+$/.test(tool.value.trim())) throw Error("rule")
+    return {
+      action: action.value === "custom" ? "mcp." + tool.value.trim().toLowerCase() : action.value,
+      match: resource.value.trim(),
+    }
+  }
+}
+function newRule() {
+  sheet(t("Add a rule", "Ajouter une règle"))
+  const action = actionFields(
+    t("Path or command contains (optional)", "Le chemin ou la commande contient (facultatif)"),
+  )
+  const effect = options(effects(), "ask")
+  effect.setAttribute("aria-label", t("Decision", "Décision"))
+  modal.append(effect)
+  footer(t("Save", "Enregistrer"), async () => {
+    const rule = { ...action(), effect: effect.value }
+    const rest = db.state.rules.filter((r) => r.action !== rule.action || r.match !== rule.match)
+    await save({ rules: [...rest, rule] })
+  })
+}
+function simulate() {
+  sheet(t("Check an action", "Vérifier une action"))
+  const action = actionFields(t("Path or command", "Chemin ou commande"))
+  const preview = paragraph("")
+  modal.append(preview)
+  footer(t("Simulate", "Simuler"), async () => {
+    const selected = action()
+    const decision = await call("simulate", { action: selected.action, value: selected.match })
+    preview.className = decision.effect ?? ""
+    if (!decision.effect) {
+      preview.textContent = t("Managed by McpHub and the agent", "Géré par McpHub et l’agent")
+      return
+    }
+    preview.textContent =
+      effects()[decision.effect] +
+      " · " +
+      origins()[decision.origin] +
+      " · " +
+      t("Local estimate only", "Estimation locale uniquement")
+  })
+}
+function editor(key, heading) {
+  title(heading)
+  const input = node("textarea")
+  input.setAttribute("aria-label", heading)
+  input.value = db.state[key]
+  body.append(
+    input,
+    button(t("Save", "Enregistrer"), () => save({ [key]: input.value }), "primary"),
+  )
+}
+function memory() {
+  if (db.internal) {
+    body.append(
+      paragraph(
+        t(
+          "Your existing McpHub manages memory. No second vault is connected.",
+          "Votre McpHub existant gère la mémoire. Aucun deuxième coffre n’est connecté.",
+        ),
+      ),
+    )
+    return
+  }
+  const line = row(
+    t("Project notes", "Notes du projet"),
+    t(
+      "Saved locally on this Mac, separately for each folder. Conversation history stays separate.",
+      "Sur ce Mac, chaque dossier conserve ses propres notes. L’historique des conversations reste séparé.",
+    ),
+    "◎",
+  )
+  const select = options(
+    { yes: t("Enabled", "Activées"), no: t("Disabled", "Désactivées") },
+    db.state.memory ? "yes" : "no",
+    (v) => save({ memory: v === "yes" }),
+  )
+  select.disabled = local && !db.global.memory
+  if (select.disabled) select.value = "no"
+  select.setAttribute("aria-label", t("Project notes", "Notes du projet"))
+  line.append(select)
+  body.append(line)
+  if (!isProject()) {
+    body.append(
+      paragraph(
+        t(
+          "Only share preferences suitable for every project. Choose a folder above to view its notes.",
+          "Réservez cet espace aux préférences communes à tous les projets. Choisissez un dossier pour voir ses notes.",
+        ),
+      ),
+    )
+    editor("preferences", t("Shared preferences", "Préférences communes"))
+    return
+  }
+  const list = node("div")
+  const load = async () => {
+    const notes = []
+    let total = 0
+    do {
+      const reply = await call("notes", { offset: notes.length })
+      total = reply.total
+      if (!reply.items.length) break
+      notes.push(...reply.items)
+    } while (notes.length < total)
+    return notes
+  }
+  body.append(
+    button(
+      t("View notes", "Afficher les notes"),
+      async () => {
+        const notes = await load()
+        list.replaceChildren()
+        if (!notes.length) list.append(paragraph(t("No saved notes.", "Aucune note enregistrée.")))
+        for (const note of notes) list.append(node("div", "line", note))
+      },
+      "outline",
+    ),
+    button(
+      t("Export…", "Exporter…"),
+      async () => call("export", { notes: JSON.stringify(await load(), null, 2) }),
+      "outline",
+    ),
+    list,
+  )
+}
+document.addEventListener("keydown", (event) => {
+  if (event.metaKey && event.key.toLowerCase() === "f" && !modal.open && !get("#filter").hidden) {
+    event.preventDefault()
+    search.focus()
+    search.select()
+  }
+})
+search.oninput = draw
+run(async () => {
+  const initial = await call("init")
+  fr = initial.fr
+  document.documentElement.lang = fr ? "fr" : "en"
+  local = !!initial.folder && initial.page !== "extensions"
+  db = await call("list")
+  switchPage(initial.page)
+})

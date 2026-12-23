@@ -449,7 +449,13 @@ fn nav<H: SettingsHost + PopupHost + 'static>(s: &H, p: &Pal, width: f32, height
     let gutter = if content_h > room + 0.5 { 8.0 } else { 0.0 };
     let mut list = col().key("settings-nav-list").role("tablist").focus_group().w_full().pr(gutter).gap(16.0);
     for (g, group) in groups.into_iter().enumerate() {
-        let items = group.iter().fold(col().key(format!("settings-nav-group-{g}")).w_full().gap(4.0), |c, page| c.child(nav_item(s, p, page, frame)));
+        let items = group.iter().fold(col().key(format!("settings-nav-group-{g}")).w_full().gap(4.0), |c, page| {
+            #[cfg(target_os = "macos")]
+            if page == &Page::Extensions && crate::arc::available(s) {
+                return c.child(crate::arc::links::<H>(p));
+            }
+            c.child(nav_item(s, p, page, frame))
+        });
         list = list.child(items);
     }
     let groups = opencode_ui::scroller::scroller("settings-nav-groups")

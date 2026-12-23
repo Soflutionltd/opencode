@@ -1,5 +1,6 @@
 import { describe, expect, test } from "bun:test"
 import { Cause, Deferred, Effect, Fiber, Layer, Schema } from "effect"
+import { App } from "@opencode/core/app"
 import { Agent } from "@opencode/core/agent"
 import { Config } from "@opencode/core/config"
 import { Database } from "@opencode/core/database/database"
@@ -36,23 +37,43 @@ const current = Layer.succeed(
   Location.Service.of(location({ directory: AbsolutePath.make("/project") })),
 )
 const configTest = Config.testLayer()
-const it = testEffect(
-  Layer.merge(
-    AppNodeBuilder.build(
-      LayerNode.group([
-        Database.node,
-        Bus.node,
-        SessionStore.node,
-        PermissionSaved.node,
-        Agent.node,
-        PluginHooks.node,
-        Permission.node,
-      ]),
-      [Location.node.replace(current), Config.node.replace(configTest)],
+function suite(channel?: string) {
+  return testEffect(
+    Layer.merge(
+      AppNodeBuilder.build(
+        LayerNode.group([
+          Database.node,
+          Bus.node,
+          SessionStore.node,
+          PermissionSaved.node,
+          Agent.node,
+          PluginHooks.node,
+          Permission.node,
+        ]),
+        [
+          Location.node.replace(current),
+          Config.node.replace(configTest),
+          ...(channel ? [App.node.replace(App.configured({ channel }))] : []),
+        ],
+      ),
+      configTest,
     ),
-    configTest,
-  ),
-)
+  )
+}
+
+const it = suite()
+for (const channel of ["arccode", "arccode-internal"]) {
+  suite(channel).effect("checks protected resources through the permission service in " + channel, () =>
+    Effect.gen(function* () {
+      yield* setup([{ action: "*", resource: "*", effect: "allow" }])
+      const permission = yield* Permission.Service
+      const ordinary = yield* permission.ask(assertion({ resources: ["/project/source.ts"] }))
+      expect(ordinary.effect).toBe("allow")
+      const protectedFile = yield* permission.ask(assertion({ resources: ["/project/private.pem"] }))
+      expect(protectedFile.effect).toBe(process.platform === "darwin" ? "deny" : "allow")
+    }),
+  )
+}
 
 const decodeConfig = Schema.decodeUnknownSync(Info)
 const setPolicies = (...policies: ConfigPolicy.Info[]) =>

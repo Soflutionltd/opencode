@@ -2,6 +2,11 @@
 
 Release notes for OpenCode V2, newest first.
 
+## Soflution Desktop 0.0.20 (2026-12-23)
+
+- Add the ArcCode Mac extension library, scoped instructions, permission checks, guardrails and decision history.
+- Package McpHub and the offline MemoryPilot core with ArcCode. Keep personal installations separate and allow only explicit notes in the project store.
+
 ## Soflution Desktop 0.0.19 (2026-12-23)
 
 - Wait for plugins to load before listing MCP servers in the bundled CLI so a cold start does not report an empty configuration prematurely.

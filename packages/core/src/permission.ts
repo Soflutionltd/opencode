@@ -7,6 +7,8 @@ import { Context, Deferred, Effect, Layer, Option, Schema, Scope, Stream } from 
 import { Permission } from "@opencode/schema/permission"
 import type { Tool } from "@opencode/schema/tool"
 import { Bus } from "./bus.js"
+import { ArcControl } from "@opencode/util/arc-control"
+import { App } from "./app.js"
 import { Config } from "./config.js"
 import { Environment } from "./environment/index.js"
 import { Location } from "./location.js"
@@ -251,7 +253,9 @@ const layer = Layer.effect(
       return parent ? { ...source, id: parent } : source
     }
 
-    const evaluateInput = Effect.fnUntraced(function* (input: AssertInput) {
+    const app = yield* App.Service
+    const arc = ArcControl.enabled(app.channel) && location.workspaceID === undefined
+    const baseDecision = Effect.fnUntraced(function* (input: AssertInput) {
       const statements = ManagedPolicy.statements(yield* config.entries())
       const base = yield* configured(input.sessionID, input.agent)
       if (PermissionPolicy.evaluateAll(base, input.action, input.resources, options) === "deny")
@@ -345,6 +349,31 @@ const layer = Layer.effect(
           return item
         }),
       )
+
+    const evaluateInput = Effect.fnUntraced(function* (input: AssertInput) {
+      const base = yield* baseDecision(input)
+      if (!arc) return base
+      const ctx = yield* Effect.promise(() =>
+        ArcControl.context(location.directory, app.channel === "arccode-internal"),
+      )
+      const action = ArcControl.target(input.action, input.metadata)
+      const rule = ArcControl.decision(ctx.root, ctx.global, ctx.local, action, input.resources, ctx.internal)
+      // No setting may weaken a server denial, a plugin guard or a managed approval.
+      const blocked = rule.effect === "deny" || base.effect === "deny"
+      const prompt = !blocked && (rule.effect === "ask" || base.effect === "ask")
+      const unattended = yield* Unattended
+      const effect: Permission.Effect =
+        blocked || (prompt && unattended !== undefined) ? "deny" : prompt ? "ask" : "allow"
+      yield* Effect.promise(() =>
+        Promise.all(
+          Array.from(new Set([ctx.project, ctx.root]), (dir) =>
+            ArcControl.record(dir, action, effect, effect === rule.effect ? rule.origin : "engine"),
+          ),
+        ),
+      )
+      if (base.effect === "deny" || (effect === base.effect && rule.effect !== "ask")) return base
+      return { policy: base.policy, effect, required: true, message: action + " (" + rule.origin + ")" } as const
+    })
 
     const ask = Effect.fn("Permission.ask")(function* (input: AssertInput) {
       if (closed) return { id: input.id ?? ID.create(), effect: "deny" as const }
@@ -493,6 +522,7 @@ export const node = makeLocationNode({
   service: Service,
   layer,
   deps: [
+    App.node,
     Bus.node,
     Config.node,
     Environment.node,

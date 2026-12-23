@@ -10,6 +10,8 @@
 
 #![forbid(unsafe_code)]
 
+#[cfg(target_os = "macos")]
+pub mod arc;
 pub mod host;
 mod mode_card;
 pub mod new_navigation;

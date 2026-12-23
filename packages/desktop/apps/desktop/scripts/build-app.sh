@@ -714,6 +714,14 @@ if [ "$BUNDLE_ID" = com.soflution.opencode.live ]; then
   # The registry CLI does not contain ArcCode's project boundaries or memory hooks.
   cli_dir=$(mktemp -d "$(cd "$OUT" && pwd)/arccode-cli.XXXXXXXX")
   trap 'rm -rf "$cli_dir"' EXIT
+  arc="$ROOT/apps/desktop/scripts/arc"
+  bash "$arc/components.sh" "$cli_dir" "$APP/Contents" "$target_triple" release
+  cp -R "$arc/ui" "$APP/Contents/Resources/Arc"
+  xcrun swiftc -O -warnings-as-errors -target "${expected_arch}-apple-macosx13.0" \
+    "$arc/assistant.swift" -o "$APP/Contents/MacOS/arc-settings"
+  for tool in arc-settings McpHub MemoryPilot; do
+    codesign --force --sign - "$APP/Contents/MacOS/$tool"
+  done
   cli_target=$([ "$target_triple" = "x86_64-apple-darwin" ] && echo darwin-x64-baseline || echo darwin-arm64)
   case "$OPENCODE_RUNE_BUILD_CHANNEL" in
     local|dev) arc_channel=arccode-internal ;;
