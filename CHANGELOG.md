@@ -2,6 +2,10 @@
 
 Release notes for OpenCode V2, newest first.
 
+## Soflution Desktop 0.0.23 (2026-12-23)
+
+- Pin McpHub 5.23.5 for the bundled Mac connector engine. Agents see known tools first and can skip discovery when the tool and arguments are clear. Managed installations receive these instructions from their separate McpHub client.
+
 ## Soflution Desktop 0.0.22 (2026-12-23)
 
 - Pin the bundled Mac connector engine to McpHub 5.23.4. New sessions can reuse up to three recently successful tools from the same project folder. Managed installations continue to use their separately installed McpHub client.
