@@ -5,6 +5,7 @@ import { access, readFile, realpath, readdir } from "node:fs/promises"
 import path from "node:path"
 import { spawn } from "node:child_process"
 import { createInterface } from "node:readline"
+import { OPENCODE_VERSION } from "./version"
 
 const request = Schema.Struct({
   op: Schema.Literals(["list", "save", "simulate", "notes", "connect"]),
@@ -191,7 +192,7 @@ async function connect(server: { command: string[]; cwd: string }, name: string)
     send(1, "initialize", {
       protocolVersion: "2025-06-18",
       capabilities: {},
-      clientInfo: { name: "ArcCode", version: "0.0.20" },
+      clientInfo: { name: "ArcCode", version: OPENCODE_VERSION },
     })
     for await (const line of createInterface({ input: child.stdout })) {
       const message = JSON.parse(line) as {

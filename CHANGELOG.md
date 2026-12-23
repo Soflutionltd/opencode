@@ -2,6 +2,10 @@
 
 Release notes for OpenCode V2, newest first.
 
+## Soflution Desktop 0.0.21 (2026-12-23)
+
+- Simplify the MCP tab and managed extension labels. Keep connector routing and memory handling unchanged.
+
 ## Soflution Desktop 0.0.20 (2026-12-23)
 
 - Add the ArcCode Mac extension library, scoped instructions, permission checks, guardrails and decision history.

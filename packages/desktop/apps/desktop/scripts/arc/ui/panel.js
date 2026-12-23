@@ -128,14 +128,23 @@ const actions = () => ({
   "mcp.memorypilot.search_memory": t("Search project notes", "Rechercher dans la mémoire du projet"),
   "mcp.memorypilot.add_memory": t("Save a project note", "Mémoriser une note du projet"),
 })
-const label = (a) => actions()[a] ?? a
+function label(action) {
+  const name = actions()[action]
+  if (name) return name
+  if (action === "mcp.discovery") return t("Find MCP tools", "Rechercher des outils MCP")
+  if (action === "mcp.opaque") return t("Unidentified MCP operation", "Opération MCP non identifiée")
+  const system = action.match(/^(?:mcp\.)?(?:mcphub[._])+(.+)$/i)
+  if (system) return "MCP · " + system[1]
+  if (/^mcp\.memorypilot\./i.test(action)) return pages().memory + " · " + action.slice(16)
+  return action
+}
 const pages = () => ({
   extensions: "Extensions",
   memory: t("Memory", "Mémoire"),
   rules: t("Rules and permissions", "Règles et autorisations"),
 })
 const kinds = () => ({
-  mcp: t("MCP connectors", "Connecteurs MCP"),
+  mcp: "MCP",
   skill: t("Skills", "Compétences"),
   plugin: "Plugins",
 })
@@ -282,8 +291,8 @@ function extensions() {
     body.append(
       paragraph(
         t(
-          "Managed by your existing McpHub. Personal connections are kept separate.",
-          "Géré par votre McpHub existant. Les connexions personnelles restent séparées.",
+          "Your organization manages these extensions. Personal connections are kept separate.",
+          "Votre organisation gère ces extensions. Les connexions personnelles restent séparées.",
         ),
       ),
     )
@@ -299,13 +308,7 @@ function extensions() {
       title(kinds()[kind])
       for (const item of installed)
         body.append(
-          db.internal
-            ? row(
-                item.name,
-                t("Managed by McpHub", item.kind === "skill" ? "Gérée par McpHub" : "Géré par McpHub"),
-                item.name[0].toUpperCase(),
-              )
-            : card(item, true),
+          db.internal ? row(item.name, t("Read only", "Lecture seule"), item.name[0].toUpperCase()) : card(item, true),
         )
     }
     const suggestions = filtered.filter((i) => !items.some((j) => j.source === i.source || j.name === i.name))
@@ -321,17 +324,15 @@ function extensions() {
   }
   if (body.children.length === (db.internal ? 1 : 0))
     body.append(paragraph(t("No matches at this scope.", "Aucun résultat pour cette portée.")))
-  if (search.value && !matches("McpHub", "MCP Hub")) return
-  title(t("Built into ArcCode", "Intégré à ArcCode"))
-  const hub = row("McpHub", t("Manages tool connections", "Gère les connexions aux outils"), "⇄")
-  hub.append(
-    node(
-      "span",
-      "chip",
-      db.internal ? t("Managed", "Géré") : db.bundled ? t("Included", "Inclus") : t("Unavailable", "Indisponible"),
-    ),
-  )
-  body.append(hub)
+  if (tab === "mcp" && !db.internal && !db.bundled)
+    body.prepend(
+      paragraph(
+        t(
+          "An integrated component is missing. Check your ArcCode installation.",
+          "Un composant intégré manque. Vérifiez votre installation d’ArcCode.",
+        ),
+      ),
+    )
 }
 function card(item, installed) {
   const info = catalog().find((i) => i.kind === item.kind && i.source === item.source) ?? item
@@ -477,7 +478,7 @@ function rules() {
     [t("Sensitive commands", "Commandes sensibles"), "sudo, rm, git push, git reset, curl…", "ask"],
     [
       t("Opaque or administrative MCP calls", "Appels MCP opaques ou administratifs"),
-      t("Bulk execution and hub configuration", "Exécution groupée et configuration du hub"),
+      t("Bulk execution and connector settings", "Exécution groupée et configuration des connecteurs"),
       "deny",
     ],
   ]
@@ -551,7 +552,7 @@ function rules() {
       )
       const managed = db.internal && group === "mcp"
       const select = options(
-        managed ? { engine: t("Managed by McpHub", "Géré par McpHub"), ...effects() } : effects(),
+        managed ? { engine: t("Organization policy", "Règle de l’organisation"), ...effects() } : effects(),
         managed && !custom && !inherited ? "engine" : value.effect,
         async (effect) => {
           const others = db.state.rules.filter((r) => r !== custom)
@@ -618,7 +619,10 @@ function simulate() {
     const decision = await call("simulate", { action: selected.action, value: selected.match })
     preview.className = decision.effect ?? ""
     if (!decision.effect) {
-      preview.textContent = t("Managed by McpHub and the agent", "Géré par McpHub et l’agent")
+      preview.textContent = t(
+        "Decided by your organization and the agent",
+        "Décision de votre organisation et de l’agent",
+      )
       return
     }
     preview.textContent =
@@ -644,8 +648,8 @@ function memory() {
     body.append(
       paragraph(
         t(
-          "Your existing McpHub manages memory. No second vault is connected.",
-          "Votre McpHub existant gère la mémoire. Aucun deuxième coffre n’est connecté.",
+          "Your organization manages memory. No second vault is connected.",
+          "Votre organisation gère la mémoire. Aucun deuxième coffre n’est connecté.",
         ),
       ),
     )
