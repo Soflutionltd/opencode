@@ -3,6 +3,7 @@ import fs from "node:fs/promises"
 import path from "node:path"
 import { Effect, Stream } from "effect"
 import type { ChildProcessSpawner } from "effect/process/ChildProcessSpawner"
+import { readLocal } from "../session/runner/agent-policy.js"
 import type { Driver } from "./driver.js"
 import {
   Failed,
@@ -31,16 +32,24 @@ export const localFiles: Files = {
       }
       const info = yield* stat(value, true)
       if (info.type !== "file") return yield* new WrongKind({ path: value, actual: info.type })
-      if (range === undefined) {
+      // Zero-size entries may be procfs/sysfs pseudo-files whose contents only materialize on read.
+      const limit =
+        range === undefined
+          ? undefined
+          : info.size > 0
+            ? Math.max(0, Math.min(range.length, info.size - range.offset))
+            : Math.min(range.length, Number.MAX_SAFE_INTEGER - range.offset)
+      if (limit === 0) return { info, bytes: new Uint8Array(0) }
+      const nativeRead = readLocal
+      if (nativeRead) {
+        const bytes = yield* attempt(value, () => nativeRead(value, range?.offset ?? 0, limit))
+        if (bytes === null) return yield* new NotFound({ path: value })
+        return { info, bytes }
+      }
+      if (range === undefined || limit === undefined) {
         const bytes = yield* attempt(value, () => fs.readFile(value), true)
         return { info, bytes }
       }
-      // Zero-size entries may be procfs/sysfs pseudo-files whose contents only materialize on read.
-      const limit =
-        info.size > 0
-          ? Math.max(0, Math.min(range.length, info.size - range.offset))
-          : Math.min(range.length, Number.MAX_SAFE_INTEGER - range.offset)
-      if (limit === 0) return { info, bytes: new Uint8Array(0) }
       const bytes = yield* attempt(
         value,
         async () => {

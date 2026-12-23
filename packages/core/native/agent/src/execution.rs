@@ -154,3 +154,26 @@ impl NativeReconnect {
             })
     }
 }
+
+#[napi]
+pub struct AccountCycle {
+    inner: arccode_agent_engine::accounts::Accounts,
+}
+
+#[napi]
+impl AccountCycle {
+    #[napi(constructor)]
+    pub fn new(count: u32, preferred: Option<u32>) -> Self {
+        Self {
+            inner: arccode_agent_engine::accounts::Accounts::new(count, preferred),
+        }
+    }
+    #[napi(getter)]
+    pub fn current(&self) -> u32 {
+        self.inner.current()
+    }
+    #[napi]
+    pub fn advance(&mut self, limited: bool, visible: bool) -> Option<u32> {
+        self.inner.advance(limited, visible)
+    }
+}

@@ -175,3 +175,65 @@ export const NativeReconnect:
       } | null
     })
   | undefined = undefined
+
+export const ResponseStream:
+  | (new () => {
+      post(
+        endpoint: string,
+        headers: Record<string, string>,
+        body: Buffer,
+      ): Promise<{ status: number; headers: [string, string][] }>
+      chunk(): Promise<Uint8Array | null>
+      cancel(): void
+    })
+  | undefined = undefined
+
+export interface SocketConnection {
+  connect(url: string, headers: Readonly<Record<string, string>>): Promise<void>
+  read(): Promise<{ text: string; binary?: Uint8Array; code?: number }>
+  sendText(text: string): void
+  sendBytes(bytes: Uint8Array): void
+  close(code: number, reason: string): void
+}
+
+export const ResponseSocket: (new () => SocketConnection) | undefined = undefined
+
+export const GrantRequest:
+  | (new () => {
+      cancel(): void
+      post(
+        url: string,
+        agent: string,
+        mime: string,
+        body: string,
+      ): Promise<{ status: number; body: Uint8Array<ArrayBuffer> }>
+    })
+  | undefined = undefined
+
+export const MessageFrames:
+  | (new () => {
+      push(chunk: Uint8Array, limit: number): { lines: Uint8Array[]; oversized: boolean }
+    })
+  | undefined = undefined
+
+export const readLocal: ((path: string, offset: number, length?: number) => Promise<Uint8Array | null>) | undefined =
+  undefined
+
+export class AccountCycle {
+  private tried = 0
+  current: number
+
+  constructor(
+    private readonly count: number,
+    preferred?: number,
+  ) {
+    this.current = preferred !== undefined && preferred >= 0 && preferred < count ? preferred : 0
+  }
+
+  advance(limited: boolean, visible: boolean) {
+    if (visible || !limited || this.tried + 1 >= this.count) return null
+    this.tried++
+    this.current = (this.current + 1) % this.count
+    return this.current
+  }
+}

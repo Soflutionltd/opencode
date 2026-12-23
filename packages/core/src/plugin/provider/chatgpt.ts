@@ -8,6 +8,7 @@ import { App } from "../../app.js"
 import { Credential } from "../../credential.js"
 import { Integration } from "../../integration.js"
 import { Model } from "../../model.js"
+import { postGrant, type Grant } from "../../oauth/grant.js"
 import { OauthLoopback } from "../../oauth/loopback.js"
 import { OauthCallbackPage } from "../../oauth/page.js"
 import { OauthRedirect } from "../../oauth/redirect.js"
@@ -264,7 +265,8 @@ export const ChatGPTPlugin = define({
               if (active?.type !== "credential" || active.id !== credentialID || active.status) return false
               const registrations = yield* credentials.list(integrationID)
               const matches = registrations.filter(({ value }) => {
-                if (value.type !== "oauth" || value.methodID !== methodID || Credential.isInvalidated(value)) return false
+                if (value.type !== "oauth" || value.methodID !== methodID || Credential.isInvalidated(value))
+                  return false
                 const metadata = Option.getOrUndefined(decodeMetadata(value.metadata))
                 return metadata?.email?.trim().toLowerCase() === normalized
               })
@@ -443,7 +445,7 @@ export function revoke(value: Credential.OAuth, app: App.Info, url = revokeURL) 
     if (!metadata) return yield* Effect.fail(new Error("This ChatGPT connection has no registered client ID."))
     yield* Effect.tryPromise({
       try: async (signal) => {
-        const response = await fetch(url, {
+        const response = await postGrant(url, {
           method: "POST",
           headers: headers(app),
           body: new URLSearchParams({
@@ -489,10 +491,10 @@ export function verifyIDToken(
 class SignInExpired extends Error {}
 
 // `rejected` replaces the error when OpenAI answers invalid_grant, which means different things per grant type.
-function request<A>(url: string, init: RequestInit, rejected?: string) {
+function request<A>(url: string, init: Omit<Grant, "signal">, rejected?: string) {
   return Effect.tryPromise({
     try: async (signal) => {
-      const response = await fetch(url, { ...init, signal })
+      const response = await postGrant(url, { ...init, signal })
       if (response.ok) return response.json() as Promise<A>
       if (rejected && Option.isSome(decodeInvalidGrant(await response.text()))) throw new SignInExpired(rejected)
       throw new Error(`Request failed: ${response.status}`)

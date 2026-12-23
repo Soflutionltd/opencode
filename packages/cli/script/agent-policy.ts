@@ -10,6 +10,12 @@ export function agentPolicy(binary: string, onLoad?: (component: "scheduler" | "
         onLoad?.("scheduler")
         return {
           contents: `const policy = require(${JSON.stringify(binary)})
+          export const ResponseStream = policy.ResponseStream
+          export const ResponseSocket = policy.ResponseSocket
+          export const GrantRequest = policy.GrantRequest
+          export const MessageFrames = policy.MessageFrames
+          export const readLocal = policy.readLocal
+          export const AccountCycle = policy.AccountCycle
           export const ToolBatch = policy.ToolBatch
           export const completeTools = policy.completeTools
           export const nativeBounds = policy.nativeBounds

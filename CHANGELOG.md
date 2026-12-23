@@ -2,6 +2,12 @@
 
 Release notes for OpenCode V2, newest first.
 
+## Soflution Desktop 0.0.28 (2026-12-23)
+
+- Run direct OpenAI Responses HTTP streams, WebSockets and OAuth grant requests in Rust on Mac. Preserve provider hooks and credential storage. Keep custom certificate handling and proxied WebSockets on the original transport.
+- Prevent OAuth grant resubmission on redirects in both transports.
+- Move Claude account rotation, local tool file reads and MCP stdio frame assembly to Rust. Retain the existing authorization checks, remote workspace drivers and Claude SDK.
+
 ## Soflution Desktop 0.0.27 (2026-12-23)
 
 - Run tool dispatch, completion, output trimming and provider reconnection policies in Rust for internal Mac builds. Preserve host permissions, provider credentials and plugin interception.

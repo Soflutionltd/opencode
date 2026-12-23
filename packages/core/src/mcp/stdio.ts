@@ -6,6 +6,7 @@ import { ChildProcess } from "effect/process"
 import type { ChildProcessHandle } from "effect/process/ChildProcessSpawner"
 import { Environment } from "../environment/index.js"
 import { FileAccess } from "../file-access.js"
+import { MessageFrames } from "../session/runner/agent-policy.js"
 
 /** Mirrors StdioClientTransport: wait this long for a graceful exit after stdin closes. */
 const CLOSE_GRACE = Duration.seconds(2)
@@ -62,6 +63,7 @@ export const make = Effect.fnUntraced(function* (options: Options) {
   const state: { phase: "ready" | "starting" | "open" | "closed"; handle?: ChildProcessHandle } = { phase: "ready" }
   let closing: Promise<void> | undefined
   // Bytes of the unterminated line, kept as chunk views and joined once its newline arrives.
+  let frames = MessageFrames && new MessageFrames()
   let pending: Array<Uint8Array> = []
   let pendingBytes = 0
   const decoder = new TextDecoder()
@@ -77,6 +79,7 @@ export const make = Effect.fnUntraced(function* (options: Options) {
     (closing ??= runPromise(
       Effect.gen(function* () {
         state.phase = "closed"
+        frames = undefined
         pending = []
         pendingBytes = 0
         Queue.endUnsafe(outgoing)
@@ -135,6 +138,15 @@ export const make = Effect.fnUntraced(function* (options: Options) {
   }
 
   const deliver = (chunk: Uint8Array) => {
+    if (frames) {
+      const batch = frames.push(chunk, MAX_FRAME_BYTES)
+      for (const line of batch.lines) {
+        if (state.phase === "closed") return
+        receive(line)
+      }
+      if (batch.oversized && state.phase !== "closed") oversized()
+      return
+    }
     let start = 0
     let newline = chunk.indexOf(10)
     while (newline !== -1 && state.phase !== "closed") {

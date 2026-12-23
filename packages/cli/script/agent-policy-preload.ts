@@ -15,6 +15,12 @@ if (
 )
   throw new Error("Missing native snapshot codec")
 for (const name of [
+  "ResponseStream",
+  "ResponseSocket",
+  "GrantRequest",
+  "MessageFrames",
+  "readLocal",
+  "AccountCycle",
   "ToolBatch",
   "completeTools",
   "nativeBounds",

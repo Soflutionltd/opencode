@@ -2,6 +2,7 @@ export * as ClaudeAccounts from "./accounts.js"
 
 import type { SDKMessage } from "@anthropic-ai/claude-agent-sdk"
 import { Effect, Option, Schema } from "effect"
+import { AccountCycle } from "../../../../session/runner/agent-policy.js"
 import { ClaudeAgentError } from "../language-model/claude-agent-error.js"
 import type { ClaudeSessions } from "./sessions.js"
 
@@ -36,10 +37,9 @@ export function make(input: { readonly sessions: ClaudeSessions.Interface; reado
     // Side calls and new forks start on their parent chat's account, which has its transcript and prompt cache.
     const parent = !own && request.sourceID ? yield* read(key(request.sourceID)) : undefined
     const from = own ?? parent ?? last
-    const start = from ? Math.max(0, configDirs.indexOf(from)) : 0
-    const dirs = [...configDirs.slice(start), ...configDirs.slice(0, start)]
-    for (let i = 0; i < dirs.length; i++) {
-      const dir = dirs[i]
+    const cycle = new AccountCycle(configDirs.length, from ? Math.max(0, configDirs.indexOf(from)) : 0)
+    while (true) {
+      const dir = configDirs[cycle.current]
       const attempt = watch(request.emit)
       yield* input.sessions.run({
         ...request,
@@ -55,13 +55,14 @@ export function make(input: { readonly sessions: ClaudeSessions.Interface; reado
         return
       }
       // Only a limit is worth another account. A retry after Claude has shown output would repeat that output.
-      if (!error.limited || attempt.shown() || i === dirs.length - 1) {
+      const next = cycle.advance(error.limited, attempt.shown())
+      if (next === null) {
         attempt.flush()
         return
       }
       yield* Effect.logInfo("Claude account refused the request, retrying on the next one", {
         from: dir,
-        to: dirs[i + 1],
+        to: configDirs[next],
       })
     }
   })

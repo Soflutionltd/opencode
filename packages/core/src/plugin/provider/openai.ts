@@ -7,6 +7,7 @@ import { App } from "../../app.js"
 import { Credential } from "../../credential.js"
 import { Integration } from "../../integration.js"
 import { Model } from "../../model.js"
+import { postGrant, type Grant } from "../../oauth/grant.js"
 import { OauthLoopback } from "../../oauth/loopback.js"
 import { OauthCallbackPage } from "../../oauth/page.js"
 import { OauthRedirect } from "../../oauth/redirect.js"
@@ -209,7 +210,7 @@ const headless = (app: App.Info) =>
             while (true) {
               const response = yield* Effect.tryPromise({
                 try: (signal) =>
-                  fetch(`${issuer}/api/accounts/deviceauth/token`, {
+                  postGrant(`${issuer}/api/accounts/deviceauth/token`, {
                     method: "POST",
                     headers: headers("application/json", app),
                     body: JSON.stringify({ device_auth_id: device.device_auth_id, user_code: device.user_code }),
@@ -393,10 +394,10 @@ function refresh(methodID: Integration.MethodID, value: Pick<Credential.OAuth, "
   )
 }
 
-function request<A>(url: string, init: RequestInit) {
+function request<A>(url: string, init: Omit<Grant, "signal">) {
   return Effect.tryPromise({
     try: async (signal) => {
-      const response = await fetch(url, { ...init, signal })
+      const response = await postGrant(url, { ...init, signal })
       if (!response.ok) throw new Error(`Request failed: ${response.status}`)
       return response.json() as Promise<A>
     },

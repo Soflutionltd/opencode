@@ -11,6 +11,20 @@ The engine resolves competing failures and selects UTF-8 output boundaries.
 Connection policy selects session WebSocket timeouts, classifies one-shot
 failures and tracks retry budgets per request. The host supplies timestamps,
 jitter samples and failure metadata. A certificate error stops before retry.
+Claude account rotation works on indexes and stops after any visible output.
+
+The `runtime` crate also runs without Bun or Node-API. It owns bounded MCP
+stdio frame assembly, local file reads, OpenAI grant POSTs and direct Responses
+HTTP streams and WebSockets. The HTTP adapter sends opaque bytes (including
+Zstandard-encoded bodies), pulls response chunks on demand and propagates
+cancellation. Custom fetch implementations take precedence.
+Credentials are supplied per request. OAuth requests disable
+redirects and automatic retries. WebSocket connections are scoped to one
+session pool entry. Proxied WebSockets and custom trust stores stay on the
+host transport. A debug build with `ARCCODE_TRACE_TRANSPORT=1` writes fixed
+markers to stderr for WebSocket handshakes and first frames per transport
+(MCP, HTTP and WebSocket). It never logs
+the URL, headers or frame contents.
 
 Internal ArcCode macOS builds embed the Node-API adapter and a worker-based
 Zstandard codec for code execution snapshots. The scheduler only receives tags,
@@ -18,10 +32,10 @@ counts and flags. The codec owns a copy of the input bytes until its worker
 finishes. Existing frames without a declared size are read as streams.
 
 The TypeScript host still requires Bun. It serializes inbox changes, commits
-events, runs hooks, enforces permissions and owns authentication, network I/O,
-tool implementations and cancellation. Keep the portable implementations in sync.
-To switch back, rebuild
-with the portable modules before starting a session. Never replay effects
+events, runs hooks, enforces permissions, and owns the server, credential
+storage, browser sign-in, Claude SDK, other provider transports, shell execution and
+other tool implementations. Keep the portable implementations in sync.
+To switch back, rebuild with the portable modules before starting a session. Never replay effects
 through another implementation after an error.
 
 ## Local verification on macOS
@@ -34,7 +48,7 @@ set -eu
 test "$(uname -s)" = Darwin
 work=$(mktemp -d)
 cd packages/desktop
-cargo test --locked --manifest-path ../core/native/agent/Cargo.toml -p arccode-agent-engine --target-dir "$work"
+cargo test --locked --manifest-path ../core/native/agent/Cargo.toml -p arccode-agent-engine -p arccode-agent-runtime --target-dir "$work"
 cargo build --locked --manifest-path ../core/native/agent/Cargo.toml --target-dir "$work"
 cp "$work/debug/libarccode_agent.dylib" "$work/agent.node"
 cd ../core
@@ -47,7 +61,13 @@ set -- ./test/session-agent-policy.test.ts ./test/session-runner.test.ts \
   ./test/session-model-request.test.ts ./test/session-model-transport.test.ts \
   ./test/session-model-transport-live.test.ts ./test/tool-output.test.ts \
   ./test/tool-cancel.test.ts ./test/tool-execute.test.ts ./test/session-tool-progress.test.ts \
-  ./test/session-compaction-transport.test.ts ./test/session-checkpoint-transport.test.ts
+  ./test/session-compaction-transport.test.ts ./test/session-checkpoint-transport.test.ts \
+  ./test/oauth-grant.test.ts ./test/responses-fetch.test.ts ./test/plugin/provider-chatgpt.test.ts ./test/plugin/provider-openai.test.ts \
+  ./test/plugin/provider/claude-agent/claude/accounts.test.ts ./test/plugin/provider/claude-agent/claude/status.test.ts \
+  ./test/plugin/provider/claude-agent/claude/sessions.test.ts ./test/mcp/stdio.test.ts ./test/mcp/tool.test.ts \
+  ./test/mcp/client.test.ts ./test/environment.test.ts ./test/environments.test.ts ./test/tool-read.test.ts \
+  ./test/tool-read-filesystem.test.ts ./test/tool-target-environment.test.ts ./test/tool-media-target-environment.test.ts \
+  ./test/tool-search-target-environment.test.ts ./test/effect-app-node-platform.test.ts
 bun test --timeout 30000 "$@"
 ARCCODE_AGENT_BINARY="$work/agent.node" bun test --timeout 30000 \
   --preload ../cli/script/agent-policy-preload.ts "$@"
