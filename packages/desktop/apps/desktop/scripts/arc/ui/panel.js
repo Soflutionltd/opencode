@@ -55,7 +55,7 @@ async function run(fn) {
       true,
     )
   } finally {
-    ;((browserOnly = false), (busy = false))
+    busy = false
   }
 }
 function button(label, fn, cls = "") {
