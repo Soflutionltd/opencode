@@ -1,22 +1,10 @@
 //! Pull one chunk at a time. Never replay a model request on transport failure.
 use reqwest::{
-    Client, Response, Url,
+    Response, Url,
     header::{HeaderMap, HeaderName, HeaderValue},
 };
-use std::{
-    collections::HashMap,
-    sync::{LazyLock, Mutex},
-};
+use std::{collections::HashMap, sync::Mutex};
 use tokio::sync::watch;
-
-static CLIENT: LazyLock<Result<Client, &'static str>> = LazyLock::new(|| {
-    Client::builder()
-        .tls_backend_native()
-        .redirect(reqwest::redirect::Policy::none())
-        .retry(reqwest::retry::never())
-        .build()
-        .map_err(|_| "Cannot create Responses client")
-});
 
 #[derive(Default)]
 pub struct Stream {
@@ -80,17 +68,7 @@ impl Stream {
                 HeaderValue::from_str(&value).map_err(|_| "Invalid Responses header")?,
             );
         }
-        let client = if local {
-            Client::builder()
-                .no_proxy()
-                .redirect(reqwest::redirect::Policy::none())
-                .retry(reqwest::retry::never())
-                .build()
-                .map_err(|_| "Cannot create local client")?
-        } else {
-            CLIENT.clone()?
-        };
-        let request = client
+        let request = crate::client(&url)?
             .post(url)
             .headers(fields)
             .header("accept-encoding", "identity")

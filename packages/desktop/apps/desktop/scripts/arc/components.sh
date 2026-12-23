@@ -15,43 +15,33 @@ extract() {
   git -C "$2" archive "$3" | tar -xf - -C "$work/$1"
   printf '%s %s\n' "$1" "$3" >> "$work/components.lock"
 }
+mkdir -p "$work"
 : > "$work/components.lock"
-extract hub "${ARCCODE_HUB_SOURCE:-$projects/McpHub}" 31cc091b9df53a9f5f2f25d5497c563e1039dc2d
-extract pilot "${ARCCODE_PILOT_SOURCE:-$projects/MemoryPilot}" 54db79ecdc65d7e0bd296aa53bb7579f7c8b7785
-model="$bundle/Resources/E5"
+extract hub "${ARCCODE_HUB_SOURCE:-$projects/McpHub}" 303ea9754f47ccf86608543f57222ae44a32bc3c
+extract pilot "${ARCCODE_PILOT_SOURCE:-$projects/MemoryPilot}" 9d8ead907ee910e83fa4d8711fa55ed11c295582
+model="$bundle/Resources/model-embed-v1"
 mkdir -p "$bundle/MacOS" "$model"
-for file in tokenizer.json model.onnx; do
+for file in tokenizer.json encoder.onnx encoder.onnx_data; do
   if [[ -n ${ARCCODE_MODEL_SOURCE:-} ]]; then
     cp "$ARCCODE_MODEL_SOURCE/$file" "$model/$file"
   else
-    curl -fsSL --proto '=https' --proto-redir '=https' --retry 2 "https://huggingface.co/intfloat/multilingual-e5-small/resolve/614241f622f53c4eeff9890bdc4f31cfecc418b3/onnx/$file" -o "$model/$file"
+    curl -fsSL --proto '=https' --proto-redir '=https' --retry 2 "https://github.com/Soflutionltd/MemoryPilot/releases/download/model-embed-v1/$file" -o "$model/$file"
   fi
 done
 (cd "$model"; shasum -a 256 -c <<'HASH'
-ca456c06b3a9505ddfd9131408916dd79290368331e7d76bb621f1cba6bc8665  model.onnx
-0b44a9d7b51c3c62626640cda0e2c2f70fdacdc25bbbd68038369d14ebdf4c39  tokenizer.json
+c4e4f96077a94083ad11323be8c300e4079625d65765bec134f5d5dcaf612540  encoder.onnx
+278a7ff1248c3618e4bd11a607fc54f7bdc7778854230f3956d3f86bd9db4f3b  encoder.onnx_data
+4d777ef5bdc1aa36227abdfb77c3e49e7b9c892d16e1b6bda41c393504828be4  tokenizer.json
 HASH
 )
-cp "$here/E5-LICENSE" "$model/LICENSE"
+cp "$here/Embed-LICENSE" "$model/LICENSE"
+cp "$work/pilot/THIRD_PARTY_NOTICES.md" "$model/THIRD_PARTY_NOTICES.md"
 cp "$work/hub/LICENSE" "$bundle/Resources/McpHub-LICENSE"
 cp "$work/pilot/LICENSE" "$bundle/Resources/MemoryPilot-LICENSE"
 cp "$work/components.lock" "$bundle/Resources/ArcCode-components.lock"
 core="$work/pilot/crates/memorypilot-core"
-# Retain the upstream vector storage, legacy readers and ranking functions.
-python3 - "$here" "$core" <<'PY'
-import sys
-from pathlib import Path
-src, core = map(Path, sys.argv[1:])
-manifest = core / "Cargo.toml"
-lines = manifest.read_text().splitlines()
-dep, = [line for line in lines if line.startswith("tokenizers = ")]
-lines.remove(dep)
-lines.insert(lines.index("[dependencies]")+1, dep)
-manifest.write_text("\n".join(lines)+"\n")
-engine = core / "src/embedding.rs"
-old = engine.read_text()
-engine.write_text((src/"embedding.rs").read_text() + old[old.index("const LEGACY_SMALL_DIM"):old.index("/// The embedding model,")] + old[old.index("pub fn cosine_similarity"):old.index("/// Tests of what happens without the model")])
-PY
+# Use the upstream inference pipeline with immutable, offline model files.
+cp "$here/model-pin.rs" "$core/src/model_pin.rs"
 cp "$here/memory.rs" "$work/pilot/src/main.rs"
 for name in pilot hub; do
   bin=MemoryPilot

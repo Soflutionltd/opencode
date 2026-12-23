@@ -2,6 +2,12 @@
 
 Release notes for OpenCode V2, newest first.
 
+## Soflution Desktop 0.0.29 (2026-12-23)
+
+- Bundle MemoryPilot 4.21.3 with its offline Embed 1 model for explicit project notes. Return three compact results by default, with optional detail. Keep project storage separate from the personal vault.
+- Use McpHub 5.23.6 to reuse authorized tool signatures when possible.
+- Reuse HTTP connections for OpenAI grants and streaming responses without retaining request credentials, redirecting or replaying requests.
+
 ## Soflution Desktop 0.0.28 (2026-12-23)
 
 - Run direct OpenAI Responses HTTP streams, WebSockets and OAuth grant requests in Rust on Mac. Preserve provider hooks and credential storage. Keep custom certificate handling and proxied WebSockets on the original transport.

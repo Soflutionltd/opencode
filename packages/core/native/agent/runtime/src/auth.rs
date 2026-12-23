@@ -1,6 +1,9 @@
 //! A single cancellable grant, refresh, device-code poll or revocation.
 //! Never forward a credential across redirects or replay a consumed grant.
-use reqwest::{Client, Url, header::CONTENT_TYPE};
+use reqwest::{
+    Url,
+    header::{CONTENT_TYPE, USER_AGENT},
+};
 use std::time::Duration;
 use tokio::sync::watch;
 
@@ -69,21 +72,10 @@ async fn send(
     content_type: &str,
     body: String,
 ) -> Result<Reply, &'static str> {
-    let builder = Client::builder()
-        .tls_backend_native()
-        .redirect(reqwest::redirect::Policy::none())
-        .retry(reqwest::retry::never())
-        .timeout(Duration::from_secs(60))
-        .user_agent(agent);
-    let builder = if url.host_str() == Some("127.0.0.1") {
-        builder.no_proxy()
-    } else {
-        builder
-    };
-    let mut response = builder
-        .build()
-        .map_err(|_| "Cannot initialize authorization client")?
+    let mut response = crate::client(&url)?
         .post(url)
+        .timeout(Duration::from_secs(60))
+        .header(USER_AGENT, agent)
         .header(CONTENT_TYPE, content_type)
         .body(body)
         .send()
@@ -135,6 +127,40 @@ mod tests {
         ] {
             assert!(!allowed(&Url::parse(endpoint).unwrap()));
         }
+    }
+
+    #[tokio::test]
+    async fn sequential_grants_reuse_a_socket_without_reusing_request_headers() {
+        let server = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let endpoint = format!("http://{}/token", server.local_addr().unwrap());
+        let serve = async {
+            let (mut socket, _) = server.accept().await.unwrap();
+            for name in ["first", "second"] {
+                let mut request = Vec::new();
+                while !request.ends_with(b"\r\n\r\n{}") {
+                    request.push(socket.read_u8().await.unwrap());
+                }
+                let headers = String::from_utf8(request).unwrap().to_ascii_lowercase();
+                assert_eq!(headers.matches("user-agent:").count(), 1);
+                assert!(headers.contains(&format!("user-agent: {name}\r\n")));
+                socket
+                    .write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\n{}")
+                    .await
+                    .unwrap();
+            }
+        };
+        let send = async {
+            for name in ["first", "second"] {
+                let reply = Exchange::default()
+                    .post(&endpoint, name, "application/json", "{}".into())
+                    .await
+                    .unwrap();
+                assert_eq!(reply.body, b"{}");
+            }
+        };
+        tokio::time::timeout(Duration::from_secs(5), async { tokio::join!(serve, send) })
+            .await
+            .unwrap();
     }
 
     #[tokio::test]
