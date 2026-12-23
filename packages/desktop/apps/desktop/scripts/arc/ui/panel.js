@@ -300,14 +300,18 @@ function extensions() {
       for (const item of installed)
         body.append(
           db.internal
-            ? row(item.name, t("Managed by McpHub", "Géré par McpHub"), item.name[0].toUpperCase())
+            ? row(
+                item.name,
+                t("Managed by McpHub", item.kind === "skill" ? "Gérée par McpHub" : "Géré par McpHub"),
+                item.name[0].toUpperCase(),
+              )
             : card(item, true),
         )
     }
     const suggestions = filtered.filter((i) => !items.some((j) => j.source === i.source || j.name === i.name))
     if (suggestions.length && !db.internal) {
       title(
-        (library ? kinds()[kind] : t("Recommended", "Recommandés")) +
+        (library ? kinds()[kind] : t("Recommended", kind === "skill" ? "Recommandées" : "Recommandés")) +
           (search.value && !library ? " · " + kinds()[kind] : ""),
       )
       const grid = node("div", "grid")
@@ -342,7 +346,13 @@ function card(item, installed) {
   el.append(badge, copy(info.label ?? item.name, (fr ? info.fr : info.en) ?? item.source))
   el.append(
     installed
-      ? node("span", "chip", item.disabled ? t("Disabled", "Désactivé") : t("Configured", "Configuré"))
+      ? node(
+          "span",
+          "chip",
+          item.disabled
+            ? t("Disabled", item.kind === "skill" ? "Désactivée" : "Désactivé")
+            : t("Configured", item.kind === "skill" ? "Configurée" : "Configuré"),
+        )
       : node("span", "plus", "＋"),
   )
   return el
