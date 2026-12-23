@@ -1,11 +1,20 @@
-# ArcCode agent step policy
+# ArcCode agent engine
 
-Internal ArcCode macOS builds embed this Node-API module at compile time. The portable
-host uses `src/session/runner/agent-policy.ts` in the core package. Keep both
-implementations in sync. The module receives only finish reasons, flags, outcome
-tags and streak counts. Each logical step owns a new policy. Retries reuse it.
-The host owns tool execution, approvals, cancellation, model requests and durable
-history. Never store allowances on the shared module.
+The `engine` crate runs without Bun, Node-API or third-party dependencies. It
+selects inbox entries by admission index, schedules the next action at each
+session boundary and handles step completion and recovery. Each drain owns its
+own scheduler. Retries share a step policy only within one logical step.
+
+Internal ArcCode macOS builds embed the Node-API adapter and a worker-based
+Zstandard codec for code execution snapshots. The scheduler only receives tags,
+counts and flags. The codec owns a copy of the input bytes until its worker
+finishes. Existing frames without a declared size are read as streams.
+
+The TypeScript host still requires Bun. It serializes inbox changes, commits
+events, runs hooks, enforces permissions and owns provider, tool and cancellation
+effects. Keep the portable implementations in sync. To switch back, rebuild
+with the portable modules before starting a session. Never replay effects
+through another implementation after an error.
 
 ## Local verification on macOS
 
@@ -17,13 +26,16 @@ set -eu
 test "$(uname -s)" = Darwin
 work=$(mktemp -d)
 cd packages/desktop
+cargo test --locked --manifest-path ../core/native/agent/Cargo.toml -p arccode-agent-engine --target-dir "$work"
 cargo build --locked --manifest-path ../core/native/agent/Cargo.toml --target-dir "$work"
 cp "$work/debug/libarccode_agent.dylib" "$work/agent.node"
 cd ../core
 set -- ./test/session-agent-policy.test.ts ./test/session-runner.test.ts \
   ./test/session-step.test.ts ./test/session-runner-retry.test.ts \
   ./test/session-step-duplicate-tool-id.test.ts ./test/session-inbox-plan.test.ts \
-  ./test/session-runner-tool-events.test.ts
+  ./test/session-runner-tool-events.test.ts ./test/codemode/snapshot-codec.test.ts \
+  ./test/codemode/repl.test.ts ./test/codemode/snapshot-sweep.test.ts \
+  ./test/codemode/snapshot-file.test.ts
 bun test --timeout 30000 "$@"
 ARCCODE_AGENT_BINARY="$work/agent.node" bun test --timeout 30000 \
   --preload ../cli/script/agent-policy-preload.ts "$@"

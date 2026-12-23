@@ -5,4 +5,16 @@ const binary = process.env.ARCCODE_AGENT_BINARY
 if (!binary) throw new Error("Set ARCCODE_AGENT_BINARY to the absolute path of the compiled .node module")
 Bun.plugin(agentPolicy(binary))
 const policy = await import("../../core/src/session/runner/agent-policy.js")
-if (policy.StepPolicy !== require(binary).StepPolicy) throw new Error("Native agent policy was not loaded")
+const binding = require(binary)
+const { Zstd } = await import("../../core/src/codemode/zstd.bun.js")
+if (
+  typeof Zstd.compress !== "function" ||
+  typeof Zstd.decompress !== "function" ||
+  Zstd.compress !== binding.compressSnapshot ||
+  Zstd.decompress !== binding.decompressSnapshot
+)
+  throw new Error("Missing native snapshot codec")
+for (const name of ["StepPolicy", "settle", "DrainPolicy", "inboxReach", "nativePlan"] as const) {
+  if (typeof binding[name] !== "function" || policy[name] !== binding[name])
+    throw new Error("Missing native agent binding: " + name)
+}

@@ -1,4 +1,5 @@
 import { describe, expect, spyOn } from "bun:test"
+import { Zstd } from "#zstd"
 import { zstdCompressSync } from "node:zlib"
 import path from "path"
 import { TestClock } from "effect/testing"
@@ -1261,16 +1262,26 @@ describe("CodeModeRepl", () => {
     }).pipe(Effect.scoped),
   )
 
-  // Holds the next Bun.zstdCompress or Bun.zstdDecompress call until released, so a test can act mid-call.
-  const holdZstd = (name: "zstdCompress" | "zstdDecompress") => {
-    const original = Bun[name]
+  // Pause the active codec while retaining the real compression and restore operations.
+  const holdZstd = (name: "compress" | "decompress") => {
     const entered = Promise.withResolvers<void>()
     const release = Promise.withResolvers<void>()
-    const spy = spyOn(Bun, name).mockImplementationOnce(async (...args: Parameters<typeof original>) => {
+    const hold = () => {
       entered.resolve()
-      await release.promise
-      return original(...(args as [Uint8Array]))
-    })
+      return release.promise
+    }
+    const compress = Zstd.compress
+    const decompress = Zstd.decompress
+    const spy =
+      name === "compress"
+        ? spyOn(Zstd, "compress").mockImplementationOnce(async (bytes, level) => {
+            await hold()
+            return compress(bytes, level)
+          })
+        : spyOn(Zstd, "decompress").mockImplementationOnce(async (bytes) => {
+            await hold()
+            return decompress(bytes)
+          })
     return {
       entered: Effect.promise(() => entered.promise),
       release: () => release.resolve(),
@@ -1287,7 +1298,7 @@ describe("CodeModeRepl", () => {
       const sid = Session.ID.make("ses_repl_slow_compress")
       yield* fx.insertSession(sid)
       yield* fx.prog(sid, "seed", "const x = 1; x").run()
-      const held = holdZstd("zstdCompress")
+      const held = holdZstd("compress")
       yield* Effect.gen(function* () {
         const running = yield* fx
           .prog(sid, "slow", "const y = 2; y")
@@ -1310,7 +1321,7 @@ describe("CodeModeRepl", () => {
       const sid = Session.ID.make("ses_repl_release_compress")
       yield* fx.insertSession(sid)
       yield* fx.prog(sid, "seed", "const x = 1; x").run()
-      const held = holdZstd("zstdCompress")
+      const held = holdZstd("compress")
       yield* Effect.gen(function* () {
         const running = yield* fx
           .prog(sid, "slow", "const y = 2; y")
@@ -1338,7 +1349,7 @@ describe("CodeModeRepl", () => {
       yield* fx.insertSession(sid)
       yield* fx.prog(sid, "seed", "const x = 1; x").run()
       fx.repl.forget(sid)
-      const held = holdZstd("zstdDecompress")
+      const held = holdZstd("decompress")
       const result = yield* Effect.gen(function* () {
         const running = yield* fx
           .prog(sid, "cold", "x")
@@ -1362,7 +1373,7 @@ describe("CodeModeRepl", () => {
       const sid = Session.ID.make("ses_repl_release_swap")
       yield* fx.insertSession(sid)
       yield* fx.prog(sid, "seed", 'const s = "x".repeat(4096); s.length', { runtime: CodeMode.make({}) }).run()
-      const held = holdZstd("zstdCompress")
+      const held = holdZstd("compress")
       const result = yield* Effect.gen(function* () {
         const running = yield* fx
           .prog(sid, "swap", "s.length", { runtime: CodeMode.make({}) })
@@ -1397,7 +1408,7 @@ describe("CodeModeRepl", () => {
         .where(eq(CodeModeReplSessionTable.session_id, sid))
         .run()
         .pipe(Effect.orDie)
-      const held = holdZstd("zstdDecompress")
+      const held = holdZstd("decompress")
       const result = yield* Effect.gen(function* () {
         const running = yield* fx
           .prog(sid, "cold", "x")

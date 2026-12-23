@@ -31,13 +31,13 @@ import { SessionTitle } from "../title.js"
 import { MediaLimit } from "../media-limit.js"
 import { ThinkingSignature } from "../thinking-signature.js"
 import { toSessionError } from "../to-session-error.js"
-import { DrainResult, reach, Service, type Interface, type Position } from "./index.js"
+import { DrainResult, Service, type Interface, type Position } from "./index.js"
 import { Snapshot } from "../../snapshot.js"
 import { makeLocationNode } from "@opencode/util/effect/app-node"
 import { aiClient } from "../../effect/app-node-platform.js"
 import { StepFailedError } from "../error.js"
 import { SessionRunnerRetry } from "./retry.js"
-import { StepPolicy } from "./agent-policy.js"
+import { DrainPolicy, StepPolicy } from "./agent-policy.js"
 import { SessionStep } from "./step.js"
 import { PersistentPty } from "../../persistent-pty/index.js"
 import { ToolOutput } from "../../tool-output.js"
@@ -95,16 +95,20 @@ const layer = Layer.effect(
     // Each drain is one turn and starts its own trace, whatever fiber woke it.
     const drain = Effect.fn("SessionRunner.drain", { root: true })(function* (input: DrainInput) {
       const sessionID = input.sessionID
-      const promotable = input.promotable ?? "input"
-      let at: Position = input.at ?? { _tag: "Fresh", forced: false }
-      // The step allowance. `at` carries it for a handoff: a mid-turn reset to step 1 always runs
-      // that step, which records the next position, before the next handoff can happen.
-      let step = at._tag === "Continue" ? at.step : 1
-      let entering = true
-      // A control can take over a boundary after its step hook ran; the rerun isn't the first step again.
-      let hooked = false
+      const at = input.at ?? { _tag: "Fresh", forced: false }
+      const drainPolicy = new DrainPolicy(
+        at._tag === "Fresh" && at.forced ? "Forced" : at._tag,
+        at._tag === "Continue" ? at.step : 1,
+        input.promotable === "steer",
+      )
+      const handoff = (): Position => {
+        const phase = drainPolicy.phase
+        if (phase === "Continue") return { _tag: phase, step: drainPolicy.step }
+        if (phase === "BetweenTurns") return { _tag: phase }
+        return { _tag: "Fresh", forced: phase === "Forced" }
+      }
       if (at._tag === "Fresh" && !at.forced) {
-        const pending = yield* SessionInbox.boundary(db, sessionID, reach(at, entering, promotable))
+        const pending = yield* SessionInbox.boundary(db, sessionID, drainPolicy.reach)
         if (pending._tag === "Empty" || pending._tag === "Parked") return DrainResult.Complete()
       }
       yield* plugins.awaitActivation
@@ -117,13 +121,13 @@ const layer = Layer.effect(
             while (true) {
               if (lifecycle.isClosed()) {
                 yield* restore(modelTransport.close(sessionID))
-                return DrainResult.Reloaded({ at })
+                return DrainResult.Reloaded({ at: handoff() })
               }
               // Location entry and idle boundaries allow queued controls, not necessarily queued prompts.
               const pending = yield* inbox.serialized(
                 sessionID,
                 Effect.gen(function* () {
-                  const next = yield* SessionInbox.boundary(db, sessionID, reach(at, entering, promotable))
+                  const next = yield* SessionInbox.boundary(db, sessionID, drainPolicy.reach)
                   if (next._tag !== "Control") return next
                   const item = next.item
                   if (item.type === "compaction")
@@ -144,19 +148,13 @@ const layer = Layer.effect(
                   return next
                 }),
               )
-              // Anything but a steer outside a turn starts a fresh one, with a fresh step allowance.
-              const steered =
-                pending._tag === "Control"
-                  ? pending.item.delivery === "steer"
-                  : pending._tag === "Promote" && pending.items[0].delivery === "steer"
-              if (at._tag !== "Continue" && !steered) {
-                entering = true
-                step = 1
-              }
-              // The destination drain picks up unforced: the move itself was this boundary's work.
-              if (pending._tag === "Control" && pending.item.type === "move")
-                return DrainResult.Moved({ at: at._tag === "Fresh" ? { _tag: "Fresh", forced: false } : at })
-              if (pending._tag === "Control") {
+              const action = drainPolicy.boundary(
+                pending._tag === "Control" ? pending.item.type : pending._tag,
+                SessionInbox.head(pending)?.delivery === "steer",
+              )
+              if (action === "move") return DrainResult.Moved({ at: handoff() })
+              if (action === "compact") {
+                if (pending._tag !== "Control") throw new Error("Missing compaction control")
                 const inputID = pending.item.id
                 const compacted = yield* restore(
                   Effect.gen(function* () {
@@ -204,12 +202,10 @@ const layer = Layer.effect(
                   })
                   return yield* Effect.failCause(compacted.cause)
                 }
-                if (at._tag === "Fresh") at = { _tag: "Fresh", forced: false }
                 continue
               }
-              if ((at._tag === "BetweenTurns" || (at._tag === "Fresh" && !at.forced)) && pending._tag !== "Promote") {
-                // Control-only drains such as a manual compaction never ran the model, so they skip the hook.
-                if (pending._tag === "Parked" || at._tag !== "BetweenTurns") return DrainResult.Complete()
+              if (action === "complete") return DrainResult.Complete()
+              if (action === "idle") {
                 // The Session would go idle; a plugin may admit input to keep this execution working.
                 yield* restore(
                   SessionBackground.outstanding(jobs, store, sessionID).pipe(
@@ -225,23 +221,16 @@ const layer = Layer.effect(
                 Effect.gen(function* () {
                   const selected = yield* prepareContext(sessionID)
                   // Before the prompt this step delivers, so taking back an interrupted prompt still finds it unanswered.
-                  yield* recordStep(
-                    sessionID,
-                    !hooked && (at._tag === "Fresh" || (at._tag === "BetweenTurns" && !steered)),
-                  )
-                  hooked = true
-                  // Delivery re-plans after preparation; only a fresh turn's entry may take a queued prompt.
-                  const promoted = yield* inbox.promote(
-                    sessionID,
-                    entering && at._tag !== "Continue" ? promotable : "steer",
-                  )
+                  yield* recordStep(sessionID, action === "first")
+                  // Delivery re-plans after preparation; only a fresh entry may take a queued prompt.
+                  const promoted = yield* inbox.promote(sessionID, drainPolicy.promotion)
                   // A control admitted during context preparation owns this boundary.
                   if (promoted === undefined) return undefined
                   if (promoted > 0 && !selected.session.parentID && SessionTitle.isUntitled(selected.session))
                     yield* FiberMap.run(titles, sessionID, title.generate(sessionID), {
                       onlyIfMissing: true,
                     })
-                  if (promoted > 0) step = 1
+                  if (promoted > 0) drainPolicy.promoted()
                   return { _tag: "Ready" as const, context: yield* loadContext(selected) }
                 }),
               )
@@ -254,11 +243,8 @@ const layer = Layer.effect(
       while (true) {
         const next = yield* advanceToStep()
         if (next._tag !== "Ready") return next
-        hooked = false
-        const continuing = yield* runStep(next.context, step, input.interruption, input.stopReason)
-        step++
-        at = continuing ? { _tag: "Continue", step } : { _tag: "BetweenTurns" }
-        entering = false
+        const continuing = yield* runStep(next.context, drainPolicy.step, input.interruption, input.stopReason)
+        drainPolicy.finish(continuing)
       }
     })
 

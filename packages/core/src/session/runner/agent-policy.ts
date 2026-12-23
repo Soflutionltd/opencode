@@ -50,3 +50,61 @@ export class StepPolicy {
     throw new Error(`Unexpected agent transition: ${event}`)
   }
 }
+
+type Phase = "Fresh" | "Forced" | "Continue" | "BetweenTurns"
+type Pending = "Promote" | "Empty" | "Parked" | "move" | "compaction"
+
+// Without a native binding, SessionInbox operates directly on the original items.
+export const nativePlan: ((kinds: string, reach: string) => number[]) | undefined = undefined
+
+export function inboxReach(phase: Phase, entering: boolean, steerOnly: boolean) {
+  if (phase === "Continue") return entering ? "control" : "steer"
+  return steerOnly ? "control" : "input"
+}
+
+export class DrainPolicy {
+  private entering = true
+  private hooked = false
+
+  constructor(
+    public phase: Phase,
+    public step: number,
+    private readonly steerOnly: boolean,
+  ) {}
+
+  get reach() {
+    return inboxReach(this.phase, this.entering, this.steerOnly)
+  }
+
+  get promotion(): "steer" | "input" {
+    return this.entering && this.phase !== "Continue" && !this.steerOnly ? "input" : "steer"
+  }
+
+  boundary(pending: Pending, steered: boolean) {
+    if (this.phase !== "Continue" && !steered) {
+      this.entering = true
+      this.step = 1
+    }
+    if (pending === "move" || pending === "compaction") {
+      if (this.phase === "Forced") this.phase = "Fresh"
+      return pending === "move" ? "move" : "compact"
+    }
+    if ((this.phase === "BetweenTurns" || this.phase === "Fresh") && pending !== "Promote")
+      return this.phase === "BetweenTurns" && pending === "Empty" ? "idle" : "complete"
+    const first =
+      !this.hooked && (this.phase === "Fresh" || this.phase === "Forced" || (this.phase === "BetweenTurns" && !steered))
+    this.hooked = true
+    return first ? "first" : "step"
+  }
+
+  promoted() {
+    this.step = 1
+  }
+
+  finish(continuing: boolean) {
+    this.hooked = false
+    this.entering = false
+    this.step++
+    this.phase = continuing ? "Continue" : "BetweenTurns"
+  }
+}

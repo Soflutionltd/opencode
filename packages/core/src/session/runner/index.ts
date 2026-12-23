@@ -1,5 +1,6 @@
 export * as SessionRunner from "./index.js"
 
+import { inboxReach } from "./agent-policy.js"
 import type { FileSystem } from "../../filesystem.js"
 import type { AIError } from "@opencode/ai/effect"
 import { Context, Data, Effect } from "effect"
@@ -40,8 +41,7 @@ export const DrainResult = Data.taggedEnum<DrainResult>()
  * the drain only settles steered intent. A continued turn never takes queued prompts.
  */
 export const reach = (at: Position, entering: boolean, promotable: Promotable): Reach => {
-  if (at._tag === "Continue") return entering ? "control" : "steer"
-  return promotable === "steer" ? "control" : "input"
+  return inboxReach(at._tag, entering, promotable === "steer")
 }
 
 /** Runs one local continuation from already-recorded Session history. */

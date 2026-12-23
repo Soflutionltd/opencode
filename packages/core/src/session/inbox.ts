@@ -22,6 +22,7 @@ import {
 import { Database } from "../database/database.js"
 import { Bus } from "../bus.js"
 import { KeyedMutex } from "../effect/keyed-mutex.js"
+import { nativePlan } from "./runner/agent-policy.js"
 import { SessionDoorbell } from "./doorbell.js"
 import { NotFoundError } from "./error.js"
 import { SessionEvent } from "./event.js"
@@ -565,6 +566,24 @@ export type Boundary =
  * reach allows its kind.
  */
 export function plan(pending: ReadonlyArray<Promotion>, reach: Reach): Boundary {
+  if (pending.length === 0) return { _tag: "Empty" }
+  if (nativePlan) {
+    // Only send kinds, uppercase for steered items. Keep IDs and payloads in the host.
+    const kinds = pending.map((item) => {
+      const code = item.type === "move" ? "m" : item.type === "compaction" ? "c" : "p"
+      return item.delivery === "steer" ? code.toUpperCase() : code
+    })
+    const indices = nativePlan(kinds.join(""), reach)
+    if (!indices.length) return { _tag: "Parked" }
+    const first = pending[indices[0]]
+    if (isControl(first)) return { _tag: "Control", item: first }
+    const prompts = indices.slice(1).map((index) => {
+      const item = pending[index]
+      if (!isPrompt(item)) throw new Error("Invalid inbox selection")
+      return item
+    })
+    return { _tag: "Promote", items: [first, ...prompts] }
+  }
   const steers = pending.filter((item) => item.delivery === "steer")
   const prompts = Array.takeWhile(steers, isPrompt)
   const control = steers.find(isControl)

@@ -2,6 +2,11 @@
 
 Release notes for OpenCode V2, newest first.
 
+## Soflution Desktop 0.0.26 (2026-12-23)
+
+- Move inbox ordering and session scheduling into a standalone Rust agent engine in internal Mac builds. Preserve queued controls, step limits and session handoffs.
+- Compress and restore code execution snapshots off-thread in Rust, keeping the existing Zstandard format.
+
 ## Soflution Desktop 0.0.25 (2026-12-23)
 
 - Run agent step completion, continuation and recovery decisions in Rust in internal Mac builds. Keep provider calls, tool permissions and session storage in the existing host.

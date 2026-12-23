@@ -1,6 +1,6 @@
 [package]
 name = "arccode-agent"
-version = "0.0.25"
+version = "0.0.26"
 edition = "2024"
 publish = false
 license = "MIT"
@@ -8,9 +8,15 @@ license = "MIT"
 [lib]
 crate-type = ["cdylib"]
 
+[workspace]
+members = ["engine"]
+resolver = "3"
+
 [dependencies]
+arccode-agent-engine = { path = "engine" }
 napi = { version = "3.18.0", default-features = false, features = ["napi6"] }
 napi-derive = "3.9.0"
+zstd = { version = "0.13", default-features = false }
 
 [build-dependencies]
 napi-build = "2.8.0"
