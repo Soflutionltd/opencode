@@ -4,6 +4,7 @@ import { ToolFailure } from "@opencode/ai/effect"
 import type { Context } from "@opencode/plugin/effect/plugin"
 import { Session } from "@opencode/schema/session"
 import { Effect, Schema } from "effect"
+import { Database } from "../../database/database.js"
 import { Flag } from "../../flag.js"
 import { SessionMessage } from "../../session/message.js"
 import { ProjectMemory } from "../../session/project-memory.js"
@@ -57,8 +58,31 @@ export const Plugin = {
     const flags = yield* Flag.Service
     const mode = ProjectMemory.mode()
     const enabled = () => (mode ? mode === "project" : flags.current().sqlite_fts.enabled)
+    const decisionScope = mode ? ProjectMemory.scope(ctx.location) : undefined
     if (mode) {
-      yield* ctx.session.hook("context", (event) => ProjectMemory.recall(search, event, mode === "project"))
+      const database = yield* Database.Service
+      const memoryEnabled = ProjectMemory.enabled(ctx.location.directory, mode === "external")
+      yield* ctx.session.hook("prompt", (event) =>
+        Effect.gen(function* () {
+          if (event.metadata) delete event.metadata.arcDecision
+          if (event.metadata && Object.keys(event.metadata).length) return
+          if (event.prompt.files?.length || event.prompt.agents?.length || event.prompt.skills?.length) return
+          if (!ProjectMemory.decision(event.prompt.text) || !(yield* memoryEnabled)) return
+          event.metadata = { arcDecision: decisionScope }
+        }),
+      )
+      yield* ctx.session.hook("context", (event) =>
+        Effect.gen(function* () {
+          const enabled = yield* memoryEnabled
+          yield* ProjectMemory.recall(
+            database.db,
+            search,
+            event,
+            mode === "project",
+            enabled ? decisionScope : undefined,
+          )
+        }),
+      )
     }
     const failure = (error: { readonly message: string }) => new ToolFailure({ message: error.message, error })
 
@@ -93,6 +117,7 @@ export const Plugin = {
               .search({
                 ...input,
                 semantic: mode === "project" ? input.query : undefined,
+                decisionScope,
                 caller: mode ? context.sessionID : undefined,
                 projectID: mode || input.scope === "all" ? undefined : ctx.location.project.id,
               })
@@ -110,7 +135,7 @@ export const Plugin = {
           output: SessionSearch.ReadOutput,
           options: { namespace: "opencode.session", codemode: { idempotent: true } },
           execute: (input, context) =>
-            search.read({ ...input, caller: mode ? context.sessionID : undefined }).pipe(
+            search.read({ ...input, decisionScope, caller: mode ? context.sessionID : undefined }).pipe(
               Effect.map((output) => ({ output })),
               Effect.mapError(failure),
             ),

@@ -1,6 +1,7 @@
 import { describe, expect } from "bun:test"
 import { Message } from "@opencode/ai/effect"
 import { Agent } from "@opencode/core/agent"
+import { Bus } from "@opencode/core/bus"
 import { Config } from "@opencode/core/config"
 import { Database } from "@opencode/core/database/database"
 import { Location } from "@opencode/core/location"
@@ -89,12 +90,44 @@ describe("cross-session tools", () => {
         expect(outside).toContain("current active project folder")
         const send = (id: Session.ID) =>
           run(first.id, `tools.opencode.session.prompt({ sessionID: "${id}", text: "I am editing the parser" })`)
-        expect(JSON.parse(yield* send(second.id))).toEqual({ delivered: true })
+        const sent = JSON.parse(yield* send(second.id))
+        expect(sent).toEqual({ delivered: false, messageID: expect.stringMatching(/^msg_/), status: "queued" })
         expect(yield* SessionInbox.list(db, second.id)).toMatchObject([
-          { delivery: "queue", payload: { metadata: { sessionOrigin: { sessionID: first.id } } } },
+          { id: sent.messageID, delivery: "queue", payload: { metadata: { sessionOrigin: { sessionID: first.id } } } },
         ])
+        const receipt = (sender: Session.ID, messageID: string) =>
+          run(sender, `tools.opencode.session.receipt({ messageID: "${messageID}" })`).pipe(
+            Effect.map((text) => JSON.parse(text)),
+          )
+        expect(yield* receipt(first.id, sent.messageID)).toEqual(sent)
+        const bus = yield* Bus.Service
+        expect(yield* SessionInbox.promote(db, bus, second.id, "input")).toBe(1)
+        expect(yield* receipt(first.id, sent.messageID)).toEqual({ ...sent, delivered: true, status: "delivered" })
+        expect(yield* receipt(other.id, sent.messageID)).toMatchObject({ delivered: false, status: "unconfirmed" })
+        const hooks = yield* PluginHooks.Service
+        const event = {
+          sessionID: first.id,
+          agent: Agent.defaultID,
+          model: Model.Ref.make({ providerID: Provider.ID.make("test"), id: Model.ID.make("test") }),
+          system: [],
+          messages: [Message.user("Status?")],
+          tools: {},
+          options: {},
+        }
+        yield* hooks.trigger("session", "context", event)
+        expect(JSON.stringify(event.system)).toContain(sent.messageID)
+        expect(JSON.stringify(event.system)).not.toContain("editing the parser")
+        const cancelled = JSON.parse(yield* send(second.id))
+        yield* sessions.cancelInbox({ sessionID: second.id, inboxID: cancelled.messageID })
+        expect(yield* receipt(first.id, cancelled.messageID)).toMatchObject({ delivered: false, status: "unconfirmed" })
+        const created = JSON.parse(
+          yield* run(first.id, 'tools.opencode.session.create({ prompt: "Check the parser" })'),
+        )
+        expect(created.receipt).toMatchObject({ delivered: false, status: "queued" })
+        expect(yield* SessionInbox.list(db, created.sessionID)).toMatchObject([{ id: created.receipt.messageID }])
         expect((yield* sessions.get(second.id)).model).toEqual(second.model)
         yield* sessions.archive(second.id)
+        expect(yield* receipt(first.id, sent.messageID)).toMatchObject({ delivered: false, status: "unconfirmed" })
         for (const id of [first.id, second.id, other.id]) expect(yield* send(id)).toContain("another active session")
         expect(yield* SessionInbox.list(db, other.id)).toEqual([])
       }),

@@ -2,6 +2,11 @@
 
 Release notes for OpenCode V2, newest first.
 
+## Soflution Desktop 0.0.32 (2026-12-23)
+
+- Recall recent explicit project decisions from their original user messages in the same folder and workspace. Respect memory settings without copying transcripts to a vault.
+- Track queued and delivered agent messages by ID. Check delivery against the destination transcript, including initial prompts, and refresh recent receipts without sending a second message.
+
 ## Soflution Desktop 0.0.31 (2026-12-23)
 
 - Share one local Embed 1 worker across simultaneous agents using bundled MemoryPilot 4.21.5 on macOS, including indexing from Settings. The worker exits after a minute of inactivity. Notes, permissions and query caches remain with each project.

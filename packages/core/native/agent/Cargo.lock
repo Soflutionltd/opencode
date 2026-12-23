@@ -4,7 +4,7 @@ version = 4
 
 [[package]]
 name = "arccode-agent"
-version = "0.0.31"
+version = "0.0.32"
 dependencies = [
  "arccode-agent-engine",
  "arccode-agent-runtime",
@@ -16,11 +16,11 @@ dependencies = [
 
 [[package]]
 name = "arccode-agent-engine"
-version = "0.0.31"
+version = "0.0.32"
 
 [[package]]
 name = "arccode-agent-runtime"
-version = "0.0.31"
+version = "0.0.32"
 dependencies = [
  "futures-util",
  "reqwest",

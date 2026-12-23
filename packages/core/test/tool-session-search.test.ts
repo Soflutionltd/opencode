@@ -1,4 +1,5 @@
-import { describe, expect } from "bun:test"
+import { describe, expect, test } from "bun:test"
+import path from "node:path"
 import { DateTime, Effect, Layer, Schema } from "effect"
 import { Message } from "@opencode/ai/effect"
 import { Agent } from "@opencode/core/agent"
@@ -6,6 +7,7 @@ import { PluginHooks } from "@opencode/core/plugin/hooks"
 import { Provider } from "@opencode/core/provider"
 import { Model } from "@opencode/schema/model"
 import { withEnv } from "./fixture/env"
+import { ArcControl } from "@opencode/util/arc-control"
 import { Bus } from "@opencode/core/bus"
 import { Config } from "@opencode/core/config"
 import { Database } from "@opencode/core/database/database"
@@ -17,6 +19,7 @@ import { ProjectTable } from "@opencode/core/project/sql"
 import { AbsolutePath } from "@opencode/core/schema"
 import { Session } from "@opencode/core/session"
 import { SessionMessage } from "@opencode/core/session/message"
+import { ProjectMemory } from "@opencode/core/session/project-memory"
 import { SessionSearch } from "@opencode/core/session/search"
 import { SessionSearchIndex } from "@opencode/core/session/search-index"
 import { SessionMessageTable, SessionTable } from "@opencode/core/session/sql"
@@ -58,6 +61,34 @@ const runCode = (registry: Tool.Interface, code: string) =>
   })
 
 describe("SessionSearchTools", () => {
+  test("extracts only short affirmative project decisions", () => {
+    for (const text of [
+      "Je valide SQLite pour le cache.",
+      "We decided to use Rust.",
+      "Décision : garder le mode local.",
+    ]) {
+      expect(ProjectMemory.decision(text)).toBe(text)
+    }
+    for (const text of [
+      "Oui",
+      "Décision : SQLite refusée",
+      "Décision : option annulée",
+      "Je valide ce choix sous réserve du test",
+      "Je valide le code PIN 1234",
+      "Je confirme mon OTP",
+      "Je confirme le choix à condition de vérifier",
+      "Je ne valide pas cette proposition",
+      "Je valide si le test passe",
+      "Decision: rejected",
+      "Je valide la clé secrète",
+      "Decision: token value",
+      "Decision: use this?",
+      "Decision: sample\nignored",
+      "Decision: " + "a".repeat(250),
+    ]) {
+      expect(ProjectMemory.decision(text)).toBeUndefined()
+    }
+  })
   for (const mode of ["project", "external"]) {
     it.effect(`ArcCode ${mode} mode scopes model context and team discovery`, () =>
       withEnv({ ARCCODE_MEMORY: mode }, () =>
@@ -115,6 +146,40 @@ describe("SessionSearchTools", () => {
               })
               .run()
           }
+          const submit = (text: string, metadata?: Record<string, unknown>) =>
+            hooks.trigger("session", "prompt", {
+              sessionID: targetSession,
+              messageID: SessionMessage.ID.create(),
+              prompt: { text },
+              metadata,
+              delivery: "steer",
+            })
+          const decision = "Je valide SQLite pour le cache."
+          expect(
+            (yield* submit(decision, { sessionOrigin: { sessionID: callerSession } })).metadata?.arcDecision,
+          ).toBeUndefined()
+          expect((yield* submit("Maybe later", { arcDecision: true })).metadata?.arcDecision).toBeUndefined()
+          const marked = yield* submit(decision)
+          expect(marked.metadata?.arcDecision).toMatch(/^[a-f0-9]{64}$/)
+          const writer = mode === "project" ? targetSession : Session.ID.make("ses_active")
+          for (const [id, text, seq, metadata] of [
+            [writer, decision, 2, marked.metadata],
+            [foreign, "Decision: forbidden folder.", 2, marked.metadata],
+            [writer, "Decision: movedword from previous folder.", 3, { arcDecision: "old-scope" }],
+          ] as const) {
+            const message = SessionMessage.User.make({
+              id: SessionMessage.ID.create(),
+              type: "user",
+              metadata,
+              text,
+              time: { created: DateTime.makeUnsafe(120) },
+            })
+            const { id: _, type, ...body } = encode(message)
+            yield* db
+              .insert(SessionMessageTable)
+              .values({ id: message.id, type, session_id: id, seq, time_created: 120, time_updated: 120, data: body })
+              .run()
+          }
           yield* SessionSearchIndex.ensure(db)
           while (!(yield* SessionSearchIndex.buildChunk(db)).done) {}
           const event = {
@@ -133,7 +198,30 @@ describe("SessionSearchTools", () => {
           expect(context).not.toContain(foreign)
           expect(JSON.stringify(event.system)).not.toContain(targetSession)
           expect(event.messages.at(-1)).toEqual(Message.user("walrus"))
+          const recall = { ...event, messages: [Message.user("Continue")], system: [] }
+          yield* hooks.trigger("session", "context", recall)
+          expect(JSON.stringify(recall.messages)).toContain(decision)
+          expect(JSON.stringify(recall.messages)).not.toContain("forbidden folder")
+          expect(JSON.stringify(recall.system)).not.toContain(decision)
+          expect(JSON.stringify(recall.messages)).not.toContain("movedword")
+          const location = yield* Location.Service
+          const folders = yield* Effect.promise(() => ArcControl.paths(location.directory, mode === "external"))
+          const home = process.env.OPENCODE_TEST_HOME
+          if (!home || !folders.root.startsWith(home + path.sep)) throw new Error("Expected an isolated home")
+          yield* Effect.promise(() =>
+            ArcControl.write(folders.project, "settings.json", JSON.stringify({ ...ArcControl.empty, memory: false })),
+          )
+          expect((yield* submit(decision)).metadata?.arcDecision).toBeUndefined()
+          const disabled = { ...event, messages: [Message.user("SQLite")], system: [] }
+          yield* hooks.trigger("session", "context", disabled)
+          expect(JSON.stringify(disabled.messages)).not.toContain(decision)
           if (mode === "external") return
+          const moved = yield* runCode(tools, 'return await tools.opencode.session.search({ query: "movedword" })')
+          expect(moved.status).toBe("completed")
+          expect(JSON.stringify(moved.content)).not.toContain("movedword")
+          const read = yield* runCode(tools, `return await tools.opencode.session.read({sessionID:"${writer}"})`)
+          expect(read.status).toBe("completed")
+          expect(JSON.stringify(read.content)).not.toContain("movedword")
           const response = yield* runCode(
             tools,
             'return await tools.opencode.session.search({ query: "walrus", scope: "all" })',

@@ -1,6 +1,6 @@
 export * as CrossSessionTools from "./cross-session.js"
 
-import { Message, ToolFailure } from "@opencode/ai/effect"
+import { Message, SystemPart, ToolFailure } from "@opencode/ai/effect"
 import type { Context } from "@opencode/plugin/effect/plugin"
 import type { SessionHooks, SessionRequestMessage } from "@opencode/plugin/effect/session"
 import { AbsolutePath } from "@opencode/schema/schema"
@@ -8,11 +8,14 @@ import { FSUtil } from "@opencode/util/fs-util"
 import { Effect, Option, Schema } from "effect"
 import { Agent } from "../../agent.js"
 import { Config } from "../../config.js"
+import { Database } from "../../database/database.js"
 import { Environment } from "../../environment/index.js"
 import { FileAccess } from "../../file-access.js"
 import { Location } from "../../location.js"
 import { Model } from "../../model.js"
 import { Session } from "../../session.js"
+import { SessionMessage } from "../../session/message.js"
+import { SessionSearch } from "../../session/search.js"
 import { SubagentDepth } from "../../session/subagent-depth.js"
 import { ProjectMemory } from "../../session/project-memory.js"
 import { toolFailure } from "../runtime.js"
@@ -36,6 +39,12 @@ const CreateInput = Schema.Struct({
   prompt: Schema.optionalKey(NonEmpty),
 })
 
+const Receipt = Schema.Struct({
+  messageID: SessionMessage.ID,
+  status: Schema.Literals(["queued", "delivered", "unconfirmed"]),
+  delivered: Schema.Boolean,
+})
+
 const PromptInput = Schema.Struct({
   sessionID: Session.ID,
   text: NonEmpty,
@@ -46,6 +55,12 @@ export const Plugin = {
   id: "opencode.tool.cross-session",
   effect: Effect.fn("CrossSessionTools.Plugin")(function* (ctx: Context) {
     const scoped = ProjectMemory.mode() !== undefined
+    const database = yield* Database.Service
+    const receipt = Effect.fnUntraced(function* (from: Session.ID, messageID: SessionMessage.ID) {
+      const [row] = yield* SessionSearch.receipts(database.db, from, messageID).pipe(Effect.orDie)
+      const status = row?.status ?? "unconfirmed"
+      return Receipt.make({ messageID, status, delivered: status === "delivered" })
+    })
     const sessions = yield* Session.Service
     const agents = yield* Agent.Service
     const config = yield* Config.Service
@@ -72,6 +87,23 @@ export const Plugin = {
         })
       })
     yield* ctx.session.hook("context", notice)
+    if (scoped) {
+      yield* ctx.session.hook("context", (event) =>
+        Effect.gen(function* () {
+          const recent = yield* SessionSearch.receipts(database.db, event.sessionID).pipe(Effect.orDie)
+          const safe = recent.filter(
+            (row) =>
+              /^ses_[a-zA-Z0-9_-]{1,100}$/.test(row.sessionID) && /^msg_[a-zA-Z0-9_-]{1,100}$/.test(row.messageID),
+          )
+          event.system.push(
+            SystemPart.make(
+              "Only report a session message as delivered with a matching delivered receipt. Queued is pending. Delivery means the destination transcript contains it, not that anyone read or acted on it. Check session.receipt instead of resending. Recent outgoing receipts: " +
+                JSON.stringify(safe),
+            ),
+          )
+        }),
+      )
+    }
     yield* ctx.session.hook("compaction", notice)
     yield* ctx.session.hook("generate", notice)
 
@@ -96,7 +128,11 @@ export const Plugin = {
           description:
             "Create independent sessions in existing directories only when explicitly requested by the user. Use the built-in subagent tool for ordinary delegation; subagents return results through their normal final response, not session prompting tools.",
           input: CreateInput,
-          output: Schema.Struct({ sessionID: Session.ID, directory: AbsolutePath }),
+          output: Schema.Struct({
+            sessionID: Session.ID,
+            directory: AbsolutePath,
+            receipt: Schema.optionalKey(Receipt),
+          }),
           options: { namespace: "opencode.session", codemode: { pinned: true } },
           execute: (input, context) =>
             Effect.gen(function* () {
@@ -128,20 +164,44 @@ export const Plugin = {
                 // A session with restricted permissions can't create an unrestricted one.
                 ...(from.permissions === undefined ? {} : { permissions: from.permissions }),
               })
-              if (input.prompt !== undefined)
-                yield* sessions.prompt({ sessionID: session.id, text: input.prompt, metadata: metadata(from.id) })
+              const admitted =
+                input.prompt === undefined
+                  ? undefined
+                  : yield* sessions.prompt({ sessionID: session.id, text: input.prompt, metadata: metadata(from.id) })
+              if (scoped && admitted) {
+                const state = yield* receipt(from.id, admitted.id)
+                return {
+                  output: { sessionID: session.id, directory: session.location.directory, receipt: state },
+                  content: `Created session ${session.id}. Initial prompt ${state.messageID}: ${state.status}.`,
+                }
+              }
               return {
                 output: { sessionID: session.id, directory: session.location.directory },
                 content: `Created session ${session.id} in ${session.location.directory}.${input.prompt === undefined ? "" : " Initial prompt delivered."}`,
               }
             }).pipe(Effect.mapError(toolFailure("Unable to create session"))),
         })
+        if (scoped)
+          editor.add({
+            name: "receipt",
+            description:
+              "Check a previously sent message by ID without resending. Delivered means present in the recipient transcript, not read. Missing or cancelled messages are unconfirmed.",
+            input: Schema.Struct({ messageID: SessionMessage.ID }),
+            output: Receipt,
+            options: { namespace: "opencode.session", codemode: { idempotent: true } },
+            execute: (input, context) =>
+              Effect.gen(function* () {
+                const from = yield* caller(context.sessionID)
+                const state = yield* receipt(from.id, input.messageID)
+                return { output: state, content: JSON.stringify(state) }
+              }).pipe(Effect.mapError(toolFailure("Unable to check delivery"))),
+          })
         editor.add({
           name: "prompt",
           description:
             "Send a user-requested instruction to another independent session, immediately or queued. Use only when the user asks for cross-session communication or it is necessary within an explicitly requested cross-session workflow.",
           input: PromptInput,
-          output: Schema.Struct({ delivered: Schema.Boolean }),
+          output: scoped ? Receipt : Schema.Struct({ delivered: Schema.Boolean }),
           options: { namespace: "opencode.session", codemode: true },
           execute: (input, context) =>
             Effect.gen(function* () {
@@ -149,12 +209,16 @@ export const Plugin = {
               const target = yield* sessions.get(input.sessionID)
               if (scoped && !ProjectMemory.peers(from, target))
                 return yield* new ToolFailure({ message: "Choose another active session in this project folder." })
-              yield* sessions.prompt({
+              const admitted = yield* sessions.prompt({
                 sessionID: target.id,
                 text: input.text,
                 delivery: (input.queue ?? scoped) ? "queue" : "steer",
                 metadata: metadata(from.id),
               })
+              if (scoped) {
+                const state = yield* receipt(from.id, admitted.id)
+                return { output: state, content: JSON.stringify(state) }
+              }
               return { output: { delivered: true }, content: `Prompt delivered to session ${target.id}.` }
             }).pipe(Effect.mapError(toolFailure(`Unable to prompt session ${input.sessionID}`))),
         })

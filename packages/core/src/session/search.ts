@@ -122,6 +122,7 @@ export type ReadOutput = typeof ReadOutput.Type
 interface Boundary {
   /** Internal capability derived from the calling tool, never accepted from model input. */
   readonly caller?: Session.ID
+  readonly decisionScope?: string
   readonly active?: boolean
 }
 
@@ -232,6 +233,7 @@ const searchSessions = Effect.fnUntraced(function* (
     filters.push(sql`(d.source_id = d.session_id OR EXISTS (
       SELECT 1 FROM session_message AS hit WHERE hit.id = d.source_id AND hit.session_id = d.session_id
         AND hit.seq > ${lastMove(sql`d.session_id`)}
+        AND ${visibleDecision(sql`hit.data`, input.decisionScope)}
     ))`)
   }
   const runMatch = (expression: string) =>
@@ -372,6 +374,7 @@ const readSession = Effect.fnUntraced(function* (
   const scope = and(
     eq(SessionMessageTable.session_id, input.sessionID),
     input.caller ? gt(SessionMessageTable.seq, lastMove(sql`${input.sessionID}`)) : undefined,
+    input.caller ? visibleDecision(sql`${SessionMessageTable.data}`, input.decisionScope) : undefined,
   )
   const filter = and(
     scope,
@@ -645,6 +648,48 @@ function boundary(input: Boundary & { readonly sessionID?: Session.ID }) {
   }
   return conditions
 }
+
+function visibleDecision(body: SQL, scope?: string) {
+  return sql`(instr(${body}, '"arcDecision"') = 0 OR json_extract(${body}, '$.metadata.arcDecision') = ${scope ?? ""})`
+}
+
+// The inbox and the visible message are two projections of the same admission.
+// A single snapshot avoids an intermediate "missing" result during promotion.
+export const receipts = (db: DatabaseService, caller: Session.ID, id?: SessionMessage.ID) => {
+  const scope = and(...boundary({ caller }), isNull(SessionTable.time_archived))
+  return db.all<{
+    sessionID: Session.ID
+    messageID: SessionMessage.ID
+    status: "queued" | "delivered"
+  }>(sql`
+    SELECT sessionID, messageID, status FROM (
+      SELECT i.session_id AS sessionID, i.id AS messageID, 'queued' AS status, i.time_created AS created
+      FROM session_inbox i JOIN session_v2 ON session_v2.id = i.session_id
+      WHERE ${scope} AND i.type = 'user' ${id ? sql`AND i.id = ${id}` : sql``}
+        AND json_extract(i.payload, '$.metadata.sessionOrigin.sessionID') = ${caller}
+        AND i.enqueued_seq > ${lastMove(sql`i.session_id`)}
+      UNION ALL
+      SELECT m.session_id, m.id, 'delivered', m.time_created
+      FROM session_v2 CROSS JOIN session_message m ON session_v2.id = m.session_id
+      WHERE ${scope} AND m.type = 'user' ${id ? sql`AND m.id = ${id}` : sql``}
+        AND instr(m.data, '"sessionOrigin"') > 0
+        AND json_extract(m.data, '$.metadata.sessionOrigin.sessionID') = ${caller}
+        AND m.seq > ${lastMove(sql`m.session_id`)}
+    ) ORDER BY created DESC, messageID DESC LIMIT 5`)
+}
+
+// Read only decisions marked at admission. Their source owns their lifetime.
+export const decisions = (db: DatabaseService, caller: Session.ID, scope: string) =>
+  db.all<{ sessionID: Session.ID; messageID: SessionMessage.ID; text: string }>(sql`
+    SELECT m.session_id AS sessionID, m.id AS messageID, json_extract(m.data, '$.text') AS text
+    FROM session_v2 CROSS JOIN session_message m ON session_v2.id = m.session_id
+    WHERE ${and(...boundary({ caller }))} AND session_v2.parent_id IS NULL
+      AND session_v2.revert IS NULL AND m.type = 'user'
+      AND instr(m.data, '"arcDecision"') > 0
+      AND json_extract(m.data, '$.metadata.arcDecision') = ${scope}
+      AND json_extract(m.data, '$.metadata.sessionOrigin') IS NULL
+      AND m.seq > ${lastMove(sql`m.session_id`)}
+    ORDER BY m.time_created DESC, m.id DESC LIMIT 16`)
 
 function sessionConditions(
   input: Boundary & {
