@@ -46,26 +46,32 @@ export const scanAll = Effect.fn("KV.scanAll")(function* (kv: Interface, prefix:
 })
 
 // Keep Drizzle's single JSON.parse, but isolate parse failures to the row being decoded.
-const decoded = sql<string>`${KVTable.value}`.mapWith(Option.liftThrowable(KVTable.value.mapFromDriverValue))
+const parse = Option.liftThrowable(KVTable.value.mapFromDriverValue)
+const decoded = sql<string>`${KVTable.value}`.mapWith(parse)
 
 const layer = Layer.effect(
   Service,
   Effect.gen(function* () {
-    const db = (yield* Database.Service).db
+    const { db, storage = Effect.succeed(undefined) } = yield* Database.Service
     return Service.of({
       get: Effect.fn("KV.get")(function* (key, options) {
-        const row = yield* db
-          .select({ value: decoded })
-          .from(KVTable)
-          .where(eq(KVTable.key, key))
-          .get()
-          .pipe(Effect.orDie)
+        const native = yield* storage
+        const row = native
+          ? yield* native
+              .run("get", { key })
+              .pipe(Effect.map((raw) => (raw === null ? undefined : { value: parse(raw) })))
+          : yield* db.select({ value: decoded }).from(KVTable).where(eq(KVTable.key, key)).get().pipe(Effect.orDie)
         if (!row) return
         if (Option.isSome(row.value)) return row.value.value
         yield* Effect.logWarning("Invalid JSON in KV entry", { key })
         return options?.onInvalid
       }),
       set: Effect.fn("KV.set")(function* (key, value) {
+        const native = yield* storage
+        if (native) {
+          yield* native.run("set", { key, value: JSON.stringify(value), now: Date.now() })
+          return
+        }
         yield* db
           .insert(KVTable)
           .values({ key, value })
@@ -74,10 +80,29 @@ const layer = Layer.effect(
           .pipe(Effect.orDie)
       }),
       remove: Effect.fn("KV.remove")(function* (key) {
+        const native = yield* storage
+        if (native) {
+          yield* native.run("remove", { key })
+          return
+        }
         yield* db.delete(KVTable).where(eq(KVTable.key, key)).run().pipe(Effect.orDie)
       }),
       scan: Effect.fn("KV.scan")(function* (options) {
         const limit = Number.isNaN(options.limit) ? 100 : Math.min(Math.max(Math.floor(options.limit ?? 100), 1), 1000)
+        const native = yield* storage
+        if (native) {
+          const page = yield* native.run("scan", { prefix: options.prefix, after: options.after, limit })
+          const entries: Entry[] = []
+          for (const row of page.entries) {
+            const value = parse(row.value)
+            if (Option.isNone(value)) {
+              yield* Effect.logWarning("Invalid JSON in KV entry", { key: row.key })
+              continue
+            }
+            entries.push({ key: row.key, value: value.value })
+          }
+          return { ...page, entries }
+        }
         const end = prefixEnd(options.prefix)
         const rows = yield* db
           .select({ key: KVTable.key, value: decoded })

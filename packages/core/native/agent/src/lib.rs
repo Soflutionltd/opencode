@@ -3,6 +3,8 @@ pub mod authorization;
 pub mod execution;
 pub mod io;
 pub mod snapshot;
+pub mod storage;
+pub mod transfer;
 
 use arccode_agent_engine::scheduler::{self, Action, Boundary, Drain, Item, Position, Reach};
 use napi::bindgen_prelude::{Error, Result};

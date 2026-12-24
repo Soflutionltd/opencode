@@ -262,8 +262,8 @@ export default { path: file, sha256: ${JSON.stringify(ripgrep.sha256)} }`
     for (const log of result.logs) console.error(log)
     process.exit(1)
   }
-  if (arc && (!bound.has("scheduler") || !bound.has("snapshots") || !bound.has("permissions")))
-    throw new Error("ArcCode did not bind the native scheduler, permissions and snapshot codec")
+  if (arc && ["scheduler", "snapshots", "permissions", "storage", "transfer"].some((part) => !bound.has(part)))
+    throw new Error("ArcCode did not bind the native scheduler, permissions, storage, transfers and snapshot codec")
   verifySimulationGraph(simulationInputs)
   const executableName = item.os === "win32" ? `${binary}.exe` : binary
   const binDir = path.join(outdir, name, "bin")

@@ -11,7 +11,7 @@ import path from "path"
 import { Api } from "../api"
 import { ContentHeaders } from "../content-headers"
 import { response } from "../location"
-import { ByteRange } from "../range"
+import { transfer } from "../transfer"
 
 export const FileSystemHandler = HttpApiBuilder.group(Api, "server.fs", (handlers) =>
   Effect.gen(function* () {
@@ -137,56 +137,27 @@ export function serveFile(
     etag,
     ...(lastModified === undefined ? {} : { "last-modified": lastModified }),
   }
-  if (isNotModified(request, etag, lastModified))
-    return HttpServerResponse.empty({ status: 304, headers: { ...validators, ...content } })
-
-  const rangeHeader = request.method === "GET" ? request.headers["range"] : undefined
-  const range =
-    rangeHeader !== undefined && matchesIfRange(request.headers["if-range"], etag, lastModified)
-      ? ByteRange.parse(rangeHeader, file.size)
-      : undefined
-  if (range === "unsatisfiable")
+  const plan = transfer(request, "file", file.size, etag, lastModified)
+  if (plan.status === 304) return HttpServerResponse.empty({ status: 304, headers: { ...validators, ...content } })
+  if (plan.status === 416)
     return HttpServerResponse.empty({
       status: 416,
       headers: {
         "accept-ranges": "bytes",
         "cache-control": "private, no-store",
-        "content-range": `bytes */${file.size}`,
+        "content-range": plan.content_range,
       },
     })
 
-  const offset = range?.start ?? 0
-  const length = range === undefined ? file.size : range.end - range.start + 1
+  const { offset, length } = plan
   return HttpServerResponse.stream(length === 0 ? Stream.empty : file.stream({ offset, bytesToRead: length }), {
-    status: range === undefined ? 200 : 206,
+    status: plan.status,
     contentLength: length,
     headers: {
       ...validators,
       ...content,
       "accept-ranges": "bytes",
-      ...(range === undefined ? {} : { "content-range": `bytes ${range.start}-${range.end}/${file.size}` }),
+      ...(plan.status === 206 ? { "content-range": plan.content_range } : {}),
     },
   })
-}
-
-function isNotModified(request: HttpServerRequest.HttpServerRequest, etag: string, lastModified: string | undefined) {
-  const ifNoneMatch = request.headers["if-none-match"]
-  if (ifNoneMatch !== undefined)
-    return ifNoneMatch.split(",").some((tag) => tag.trim() === "*" || stripWeak(tag) === stripWeak(etag))
-  const ifModifiedSince = request.headers["if-modified-since"]
-  return (
-    ifModifiedSince !== undefined &&
-    lastModified !== undefined &&
-    Date.parse(lastModified) <= Date.parse(ifModifiedSince)
-  )
-}
-
-function matchesIfRange(ifRange: string | undefined, etag: string, lastModified: string | undefined) {
-  if (ifRange === undefined) return true
-  if (/^\s*(w\/)?"/i.test(ifRange)) return stripWeak(ifRange) === stripWeak(etag)
-  return lastModified !== undefined && Date.parse(ifRange) === Date.parse(lastModified)
-}
-
-function stripWeak(etag: string) {
-  return etag.trim().replace(/^w\//i, "")
 }

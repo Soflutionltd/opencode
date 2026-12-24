@@ -6,6 +6,7 @@ import type { Model } from "@opencode/schema/model"
 import { SessionLegacy } from "@opencode/schema/session-legacy"
 import { isRecord } from "@opencode/util/record"
 import { Database } from "../database/database.js"
+import type { StoredMessageRow } from "../database/storage.js"
 import { DatabaseBatch } from "../database/batch.js"
 import { MessageDecodeError } from "./error.js"
 import { SessionMessage } from "./message.js"
@@ -131,13 +132,14 @@ const latestCompaction = Effect.fnUntraced(function* (
  * were split reads as the parts followed by that content, the order the projector moves them in. Runs before blob
  * hydration so media in parts restores too.
  */
-export const withParts = Effect.fnUntraced(function* (
-  db: DatabaseService,
-  rows: ReadonlyArray<typeof SessionMessageTable.$inferSelect>,
-) {
-  const assistantIDs = rows.flatMap((row) => (row.type === "assistant" ? [row.id] : []))
-  if (assistantIDs.length === 0) return rows
+export const withParts = Effect.fnUntraced(function* (db: DatabaseService, rows: ReadonlyArray<StoredMessageRow>) {
   const partsByMessage = new Map<SessionMessage.ID, Array<(typeof SessionPartTable.$inferSelect)["data"]>>()
+  const assistantIDs = rows.flatMap((row) => {
+    if (row.type !== "assistant") return []
+    if (!row.stored_parts) return [row.id]
+    if (row.stored_parts.length) partsByMessage.set(row.id, row.stored_parts)
+    return []
+  })
   for (const ids of DatabaseBatch.batches(assistantIDs, 1)) {
     const partRows = yield* db
       .select()

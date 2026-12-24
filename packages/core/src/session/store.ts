@@ -135,10 +135,22 @@ const decodeModelRef = Schema.decodeUnknownOption(Schema.fromJsonString(Model.Re
 const layer = Layer.effect(
   Service,
   Effect.gen(function* () {
-    const { db } = yield* Database.Service
+    const { db, storage = Effect.succeed(undefined) } = yield* Database.Service
 
     /** One page of a session's message rows, oldest first within the page when paging backwards. */
     const messageRows = Effect.fnUntraced(function* (input: MessagesInput) {
+      const native = yield* storage
+      if (native)
+        return yield* native.run("messages", {
+          selection: {
+            kind: "page",
+            session: input.sessionID,
+            cursor: input.cursor,
+            order: input.order,
+            limit: input.limit,
+            filter: input.type,
+          },
+        })
       const direction = input.cursor?.direction ?? "next"
       const requestedOrder = input.order ?? "desc"
       const order = direction === "previous" ? (requestedOrder === "asc" ? "desc" : "asc") : requestedOrder
@@ -173,8 +185,16 @@ const layer = Layer.effect(
       return direction === "previous" ? rows.toReversed() : rows
     })
 
-    const messageRow = (messageID: SessionMessage.ID) =>
-      db.select().from(SessionMessageTable).where(eq(SessionMessageTable.id, messageID)).get().pipe(Effect.orDie)
+    const messageRow = Effect.fnUntraced(function* (messageID: SessionMessage.ID) {
+      const native = yield* storage
+      if (native) return (yield* native.run("messages", { selection: { kind: "one", id: messageID } }))[0]
+      return yield* db
+        .select()
+        .from(SessionMessageTable)
+        .where(eq(SessionMessageTable.id, messageID))
+        .get()
+        .pipe(Effect.orDie)
+    })
 
     return Service.of({
       get: Effect.fnUntraced(function* (sessionID) {
@@ -247,34 +267,42 @@ const layer = Layer.effect(
       }),
       context: Effect.fn("SessionStore.context")((sessionID) => SessionHistory.load(db, sessionID, "latest")),
       lastModel: Effect.fn("SessionStore.lastModel")(function* (sessionID) {
-        const row = yield* db
-          .select({ model: sql<string | null>`json_extract(${SessionMessageTable.data}, '$.model')` })
-          .from(SessionMessageTable)
-          .where(and(eq(SessionMessageTable.session_id, sessionID), eq(SessionMessageTable.type, "assistant")))
-          .orderBy(desc(SessionMessageTable.seq))
-          .limit(1)
-          .get()
-          .pipe(Effect.orDie)
+        const native = yield* storage
+        const row = native
+          ? { model: yield* native.run("lastModel", { session: sessionID }) }
+          : yield* db
+              .select({ model: sql<string | null>`json_extract(${SessionMessageTable.data}, '$.model')` })
+              .from(SessionMessageTable)
+              .where(and(eq(SessionMessageTable.session_id, sessionID), eq(SessionMessageTable.type, "assistant")))
+              .orderBy(desc(SessionMessageTable.seq))
+              .limit(1)
+              .get()
+              .pipe(Effect.orDie)
         return row?.model ? Option.getOrUndefined(decodeModelRef(row.model)) : undefined
       }),
       lastAssistantAfter: Effect.fn("SessionStore.lastAssistantAfter")(function* (input) {
+        const native = yield* storage
         let cursorSeq: number | undefined
         while (true) {
-          const rows = yield* db
-            .select()
-            .from(SessionMessageTable)
-            .where(
-              and(
-                eq(SessionMessageTable.session_id, input.sessionID),
-                eq(SessionMessageTable.type, "assistant"),
-                input.afterSeq === undefined ? undefined : gt(SessionMessageTable.seq, input.afterSeq),
-                cursorSeq === undefined ? undefined : lt(SessionMessageTable.seq, cursorSeq),
-              ),
-            )
-            .orderBy(desc(SessionMessageTable.seq))
-            .limit(20)
-            .all()
-            .pipe(Effect.orDie)
+          const rows = native
+            ? yield* native.run("messages", {
+                selection: { kind: "latest", session: input.sessionID, after: input.afterSeq, before: cursorSeq },
+              })
+            : yield* db
+                .select()
+                .from(SessionMessageTable)
+                .where(
+                  and(
+                    eq(SessionMessageTable.session_id, input.sessionID),
+                    eq(SessionMessageTable.type, "assistant"),
+                    input.afterSeq === undefined ? undefined : gt(SessionMessageTable.seq, input.afterSeq),
+                    cursorSeq === undefined ? undefined : lt(SessionMessageTable.seq, cursorSeq),
+                  ),
+                )
+                .orderBy(desc(SessionMessageTable.seq))
+                .limit(20)
+                .all()
+                .pipe(Effect.orDie)
           for (const message of yield* SessionHistory.decodeMessageRows(db, rows)) {
             if (message.type === "assistant" && message.time.completed !== undefined && message.error === undefined)
               return message
@@ -284,19 +312,24 @@ const layer = Layer.effect(
         }
       }),
       turnFinalAssistantsAfter: Effect.fn("SessionStore.turnFinalAssistantsAfter")(function* (input) {
-        const rows = yield* db
-          .select()
-          .from(SessionMessageTable)
-          .where(
-            and(
-              eq(SessionMessageTable.session_id, input.sessionID),
-              inArray(SessionMessageTable.type, ["assistant", "idle"]),
-              input.afterSeq === undefined ? undefined : gt(SessionMessageTable.seq, input.afterSeq),
-            ),
-          )
-          .orderBy(asc(SessionMessageTable.seq))
-          .all()
-          .pipe(Effect.orDie)
+        const native = yield* storage
+        const rows = native
+          ? yield* native.run("messages", {
+              selection: { kind: "finals", session: input.sessionID, after: input.afterSeq },
+            })
+          : yield* db
+              .select()
+              .from(SessionMessageTable)
+              .where(
+                and(
+                  eq(SessionMessageTable.session_id, input.sessionID),
+                  inArray(SessionMessageTable.type, ["assistant", "idle"]),
+                  input.afterSeq === undefined ? undefined : gt(SessionMessageTable.seq, input.afterSeq),
+                ),
+              )
+              .orderBy(asc(SessionMessageTable.seq))
+              .all()
+              .pipe(Effect.orDie)
         const messages = yield* SessionHistory.decodeMessageRows(db, rows)
         const finals: SessionMessage.Assistant[] = []
         let last: SessionMessage.Assistant | undefined
@@ -325,6 +358,8 @@ const layer = Layer.effect(
         return message && { sessionID: row.session_id, message: LiveText.overlay(LiveToolMetadata.overlay(message)) }
       }),
       listSuspended: Effect.fn("SessionStore.listSuspended")(function* () {
+        const native = yield* storage
+        if (native) return yield* native.run("suspended", {})
         return yield* db
           .select({ sessionID: SessionTable.id })
           .from(SessionTable)
@@ -336,6 +371,11 @@ const layer = Layer.effect(
           )
       }),
       claim: Effect.fn("SessionStore.claim")(function* (sessionID) {
+        const native = yield* storage
+        if (native) {
+          yield* native.run("claimSession", { id: sessionID, now: Date.now() })
+          return
+        }
         // The null guard makes re-claiming a still-claimed Session a zero-row
         // no-op (a resumed turn re-claims through the same started hook).
         // Claim bookkeeping never counts as user activity: time_updated is
@@ -348,6 +388,11 @@ const layer = Layer.effect(
           .pipe(Effect.orDie)
       }),
       release: Effect.fn("SessionStore.release")(function* (sessionID) {
+        const native = yield* storage
+        if (native) {
+          yield* native.run("releaseSession", { id: sessionID })
+          return
+        }
         yield* db
           .update(SessionTable)
           .set({ time_suspended: null, resume_attempts: 0, time_updated: sql`${SessionTable.time_updated}` })
@@ -355,8 +400,10 @@ const layer = Layer.effect(
           .run()
           .pipe(Effect.orDie)
       }),
-      abandonSubtrees: Effect.fn("SessionStore.abandonSubtrees")((input) =>
-        db
+      abandonSubtrees: Effect.fn("SessionStore.abandonSubtrees")(function* (input) {
+        const native = yield* storage
+        if (native) return yield* native.run("abandon", { marker: input.marker, keep: [...(input.keep ?? [])] })
+        return yield* db
           .transaction(() =>
             Effect.gen(function* () {
               const markerPath = input.marker === undefined ? undefined : `$.${input.marker}.childID`
@@ -411,9 +458,11 @@ const layer = Layer.effect(
               return rows.map((row) => row.id)
             }),
           )
-          .pipe(Effect.orDie),
-      ),
+          .pipe(Effect.orDie)
+      }),
       countResume: Effect.fn("SessionStore.countResume")(function* (sessionID) {
+        const native = yield* storage
+        if (native) return (yield* native.run("countResume", { id: sessionID })) ?? undefined
         const row = yield* db
           .update(SessionTable)
           .set({

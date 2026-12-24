@@ -128,7 +128,11 @@ export const layer = (options?: Options) =>
       const instances = yield* Instance.Service
       const snapshots = yield* CodeModeSnapshots.Service
       const repl = yield* CodeModeRepl.Service
-      const db = (yield* Database.Service).db
+      const { db, storage = Effect.succeed(undefined) } = yield* Database.Service
+      const ringingSessions = (includeMuted: boolean) =>
+        Effect.flatMap(storage, (native) =>
+          native ? native.run("ringing", { muted: includeMuted }) : SessionDoorbell.listRinging(db, { includeMuted }),
+        )
       const scope = yield* Effect.scope
       const maxAttempts = options?.maxAttempts ?? DEFAULT_MAX_ATTEMPTS
 
@@ -1315,7 +1319,7 @@ export const layer = (options?: Options) =>
               // A durable agent() child never writes a JobTable row for itself. A crash between its
               // admission or report acknowledgment and claim leaves it ringing without a claim, so
               // its doorbell is the only row naming it in the dead sweep.
-              for (const sessionID of yield* SessionDoorbell.listRinging(db, { includeMuted: true })) {
+              for (const sessionID of yield* ringingSessions(true)) {
                 if (keptAgentIDs.has(sessionID) || candidate.has(sessionID)) continue
                 const session = yield* store.get(sessionID)
                 if (session) candidate.set(sessionID, session)
@@ -1657,7 +1661,7 @@ export const layer = (options?: Options) =>
           // Phase 4: only after Phases 1-3 complete normally, every doorbell left ringing without
           // a claim gets its drain after clearing stale bells whose work is already gone.
           state.defer = false
-          yield* SessionDoorbell.listRinging(db).pipe(
+          yield* ringingSessions(false).pipe(
             Effect.flatMap((ringing) =>
               Effect.forEach(
                 ringing.filter((sessionID) => !unaccounted.has(sessionID)),

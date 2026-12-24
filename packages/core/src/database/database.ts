@@ -1,5 +1,6 @@
 export * as Database from "./database.js"
 
+import { connect, type Storage } from "./storage.js"
 import { EffectDrizzleSqlite } from "./drizzle.js"
 import { sqliteLayer } from "#sqlite"
 import { Context, Effect, Layer, Schema, Semaphore } from "effect"
@@ -16,6 +17,7 @@ type DatabaseShape = Effect.Success<typeof makeDatabase>
 
 export interface Interface {
   db: DatabaseShape
+  readonly storage?: Effect.Effect<Storage | undefined>
 }
 
 export const Options = Schema.Struct({
@@ -32,7 +34,7 @@ export class Service extends Context.Service<Service, Interface>()("@opencode/st
 // cross-object I/O.
 // Only a database file the user opens imports their legacy auth.json; in-memory and injected databases belong to
 // embedders and tests, which must not pick up the user's credentials.
-const databaseLayer = (lock: Effect.Effect<Semaphore.Semaphore>, legacyCredentials = false) =>
+const databaseLayer = (lock: Effect.Effect<Semaphore.Semaphore>, filename?: string) =>
   Layer.effect(
     Service,
     Effect.gen(function* () {
@@ -46,9 +48,16 @@ const databaseLayer = (lock: Effect.Effect<Semaphore.Semaphore>, legacyCredentia
         yield* db.run("PRAGMA foreign_keys = ON")
       }
       const semaphore = yield* lock
-      yield* semaphore.withPermit(DatabaseMigration.apply(db, { legacyCredentials }))
+      yield* semaphore.withPermit(DatabaseMigration.apply(db, { legacyCredentials: filename !== undefined }))
 
-      return { db }
+      if (!filename) return { db }
+      const store = yield* connect(filename)
+      if (!store) return { db }
+      // Never split an ambient transaction across two connections.
+      const storage = Effect.serviceOption(db.$client.transactionService).pipe(
+        Effect.map((connection) => (connection._tag === "None" ? store : undefined)),
+      )
+      return { db, storage }
     }).pipe(Effect.orDie),
   )
 
@@ -70,7 +79,7 @@ export function layer(options: Options = { path: ":memory:" }) {
       const provide = (filename: string) =>
         (filename === ":memory:"
           ? databaseLayer(Semaphore.make(1))
-          : databaseLayer(Effect.succeed(lockFor(filename)), true)
+          : databaseLayer(Effect.succeed(lockFor(filename)), filename)
         ).pipe(Layer.provide(sqliteLayer({ filename })))
       const filename = options.path ?? ":memory:"
       if (filename === ":memory:") return provide(filename)

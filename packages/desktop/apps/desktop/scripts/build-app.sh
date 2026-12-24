@@ -727,10 +727,11 @@ if [ "$BUNDLE_ID" = com.soflution.opencode.live ]; then
     local|dev)
       settings_features=(--features internal)
       arc_channel=arccode-internal
-      cargo build --locked --release --manifest-path "$ROOT/../core/native/agent/Cargo.toml" \
+      SQLITE3_NO_PKG_CONFIG=1 cargo build --locked --release --manifest-path "$ROOT/../core/native/agent/Cargo.toml" \
         --target "$target_triple" --target-dir "$cli_dir/target"
       agent="$cli_dir/arccode-agent.node"
       cp "$cli_dir/target/$target_triple/release/libarccode_agent.dylib" "$agent"
+      otool -L "$agent" | grep -q '/usr/lib/libsqlite3.dylib' || { echo "ArcCode requires system SQLite" >&2; exit 1; }
       codesign --force --sign - "$agent"
       ;;
     *) arc_channel=arccode ;;

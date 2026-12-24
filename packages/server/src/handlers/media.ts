@@ -5,6 +5,7 @@ import { FileNotFoundError } from "@opencode/protocol/errors"
 import { Effect } from "effect"
 import { type HttpServerRequest, HttpServerResponse } from "effect/http"
 import { ContentHeaders } from "../content-headers"
+import { transfer } from "../transfer"
 
 const INLINE_IMAGE_MIMES = new Set(["image/png", "image/jpeg", "image/gif", "image/webp"])
 const CACHE_CONTROL = "private, max-age=31536000, immutable"
@@ -27,7 +28,7 @@ export const makeMediaGet = Effect.gen(function* () {
         "referrer-policy": "no-referrer",
         "x-content-type-options": "nosniff",
       }
-      if (matchesIfNoneMatch(request.headers["if-none-match"], etag))
+      if (transfer(request, "media", blob.data.byteLength, etag).status === 304)
         return HttpServerResponse.empty({ status: 304, headers })
       return HttpServerResponse.uint8Array(blob.data, {
         status: 200,
@@ -36,11 +37,3 @@ export const makeMediaGet = Effect.gen(function* () {
       })
     })
 })
-
-function matchesIfNoneMatch(ifNoneMatch: string | undefined, etag: string) {
-  if (ifNoneMatch === undefined) return false
-  return ifNoneMatch.split(",").some((tag) => {
-    const trimmed = tag.trim()
-    return trimmed === "*" || trimmed.replace(/^w\//i, "") === etag
-  })
-}

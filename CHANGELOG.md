@@ -2,6 +2,14 @@
 
 Release notes for OpenCode V2, newest first.
 
+## Soflution Desktop 0.0.43 (2026-12-24)
+
+- Move file-backed server key-value storage, leader leases and space synchronization to Rust on the internal Mac channel. Reuse existing SQLite files without a schema migration.
+- Handle HTTP validators and byte ranges for files, blobs and media in the Rust server library.
+- Persist session execution claims and restart attempts and discover pending wakes in Rust outside caller-owned transactions. Preserve active subtrees and completed job reports during restart.
+- Read message pages and their ordered parts in a single SQLite snapshot. Query assistant boundaries and the last model through the same Rust store. Keep attachment decoding and in-flight edits in the existing session layer.
+- Keep the existing server host for session execution, plugins and network listeners while native coverage expands.
+
 ## Soflution Desktop 0.0.42 (2026-12-24)
 
 - Show the full managed skill catalog, including third-party and plugin entries, by qualified name. Separate read-only organization and inherited rules from personal and project settings.

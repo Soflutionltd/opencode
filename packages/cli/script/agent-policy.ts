@@ -4,11 +4,27 @@ import type { BunPlugin } from "bun"
 // when the desktop stages the CLI outside the application bundle.
 export function agentPolicy(
   binary: string,
-  onLoad?: (component: "scheduler" | "snapshots" | "permissions") => void,
+  onLoad?: (component: "scheduler" | "snapshots" | "permissions" | "storage" | "transfer") => void,
 ): BunPlugin {
   return {
     name: "arccode-agent",
     setup(build) {
+      build.onLoad({ filter: /[/\\]server[/\\]src[/\\]transfer-policy\.ts$/ }, () => {
+        onLoad?.("transfer")
+        return {
+          contents: `const { planTransfer } = require(${JSON.stringify(binary)})
+          export const plan = (input) => JSON.parse(planTransfer(JSON.stringify(input)))`,
+          loader: "js",
+        }
+      })
+      build.onLoad({ filter: /[/\\]database[/\\]native-store\.ts$/ }, () => {
+        onLoad?.("storage")
+        return {
+          contents: `const { ServerStorage } = require(${JSON.stringify(binary)})
+          export const open = (path) => new ServerStorage(path)`,
+          loader: "js",
+        }
+      })
       build.onLoad({ filter: /[/\\]util[/\\]src[/\\]arc-decision\.ts$/ }, () => {
         onLoad?.("permissions")
         return {

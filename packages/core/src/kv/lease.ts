@@ -23,29 +23,42 @@ export interface Interface {
 
 export const make = (options: Options): Effect.Effect<Interface, never, Database.Service> =>
   Effect.gen(function* () {
-    const db = (yield* Database.Service).db
+    const { db, storage = Effect.succeed(undefined) } = yield* Database.Service
     return {
-      claim: (now: number) => {
-        const value = { owner: options.owner, until: now + options.ttl }
-        return db
-          .insert(KVTable)
-          .values({ key: options.key, value, time_created: now, time_updated: now })
-          .onConflictDoUpdate({
-            target: KVTable.key,
-            set: { value, time_updated: now },
-            where: sql`json_extract(${KVTable.value}, '$.owner') = ${options.owner} or json_extract(${KVTable.value}, '$.until') <= ${now}`,
-          })
-          .returning({ key: KVTable.key })
-          .get()
-          .pipe(
-            Effect.orDie,
-            Effect.map((row) => row !== undefined),
-          )
-      },
-      release: db
-        .delete(KVTable)
-        .where(and(eq(KVTable.key, options.key), sql`json_extract(${KVTable.value}, '$.owner') = ${options.owner}`))
-        .run()
-        .pipe(Effect.ignore),
+      claim: (now: number) =>
+        Effect.gen(function* () {
+          const native = yield* storage
+          if (native)
+            return yield* native.run("claim", { key: options.key, owner: options.owner, now, until: now + options.ttl })
+          const value = { owner: options.owner, until: now + options.ttl }
+          return yield* db
+            .insert(KVTable)
+            .values({ key: options.key, value, time_created: now, time_updated: now })
+            .onConflictDoUpdate({
+              target: KVTable.key,
+              set: { value, time_updated: now },
+              where: sql`json_extract(${KVTable.value}, '$.owner') = ${options.owner} or json_extract(${KVTable.value}, '$.until') <= ${now}`,
+            })
+            .returning({ key: KVTable.key })
+            .get()
+            .pipe(
+              Effect.orDie,
+              Effect.map((row) => row !== undefined),
+            )
+        }),
+      release: Effect.gen(function* () {
+        const native = yield* storage
+        if (native) {
+          yield* native
+            .run("release", { key: options.key, owner: options.owner })
+            .pipe(Effect.catchDefect(() => Effect.logWarning("Could not release the server lease")))
+          return
+        }
+        yield* db
+          .delete(KVTable)
+          .where(and(eq(KVTable.key, options.key), sql`json_extract(${KVTable.value}, '$.owner') = ${options.owner}`))
+          .run()
+          .pipe(Effect.ignore)
+      }),
     } satisfies Interface
   })

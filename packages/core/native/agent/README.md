@@ -26,6 +26,17 @@ markers to stderr for WebSocket handshakes and first frames per transport
 (MCP, HTTP and WebSocket). It never logs
 the URL, headers or frame contents.
 
+The `arccode-server` library handles file-backed key-value operations, leases,
+space revisions and synchronization, execution claims, restart cleanup, pending
+wake discovery and message queries. Each page and its ordered parts share a
+read snapshot. It also evaluates HTTP validators and ranges
+without moving file contents across the binding. Use `SQLITE3_NO_PKG_CONFIG=1`
+for local macOS Cargo builds and tests to link the system SQLite library.
+The host owns migrations. In-memory databases, injected connections and active
+host transactions stay on the original connection so reads see uncommitted
+writes and rollbacks remain atomic. Bun still hosts the HTTP service, session
+execution and plugins. The library is not a standalone HTTP server.
+
 Internal ArcCode macOS builds embed the Node-API adapter and a worker-based
 Zstandard codec for code execution snapshots. The scheduler only receives tags,
 counts and flags. The codec owns a copy of the input bytes until its worker
@@ -55,11 +66,12 @@ set -eu
 test "$(uname -s)" = Darwin
 work=$(mktemp -d)
 cd packages/desktop
-cargo test --locked --manifest-path ../core/native/agent/Cargo.toml -p arccode-agent-engine -p arccode-agent-runtime --target-dir "$work"
+export SQLITE3_NO_PKG_CONFIG=1
+cargo test --locked --manifest-path ../core/native/agent/Cargo.toml -p arccode-agent-engine -p arccode-agent-runtime -p arccode-server --target-dir "$work"
 cargo build --locked --manifest-path ../core/native/agent/Cargo.toml --target-dir "$work"
 cp "$work/debug/libarccode_agent.dylib" "$work/agent.node"
 cd ../core
-set -- ./test/arc-control.test.ts ./test/session-agent-policy.test.ts ./test/session-runner.test.ts \
+set -- ./test/database-storage.test.ts ./test/arc-control.test.ts ./test/session-agent-policy.test.ts ./test/session-runner.test.ts \
   ./test/session-step.test.ts ./test/session-runner-retry.test.ts \
   ./test/session-step-duplicate-tool-id.test.ts ./test/session-inbox-plan.test.ts \
   ./test/session-runner-tool-events.test.ts ./test/codemode/snapshot-codec.test.ts \

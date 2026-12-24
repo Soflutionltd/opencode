@@ -68,9 +68,12 @@ export class Service extends Context.Service<Service, Interface>()("@opencode/se
 const layer = Layer.effect(
   Service,
   Effect.gen(function* () {
-    const db = (yield* Database.Service).db
+    const { db, storage = Effect.succeed(undefined) } = yield* Database.Service
+    const native = yield* storage
     // Without a stored epoch, this process's own one still keeps cursors safe: they only fall back to snapshots.
-    let epoch = yield* SpaceRows.epoch(db).pipe(
+    let epoch = yield* (
+      native ? native.run("epoch", { id: crypto.randomUUID(), reset: false }) : SpaceRows.epoch(db)
+    ).pipe(
       Effect.catchCause((cause) =>
         Effect.logWarning("Could not read the space epoch", { cause }).pipe(Effect.as(crypto.randomUUID())),
       ),
@@ -82,13 +85,15 @@ const layer = Layer.effect(
     // Tombstone-creating deletes per space since its last purge check. A space missing here, as after a restart, is
     // checked on its next one, so between commits a space holds at most `PurgeInterval - 1` tombstones past the limit.
     const deletes = new Map<Space.Name, number>()
-    const tombstoned = (space: Space.Name, count: number) =>
+    const tombstoned = (space: Space.Name, count: number, writer: typeof native) =>
       Effect.suspend(() => {
         if (count === 0) return Effect.void
         const since = (deletes.get(space) ?? PurgeInterval - 1) + count
         if (since < PurgeInterval) return Effect.sync(() => deletes.set(space, since))
         // The deletes are committed already, so a failed purge must not keep listeners from hearing of them.
-        return SpaceRows.purge(db, space).pipe(
+        return (
+          writer ? writer.run("purge", { space, limit: SpaceRows.TombstoneLimit }) : SpaceRows.purge(db, space)
+        ).pipe(
           Effect.andThen(Effect.sync(() => deletes.set(space, 0))),
           Effect.catchCause((cause) => Effect.logWarning("Could not purge space tombstones", { space, cause })),
         )
@@ -158,13 +163,23 @@ const layer = Layer.effect(
     // and the rows read; `resync` instead when they do not fit `budget` or the cursor is unusable.
     const catchUp = (space: Space.Name, cursor: string, budget: number) =>
       Effect.gen(function* () {
-        const position = parse(epoch, cursor)
         const created = yield* Clock.currentTimeMillis
         const resync = (read: number) => ({
           covered: 0,
           read,
           events: [{ id: Event.ID.create(), created, type: Space.Event.Resync.type, data: { space } }],
         })
+        const reader = yield* storage
+        if (reader) {
+          const batch = yield* reader.run("catchUp", { space, epoch, cursor, budget })
+          if (!batch.rows) return resync(batch.read)
+          return {
+            covered: batch.covered,
+            read: batch.read,
+            events: batch.rows.map((row) => change(space, row, created)),
+          }
+        }
+        const position = parse(epoch, cursor)
         if (budget === 0 || !position || position.head !== undefined) return resync(0)
         const read = yield* SpaceRows.read(
           db,
@@ -188,12 +203,17 @@ const layer = Layer.effect(
           // A dropped request must not commit changes that listeners never hear about.
           Effect.uninterruptible(
             Effect.gen(function* () {
-              const result = yield* SpaceRows.write(db, changes)
+              const nativeWriter = yield* storage
+              const result = nativeWriter
+                ? yield* nativeWriter.run("write", { changes })
+                : yield* SpaceRows.write(db, changes)
               const tombstones = Map.groupBy(
                 result.written.filter((row) => row.value === null),
                 (row) => row.space,
               )
-              yield* Effect.forEach(tombstones, ([space, rows]) => tombstoned(space, rows.length), { discard: true })
+              yield* Effect.forEach(tombstones, ([space, rows]) => tombstoned(space, rows.length, nativeWriter), {
+                discard: true,
+              })
               const created = yield* Clock.currentTimeMillis
               for (const row of result.written) {
                 const committed = change(row.space, row, created)
@@ -209,9 +229,14 @@ const layer = Layer.effect(
         return epoch
       },
       resetEpoch: Effect.fn("SpaceStore.resetEpoch")(function* () {
-        epoch = yield* SpaceRows.resetEpoch(db)
+        const writer = yield* storage
+        epoch = writer
+          ? yield* writer.run("epoch", { id: crypto.randomUUID(), reset: true })
+          : yield* SpaceRows.resetEpoch(db)
       })(),
       sync: Effect.fn("SpaceStore.sync")(function* (requests) {
+        const reader = yield* storage
+        if (reader) return yield* reader.run("sync", { epoch, requests, budget: BatchSize })
         const pages = new Array<Space.Page>()
         let budget = BatchSize
         for (const request of requests) {

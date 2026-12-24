@@ -6,6 +6,9 @@ if (!binary) throw new Error("Set ARCCODE_AGENT_BINARY to the absolute path of t
 Bun.plugin(agentPolicy(binary))
 const policy = await import("../../core/src/session/runner/agent-policy.js")
 const binding = require(binary)
+const storage = await import("../../core/src/database/native-store.js")
+if (typeof storage.open !== "function" || typeof binding.ServerStorage !== "function")
+  throw new Error("Missing native server storage")
 const { Zstd } = await import("../../core/src/codemode/zstd.bun.js")
 if (
   typeof Zstd.compress !== "function" ||
