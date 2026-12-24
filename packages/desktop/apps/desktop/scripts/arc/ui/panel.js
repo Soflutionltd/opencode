@@ -698,36 +698,45 @@ function rules() {
     if (!entries.length) continue
     title(group === "mcp" ? kinds().mcp : t("Files and commands", "Fichiers et commandes"))
     for (const item of entries) {
-      const current = (rules) => rules.find((r) => r.action === item.action && !r.match)
-      const inherited = local && current(db.global.rules)
-      const custom = current(db.state.rules)
-      const locked = inherited && inherited.effect !== "allow"
-      const value = locked && custom?.effect !== "deny" ? inherited : custom || inherited || item
-      const line = row(
-        label(item.action),
-        value === inherited
+      const exact = (rule) => !rule.match && rule.action === item.action
+      const applies = (rule) => exact(rule) || (!rule.match && rule.action === "mcp" && item.action.startsWith("mcp."))
+      const inherited = local ? db.global.rules.filter(applies) : []
+      const current = db.state.rules.filter(applies)
+      const inheritedOrGroup = [...inherited, ...current.filter((rule) => !exact(rule))]
+      const strongest = (rules) => {
+        for (const effect of ["deny", "ask", "allow"]) {
+          const rule = rules.find((r) => r.effect === effect)
+          if (rule) return rule
+        }
+      }
+      const limit = strongest(inheritedOrGroup)
+      const active = strongest([...inherited, ...current])
+      const managed = db.internal && group === "mcp" && !limit
+      const origin = active
+        ? inherited.includes(active)
           ? t("Inherited · All projects", "Héritée · Tous les projets")
-          : value === custom
-            ? local
-              ? origins().project
-              : t("Personal", "Personnelle")
-            : db.internal && group === "mcp"
-              ? t("Inherited · Organization", "Héritée · Organisation")
-              : "ArcCode",
-        group === "mcp" ? "⌘" : item.action === "shell" ? ">_" : "□",
-      )
-      const managed = db.internal && group === "mcp"
+          : local
+            ? origins().project
+            : t("Personal", "Personnelle")
+        : managed
+          ? t("Inherited · Organization", "Héritée · Organisation")
+          : "ArcCode"
+      const line = row(label(item.action), origin, group === "mcp" ? "⌘" : item.action === "shell" ? ">_" : "□")
+      const labels = effects()
+      if (limit?.effect === "deny" || limit?.effect === "ask") delete labels.allow
+      if (limit?.effect === "deny") delete labels.ask
       const select = options(
-        managed ? { engine: t("Organization policy", "Règle de l’organisation"), ...effects() } : effects(),
-        managed && !custom && !inherited ? "engine" : value.effect,
+        managed ? { engine: t("Organization policy", "Règle de l’organisation"), ...labels } : labels,
+        active?.effect ?? (managed ? "engine" : item.effect),
         async (effect) => {
-          const others = db.state.rules.filter((r) => r !== custom)
-          await save({ rules: effect === "engine" ? others : [...others, { action: item.action, effect, match: "" }] })
+          const others = db.state.rules.filter((rule) => !exact(rule))
+          const inherit = effect === "engine" || effect === limit?.effect
+          await save({ rules: inherit ? others : [...others, { action: item.action, effect, match: "" }] })
         },
       )
       select.setAttribute("aria-label", label(item.action))
       select.className = select.value
-      select.disabled = !!locked
+      select.disabled = limit?.effect === "deny"
       line.append(select)
       body.append(line)
     }

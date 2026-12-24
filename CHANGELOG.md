@@ -5,6 +5,7 @@ Release notes for OpenCode V2, newest first.
 ## Soflution Desktop 0.0.42 (2026-12-24)
 
 - Show the full managed skill catalog, including third-party and plugin entries, by qualified name. Separate read-only organization and inherited rules from personal and project settings.
+- Show the strongest applicable MCP rule in the permission selector and allow projects to tighten inherited requests.
 - Move the macOS assistant settings service to Rust and share the local authorization engine with the internal Mac agent. The session server still uses Bun.
 
 ## Soflution Desktop 0.0.41 (2026-12-24)
