@@ -94,6 +94,18 @@ it.live("recovers execution claims without reviving dead jobs or reordering sess
     yield* db.run(`INSERT INTO session_part(message_id,session_id,ordinal,type,time_created,time_updated,data) VALUES
       ('msg_one','ses_active',1,'text',1,1,'{"type":"text","text":"middle"}'),
       ('msg_one','ses_active',0,'text',1,1,'{"type":"text","text":"start"}')`)
+    yield* db.run("UPDATE session_v2 SET title = 'Été [1]' WHERE id = 'ses_active'")
+    expect((yield* sessions.get(active))?.title).toBe("Été [1]")
+    expect((yield* sessions.list({ search: "ét_ [%", parentID: null })).map((entry) => entry.id)).toEqual([active])
+    const heads = yield* sessions.list({ limit: 2, order: "desc" })
+    expect(heads.map((entry) => entry.id)).toEqual([worker, orphan])
+    const older = yield* sessions.list({ order: "desc", anchor: { id: orphan, time: 2, direction: "next" } })
+    expect(older.map((entry) => entry.id)).toEqual([child, active])
+    expect(
+      (yield* sessions.list({ order: "desc", anchor: { id: child, time: 2, direction: "previous" } })).map(
+        (entry) => entry.id,
+      ),
+    ).toEqual([worker, orphan])
     const firstMessage = SessionMessage.ID.make("msg_one")
     const previous = (id: string) =>
       sessions.messages({

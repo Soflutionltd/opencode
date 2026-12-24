@@ -1,0 +1,282 @@
+use crate::{
+    Failure, Reply, Shared, failure, invalid, media,
+    read::{cursor, decode, require_session},
+    unavailable,
+};
+use arccode_server::messages::Message;
+use arccode_server::{
+    Store,
+    messages::{Cursor, Direction, Order, Selection},
+};
+use axum::{
+    Json,
+    extract::{Path, Query, State},
+    http::StatusCode,
+};
+use serde::Deserialize;
+use serde_json::{Value, json};
+
+#[derive(Deserialize)]
+pub struct QueryPage {
+    order: Option<Order>,
+    limit: Option<u16>,
+    cursor: Option<String>,
+    #[serde(rename = "type")]
+    kind: Option<String>,
+}
+#[derive(Deserialize)]
+struct Anchor {
+    id: String,
+    order: Order,
+    direction: Direction,
+}
+
+fn allowed(kind: &str) -> Option<&'static [&'static str]> {
+    Some(match kind {
+        "agent-switched" => &["agent", "previous"],
+        "model-switched" => &["model", "previous"],
+        "location-switched" => &["projectID", "subpath", "location", "previous"],
+        "user" => &["text", "files", "agents", "skills"],
+        "synthetic" | "system" => &["text", "description"],
+        "skill" => &["skill", "name", "text"],
+        "shell" => &["shellID", "command", "status", "exit", "output"],
+        "assistant" => &[
+            "agent",
+            "model",
+            "credentialID",
+            "content",
+            "snapshot",
+            "finish",
+            "rawFinish",
+            "native",
+            "cost",
+            "tokens",
+            "error",
+            "retry",
+        ],
+        "compaction" => &[
+            "status",
+            "reason",
+            "model",
+            "credentialID",
+            "native",
+            "summary",
+            "cost",
+            "tokens",
+            "error",
+        ],
+        "idle" => &["outcome", "error"],
+        _ => return None,
+    })
+}
+
+fn rename(item: &mut Value, old: &str, new: &str) {
+    if let Some(fields) = item.as_object_mut()
+        && let Some(value) = fields.remove(old)
+    {
+        fields.entry(new).or_insert(value);
+    }
+}
+
+fn upgrade_compaction(item: &mut Value) -> Result<(), Failure> {
+    let obj = item.as_object_mut().ok_or_else(unavailable)?;
+    if let Some(Value::String(recent)) = obj.remove("recent")
+        && !recent.is_empty()
+    {
+        obj.entry("metadata")
+            .or_insert_with(|| json!({}))
+            .as_object_mut()
+            .ok_or_else(unavailable)?
+            .entry("recent")
+            .or_insert(recent.into());
+    }
+    if let Some(Value::Object(mut context)) = obj.remove("providerContext") {
+        let mut messages = context.remove("messages").ok_or_else(unavailable)?;
+        if let Some(rows) = messages.as_array_mut() {
+            for message in rows {
+                if let Some(content) = message.get_mut("content").and_then(Value::as_array_mut) {
+                    for part in content {
+                        if part["type"] == "media"
+                            && part["media"].is_null()
+                            && part["data"].is_string()
+                        {
+                            let fields = part.as_object_mut().ok_or_else(unavailable)?;
+                            let bytes = fields.remove("data");
+                            let mime = fields.remove("mediaType");
+                            part["media"] =
+                                json!({"source":{"type":"base64","data":bytes,"mediaType":mime}});
+                        }
+                    }
+                }
+            }
+        }
+        item["native"] = json!({"messages":messages});
+    }
+    Ok(())
+}
+
+fn render(db: &Store, row: Message) -> Result<Value, Failure> {
+    let mut item: Value = serde_json::from_str(row.data.get()).map_err(|_| unavailable())?;
+    let kind = row.r#type.as_str();
+    let fields = allowed(kind).ok_or_else(unavailable)?;
+    rename(&mut item, "providerState", "native");
+    item.as_object_mut()
+        .ok_or_else(unavailable)?
+        .retain(|key, _| {
+            matches!(key.as_str(), "metadata" | "time") || fields.contains(&key.as_str())
+        });
+    if !item["time"]["created"].is_number() {
+        return Err(unavailable());
+    }
+    item["id"] = row.id.into();
+    item["type"] = kind.into();
+    match kind {
+        "location-switched" => {
+            for pointer in ["/location", "/previous/location"] {
+                if let Some(location) = item.pointer_mut(pointer).and_then(Value::as_object_mut) {
+                    location.retain(|name, _| name == "directory");
+                }
+            }
+        }
+        "user" => {
+            if let Some(files) = item.get_mut("files").and_then(Value::as_array_mut) {
+                for file in files {
+                    media::restore(db, file, false)?;
+                }
+            }
+        }
+        "assistant" => {
+            let stored = row.stored_parts.ok_or_else(unavailable)?;
+            let content = item
+                .get_mut("content")
+                .and_then(Value::as_array_mut)
+                .ok_or_else(unavailable)?;
+            if !stored.is_empty() {
+                let mut parts = Vec::with_capacity(stored.len() + content.len());
+                for part in stored {
+                    parts.push(serde_json::from_str(part.get()).map_err(|_| unavailable())?);
+                }
+                parts.append(content);
+                *content = parts;
+            }
+            for part in content {
+                match part["type"].as_str() {
+                    Some("text" | "reasoning") => rename(part, "state", "native"),
+                    Some("tool") => {
+                        rename(part, "providerState", "native");
+                        if let Some(Value::Object(values)) = part
+                            .as_object_mut()
+                            .and_then(|fields| fields.remove("providerResultState"))
+                        {
+                            if !part["native"].is_object() {
+                                part["native"] = json!({});
+                            }
+                            part["native"]
+                                .as_object_mut()
+                                .ok_or_else(unavailable)?
+                                .extend(values);
+                        }
+                        if matches!(
+                            part["state"]["status"].as_str(),
+                            Some("completed" | "error")
+                        ) && let Some(items) = part
+                            .pointer_mut("/state/content")
+                            .and_then(Value::as_array_mut)
+                        {
+                            for file in items.iter_mut().filter(|file| file["type"] == "file") {
+                                media::restore(db, file, true)?;
+                            }
+                        }
+                    }
+                    _ => (),
+                }
+            }
+        }
+        "compaction" => upgrade_compaction(&mut item)?,
+        _ => (),
+    }
+    Ok(item)
+}
+
+fn rows(db: &mut Store, selection: Selection) -> Result<Vec<Message>, Failure> {
+    db.message_rows(selection).map_err(|_| unavailable())
+}
+
+pub async fn one(State(host): State<Shared>, Path((session, id)): Path<(String, String)>) -> Reply {
+    if !id.starts_with("msg_") {
+        return Err(invalid());
+    }
+    host.read(move |db| {
+        require_session(db,&session)?;
+        let row=rows(db,Selection::One{id:id.clone()})?.pop().filter(|row|row.session_id==session)
+            .ok_or_else(||Failure(StatusCode::NOT_FOUND,json!({"_tag":"MessageNotFoundError","sessionID":session,"messageID":id,"message":format!("Message not found: {id}")})))?;
+        Ok(Json(json!({"data":render(db,row)?})))
+    }).await
+}
+
+pub async fn list(
+    State(host): State<Shared>,
+    Path(session): Path<String>,
+    Query(query): Query<QueryPage>,
+) -> Reply {
+    let limit = query.limit.unwrap_or(50);
+    if !(1..=200).contains(&limit)
+        || query
+            .kind
+            .as_deref()
+            .is_some_and(|kind| allowed(kind).is_none())
+    {
+        return Err(invalid());
+    }
+    let (order, anchor) = if let Some(token) = query.cursor {
+        if query.order.is_some() {
+            return Err(failure(
+                StatusCode::BAD_REQUEST,
+                "InvalidCursorError",
+                "Cursor cannot be combined with order",
+            ));
+        }
+        let anchor: Anchor = decode(&token)?;
+        if !anchor.id.starts_with("msg_") {
+            return Err(failure(
+                StatusCode::BAD_REQUEST,
+                "InvalidCursorError",
+                "Invalid cursor",
+            ));
+        }
+        (
+            anchor.order,
+            Some(Cursor {
+                id: anchor.id,
+                direction: anchor.direction,
+            }),
+        )
+    } else {
+        (query.order.unwrap_or(Order::Desc), None)
+    };
+    host.read(move |db| {
+        require_session(db, &session)?;
+        let records = rows(
+            db,
+            Selection::Page {
+                session,
+                cursor: anchor,
+                order: Some(order),
+                limit: Some(limit.into()),
+                filter: query.kind,
+            },
+        )?;
+        let mut page = json!({});
+        if let (Some(first), Some(last)) = (records.first(), records.last()) {
+            page["previous"] =
+                cursor(&json!({"id":first.id,"order":order,"direction":"previous"}))?.into();
+            page["next"] = cursor(&json!({"id":last.id,"order":order,"direction":"next"}))?.into();
+        }
+        let messages = records
+            .into_iter()
+            .map(|row| render(db, row))
+            .collect::<Result<Vec<_>, _>>()?;
+        Ok(crate::page_response(messages, page))
+    })
+    .await
+}

@@ -1,10 +1,14 @@
 //! File-backed server storage. The host migrates the database before opening this connection.
 #![forbid(unsafe_code)]
 
+pub mod blobs;
+pub mod catalog;
 mod kv;
-mod messages;
+pub mod media;
+pub mod messages;
 mod recovery;
 mod spaces;
+pub use spaces::{Page as SpacePage, Query as SpaceQuery};
 #[cfg(test)]
 mod tests;
 pub mod transfer;
@@ -13,7 +17,7 @@ use rusqlite::{Connection, OpenFlags, Result};
 use serde::Deserialize;
 use std::{path::Path, time::Duration};
 
-pub struct Store(Connection);
+pub struct Store(Connection, Option<std::path::PathBuf>);
 
 #[derive(Deserialize)]
 #[serde(tag = "op", rename_all = "camelCase", deny_unknown_fields)]
@@ -103,7 +107,14 @@ impl Store {
         db.execute_batch("PRAGMA foreign_keys=ON; PRAGMA synchronous=NORMAL;")?;
         db.prepare("SELECT key,value,time_created,time_updated FROM kv LIMIT 0")?;
         db.prepare("SELECT space,key,value,revision FROM space LIMIT 0")?;
-        Ok(Self(db))
+        Ok(Self(db, None))
+    }
+
+    pub fn message_rows(
+        &mut self,
+        selection: messages::Selection,
+    ) -> Result<Vec<messages::Message>> {
+        messages::select(&mut self.0, selection)
     }
 
     pub fn execute(&mut self, request: &str) -> Result<String> {
@@ -111,7 +122,7 @@ impl Store {
             serde_json::from_str(request).map_err(|_| rusqlite::Error::InvalidQuery)?;
         let db = &mut self.0;
         match request {
-            Request::Messages { selection } => messages::select(db, selection),
+            Request::Messages { selection } => encode(&messages::select(db, selection)?),
             Request::LastModel { session } => messages::last_model(db, &session),
             Request::Suspended {} => recovery::suspended(db),
             Request::Ringing { muted } => recovery::ringing(db, muted),

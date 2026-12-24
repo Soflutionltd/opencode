@@ -1,6 +1,6 @@
 [package]
 name = "arccode-server"
-version = "0.0.43"
+version = "0.0.44"
 edition = "2024"
 publish = false
 license = "MIT"
@@ -9,6 +9,9 @@ license = "MIT"
 rusqlite = { version = "0.44", default-features = false, features = ["cache"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = { version = "1", features = ["raw_value"] }
+
+[target.'cfg(unix)'.dependencies]
+rustix = { version = "1.1", features = ["fs"] }
 
 [dev-dependencies]
 tempfile = "3"

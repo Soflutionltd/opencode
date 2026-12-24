@@ -2,6 +2,13 @@
 
 Release notes for OpenCode V2, newest first.
 
+## Soflution Desktop 0.0.44 (2026-12-24)
+
+- Add a standalone, authenticated Rust read server to the internal Mac build. It starts without a JavaScript runtime and exits when its supervising process disconnects.
+- Read projects, session history, message pages and space snapshots or deltas from an existing database. Support closed SQLite WAL databases without running migrations or writing application records.
+- Stream stored attachments with range and cache validation. Keep the data directory separate from the database path and reject symbolic links on macOS.
+- Keep the current server in charge of live sessions. The desktop does not launch a second background service.
+
 ## Soflution Desktop 0.0.43 (2026-12-24)
 
 - Move file-backed server key-value storage, leader leases and space synchronization to Rust on the internal Mac channel. Reuse existing SQLite files without a schema migration.

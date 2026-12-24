@@ -54,6 +54,34 @@ fn weak(tag: &str) -> &str {
 }
 
 impl Request {
+    pub fn media(size: u64, etag: String, if_none_match: Option<String>) -> Self {
+        Self {
+            kind: Kind::Media,
+            size,
+            etag,
+            if_none_match,
+            modified: None,
+            if_modified_since: None,
+            range: None,
+            if_range: None,
+            if_range_date: None,
+        }
+    }
+    pub fn blob(
+        size: u64,
+        etag: String,
+        if_none_match: Option<String>,
+        range: Option<String>,
+        if_range: Option<String>,
+    ) -> Self {
+        Self {
+            kind: Kind::Blob,
+            range,
+            if_range,
+            ..Self::media(size, etag, if_none_match)
+        }
+    }
+
     pub fn plan(&self) -> Plan {
         let unchanged = match &self.if_none_match {
             Some(tags) => tags

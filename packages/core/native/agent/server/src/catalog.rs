@@ -1,0 +1,244 @@
+//! Read-only project and session catalog for the standalone HTTP process.
+use super::Store;
+use rusqlite::{
+    Connection, Error, OptionalExtension, Result, Row, params_from_iter, types::ValueRef,
+};
+use serde::Deserialize;
+use serde_json::{Map, Value};
+use std::path::Path;
+
+#[derive(Default, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct Filter {
+    pub directory: Option<String>,
+    pub project: Option<String>,
+    pub subpath: Option<String>,
+    #[serde(rename = "workspaceID")]
+    pub workspace: Option<String>,
+    #[serde(rename = "parentID")]
+    pub parent: Option<String>,
+    #[serde(default)]
+    pub roots: bool,
+    pub archived: Option<bool>,
+    pub search: Option<String>,
+    #[serde(default)]
+    pub ascending: bool,
+    pub anchor: Option<Anchor>,
+    pub limit: Option<i64>,
+}
+
+#[derive(Deserialize)]
+pub struct Anchor {
+    pub id: String,
+    pub time: i64,
+    pub direction: Direction,
+}
+#[derive(Deserialize, Clone, Copy, serde::Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Direction {
+    Previous,
+    Next,
+}
+
+pub(super) fn row_value(row: &Row<'_>) -> Result<Value> {
+    let mut fields = Map::new();
+    for (index, key) in row.as_ref().column_names().enumerate() {
+        let value = match row.get_ref(index)? {
+            ValueRef::Null => Value::Null,
+            ValueRef::Integer(value) if key == "doorbell" => Value::Bool(value != 0),
+            ValueRef::Integer(value) => Value::from(value),
+            ValueRef::Real(value) => Value::from(value),
+            ValueRef::Text(text)
+                if matches!(
+                    key,
+                    "sandboxes"
+                        | "commands"
+                        | "fork_boundary"
+                        | "summary_diffs"
+                        | "metadata"
+                        | "revert"
+                        | "permission"
+                        | "model"
+                ) =>
+            {
+                serde_json::from_slice(text).map_err(|_| Error::InvalidQuery)?
+            }
+            ValueRef::Text(_) => Value::String(row.get(index)?),
+            ValueRef::Blob(_) => return Err(Error::InvalidQuery),
+        };
+        fields.insert(key.into(), value);
+    }
+    Ok(Value::Object(fields))
+}
+
+const FIELDS:&str="id,project_id,workspace_id,parent_id,fork_session_id,fork_boundary,slug,directory,path,title,version,share_url,
+    summary_additions,summary_deletions,summary_files,summary_diffs,metadata,cost,tokens_input,tokens_output,
+    tokens_reasoning,tokens_cache_read,tokens_cache_write,revert,permission,agent,model,time_created,time_updated,
+    time_busy,time_idle,time_viewed,idle_outcome,time_compacting,time_archived,time_suspended,resume_attempts,doorbell";
+
+impl Store {
+    pub fn reader(path: &Path, data_dir: &Path) -> Result<Self> {
+        if !data_dir.is_absolute() || !data_dir.is_dir() {
+            return Err(Error::InvalidPath(data_dir.to_owned()));
+        }
+        match Self::open_reader(path, data_dir) {
+            Err(error)
+                if error.sqlite_error_code() == Some(rusqlite::ErrorCode::CannotOpen)
+                    && path.is_file() =>
+            {
+                // macOS SQLite can refuse a closed WAL database after the last client
+                // removed its sidecars. Let SQLite initialize its own locks, never
+                // treat the live file as immutable or copy an incomplete journal.
+                let bootstrap = Connection::open_with_flags(
+                    path,
+                    rusqlite::OpenFlags::SQLITE_OPEN_READ_WRITE
+                        | rusqlite::OpenFlags::SQLITE_OPEN_NO_MUTEX,
+                )?;
+                bootstrap.execute_batch("PRAGMA query_only=ON; PRAGMA trusted_schema=OFF;")?;
+                bootstrap.query_row("SELECT 1 FROM sqlite_schema LIMIT 1", [], |_| Ok(()))?;
+                let reader = Self::open_reader(path, data_dir)?;
+                drop(bootstrap);
+                Ok(reader)
+            }
+            outcome => outcome,
+        }
+    }
+
+    fn open_reader(path: &Path, data_dir: &Path) -> Result<Self> {
+        use rusqlite::OpenFlags;
+        let db = Connection::open_with_flags(
+            path,
+            OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX,
+        )?;
+        db.busy_timeout(std::time::Duration::from_secs(3))?;
+        db.execute_batch("PRAGMA query_only=ON; PRAGMA trusted_schema=OFF;")?;
+        db.prepare(&format!("SELECT {FIELDS} FROM session_v2 LIMIT 0"))?;
+        db.prepare("SELECT id,session_id,type,seq,time_created,time_updated,data FROM session_message LIMIT 0")?;
+        db.prepare("SELECT message_id,session_id,ordinal,data FROM session_part LIMIT 0")?;
+        db.prepare(PROJECTS)?;
+        Ok(Self(db, Some(data_dir.join("blobs"))))
+    }
+
+    pub fn projects(&self, archived: bool) -> Result<Vec<Value>> {
+        self.0
+            .prepare_cached(PROJECTS)?
+            .query_map([archived], row_value)?
+            .collect()
+    }
+    pub fn session(&self, id: &str) -> Result<Option<Value>> {
+        self.0
+            .prepare_cached(&format!("SELECT {FIELDS} FROM session_v2 WHERE id=?"))?
+            .query_row([id], row_value)
+            .optional()
+    }
+    pub fn sessions(&self, filter: &Filter) -> Result<Vec<Value>> {
+        let mut query = format!("SELECT {FIELDS} FROM session_v2 WHERE 1");
+        let mut args = Vec::<rusqlite::types::Value>::new();
+        for (column, value) in [
+            ("directory", &filter.directory),
+            ("project_id", &filter.project),
+            ("workspace_id", &filter.workspace),
+            ("parent_id", &filter.parent),
+        ] {
+            if let Some(value) = value {
+                query.push_str(&format!(" AND {column}=?"));
+                args.push(value.clone().into());
+            }
+        }
+        if filter.roots {
+            query.push_str(" AND parent_id IS NULL");
+        }
+        if let Some(archived) = filter.archived {
+            query.push_str(if archived {
+                " AND time_archived IS NOT NULL"
+            } else {
+                " AND time_archived IS NULL"
+            });
+        }
+        if let (Some(project), Some(subpath)) = (&filter.project, &filter.subpath) {
+            if subpath.is_empty() {
+                query.push_str(" AND (path='' OR (path IS NULL AND directory=(SELECT worktree FROM project WHERE id=?)))");
+                args.push(project.clone().into());
+            } else {
+                query.push_str(" AND path=?");
+                args.push(subpath.clone().into());
+            }
+        }
+        if let Some(search) = filter.search.as_deref().filter(|s| !s.is_empty()) {
+            query.push_str(" AND title GLOB ?");
+            args.push(title_pattern(search).into());
+        }
+        let previous = filter
+            .anchor
+            .as_ref()
+            .is_some_and(|a| matches!(a.direction, Direction::Previous));
+        let asc = filter.ascending != previous;
+        if let Some(anchor) = &filter.anchor {
+            query.push_str(if asc {
+                " AND (time_updated,id)>(?,?)"
+            } else {
+                " AND (time_updated,id)<(?,?)"
+            });
+            args.extend([anchor.time.into(), anchor.id.clone().into()]);
+        }
+        query.push_str(if asc {
+            " ORDER BY time_updated ASC,id ASC"
+        } else {
+            " ORDER BY time_updated DESC,id DESC"
+        });
+        if let Some(limit) = filter.limit {
+            if limit < 1 {
+                return Err(Error::InvalidQuery);
+            }
+            query.push_str(" LIMIT ?");
+            args.push(limit.into());
+        }
+        let mut rows = self
+            .0
+            .prepare_cached(&query)?
+            .query_map(params_from_iter(args), row_value)?
+            .collect::<Result<Vec<_>>>()?;
+        if previous {
+            rows.reverse();
+        }
+        Ok(rows)
+    }
+}
+
+const PROJECTS:&str="SELECT id,worktree,vcs,name,icon_url,icon_url_override,icon_color,time_created,time_updated,
+    time_initialized,time_active,time_archived,sandboxes,commands FROM project
+    WHERE id NOT LIKE 'scratch-%' AND (? OR time_archived IS NULL) ORDER BY time_active DESC,id ASC";
+
+fn title_pattern(search: &str) -> String {
+    let mut glob = String::from("*");
+    for ch in search.chars() {
+        match ch {
+            '%' => glob.push('*'),
+            '_' => glob.push('?'),
+            '*' | '?' | '[' => glob.push_str(&format!("[{ch}]")),
+            _ => {
+                let mut cases = vec![ch];
+                for mut form in [
+                    ch.to_lowercase().to_string().chars(),
+                    ch.to_uppercase().to_string().chars(),
+                ] {
+                    if let Some(first) = form.next()
+                        && form.next().is_none()
+                        && !cases.contains(&first)
+                    {
+                        cases.push(first);
+                    }
+                }
+                if cases.len() == 1 {
+                    glob.push(ch)
+                } else {
+                    glob.push('[');
+                    glob.extend(cases);
+                    glob.push(']');
+                }
+            }
+        }
+    }
+    glob.push('*');
+    glob
+}

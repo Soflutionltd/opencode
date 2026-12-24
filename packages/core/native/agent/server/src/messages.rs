@@ -3,14 +3,14 @@ use rusqlite::{Connection, Error, OptionalExtension, Result, Row, ToSql, params_
 use serde::{Deserialize, Serialize};
 use serde_json::value::RawValue;
 
-#[derive(Deserialize)]
+#[derive(Deserialize, Serialize, Clone, Copy)]
 #[serde(rename_all = "lowercase")]
 pub enum Direction {
     Previous,
     Next,
 }
 
-#[derive(Deserialize)]
+#[derive(Deserialize, Serialize, Clone, Copy)]
 #[serde(rename_all = "lowercase")]
 pub enum Order {
     Asc,
@@ -19,8 +19,8 @@ pub enum Order {
 
 #[derive(Deserialize)]
 pub struct Cursor {
-    id: String,
-    direction: Direction,
+    pub id: String,
+    pub direction: Direction,
 }
 
 #[derive(Deserialize)]
@@ -48,16 +48,16 @@ pub enum Selection {
 }
 
 #[derive(Serialize)]
-struct Message {
-    id: String,
-    session_id: String,
-    r#type: String,
+pub struct Message {
+    pub id: String,
+    pub session_id: String,
+    pub r#type: String,
     seq: i64,
     time_created: i64,
     time_updated: i64,
-    data: Box<RawValue>,
+    pub data: Box<RawValue>,
     #[serde(skip_serializing_if = "Option::is_none")]
-    stored_parts: Option<Vec<Box<RawValue>>>,
+    pub stored_parts: Option<Vec<Box<RawValue>>>,
 }
 
 // Validate stored envelopes without materializing another tree of the complete
@@ -76,7 +76,7 @@ fn decode(row: &Row<'_>) -> Result<Message> {
     })
 }
 
-pub fn select(db: &mut Connection, selection: Selection) -> Result<String> {
+pub(super) fn select(db: &mut Connection, selection: Selection) -> Result<Vec<Message>> {
     let mut query = String::from(
         "SELECT id,session_id,type,seq,time_created,time_updated,data FROM session_message WHERE ",
     );
@@ -186,7 +186,7 @@ pub fn select(db: &mut Connection, selection: Selection) -> Result<String> {
     if reverse {
         rows.reverse();
     }
-    encode(&rows)
+    Ok(rows)
 }
 
 pub fn last_model(db: &Connection, session: &str) -> Result<String> {

@@ -35,7 +35,47 @@ for local macOS Cargo builds and tests to link the system SQLite library.
 The host owns migrations. In-memory databases, injected connections and active
 host transactions stay on the original connection so reads see uncommitted
 writes and rollbacks remain atomic. Bun still hosts the HTTP service, session
-execution and plugins. The library is not a standalone HTTP server.
+execution and plugins.
+
+## Standalone read server
+
+The internal macOS build also packages the separate `arccode-server` executable
+from the `arccode-host` crate. It runs without a JS runtime. The desktop does
+not start it by default. Launching both servers would duplicate memory and
+would not make the reader aware of in-flight edits.
+
+A trusted supervisor sends one newline-terminated JSON object (at most
+16 KiB) over a private stdin pipe with three required fields.
+
+- `database` is the absolute path of an existing, migrated SQLite file.
+- `dataDir` is the absolute application data directory for that same profile,
+  containing the `blobs` directory. It can differ from the database directory.
+- `password` is a fresh, random per-launch secret of 32 to 256 bytes. Never
+  supply it on the command line, print it or reuse the live server credential.
+
+Keep the pipe open without further input. The first stdout line returns the
+loopback URL and `readOnly: true`. Use Basic authentication with username
+`opencode` and the launch secret. JSON pairing codes are short lived and
+single use. Closing stdin stops admission and drains connections. No database
+is created or migrated. SQLite may initialize its own WAL and shared memory
+files on macOS. Application reads use a read-only connection.
+
+This process handles info, JSON pairing, project listing, session and message
+pages and lookups, media, blob metadata and byte ranges, and space sync.
+Without an effective per-location media flag, session messages use inline
+media. No request is forwarded to the live service. Session mutations, active
+streams, tools, approvals, plugin execution and model connections remain on
+the existing host. Do not select the read server as the desktop backend.
+
+For isolated performance checks, compare separate processes with identical
+temporary databases and empty profiles. Verify response bodies and decoded
+pagination cursors before timing requests. Alternate launch order. Measure
+time to authenticated info, resident memory after warmup and latency and
+throughput on the same queries. An optimized read-only executable and a
+full service loaded from source have different startup work. These figures
+cannot predict desktop memory or generation speed.
+
+## Desktop integration
 
 Internal ArcCode macOS builds embed the Node-API adapter and a worker-based
 Zstandard codec for code execution snapshots. The scheduler only receives tags,
@@ -67,7 +107,7 @@ test "$(uname -s)" = Darwin
 work=$(mktemp -d)
 cd packages/desktop
 export SQLITE3_NO_PKG_CONFIG=1
-cargo test --locked --manifest-path ../core/native/agent/Cargo.toml -p arccode-agent-engine -p arccode-agent-runtime -p arccode-server --target-dir "$work"
+cargo test --locked --manifest-path ../core/native/agent/Cargo.toml -p arccode-agent-engine -p arccode-agent-runtime -p arccode-server -p arccode-host --target-dir "$work"
 cargo build --locked --manifest-path ../core/native/agent/Cargo.toml --target-dir "$work"
 cp "$work/debug/libarccode_agent.dylib" "$work/agent.node"
 cd ../core

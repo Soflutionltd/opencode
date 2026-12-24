@@ -1,0 +1,320 @@
+//! Supervised, loopback-only read server. The parent owns a private input pipe.
+#![forbid(unsafe_code)]
+mod auth;
+mod blobs;
+mod media;
+mod message;
+mod read;
+
+use arccode_server::Store;
+use auth::Auth;
+use axum::{
+    Json, Router,
+    extract::{Path, Request, State},
+    http::{HeaderMap, StatusCode, header},
+    middleware::{self, Next},
+    response::{IntoResponse, Response},
+    routing::{get, post},
+};
+use serde::Deserialize;
+use serde_json::{Value, json};
+use std::{
+    io::{self, BufRead, Read, Write},
+    path::PathBuf,
+    sync::Arc,
+    time::{Duration, Instant},
+};
+use tokio::{
+    net::TcpListener,
+    sync::{mpsc, oneshot},
+};
+
+type Reply = Result<Json<Value>, Failure>;
+type Task = Box<dyn FnOnce(&mut Store) + Send>;
+struct Host {
+    auth: Auth,
+    epoch: String,
+    address: String,
+    jobs: mpsc::Sender<Task>,
+}
+type Shared = Arc<Host>;
+struct Failure(StatusCode, Value);
+impl IntoResponse for Failure {
+    fn into_response(self) -> Response {
+        (self.0, Json(self.1)).into_response()
+    }
+}
+fn failure(status: StatusCode, tag: &str, message: &str) -> Failure {
+    Failure(status, json!({"_tag":tag,"message":message}))
+}
+fn page_response(messages: Vec<Value>, cursor: Value) -> Json<Value> {
+    Json(Value::Object(serde_json::Map::from_iter([
+        ("data".into(), Value::Array(messages)),
+        ("cursor".into(), cursor),
+    ])))
+}
+fn unavailable() -> Failure {
+    failure(
+        StatusCode::SERVICE_UNAVAILABLE,
+        "ServiceUnavailableError",
+        "Storage unavailable",
+    )
+}
+fn invalid() -> Failure {
+    failure(
+        StatusCode::BAD_REQUEST,
+        "InvalidRequestError",
+        "Invalid request",
+    )
+}
+fn denied() -> Failure {
+    failure(
+        StatusCode::UNAUTHORIZED,
+        "UnauthorizedError",
+        "Authentication required",
+    )
+}
+
+impl Host {
+    async fn read<T: Send + 'static>(
+        &self,
+        action: impl FnOnce(&mut Store) -> Result<T, Failure> + Send + 'static,
+    ) -> Result<T, Failure> {
+        let (reply, rx) = oneshot::channel();
+        self.jobs
+            .try_send(Box::new(move |store| {
+                if !reply.is_closed() {
+                    let _ = reply.send(action(store));
+                }
+            }))
+            .map_err(|_| unavailable())?;
+        rx.await.map_err(|_| unavailable())?
+    }
+}
+
+async fn access(State(host): State<Shared>, req: Request, next: Next) -> Response {
+    let headers = req.headers();
+    let allowed_host = headers
+        .get(header::HOST)
+        .is_some_and(|h| h.as_bytes() == host.address.as_bytes());
+    let allowed_site = headers
+        .get_all(header::ORIGIN)
+        .iter()
+        .all(|h| h.as_bytes() == format!("http://{}", host.address).as_bytes())
+        && headers
+            .get("sec-fetch-site")
+            .is_none_or(|v| v == "none" || v == "same-origin");
+    let redeem = req.method() == axum::http::Method::GET
+        && req
+            .uri()
+            .path()
+            .strip_prefix("/auth/connect/")
+            .is_some_and(valid_code);
+    let mut response = if !allowed_host || !allowed_site || req.uri().authority().is_some() {
+        failure(
+            StatusCode::FORBIDDEN,
+            "ForbiddenError",
+            "Local client required",
+        )
+        .into_response()
+    } else if !redeem && !host.auth.authorized(headers) {
+        denied().into_response()
+    } else {
+        next.run(req).await
+    };
+    let headers = response.headers_mut();
+    for (name, value) in [
+        ("cache-control", "no-store"),
+        ("x-content-type-options", "nosniff"),
+        ("x-frame-options", "DENY"),
+        ("referrer-policy", "no-referrer"),
+        (
+            "permissions-policy",
+            "camera=(), microphone=(), geolocation=()",
+        ),
+    ] {
+        headers
+            .entry(name)
+            .or_insert(axum::http::HeaderValue::from_static(value));
+    }
+    response
+}
+
+fn valid_code(code: &str) -> bool {
+    code.len() == 22
+        && code
+            .bytes()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, b'-' | b'_'))
+}
+
+async fn connect(
+    State(host): State<Shared>,
+    Path(code): Path<String>,
+    headers: HeaderMap,
+) -> Result<Response, Failure> {
+    if !valid_code(&code) {
+        return Err(denied());
+    }
+    if headers
+        .get(header::ACCEPT)
+        .is_some_and(|a| a.to_str().is_ok_and(|s| s.contains("text/html")))
+    {
+        // This read-only process has no browser UI. Do not consume a pairing code on navigation.
+        return Err(failure(
+            StatusCode::NOT_ACCEPTABLE,
+            "InvalidRequestError",
+            "JSON client required",
+        ));
+    }
+    let token = host.auth.redeem(&code, Instant::now()).ok_or_else(denied)?;
+    Ok(Json(json!({"token":token})).into_response())
+}
+
+async fn pair(State(host): State<Shared>) -> Reply {
+    let code = host.auth.issue(Instant::now()).ok_or_else(unavailable)?;
+    Ok(Json(json!({"code":code,"expires_in":auth::LIFETIME})))
+}
+async fn info(State(host): State<Shared>) -> Json<Value> {
+    Json(
+        json!({"version":env!("CARGO_PKG_VERSION"),"pid":std::process::id(),
+      "urls":[format!("http://{}",host.address)],"paths":{"tmp":std::env::temp_dir()},
+      "capabilities":{"persistentPty":false,"readOnly":true}}),
+    )
+}
+
+async fn unsupported() -> Failure {
+    failure(
+        StatusCode::NOT_IMPLEMENTED,
+        "UnsupportedOperation",
+        "Not supported by the read-only server",
+    )
+}
+
+fn router(host: Shared) -> Router {
+    Router::new()
+        .route("/api/info", get(info))
+        .route("/api/pair", post(pair))
+        .route("/api/experimental/space/sync", post(read::sync))
+        .route(
+            "/auth/connect/{code}",
+            get(connect).head(|| async { StatusCode::METHOD_NOT_ALLOWED }),
+        )
+        .route("/api/project", get(read::projects))
+        .route("/api/experimental/media/{hash}", get(media::get))
+        .route("/api/experimental/blob", get(blobs::list))
+        .route("/api/experimental/blob/{id}", get(blobs::one))
+        .route("/api/experimental/blob/{id}/content", get(blobs::content))
+        .route("/api/session", get(read::sessions))
+        .route("/api/session/active", get(unsupported))
+        .route("/api/session/{session}", get(read::session))
+        .route("/api/session/{session}/message", get(message::list))
+        .route(
+            "/api/session/{session}/message/{message}",
+            get(message::one),
+        )
+        .fallback(unsupported)
+        .layer(middleware::from_fn_with_state(host.clone(), access))
+        .with_state(host)
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Start {
+    database: PathBuf,
+    #[serde(rename = "dataDir")]
+    data_dir: PathBuf,
+    password: String,
+}
+
+#[tokio::main(flavor = "current_thread")]
+async fn main() -> std::process::ExitCode {
+    if let Err(stage) = run().await {
+        eprintln!("ArcCode server failed at {stage}");
+        return std::process::ExitCode::FAILURE;
+    }
+    std::process::ExitCode::SUCCESS
+}
+
+async fn run() -> Result<(), &'static str> {
+    // No implicit database discovery, password in process arguments or credentials on stdout.
+    let mut input = String::new();
+    io::stdin()
+        .lock()
+        .take(16385)
+        .read_line(&mut input)
+        .map_err(|_| "input")?;
+    if !input.ends_with('\n') || input.len() > 16384 {
+        return Err("configuration");
+    }
+    let start: Start = serde_json::from_str(&input).map_err(|_| "configuration")?;
+    drop(input);
+    if !start.database.is_absolute()
+        || !start.database.is_file()
+        || start.password.len() < 32
+        || start.password.len() > 256
+        || start.password.chars().any(char::is_control)
+    {
+        return Err("configuration");
+    }
+    let auth = Auth::new(&start.password);
+    let mut store = Store::reader(&start.database, &start.data_dir).map_err(|error| {
+        if let Some(code) = error.sqlite_error_code() {
+            eprintln!("Storage status: {code:?}");
+        }
+        "database"
+    })?;
+    drop(start);
+    let listener = TcpListener::bind((std::net::Ipv4Addr::LOCALHOST, 0))
+        .await
+        .map_err(|_| "listener")?;
+    let address = listener.local_addr().map_err(|_| "address")?.to_string();
+    let (jobs, mut queue) = mpsc::channel::<Task>(32);
+    let worker = std::thread::Builder::new()
+        .name("catalog".into())
+        .spawn(move || {
+            while let Some(task) = queue.blocking_recv() {
+                task(&mut store);
+            }
+        })
+        .map_err(|_| "catalog thread")?;
+    let (stop, shutdown) = oneshot::channel();
+    std::thread::Builder::new()
+        .name("supervisor".into())
+        .spawn(move || {
+            let mut byte = [0];
+            let _ = io::stdin().lock().read(&mut byte);
+            let _ = stop.send(());
+        })
+        .map_err(|_| "supervisor thread")?;
+    let mut epoch = [0; 16];
+    getrandom::fill(&mut epoch).map_err(|_| "space epoch")?;
+    let app = router(Arc::new(Host {
+        auth,
+        epoch: format!("{:032x}", u128::from_be_bytes(epoch)),
+        address: address.clone(),
+        jobs,
+    }));
+    writeln!(
+        io::stdout(),
+        "{}",
+        json!({"url":format!("http://{address}"),"readOnly":true})
+    )
+    .map_err(|_| "ready")?;
+    io::stdout().flush().map_err(|_| "flush")?;
+    let (draining, drain) = oneshot::channel();
+    {
+        let serving = std::future::IntoFuture::into_future(
+            axum::serve(listener, app).with_graceful_shutdown(async {
+                let _ = shutdown.await;
+                let _ = draining.send(());
+            }),
+        );
+        tokio::pin!(serving);
+        tokio::select! {
+            status=&mut serving=>status.map_err(|_| "HTTP")?,
+            _=drain=>tokio::time::timeout(Duration::from_secs(5),&mut serving).await.map_err(|_| "shutdown deadline")?.map_err(|_| "HTTP shutdown")?,
+        }
+    }
+    worker.join().map_err(|_| "catalog shutdown")?;
+    Ok(())
+}

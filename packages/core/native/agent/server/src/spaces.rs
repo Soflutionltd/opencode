@@ -155,7 +155,7 @@ pub fn purge(db: &mut Connection, space: &str, limit: u32) -> Result<String> {
 
 #[derive(Deserialize)]
 pub struct Query {
-    space: String,
+    pub space: String,
     cursor: Option<String>,
 }
 
@@ -233,9 +233,9 @@ struct Entry {
 }
 
 #[derive(Serialize)]
-struct Page<'a> {
+pub struct Page {
     space: String,
-    epoch: &'a str,
+    epoch: String,
     revision: i64,
     r#type: &'static str,
     entries: Vec<Entry>,
@@ -250,18 +250,52 @@ pub fn sync(
     db: &mut Connection,
     epoch: &str,
     requests: Vec<Query>,
-    mut budget: usize,
+    budget: usize,
 ) -> Result<String> {
     let tx = db.transaction()?;
+    let pages = read_pages(&tx, epoch, requests, budget)?;
+    tx.commit()?;
+    encode(&pages)
+}
+
+impl Query {
+    pub fn valid(&self) -> bool {
+        validate(&self.space).is_ok()
+    }
+}
+
+impl crate::Store {
+    pub fn space_pages(&mut self, requests: Vec<Query>, local_epoch: &str) -> Result<Vec<Page>> {
+        // Read the epoch and revisions from the same snapshot, including after a reset.
+        let tx = self.0.transaction()?;
+        let epoch: Option<String> = tx
+            .query_row(
+                "SELECT value FROM space WHERE space='' AND key='epoch'",
+                [],
+                |row| row.get(0),
+            )
+            .optional()?;
+        let pages = read_pages(&tx, epoch.as_deref().unwrap_or(local_epoch), requests, 500)?;
+        tx.commit()?;
+        Ok(pages)
+    }
+}
+
+fn read_pages(
+    tx: &Connection,
+    epoch: &str,
+    requests: Vec<Query>,
+    mut budget: usize,
+) -> Result<Vec<Page>> {
     let mut pages = Vec::new();
     for Query { space, cursor } in requests {
         if budget == 0 {
             break;
         }
         validate(&space)?;
-        let latest = head(&tx, &space)?;
+        let latest = head(tx, &space)?;
         let position = match cursor.as_deref().and_then(|s| parse(epoch, s)) {
-            Some(Cursor::Delta(since)) if valid_delta(&tx, &space, since, latest)? => {
+            Some(Cursor::Delta(since)) if valid_delta(tx, &space, since, latest)? => {
                 Cursor::Delta(since)
             }
             Some(Cursor::Snapshot(since, until)) if since <= until && until <= latest => {
@@ -273,7 +307,7 @@ pub fn sync(
             Cursor::Delta(_) => ("delta", latest, Some(Vec::new())),
             Cursor::Snapshot(_, until) => ("snapshot", until, None),
         };
-        let mut rows = read(&tx, &space, position, budget)?;
+        let mut rows = read(tx, &space, position, budget)?;
         let more = rows.len() > budget;
         rows.truncate(budget);
         budget -= rows.len();
@@ -298,7 +332,7 @@ pub fn sync(
         }
         pages.push(Page {
             space,
-            epoch,
+            epoch: epoch.to_owned(),
             revision,
             r#type: kind,
             entries,
@@ -307,8 +341,7 @@ pub fn sync(
             next,
         });
     }
-    tx.commit()?;
-    encode(&pages)
+    Ok(pages)
 }
 
 #[derive(Serialize)]
