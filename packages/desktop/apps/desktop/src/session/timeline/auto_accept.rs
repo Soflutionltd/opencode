@@ -18,10 +18,11 @@ fn active_scope_str(s: &App) -> &str {
 
 impl AutoAcceptHost for App {
     fn auto_accept_default(&self) -> bool {
-        self.settings.auto_accept
+        !crate::view::arc::projects::local(self) && self.settings.auto_accept
     }
 
     fn project_auto_accept(&self, scope: &str, project_id: &str) -> Option<bool> {
+        if crate::view::arc::projects::local(self) { return Some(false); }
         self.settings.project_auto_accept_for(scope, project_id)
     }
 
@@ -72,18 +73,22 @@ impl App {
     }
 
     pub fn auto_accepts(&self, session: &str) -> bool {
+        if crate::view::arc::projects::local(self) { return false; }
         opencode_feature_timeline_extras::auto_accept::auto_accepts(self, session)
     }
 
     pub(crate) fn auto_accepting(&self) -> bool {
+        if crate::view::arc::projects::local(self) { return false; }
         opencode_feature_timeline_extras::auto_accept::auto_accepting(self)
     }
 
     pub fn toggle_auto_accept(&mut self, tx: &mut Tx) {
+        if crate::view::arc::projects::local(self) { return crate::view::arc::access::open(self, tx); }
         opencode_feature_timeline_extras::auto_accept::toggle_auto_accept(self, tx);
     }
 
     pub(crate) fn auto_answer(&mut self, id: &str) {
+        if crate::view::arc::projects::local(self) { return crate::view::arc::access::answer(self, id); }
         opencode_feature_timeline_extras::auto_accept::auto_answer(self, id);
     }
 }

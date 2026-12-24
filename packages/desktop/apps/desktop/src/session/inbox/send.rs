@@ -499,6 +499,11 @@ impl App {
                 return;
             }
         };
+        if starting && !crate::view::arc::access::promote(self, &id) {
+            self.composer_ext.attach.paths.extend(prompt.attachments);
+            self.composer_ext.attach.context.extend(saved_context);
+            return;
+        }
         // The local copy shows the files it names by path as cards, as the server's will.
         let refs = prompt.attachments.clone();
         let local = match &*self.source {

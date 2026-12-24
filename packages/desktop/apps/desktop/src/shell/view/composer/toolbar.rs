@@ -175,7 +175,7 @@ pub(super) fn items(s: &App, p: &Pal, scope: &str, queues: bool) -> Vec<El> {
         session_view::style::dock_w().to_bits(),
         session_view::scroller::device_scale().to_bits(),
         (session_view::style::hover_none(), session_view::style::touch_controls()),
-        (s.narrow(), s.layout.narrow.sm(), arc::enabled() && s.auto_accepting()),
+        (s.narrow(), s.layout.narrow.sm(), arc::enabled().then(|| arc::approval_label(s))),
         crate::keymap::overrides::version(),
         crate::speech::listening(s),
         (
@@ -375,7 +375,7 @@ fn approval_layout(s: &App, scope: &str) -> Option<(bool, f32)> {
     if !arc::enabled() || s.narrow() {
         return None;
     }
-    let label = if s.auto_accepting() { t!("rune.arc.auto") } else { t!("rune.arc.ask") };
+    let label = arc::approval_label(s);
     let full = narrow::text_w(label, UI) + 14.0 + 4.0 + 12.0;
     let compact = rune::memo::layout_with(&super::super::header::scoped(scope, "composer"), move |r| {
         r[2] < (full + 420.0).max(530.0)

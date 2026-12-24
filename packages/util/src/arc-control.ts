@@ -148,6 +148,53 @@ export function target(action: string, metadata: unknown) {
   return ("mcp." + input.server + "." + input.tool).toLowerCase()
 }
 
+// A conversation preference can restrict an action or ask the desktop to review it.
+// It can never grant access. Only the window holding the matching user choice may reply.
+const Conversation = Schema.Struct({
+  revision: Schema.optional(Schema.Number),
+  mode: Schema.Literals(["ask", "review", "full", "custom"]),
+  rules: Schema.Tuple([EffectName, EffectName, EffectName, EffectName]),
+})
+const decodeConversation = Schema.decodeUnknownSync(Schema.fromJsonString(Conversation))
+
+export async function conversation(root: string, session: string) {
+  if (!/^ses_[a-zA-Z0-9_-]+$/.test(session)) return
+  try {
+    return decodeConversation(await readFile(path.join(root, "approvals", session + ".json"), "utf8"))
+  } catch (error) {
+    if (error instanceof Error && "code" in error && error.code === "ENOENT") return
+    throw error
+  }
+}
+
+export function review(
+  preference: typeof Conversation.Type | undefined,
+  action: string,
+  resources: readonly string[],
+  rule: ReturnType<typeof decision>,
+  base: "allow" | "ask" | "deny",
+  mandatory: boolean,
+) {
+  const category = action.startsWith("mcp.") ? "mcp" : action
+  const index = ["edit", "shell", "external_directory", "mcp"].indexOf(category)
+  const custom = preference?.mode === "custom" && index >= 0 ? preference.rules[index] : undefined
+  if (base === "deny" || rule.effect === "deny") return "deny"
+  if (custom === "deny") return "reject"
+  if (custom === "ask") return "confirm"
+  if (base !== "ask" && rule.effect !== "ask") return "allow"
+  if (mandatory || (rule.effect === "ask" && rule.origin !== "builtin")) return "ask"
+  if (preference?.mode === "full" || custom === "allow") return "delegate"
+  if (
+    preference?.mode === "review" &&
+    action === "read" &&
+    resources.length > 0 &&
+    resources.every((file) => /^(README|LICENSE|CHANGELOG)(\.md|\.txt)?$/i.test(file))
+  )
+    return "delegate"
+  if (preference?.mode === "review" && action === "mcp.discovery") return "delegate"
+  return "ask"
+}
+
 export async function context(directory: string, internal: boolean) {
   const dirs = await paths(directory, internal)
   const [global, local] = await Promise.all([read(dirs.root), dirs.project === dirs.root ? empty : read(dirs.project)])

@@ -1,0 +1,483 @@
+//! Per-window grants. The service can enforce restrictions, but never approve from disk.
+use super::*;
+use opencode_kernel::{AppOverlays, KernelBuilder, OverlayRegistration, Slot};
+use opencode_kit::model::Pending;
+use opencode_ui::widgets::{self, DialogKind, DialogSize, Fit};
+use rune_kit::{ButtonVariant, ScrollBar};
+use serde::{Deserialize, Serialize};
+use std::collections::HashMap;
+
+const PANEL: &str = "dialog.arc-access";
+static MODES: Slot<HashMap<String, Policy>> = Slot::new();
+static PANEL_STATE: Slot<Option<Panel>> = Slot::new();
+
+#[derive(Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+enum Mode {
+    #[default]
+    Ask,
+    Review,
+    Full,
+    Custom,
+}
+
+#[derive(Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+enum Rule {
+    Allow,
+    #[default]
+    Ask,
+    Deny,
+}
+
+#[derive(Clone, Copy, Default, Serialize, Deserialize)]
+struct Policy {
+    #[serde(default)]
+    revision: u64,
+    mode: Mode,
+    rules: [Rule; 4],
+}
+
+struct Panel {
+    target: String,
+    edit: Policy,
+    page: Option<Mode>,
+}
+
+impl Mode {
+    fn title(self) -> &'static str {
+        match self {
+            Self::Ask => t!("rune.arc.ask"),
+            Self::Review => tr("Approve for me", "Approuver à ma place"),
+            Self::Full => tr("Full access", "Accès complet"),
+            Self::Custom => tr("Custom", "Personnalisé"),
+        }
+    }
+
+    fn detail(self) -> &'static str {
+        match self {
+            Self::Ask => tr(
+                "Review each request yourself.",
+                "Validez vous-même les actions qui exigent un accord.",
+            ),
+            Self::Review => tr(
+                "Approve recognized low-risk requests. Ask in case of doubt.",
+                "ArcCode approuve les demandes reconnues comme sûres. Dans le doute, vous décidez.",
+            ),
+            Self::Full => tr(
+                "Allow commands, network access and work outside the project.",
+                "Autorisez les commandes, Internet et les actions hors du projet.",
+            ),
+            Self::Custom => tr(
+                "Choose what to allow, ask about or deny.",
+                "Choisissez les actions à autoriser, à confirmer ou à refuser.",
+            ),
+        }
+    }
+}
+
+pub(crate) fn register(b: &mut KernelBuilder<App>) {
+    b.register_slot(&MODES);
+    b.register_slot(&PANEL_STATE);
+    b.register_overlay(
+        OverlayRegistration::<App>::new(PANEL)
+            .with_render(crate::overlays::layer::ACTION_DIALOG, dialog)
+            .with_dismiss(close),
+    );
+}
+
+fn key(s: &App) -> Option<&str> {
+    projects::local(s)
+        .then(|| crate::restore::draft_key_ref(&s.route))
+        .flatten()
+}
+
+fn current(s: &App) -> Policy {
+    key(s)
+        .and_then(|id| s.kernel.slots.get(&MODES).get(id))
+        .copied()
+        .unwrap_or_default()
+}
+
+pub(crate) fn label(s: &App) -> &'static str {
+    current(s).mode.title()
+}
+
+fn file(id: &str) -> std::io::Result<std::path::PathBuf> {
+    if !id.starts_with("ses_")
+        || !id
+            .bytes()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, b'_' | b'-'))
+    {
+        return Err(std::io::ErrorKind::InvalidInput.into());
+    }
+    let profile = match option_env!("OPENCODE_RUNE_BUILD_CHANNEL") {
+        Some("local" | "dev") | None => "internal",
+        _ => "assistant",
+    };
+    Ok(std::env::home_dir()
+        .ok_or(std::io::ErrorKind::NotFound)?
+        .join("Library/Application Support/ArcCode")
+        .join(profile)
+        .join("approvals")
+        .join(format!("{id}.json")))
+}
+
+fn persist(id: &str, policy: Policy) -> std::io::Result<()> {
+    use std::fs;
+    use std::io::Write;
+    let path = file(id)?;
+    let parent = path.parent().ok_or(std::io::ErrorKind::InvalidInput)?;
+    let mut folder = fs::DirBuilder::new();
+    let mut options = fs::OpenOptions::new();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
+        folder.mode(0o700);
+        options.mode(0o600);
+    }
+    folder.recursive(true).create(parent)?;
+    let staging = parent.join(opencode_kit::client::session_id());
+    let mut output = options.create_new(true).write(true).open(&staging)?;
+    output.write_all(&serde_json::to_vec(&policy)?)?;
+    fs::rename(staging, path)
+}
+
+// A restored session keeps its restrictions. Positive grants require a fresh selection.
+pub(crate) fn restore(s: &mut App) -> bool {
+    if !enabled() || !s.persists() || !projects::local(s) {
+        return false;
+    }
+    let Route::Session { id, .. } = &*s.route else {
+        return false;
+    };
+    if s.kernel.slots.untracked(&MODES).contains_key(id) {
+        return false;
+    }
+    let id = id.clone();
+    let saved = file(&id).and_then(std::fs::read);
+    let mut policy = match saved {
+        Ok(bytes) => serde_json::from_slice::<Policy>(&bytes).ok(),
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => Some(Policy::default()),
+        Err(_) => None,
+    };
+    if policy.is_none() {
+        failure(s);
+    }
+    let mut restored = policy.take().unwrap_or_default();
+    let reset =
+        matches!(restored.mode, Mode::Full | Mode::Review) || restored.rules.contains(&Rule::Allow);
+    if restored.mode != Mode::Custom {
+        restored.mode = Mode::Ask;
+    }
+    for rule in &mut restored.rules {
+        if *rule == Rule::Allow {
+            *rule = Rule::Ask;
+        }
+    }
+    restored.revision = 0;
+    if reset && persist(&id, restored).is_err() {
+        failure(s);
+    }
+    s.kernel.slots.get_mut(&MODES).insert(id, restored);
+    true
+}
+
+fn failure(s: &mut App) {
+    crate::status_toast::fail(
+        s,
+        t!("common.requestFailed"),
+        tr(
+            "Cannot access conversation permissions.",
+            "Impossible d’accéder aux autorisations de cette conversation.",
+        ),
+    );
+}
+
+pub(crate) fn promote(s: &mut App, session: &str) -> bool {
+    if !enabled() || !matches!(*s.route, Route::Draft(_)) || !projects::local(s) {
+        return true;
+    }
+    let policy = current(s);
+    if policy.mode == Mode::Ask {
+        return true;
+    }
+    if s.persists() && persist(session, policy).is_err() {
+        failure(s);
+        return false;
+    }
+    s.kernel
+        .slots
+        .get_mut(&MODES)
+        .insert(session.to_owned(), policy);
+    true
+}
+
+pub(crate) fn answer(s: &mut App, id: &str) {
+    let Some(Pending::Permission {
+        session,
+        required: false,
+        automation: None,
+        review: Some(review),
+        resources,
+        ..
+    }) = s.pending.iter().find(|request| request.id() == id)
+    else {
+        return;
+    };
+    let Some((revision, action)) = review.split_once(':') else {
+        return;
+    };
+    let Some(policy) = s.kernel.slots.untracked(&MODES).get(session) else {
+        return;
+    };
+    if policy.revision == 0 || revision.parse::<u64>().ok() != Some(policy.revision) {
+        return;
+    }
+    let approve = match policy.mode {
+        Mode::Ask => false,
+        Mode::Full => true,
+        Mode::Review => {
+            action == "mcp.discovery"
+                || (action == "read"
+                    && !resources.is_empty()
+                    && resources.iter().all(|file| {
+                        let lower = file.to_ascii_lowercase();
+                        let stem = lower
+                            .strip_suffix(".md")
+                            .or_else(|| lower.strip_suffix(".txt"))
+                            .unwrap_or(&lower);
+                        matches!(stem, "readme" | "changelog" | "license")
+                    }))
+        }
+        Mode::Custom => {
+            (match action {
+                "edit" => policy.rules[0],
+                "shell" => policy.rules[1],
+                "external_directory" => policy.rules[2],
+                name if name.starts_with("mcp.") || name == "mcp" => policy.rules[3],
+                _ => Rule::Ask,
+            }) == Rule::Allow
+        }
+    };
+    if approve {
+        s.reply_permission(id, "once");
+    }
+}
+
+pub(crate) fn open(s: &mut App, tx: &mut Tx) {
+    let Some(id) = key(s) else { return };
+    let panel = Panel {
+        target: id.to_owned(),
+        edit: current(s),
+        page: None,
+    };
+    *s.kernel.slots.get_mut(&PANEL_STATE) = Some(panel);
+    s.on_overlay_opened(PANEL, None);
+    tx.instant();
+}
+
+fn close(s: &mut App, tx: &mut Tx) {
+    if s.kernel.slots.get_mut(&PANEL_STATE).take().is_some() {
+        s.on_overlay_closed(PANEL);
+        tx.instant();
+    }
+}
+
+fn save(s: &mut App, tx: &mut Tx) {
+    let Some(panel) = s.kernel.slots.get(&PANEL_STATE) else {
+        return;
+    };
+    let id = panel.target.clone();
+    let mut policy = panel.edit;
+    policy.revision = crate::wall_ms().max(1) as u64;
+    if key(s) != Some(id.as_str()) {
+        close(s, tx);
+        failure(s);
+        return;
+    }
+    if s.persists() && matches!(*s.route, Route::Session { .. }) && persist(&id, policy).is_err() {
+        failure(s);
+        return;
+    }
+    s.kernel.slots.get_mut(&MODES).insert(id, policy);
+    close(s, tx);
+}
+
+fn dialog(s: &App, cx: &mut Cx<App>) -> Vec<El> {
+    let Some(panel) = s.kernel.slots.get(&PANEL_STATE) else {
+        return vec![];
+    };
+    let p = &crate::palette::pal(s.dark(cx));
+    let kit = &opencode_ui::palette::kit(p);
+    let title = panel.page.map(Mode::title).unwrap_or(t!("rune.arc.access"));
+    let mut card = widgets::dialog_card(p, DialogKind::Form)
+        .key("arc-modes")
+        .label_static(title)
+        .padding(16.0)
+        .gap(10.0)
+        .modal_tx(true, close);
+    let mut heading = row()
+        .w_full()
+        .center_y()
+        .child(text(title).font(opencode_ui::dialog::TITLE).color(p.text))
+        .child(spacer());
+    if panel.page.is_none() {
+        heading = heading.child(
+            widgets::button(tr("Learn more", "En savoir plus"), ButtonVariant::Ghost)
+                .on_press(|s: &mut App, tx: &mut Tx| {
+                    close(s, tx);
+                    guide::open(s, tx, 3)
+                })
+                .build(kit)
+                .key("arc-learn"),
+        );
+    }
+    card = card.child(heading);
+    let mut content = col().w_full().gap(5.0).max_h(310.0);
+    if panel.page.is_none() {
+        for mode in [Mode::Ask, Mode::Review, Mode::Full, Mode::Custom] {
+            let ink = if mode == Mode::Full { p.danger } else { p.text };
+            let active = panel.edit.mode == mode;
+            content = content.child(
+                row()
+                    .key(mode.title())
+                    .role("button")
+                    .label_static(mode.title())
+                    .w_full()
+                    .padding(9.0)
+                    .gap(9.0)
+                    .center_y()
+                    .radius(8.0)
+                    .focus_inset(p)
+                    .hover(p.hover)
+                    .press(p.pressed)
+                    .child(
+                        icon(
+                            match mode {
+                                Mode::Ask => &ic::LOCK,
+                                Mode::Review => &ic::CHECK,
+                                Mode::Full => &ic::ARROW_UP,
+                                Mode::Custom => &ic::SETTINGS_GEAR,
+                            },
+                            16.0,
+                        )
+                        .color(ink),
+                    )
+                    .child(
+                        col()
+                            .grow(1.0)
+                            .shrink()
+                            .min_w(0.0)
+                            .gap(3.0)
+                            .child(text(mode.title()).font(UI_MED).color(ink))
+                            .child(
+                                text(mode.detail())
+                                    .font(UI_SMALL)
+                                    .color(p.muted)
+                                    .w_full()
+                                    .wrap(),
+                            ),
+                    )
+                    .children(active.then(|| icon(&ic::CHECK, 16.0).color(p.accent)))
+                    .on_press(move |s: &mut App, tx: &mut Tx| {
+                        let Some(form) = s.kernel.slots.get_mut(&PANEL_STATE) else {
+                            return;
+                        };
+                        form.edit.mode = mode;
+                        if matches!(mode, Mode::Full | Mode::Custom) {
+                            form.page = Some(mode);
+                            tx.instant();
+                        } else {
+                            save(s, tx)
+                        }
+                    }),
+            );
+        }
+    } else {
+        let full = panel.page == Some(Mode::Full);
+        let description = if full {
+            tr(
+                "The agent can run commands, access the internet and change files outside this project without asking again. Only use this for trusted work. Mandatory protections remain active.",
+                "L’agent pourra exécuter des commandes, accéder à Internet et modifier des fichiers hors du projet sans redemander votre accord. Réservez ce mode à une tâche de confiance. Les protections obligatoires restent actives.",
+            )
+        } else {
+            tr(
+                "For this conversation only. Mandatory protections take precedence.",
+                "Uniquement pour cette conversation. Les protections obligatoires restent prioritaires.",
+            )
+        };
+        content = content.child(text(description).font(UI).color(p.text).w_full().wrap());
+        if !full {
+            for (index, name) in [
+                tr("Edit files", "Modifier les fichiers"),
+                tr("Run commands", "Exécuter des commandes"),
+                tr("External folders", "Dossiers externes"),
+                tr("MCP connectors", "Connecteurs MCP"),
+            ]
+            .into_iter()
+            .enumerate()
+            {
+                let mut line = row()
+                    .w_full()
+                    .center_y()
+                    .gap(3.0)
+                    .child(text(name).font(UI).color(p.text).grow(1.0).shrink().wrap());
+                for (choice, label) in [
+                    (Rule::Allow, tr("Allow", "Autoriser")),
+                    (Rule::Ask, tr("Ask", "Demander")),
+                    (Rule::Deny, tr("Deny", "Refuser")),
+                ] {
+                    let style = if choice == panel.edit.rules[index] {
+                        ButtonVariant::Contrast
+                    } else {
+                        ButtonVariant::Ghost
+                    };
+                    line = line.child(
+                        widgets::button(label, style)
+                            .on_press(move |s: &mut App, tx: &mut Tx| {
+                                if let Some(form) = s.kernel.slots.get_mut(&PANEL_STATE) {
+                                    form.edit.rules[index] = choice;
+                                    tx.instant();
+                                }
+                            })
+                            .build(kit)
+                            .key(format!("arc-policy-{index}-{label}")),
+                    );
+                }
+                content = content.child(line);
+            }
+        }
+        let apply = if full {
+            tr("Enable full access", "Activer l’accès complet")
+        } else {
+            t!("common.save")
+        };
+        content = content.child(
+            row()
+                .w_full()
+                .gap(8.0)
+                .child(spacer())
+                .child(
+                    widgets::button(t!("common.cancel"), ButtonVariant::Ghost)
+                        .on_press(close)
+                        .build(kit)
+                        .key("arc-cancel"),
+                )
+                .child(
+                    widgets::button(apply, ButtonVariant::Contrast)
+                        .on_press(save)
+                        .build(kit)
+                        .key("arc-confirm"),
+                ),
+        );
+    }
+    widgets::sized_modal(
+        "arc-access-dialog",
+        p,
+        DialogSize::Normal,
+        Fit::Content,
+        widgets::dialog_window(cx, s.effective_zoom()),
+        card.child(content.scroll_bar_hover("arc-choices")),
+    )
+}

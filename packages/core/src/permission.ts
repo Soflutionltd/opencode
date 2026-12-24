@@ -285,6 +285,8 @@ const layer = Layer.effect(
         }
       }
       const save = saveDenied ? undefined : input.save
+      if (arc && unattended === undefined && event.effect === "ask" && (effect !== "ask" || event.message))
+        return { effect: "ask" as const, message: event.message, policy: effective, required: true }
       if (event.effect !== "ask" || unattended === undefined)
         return { effect: event.effect, message: event.message, policy: effective, save }
       // When an evaluate hook downgraded `allow` to `ask`, unattended rules must explicitly allow the request
@@ -316,10 +318,24 @@ const layer = Layer.effect(
 
     function request(
       input: AssertInput,
-      result: { readonly message?: string; readonly required?: boolean; readonly save?: readonly string[] },
+      result: {
+        readonly message?: string
+        readonly required?: boolean
+        readonly save?: readonly string[]
+        readonly review?: string
+      },
     ): Request {
       const base = input.metadata && withoutUndefined(input.metadata)
-      const metadata = result.required ? { ...base, required: true } : base
+      // Only a permission service decision may ask the desktop for automatic review.
+      const clean =
+        arc && base && "arcReview" in base
+          ? Object.fromEntries(Object.entries(base).filter(([key]) => key !== "arcReview"))
+          : base
+      const metadata = result.required
+        ? { ...clean, required: true }
+        : result.review
+          ? { ...clean, arcReview: result.review }
+          : clean
       return {
         id: input.id ?? ID.create(),
         sessionID: input.sessionID,
@@ -358,21 +374,53 @@ const layer = Layer.effect(
       )
       const action = ArcControl.target(input.action, input.metadata)
       const rule = ArcControl.decision(ctx.root, ctx.global, ctx.local, action, input.resources, ctx.internal)
-      // No setting may weaken a server denial, a plugin guard or a managed approval.
-      const blocked = rule.effect === "deny" || base.effect === "deny"
-      const prompt = !blocked && (rule.effect === "ask" || base.effect === "ask")
       const unattended = yield* Unattended
+      const choice = yield* Effect.promise(() => ArcControl.conversation(ctx.root, input.sessionID))
+      const review = ArcControl.review(
+        choice,
+        action,
+        input.resources,
+        rule,
+        base.effect,
+        base.required === true || input.metadata?.required === true || unattended !== undefined,
+      )
       const effect: Permission.Effect =
-        blocked || (prompt && unattended !== undefined) ? "deny" : prompt ? "ask" : "allow"
+        review === "deny" || review === "reject"
+          ? "deny"
+          : review === "allow"
+            ? "allow"
+            : unattended !== undefined
+              ? "deny"
+              : "ask"
+      const origin =
+        review === "confirm" || review === "reject" || review === "delegate"
+          ? "conversation"
+          : effect === rule.effect
+            ? rule.origin
+            : "engine"
       yield* Effect.promise(() =>
         Promise.all(
-          Array.from(new Set([ctx.project, ctx.root]), (dir) =>
-            ArcControl.record(dir, action, effect, effect === rule.effect ? rule.origin : "engine"),
-          ),
+          Array.from(new Set([ctx.project, ctx.root]), (dir) => ArcControl.record(dir, action, effect, origin)),
         ),
       )
-      if (base.effect === "deny" || (effect === base.effect && rule.effect !== "ask")) return base
-      return { policy: base.policy, effect, required: true, message: action + " (" + rule.origin + ")" } as const
+      if (base.effect === "deny" || (effect === "allow" && base.effect === "allow")) return base
+      if (review === "delegate" && choice?.revision) {
+        // Never expose a save pattern or suppress a mandatory confirmation.
+        return {
+          policy: base.policy,
+          effect,
+          required: false,
+          review: choice.revision + ":" + action,
+          message: base.message,
+        } as const
+      }
+      if (review === "ask" && base.effect === "ask" && rule.effect !== "ask") return base
+      return {
+        policy: base.policy,
+        effect,
+        required: true,
+        message: base.message ?? action + " (" + origin + ")",
+      } as const
     })
 
     const ask = Effect.fn("Permission.ask")(function* (input: AssertInput) {

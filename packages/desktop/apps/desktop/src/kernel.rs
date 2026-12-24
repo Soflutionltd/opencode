@@ -400,6 +400,10 @@ fn register_core_systems(b: &mut KernelBuilder<App>) {
     #[cfg(target_os = "macos")]
     crate::view::arc::register(b);
     crate::view::arc::projects::register(b);
+    crate::view::arc::access::register(b);
+    crate::view::arc::guide::register(b);
+    crate::view::arc::chat::register(b);
+    b.schedule(stage::REACT_SHELL, "arc.restore_policy", |s, _, _| crate::view::arc::access::restore(s));
     b.register_slot(&WORKING_STAMP);
     b.register_slot(&DOCK_MORPH_STAMP);
     b.register_slot(&crate::keep_awake::KEEP_AWAKE);

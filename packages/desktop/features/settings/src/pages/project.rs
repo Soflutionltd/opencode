@@ -232,7 +232,9 @@ fn build_project_page(s: &dyn SettingsHost, p: &Pal, x: &Project, slots: Project
     if let Some(colors) = slots.color_picker {
         rows.push(("settings-project-color", setting(p, "settings-project-color", t!("dialog.project.edit.color"), t!("project.settings.color.description"), colors)));
     }
-    rows.push(("settings-project-auto-accept-permissions", setting(p, "settings-project-auto-accept-permissions", t!("command.permissions.autoaccept.enable"), t!("project.settings.autoAccept.description"), slots.auto_accept)));
+    if !opencode_i18n::ARCCODE || !s.active_server_key().is_sidecar() {
+        rows.push(("settings-project-auto-accept-permissions", setting(p, "settings-project-auto-accept-permissions", t!("command.permissions.autoaccept.enable"), t!("project.settings.autoAccept.description"), slots.auto_accept)));
+    }
     rows.push(("settings-project-startup", slots.startup));
     let card = list(p, "settings-project-list", super::rows(s, p, 20.0, rows));
     let body = col().w_full().gap(16.0).children(s.settings_pages().project.missing.then(|| folder_missing(p, &x.directory))).child(card);

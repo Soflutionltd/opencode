@@ -81,7 +81,8 @@ pub(super) fn utility(p: &Pal, stacked: bool) -> El {
             s.toggle_settings(tx);
         }
     });
-    let help = nav_row(p, "home-help", &ic::HELP, t!("sidebar.help")).on_press(|_: &mut App, tx: &mut Tx| {
+    let help = nav_row(p, "home-help", &ic::HELP, t!("sidebar.help")).on_press(|s: &mut App, tx: &mut Tx| {
+        if crate::view::arc::enabled() { return crate::view::arc::guide::open(s, tx, 0); }
         crate::open_in::open_external(tx, "https://opencode.ai/desktop-feedback");
     });
     if stacked {

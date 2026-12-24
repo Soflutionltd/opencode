@@ -137,6 +137,7 @@ fn open(s: &mut App, play: &mut Play<App>) {
             can_save: true,
             automation: None,
             required: true,
+            review: None,
         });
         let mut failed = Assistant {
             id: "msg_story_rows_failed".into(),

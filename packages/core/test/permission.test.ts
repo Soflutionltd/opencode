@@ -1,6 +1,7 @@
 import { describe, expect, test } from "bun:test"
 import { Cause, Deferred, Effect, Fiber, Layer, Schema } from "effect"
 import { App } from "@opencode/core/app"
+import { ArcControl } from "@opencode/util/arc-control"
 import { Agent } from "@opencode/core/agent"
 import { Config } from "@opencode/core/config"
 import { Database } from "@opencode/core/database/database"
@@ -63,6 +64,53 @@ function suite(channel?: string) {
 
 const it = suite()
 for (const channel of ["arccode", "arccode-internal"]) {
+  suite(channel).effect("restricts approvals to a single local conversation in " + channel, () =>
+    Effect.gen(function* () {
+      if (process.platform !== "darwin") return
+      // The core test runner supplies a temporary home. Never write into a developer profile.
+      if (!process.env.OPENCODE_TEST_HOME || process.env.HOME !== process.env.OPENCODE_TEST_HOME)
+        throw new Error("An isolated test home is required")
+      const permission = yield* Permission.Service
+      const first = Session.ID.make("ses_approval_one")
+      const second = Session.ID.make("ses_approval_two")
+      const rules = [{ action: "*", resource: "*", effect: "allow" }] as const
+      yield* setup(rules, first)
+      yield* setup(rules, second)
+      const folders = yield* Effect.promise(() => ArcControl.paths("/project", channel === "arccode-internal"))
+      const select = (mode: string) =>
+        Effect.promise(() =>
+          ArcControl.write(
+            path.join(folders.root, "approvals"),
+            first + ".json",
+            JSON.stringify({ mode, revision: 23, rules: ["allow", "deny", "ask", "deny"] }),
+          ),
+        )
+      const request = (name: string, sessionID: Session.ID, action = "edit") =>
+        assertion({ id: Permission.ID.create("per_" + name), sessionID, action, resources: ["source.ts"] })
+      yield* select("full")
+      const delegated = yield* permission.ask(request("full", first))
+      expect(delegated.effect).toBe("ask")
+      const entry = yield* permission.get(delegated.id)
+      expect(entry?.metadata?.arcReview).toBe("23:edit")
+      expect(entry?.metadata?.required).not.toBe(true)
+      expect(entry?.save).toBeUndefined()
+      const other = yield* permission.ask({ ...request("other", second), metadata: { arcReview: "23:edit" } })
+      expect((yield* permission.get(other.id))?.metadata?.arcReview).toBeUndefined()
+      expect((yield* permission.get(other.id))?.metadata?.required).toBe(true)
+      yield* setPolicies({ action: "experimental.tool.auto", resource: "edit:*", effect: "deny" })
+      const managed = yield* permission.ask(request("managed", first))
+      expect((yield* permission.get(managed.id))?.metadata?.required).toBe(true)
+      yield* setPolicies()
+      yield* select("custom")
+      expect((yield* permission.ask(request("blocked", first, "shell"))).effect).toBe("deny")
+      yield* select("review")
+      const uncertain = yield* permission.ask(request("review", first))
+      expect((yield* permission.get(uncertain.id))?.metadata?.required).toBe(true)
+      yield* select("ask")
+      const manual = yield* permission.ask(request("manual", first))
+      expect((yield* permission.get(manual.id))?.metadata?.required).toBe(true)
+    }),
+  )
   suite(channel).effect("checks protected resources through the permission service in " + channel, () =>
     Effect.gen(function* () {
       yield* setup([{ action: "*", resource: "*", effect: "allow" }])

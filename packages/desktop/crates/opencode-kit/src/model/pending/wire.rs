@@ -123,6 +123,7 @@ struct PermissionMeta {
     title: String,
     visibility: String,
     required: bool,
+    review: Option<String>,
 }
 
 strict_map!('de, PermissionMeta, PermissionMeta::default(), |map| {
@@ -140,6 +141,7 @@ strict_map!('de, PermissionMeta, PermissionMeta::default(), |map| {
             "title" => out.title = map.next_value::<StrictLenientString>()?.0.unwrap_or_default(),
             "visibility" => out.visibility = map.next_value::<StrictLenientString>()?.0.unwrap_or_default(),
             "input" => out.input = map.next_value::<InputLines>()?.0,
+            "arcReview" => out.review = map.next_value::<StrictLenientString>()?.0,
             "required" => out.required = map.next_value::<StrictLenientBool>()?.0 == Some(true),
             _ => {
                 map.next_value::<StrictIgnored>()?;
@@ -222,6 +224,7 @@ strict_map!('de, WirePermission, WirePermission(None), |map| {
             .into()
         }),
         required: meta.required,
+        review: meta.review,
     })))
 });
 

@@ -7,6 +7,13 @@ use opencode_ui::popup::{self, Item, Menu, MenuButton as _};
 #[cfg(target_os = "macos")]
 mod usage;
 pub(crate) mod projects;
+pub(crate) mod chat;
+pub(crate) mod access;
+pub(crate) mod guide;
+
+fn tr(en: &'static str, fr: &'static str) -> &'static str {
+    if opencode_i18n::locale().id() == "fr" { fr } else { en }
+}
 #[cfg(not(target_os = "macos"))]
 mod usage {
     use super::*;
@@ -171,30 +178,25 @@ pub(crate) fn divider(p: &Pal) -> El {
 }
 
 pub(super) fn brand(s: &App, p: &Pal) -> El {
-    let menu = button(p, "arc-home", t!("home.title"))
-        .gap(7.0)
-        .px(3.0)
-        .h(32.0)
-        .child(mark(p))
-        .child(
-            text(BRAND)
-                .font(TextStyle::new(17.0, BRAND_WEIGHT).lh(22.0))
-                .color(p.text),
-        )
-        .child(icon(&ic::CHEVRON_DOWN, 12.0).color(p.faint))
+    let menu = chat::switcher(p, false);
+    let more = button(p, "arc-home", t!("common.moreOptions"))
+        .size(24.0,28.0).justify_center()
+        .child(icon(&ic::OUTLINE_DOTS,16.0).color(p.muted))
         .menu_button("arc-home", |s: &mut App, tx: &mut Tx| {
             let menu = Menu::new(BRAND)
                 .item(Item::new("home", t!("home.title")))
                 .item(Item::new("automations", t!("automations.title")))
                 .item(Item::new("archives", t!("rune.command.session.archived")))
                 .item(Item::new("browser", t!("rune.arc.browser")))
-                .item(Item::new("settings", t!("sidebar.settings")));
+                .item(Item::new("settings", t!("sidebar.settings")))
+                .item(Item::new("help", t!("sidebar.help")));
             popup::open_drawn(
                 s,
                 menu,
                 "arc-home".to_owned(),
                 tx,
                 |s, choice, tx| match choice {
+                    Some("help") => guide::open(s,tx,0),
                     Some("home") => {
                         s.toggle_home(tx);
                     }
@@ -234,7 +236,8 @@ pub(super) fn brand(s: &App, p: &Pal) -> El {
                 .child(menu)
                 .child(spacer())
                 .child(crate::shell::navigation::customize::button(s, p))
-                .child(titlebar::search_button(p, s.search_label())),
+                .child(titlebar::search_button(p, s.search_label()))
+                .child(more),
         )
         .child(shortcuts(s, p))
         .child(divider(p).key("arc-divider"))
@@ -325,11 +328,16 @@ pub(super) fn setup_mic(p: &Pal) -> El {
         })
 }
 
+pub(super) fn approval_label(s:&App) -> &'static str {
+    if projects::local(s) { access::label(s) }
+    else if s.auto_accepting() { t!("rune.arc.auto") } else { t!("rune.arc.ask") }
+}
+
 pub(super) fn approvals(s: &App, p: &Pal, compact: bool) -> El {
     let auto = s.auto_accepting();
     let ask = t!("rune.arc.ask");
     let approve = t!("rune.arc.auto");
-    let label = if auto { approve } else { ask };
+    let label = approval_label(s);
     let ink = if auto { p.accent } else { p.text };
     let trigger = button(p, "arc-access", label)
         .h(28.0)
@@ -344,6 +352,7 @@ pub(super) fn approvals(s: &App, p: &Pal, compact: bool) -> El {
             .child(text(label).font(UI).color(ink))
             .child(icon(&ic::CHEVRON_DOWN, 12.0).color(p.faint))
     };
+    if projects::local(s) { return trigger.on_press(access::open); }
     trigger.menu_button("arc-access", move |s: &mut App, tx: &mut Tx| {
         let menu = Menu::new(t!("rune.arc.access"))
             .item(Item::new("ask", ask).radio(!auto))

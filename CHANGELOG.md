@@ -2,6 +2,12 @@
 
 Release notes for OpenCode V2, newest first.
 
+## Soflution Desktop 0.0.37 (2026-12-24)
+
+- Switch between Arc conversations and ArcCode projects without sharing chat history or drafts.
+- Choose manual, reviewed, full or custom approvals per local conversation. Keep mandatory safeguards in effect.
+- Search the built-in help library and return to the conversation without opening a browser.
+
 ## Soflution Desktop 0.0.36 (2026-12-24)
 
 - Match the divider above Recent to the one below Extensions without changing sidebar spacing.

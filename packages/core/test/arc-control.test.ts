@@ -96,3 +96,53 @@ test("the bundled browser needs explicit activation and a complete runtime", asy
   await ArcControl.configuration({ ...active, local }, bin, false)
   expect(await servers()).toEqual({})
 })
+
+test("conversation choices are scoped, validated and never grant access by themselves", async () => {
+  await using dir = await tmpdir()
+  await mkdir(path.join(dir.path, "approvals"))
+  const file = path.join(dir.path, "approvals", "ses_one.json")
+  await writeFile(file, JSON.stringify({ mode: "custom", rules: ["allow", "deny", "ask", "deny"] }))
+  const custom = await ArcControl.conversation(dir.path, "ses_one")
+  expect(await ArcControl.conversation(dir.path, "ses_two")).toBeUndefined()
+  expect(await ArcControl.conversation(dir.path, "../ses_one")).toBeUndefined()
+  const check = (action: string, value: string) =>
+    ArcControl.review(
+      custom,
+      action,
+      [value],
+      ArcControl.decision(dir.path, empty, empty, action, [value]),
+      "allow",
+      false,
+    )
+  expect(check("edit", "file")).toBe("delegate")
+  expect(check("edit", ".env")).toBe("deny")
+  expect(check("shell", "ls")).toBe("reject")
+  expect(check("external_directory", "/outside")).toBe("confirm")
+  expect(check("mcp.discovery", "*")).toBe("reject")
+  await writeFile(file, '{"mode":"full"}')
+  await expect(ArcControl.conversation(dir.path, "ses_one")).rejects.toThrow()
+})
+
+test("manual and reviewed approvals fail closed and full access respects stronger policies", () => {
+  const check = (mode: "review" | "full" | "ask", action: string, value: string, mandatory = false) =>
+    ArcControl.review(
+      { mode, rules: ["allow", "allow", "allow", "allow"] },
+      action,
+      [value],
+      ArcControl.decision("/settings", empty, empty, action, [value]),
+      "ask",
+      mandatory,
+    )
+  expect(check("ask", "read", "README.md")).toBe("ask")
+  expect(check("review", "read", "README.md")).toBe("delegate")
+  expect(check("review", "read", "../README.md")).toBe("ask")
+  expect(check("review", "shell", "pwd > file")).toBe("ask")
+  expect(check("full", "shell", "rm file")).toBe("ask")
+  expect(check("full", "edit", "file", true)).toBe("ask")
+  expect(check("full", "edit", "file")).toBe("delegate")
+  expect(check("full", "edit", "/settings/config")).toBe("deny")
+  const full = { mode: "full", rules: ["ask", "ask", "ask", "ask"] } as const
+  const guarded = ArcControl.decision("/settings", empty, rule("edit", "ask"), "edit", ["file"])
+  expect(ArcControl.review(full, "edit", ["file"], guarded, "allow", false)).toBe("ask")
+  expect(ArcControl.review(full, "edit", ["file"], guarded, "deny", false)).toBe("deny")
+})

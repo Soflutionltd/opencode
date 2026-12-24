@@ -39,6 +39,7 @@ pub enum Pending {
         can_save: bool,
         automation: Option<Arc<PermissionAutomation>>,
         required: bool,
+        review: Option<String>,
     },
     /// A form, such as the question tool's or a global MCP elicitation (`session == "global"`).
     /// `directory` preserves `eventLocation.directory` (or the queried `GET /api/form` directory)
