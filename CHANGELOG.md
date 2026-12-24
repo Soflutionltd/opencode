@@ -5,6 +5,7 @@ Release notes for OpenCode V2, newest first.
 ## Soflution Desktop 0.0.39 (2026-12-24)
 
 - Open Extensions, Memory, Rules and browser settings inside the current Mac window and return to the previous screen without losing the draft.
+- Correct the Turkmen close label used by the panel.
 
 ## Soflution Desktop 0.0.38 (2026-12-24)
 
