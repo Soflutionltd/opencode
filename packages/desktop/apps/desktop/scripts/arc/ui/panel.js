@@ -171,8 +171,18 @@ function switchPage(key) {
   notice()
   render()
 }
+async function loadSettings() {
+  try {
+    return await call("list")
+  } catch (error) {
+    if (!local || error.message !== "folder") throw error
+    const global = await call("list", { local: false })
+    local = false
+    return { ...global, missingFolder: true }
+  }
+}
 async function reload() {
-  db = await call("list")
+  db = await loadSettings()
   render()
 }
 async function save(patch) {
@@ -193,6 +203,14 @@ async function save(patch) {
   )
 }
 function render() {
+  if (db.missingFolder)
+    notice(
+      t(
+        "Project folder unavailable. Showing personal settings.",
+        "Dossier indisponible. Affichage des réglages personnels.",
+      ),
+      true,
+    )
   const sidebar = get("aside"),
     header = get("header"),
     nav = get("nav")
@@ -246,7 +264,15 @@ function render() {
       key === tab ? "current" : "",
     )
     if (page === "extensions")
-      el.append(node("span", "", (db.internal ? db.managed : db.state.items).filter((i) => i.kind === key).length))
+      el.append(
+        node(
+          "span",
+          "",
+          db.catalogError && key === "skill"
+            ? "!"
+            : (db.internal ? db.managed : db.state.items).filter((i) => i.kind === key).length,
+        ),
+      )
     nav.append(el)
   }
   draw()
@@ -313,9 +339,19 @@ async function verifyBrowser() {
     reply.status === "unknown",
   )
 }
+function skillOrigin(item) {
+  if (item.kind !== "skill") return ""
+  if (item.origin === "perso") return t("Personal", "Personnel")
+  if (item.origin === "vendor") return t("Third-party", "Tiers")
+  if (!item.origin?.startsWith("plugin:")) return ""
+  const plugin = item.origin.slice(7)
+  const kind = item.name.includes(":agent:") ? t("Subagent", "Sous-agent") : t("Plugin", "Plugin")
+  return kind + " · " + plugin
+}
 function managedRow(item) {
   const hint = item.disabled ? t("Disabled", "Désactivé") : t("Read only", "Lecture seule")
-  if (item.kind !== "mcp" || item.name !== "rocketwright") return row(item.name, hint, item.name[0].toUpperCase())
+  if (item.kind !== "mcp" || item.name !== "rocketwright")
+    return row(item.name, [skillOrigin(item), hint].filter(Boolean).join(" · "), item.name[0].toUpperCase())
   const line = row(
     t("Browser", "Navigateur"),
     item.disabled ? hint : t("Managed by your organization", "Géré par votre organisation"),
@@ -334,6 +370,14 @@ function extensions() {
         ),
       ),
     )
+  if (db.catalogError && (tab === "skill" || search.value)) {
+    const warning = paragraph(
+      t("The skill catalog could not be loaded.", "Impossible de charger le catalogue de skills."),
+    )
+    warning.className = "error"
+    warning.append(button(t("Retry", "Réessayer"), reload, "outline"))
+    body.append(warning)
+  }
   const available = catalog()
   const kindsToShow = search.value && !browserOnly ? [tab, ...Object.keys(kinds()).filter((k) => k !== tab)] : [tab]
   for (const kind of kindsToShow) {
@@ -341,7 +385,7 @@ function extensions() {
     const items = (db.internal ? db.managed : db.state.items).filter((i) => i.kind === kind)
     const installed = items.filter(
       (i) =>
-        matches(i.name, i.source, kinds()[kind]) ||
+        matches(i.name, i.source, kinds()[kind], skillOrigin(i)) ||
         filtered.some((j) => (db.internal ? j.name === i.name : j.source === i.source)),
     )
     if (!library && installed.length) {
@@ -384,13 +428,7 @@ function card(item, installed) {
   el.append(badge, copy(info.label ?? item.name, (fr ? info.fr : info.en) ?? item.source))
   el.append(
     installed
-      ? node(
-          "span",
-          "chip",
-          item.disabled
-            ? t("Disabled", "Désactivé")
-            : t("Configured", "Configuré"),
-        )
+      ? node("span", "chip", item.disabled ? t("Disabled", "Désactivé") : t("Configured", "Configuré"))
       : node("span", "plus", "＋"),
   )
   return el
@@ -461,10 +499,7 @@ function details(item, installed) {
             "The server receives the arguments sent to its tools. Sign-in may be required.",
             "Le serveur reçoit les arguments transmis à ses outils. Une connexion peut être nécessaire.",
           ),
-          skill: t(
-            "This skill can guide the agent once loaded.",
-            "Ce skill peut guider l’agent une fois chargé.",
-          ),
+          skill: t("This skill can guide the agent once loaded.", "Ce skill peut guider l’agent une fois chargé."),
           plugin: t(
             "This plugin can run code with your account permissions. Only enable trusted sources.",
             "Ce plugin peut exécuter du code avec vos droits. Activez uniquement une source de confiance.",
@@ -515,9 +550,59 @@ function details(item, installed) {
     return save({ items: [...others, entry] })
   })
 }
+function inheritedText(label, text) {
+  const block = node("details", "inherited")
+  block.append(node("summary", "", label), node("div", "", text))
+  body.append(block)
+}
+function ruleEditor() {
+  editor("instructions", local ? t("Project rules", "Règles du projet") : t("Personal rules", "Règles personnelles"))
+  const inherited = db.inherited
+  if (!db.internal && !(local && db.global.instructions)) return
+  title(t("Inherited rules · Read only", "Règles héritées · Lecture seule"))
+  if (local && db.global.instructions)
+    inheritedText(t("Personal rules · All projects", "Règles personnelles · Tous les projets"), db.global.instructions)
+  if (!db.internal) return
+  if (inherited?.unavailable) {
+    body.append(paragraph(t("Unable to read organization rules.", "Impossible de lire les règles de l’organisation.")))
+    return
+  }
+  if (!inherited?.documents.length && !inherited?.policies.length) {
+    body.append(paragraph(t("No organization rules configured.", "Aucune règle d’organisation configurée.")))
+    return
+  }
+  for (const doc of inherited.documents) {
+    const name =
+      doc.origin === "organization" ? t("Organization", "Organisation") : t("Tool routing", "Routage des outils")
+    inheritedText(name, doc.text)
+  }
+  if (!inherited.policies.length) return
+  const block = node("details", "inherited")
+  block.append(
+    node(
+      "summary",
+      "",
+      t("Organization permissions", "Autorisations de l’organisation") + " · " + inherited.policies.length,
+    ),
+  )
+  const names = new Map([
+    ["mcp.use", t("Use MCP servers", "Utiliser les serveurs MCP")],
+    ["skill.use", t("Use skills", "Utiliser les skills")],
+    ["websearch.use", t("Search the web", "Rechercher sur le Web")],
+    ["plugin.use", t("Use plugins", "Utiliser les plugins")],
+    ["tool.use", t("Use tools", "Utiliser les outils")],
+    ["integration.connect", t("Connect services", "Connecter des services")],
+  ])
+  for (const policy of inherited.policies) {
+    const subject = policy.resource === "*" ? t("All resources", "Toutes les ressources") : policy.resource
+    const line = row(names.get(policy.action) ?? t("Permission", "Autorisation"), subject + " · " + policy.action)
+    line.append(node("span", policy.effect, effects()[policy.effect]))
+    block.append(line)
+  }
+  body.append(block)
+}
 function rules() {
-  if (tab === "instructions")
-    return editor("instructions", t("Rules for the assistant", "Règles de l’assistant"))
+  if (tab === "instructions") return ruleEditor()
   if (tab === "history") {
     body.append(
       paragraph(
@@ -569,7 +654,16 @@ function rules() {
         ),
       ),
     )
-    title(t("My hooks", "Mes hooks"))
+    if (local && db.global.rules.length) {
+      title(t("Inherited hooks · Read only", "Hooks hérités · Lecture seule"))
+      for (const rule of db.global.rules) {
+        if (!matches(label(rule.action), rule.action, rule.match)) continue
+        const line = row(label(rule.action), rule.match || t("All resources", "Toutes les ressources"))
+        line.append(node("span", rule.effect, effects()[rule.effect]))
+        body.append(line)
+      }
+    }
+    title(local ? t("Project hooks", "Hooks du projet") : t("My hooks", "Mes hooks"))
     for (const r of db.state.rules) {
       if (!matches(label(r.action), r.match)) continue
       const line = row(label(r.action), r.match || t("All resources", "Toutes les ressources"))
@@ -608,16 +702,18 @@ function rules() {
       const inherited = local && current(db.global.rules)
       const custom = current(db.state.rules)
       const locked = inherited && inherited.effect !== "allow"
-      const value = locked ? inherited : custom || inherited || item
+      const value = locked && custom?.effect !== "deny" ? inherited : custom || inherited || item
       const line = row(
         label(item.action),
         value === inherited
-          ? origins().global
+          ? t("Inherited · All projects", "Héritée · Tous les projets")
           : value === custom
             ? local
               ? origins().project
-              : origins().global
-            : "ArcCode",
+              : t("Personal", "Personnelle")
+            : db.internal && group === "mcp"
+              ? t("Inherited · Organization", "Héritée · Organisation")
+              : "ArcCode",
         group === "mcp" ? "⌘" : item.action === "shell" ? ">_" : "□",
       )
       const managed = db.internal && group === "mcp"
@@ -806,7 +902,7 @@ run(async () => {
   document.documentElement.lang = fr ? "fr" : "en"
   const browser = initial.page === "browser"
   local = !!initial.folder && (browser || initial.page !== "extensions")
-  db = await call("list")
+  db = await loadSettings()
   const isBrowser = (item) => item.kind === "mcp" && item.name.toLowerCase() === "rocketwright"
   if (browser && local && !db.state.items.some(isBrowser) && db.global.items.some(isBrowser)) {
     local = false

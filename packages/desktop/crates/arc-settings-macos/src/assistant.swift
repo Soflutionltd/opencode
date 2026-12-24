@@ -10,14 +10,15 @@ public func attach(_ pointer: UnsafeMutableRawPointer, _ directory: UnsafePointe
     let host = Unmanaged<NSView>.fromOpaque(pointer).takeUnretainedValue()
     let resources = executable.deletingLastPathComponent().deletingLastPathComponent()
         .appendingPathComponent("Resources")
+    let settings = executable.deletingLastPathComponent().appendingPathComponent("arccode-settings")
     let ui = resources.appendingPathComponent("Arc")
     let index = ui.appendingPathComponent("index.html")
     let page = String(cString: section)
     guard ["extensions", "rules", "memory", "browser"].contains(page),
           FileManager.default.isReadableFile(atPath: index.path),
-          FileManager.default.isExecutableFile(atPath: resources.appendingPathComponent("opencode-cli").path)
+          FileManager.default.isExecutableFile(atPath: settings.path)
     else { return false }
-    let bridge = Assistant(resources: resources, folder: String(cString: directory),
+    let bridge = Assistant(resources: resources, settings: settings, folder: String(cString: directory),
                            french: String(cString: language) == "fr", page: page)
     let config = WKWebViewConfiguration()
     config.websiteDataStore = .nonPersistent()
@@ -32,13 +33,15 @@ public func attach(_ pointer: UnsafeMutableRawPointer, _ directory: UnsafePointe
 
 private final class Assistant: NSObject, WKScriptMessageHandlerWithReply, WKNavigationDelegate {
     private let resources: URL
+    private let settings: URL
     private let worker = DispatchQueue(label: "ArcCode.Settings")
     private var folder: String
     private let french: Bool
     private let page: String
 
-    init(resources: URL, folder: String, french: Bool, page: String) {
+    init(resources: URL, settings: URL, folder: String, french: Bool, page: String) {
         self.resources = resources
+        self.settings = settings
         self.folder = folder
         self.french = french
         self.page = page
@@ -84,7 +87,7 @@ private final class Assistant: NSObject, WKScriptMessageHandlerWithReply, WKNavi
             return replyHandler(nil,"payload")
         }
         let task = Process()
-        task.executableURL = resources.appendingPathComponent("opencode-cli")
+        task.executableURL = settings
         task.arguments = ["--arc-settings",folder]
         task.currentDirectoryURL = resources
         task.environment = ["HOME":NSHomeDirectory(),"PATH":"/usr/bin:/bin:/usr/sbin:/sbin"]

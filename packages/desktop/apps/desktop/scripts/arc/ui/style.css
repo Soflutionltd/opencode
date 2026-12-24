@@ -214,6 +214,20 @@ nav span,
   padding: 3px 7px;
   margin-left: 5px;
 }
+.inherited {
+  border-bottom: 1px solid var(--line);
+  padding: 12px 0;
+}
+.inherited summary {
+  cursor: pointer;
+  font-weight: 550;
+}
+.inherited > div:not(.line) {
+  margin: 12px 0;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  line-height: 1.5;
+}
 .line,
 .item {
   width: 100%;

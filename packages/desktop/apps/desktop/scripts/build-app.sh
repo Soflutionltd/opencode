@@ -722,8 +722,10 @@ if [ "$BUNDLE_ID" = com.soflution.opencode.live ]; then
     codesign --force --sign - "$APP/Contents/MacOS/$tool"
   done
   cli_target=$([ "$target_triple" = "x86_64-apple-darwin" ] && echo darwin-x64-baseline || echo darwin-arm64)
+  settings_features=()
   case "$OPENCODE_RUNE_BUILD_CHANNEL" in
     local|dev)
+      settings_features=(--features internal)
       arc_channel=arccode-internal
       cargo build --locked --release --manifest-path "$ROOT/../core/native/agent/Cargo.toml" \
         --target "$target_triple" --target-dir "$cli_dir/target"
@@ -733,6 +735,11 @@ if [ "$BUNDLE_ID" = com.soflution.opencode.live ]; then
       ;;
     *) arc_channel=arccode ;;
   esac
+  cargo build --locked --release --manifest-path "$ROOT/../core/native/agent/Cargo.toml" \
+    --target "$target_triple" --target-dir "$cli_dir/target" -p arccode-settings ${settings_features[@]+"${settings_features[@]}"}
+  settings="$APP/Contents/MacOS/arccode-settings"
+  cp "$cli_dir/target/$target_triple/release/arccode-settings" "$settings"
+  codesign --force --sign - "$settings"
   (cd "$ROOT/../cli" && ARCCODE_AGENT_BINARY="${agent:-}" OPENCODE_CHANNEL="$arc_channel" OPENCODE_VERSION="$OPENCODE_RUNE_VERSION" \
     OPENCODE_TARGET="$cli_target" bun run script/build.ts --skip-web-ui --skip-install --outdir="$cli_dir/out")
   export OPENCODE_RUNE_CLI_BIN="$cli_dir/out/cli-$cli_target/bin/opencode"

@@ -31,6 +31,13 @@ Zstandard codec for code execution snapshots. The scheduler only receives tags,
 counts and flags. The codec owns a copy of the input bytes until its worker
 finishes. Existing frames without a declared size are read as streams.
 
+The standalone `arccode-settings` binary serves the macOS assistant panel over
+stdin and stdout without a JavaScript runtime. Only builds with the `internal`
+feature can query the organization catalog. The internal agent uses the same
+Rust permission and review functions as the native settings preview. The
+preview covers local rules only. The server still enforces the base policy,
+mandatory confirmations and session-specific approval settings.
+
 The TypeScript host still requires Bun. It serializes inbox changes, commits
 events, runs hooks, enforces permissions, and owns the server, credential
 storage, browser sign-in, Claude SDK, other provider transports, shell execution and
@@ -52,7 +59,7 @@ cargo test --locked --manifest-path ../core/native/agent/Cargo.toml -p arccode-a
 cargo build --locked --manifest-path ../core/native/agent/Cargo.toml --target-dir "$work"
 cp "$work/debug/libarccode_agent.dylib" "$work/agent.node"
 cd ../core
-set -- ./test/session-agent-policy.test.ts ./test/session-runner.test.ts \
+set -- ./test/arc-control.test.ts ./test/session-agent-policy.test.ts ./test/session-runner.test.ts \
   ./test/session-step.test.ts ./test/session-runner-retry.test.ts \
   ./test/session-step-duplicate-tool-id.test.ts ./test/session-inbox-plan.test.ts \
   ./test/session-runner-tool-events.test.ts ./test/codemode/snapshot-codec.test.ts \

@@ -2,10 +2,32 @@ import type { BunPlugin } from "bun"
 
 // A literal require lets Bun embed the matching Node-API binary, including
 // when the desktop stages the CLI outside the application bundle.
-export function agentPolicy(binary: string, onLoad?: (component: "scheduler" | "snapshots") => void): BunPlugin {
+export function agentPolicy(
+  binary: string,
+  onLoad?: (component: "scheduler" | "snapshots" | "permissions") => void,
+): BunPlugin {
   return {
     name: "arccode-agent",
     setup(build) {
+      build.onLoad({ filter: /[/\\]util[/\\]src[/\\]arc-decision\.ts$/ }, () => {
+        onLoad?.("permissions")
+        return {
+          contents: `const policy = require(${JSON.stringify(binary)})
+          export const standard = JSON.parse(policy.defaultPermissions())
+          export function decision(root, global, local, action, resources, internal = false) {
+            const rules = JSON.stringify([global.rules, local.rules])
+            const memory = global.memory && local.memory
+            return JSON.parse(policy.localDecision(root, rules, memory, action, resources, internal))
+          }
+          export function review(preference, action, resources, rule, base, mandatory) {
+            return policy.reviewAction(JSON.stringify({
+              mode: preference?.mode, rules: preference?.rules, action, resources, base, mandatory,
+              effect: rule.effect, origin: rule.origin
+            }))
+          }`,
+          loader: "js",
+        }
+      })
       build.onLoad({ filter: /[/\\]session[/\\]runner[/\\]agent-policy\.ts$/ }, () => {
         onLoad?.("scheduler")
         return {
