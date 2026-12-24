@@ -143,11 +143,11 @@ function label(action) {
 const pages = () => ({
   extensions: "Extensions",
   memory: t("Memory", "Mémoire"),
-  rules: t("Rules and permissions", "Règles et autorisations"),
+  rules: t("Rules", "Règles"),
 })
 const kinds = () => ({
   mcp: "MCP",
-  skill: t("Skills", "Compétences"),
+  skill: "Skills",
   plugin: "Plugins",
 })
 const tabs = () =>
@@ -230,7 +230,7 @@ function render() {
   search.placeholder =
     page === "rules"
       ? t("Search for an action or a rule", "Rechercher une action ou une règle")
-      : t("Search MCP connectors, skills and plugins", "Rechercher un connecteur MCP, une compétence ou un plugin")
+      : t("Search MCP connectors, skills and plugins", "Rechercher un connecteur MCP, un skill ou un plugin")
   search.setAttribute("aria-label", search.placeholder)
   get("#filter").hidden = page === "memory" || tab === "instructions"
   nav.replaceChildren()
@@ -351,7 +351,7 @@ function extensions() {
     const suggestions = filtered.filter((i) => !items.some((j) => j.source === i.source || j.name === i.name))
     if (suggestions.length && !db.internal) {
       title(
-        (library ? kinds()[kind] : t("Recommended", kind === "skill" ? "Recommandées" : "Recommandés")) +
+        (library ? kinds()[kind] : t("Recommended", "Recommandés")) +
           (search.value && !library ? " · " + kinds()[kind] : ""),
       )
       const grid = node("div", "grid")
@@ -388,8 +388,8 @@ function card(item, installed) {
           "span",
           "chip",
           item.disabled
-            ? t("Disabled", item.kind === "skill" ? "Désactivée" : "Désactivé")
-            : t("Configured", item.kind === "skill" ? "Configurée" : "Configuré"),
+            ? t("Disabled", "Désactivé")
+            : t("Configured", "Configuré"),
         )
       : node("span", "plus", "＋"),
   )
@@ -400,7 +400,7 @@ function custom() {
   const name = field(t("Short name", "Nom court"))
   const source = field(
     {
-      skill: t("Skill folder", "Dossier de la compétence"),
+      skill: t("Skill folder", "Dossier du skill"),
       plugin: t("npm package with exact version", "Paquet npm avec version exacte"),
       mcp: "URL HTTPS",
     }[tab],

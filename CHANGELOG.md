@@ -2,6 +2,10 @@
 
 Release notes for OpenCode V2, newest first.
 
+## Soflution Desktop 0.0.40 (2026-12-24)
+
+- Use Skills and Rules consistently in the extension panel, settings and help, including French labels and skill activity.
+
 ## Soflution Desktop 0.0.39 (2026-12-24)
 
 - Open Extensions, Memory, Rules and browser settings inside the current Mac window and return to the previous screen without losing the draft.

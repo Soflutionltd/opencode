@@ -24,7 +24,7 @@ pub(super) fn links<H: SettingsHost + 'static>(p: &Pal) -> El {
     let items = [
         ("extensions", &ic::EXTENSIONS, "Extensions"),
         ("memory", &ic::FOLDER, if fr { "Mémoire" } else { "Memory" }),
-        ("rules", &ic::LOCK, if fr { "Règles et autorisations" } else { "Rules and permissions" }),
+        ("rules", &ic::LOCK, if fr { "Règles" } else { "Rules" }),
     ];
     rune::col().w_full().gap(4.0).children(items.into_iter().map(|(key, glyph, label)| {
         row().key(format!("arc-settings-{key}")).w_full().h(28.0).px(6.0).gap(8.0).center_y().radius(6.0)

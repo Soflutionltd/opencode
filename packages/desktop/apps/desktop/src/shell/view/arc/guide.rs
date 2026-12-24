@@ -124,8 +124,8 @@ fn articles() -> [Vec<&'static str>; 10] {
             ),
             tr("Check a decision", "Vérifier une décision"),
             tr(
-                "In Rules and permissions, inspect the history to identify project rules, personal settings and mandatory protections.",
-                "Dans Règles et autorisations, consultez l’historique pour distinguer une décision du projet, une règle générale et une protection obligatoire.",
+                "In Rules, inspect the history to identify project rules, personal settings and mandatory protections.",
+                "Dans Règles, consultez l’historique pour distinguer une décision du projet, une règle générale et une protection obligatoire.",
             ),
         ],
         vec![
