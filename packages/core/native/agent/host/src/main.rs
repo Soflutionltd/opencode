@@ -1,5 +1,6 @@
 //! Supervised, loopback-only server. The parent owns a private input pipe.
 #![forbid(unsafe_code)]
+mod accounts;
 mod auth;
 mod blobs;
 mod clients;
@@ -12,6 +13,7 @@ mod message;
 mod permissions;
 mod read;
 mod terminal;
+mod workspace;
 
 use arccode_server::Store;
 use auth::Auth;
@@ -226,18 +228,22 @@ async fn unsupported() -> Failure {
     )
 }
 
+fn terminal_routes() -> Router<Shared> {
+    Router::new()
+        .route("/api/pty", get(terminal::list).post(terminal::create))
+        .route(
+            "/api/pty/{key}",
+            get(terminal::get)
+                .put(terminal::update)
+                .delete(terminal::remove),
+        )
+        .route("/api/pty/{key}/connect-token", post(terminal::token))
+        .route("/api/pty/{key}/connect", get(terminal::connect))
+}
+
 fn router(host: Shared) -> Router {
     let router = if host.terminals.enabled {
-        Router::new()
-            .route("/api/pty", get(terminal::list).post(terminal::create))
-            .route(
-                "/api/pty/{key}",
-                get(terminal::get)
-                    .put(terminal::update)
-                    .delete(terminal::remove),
-            )
-            .route("/api/pty/{key}/connect-token", post(terminal::token))
-            .route("/api/pty/{key}/connect", get(terminal::connect))
+        terminal_routes()
     } else {
         Router::new()
     };
@@ -245,6 +251,12 @@ fn router(host: Shared) -> Router {
         router
             .route("/api/event", get(events::subscribe))
             .route("/api/plugin", get(extensions::list))
+            .route(
+                "/api/project/{project}",
+                axum::routing::patch(read::update_project),
+            )
+            .route("/api/provider", get(accounts::list))
+            .route("/api/provider/{provider}", get(accounts::one))
             .route(
                 "/api/session",
                 get(read::sessions).post(interactive::create),
@@ -325,6 +337,10 @@ async fn main() -> std::process::ExitCode {
 }
 
 async fn run() -> Result<(), &'static str> {
+    let mode = std::env::args_os().nth(1);
+    if mode.as_deref() == Some(std::ffi::OsStr::new("--workspace")) {
+        return workspace::supervise();
+    }
     // No implicit database discovery, password in process arguments or credentials on stdout.
     let mut input = String::new();
     io::stdin()
@@ -334,6 +350,12 @@ async fn run() -> Result<(), &'static str> {
         .map_err(|_| "input")?;
     if !input.ends_with('\n') || input.len() > 16384 {
         return Err("configuration");
+    }
+    if mode.as_deref() == Some(std::ffi::OsStr::new("--terminal-service")) {
+        return workspace::terminals(input).await;
+    }
+    if mode.is_some() {
+        return Err("unknown mode");
     }
     let start: Start = serde_json::from_str(&input).map_err(|_| "configuration")?;
     drop(input);
@@ -385,6 +407,7 @@ async fn run() -> Result<(), &'static str> {
         "database"
     })?;
     let waiting = if live {
+        accounts::bind(&mut store, &models)?;
         store.recover_native().map_err(|_| "session recovery")?
     } else {
         vec![]
@@ -403,15 +426,7 @@ async fn run() -> Result<(), &'static str> {
             }
         })
         .map_err(|_| "catalog thread")?;
-    let (stop, shutdown) = oneshot::channel();
-    std::thread::Builder::new()
-        .name("supervisor".into())
-        .spawn(move || {
-            let mut byte = [0];
-            let _ = io::stdin().lock().read(&mut byte);
-            let _ = stop.send(());
-        })
-        .map_err(|_| "supervisor thread")?;
+    let shutdown = supervisor_shutdown()?;
     let mut epoch = [0; 16];
     getrandom::fill(&mut epoch).map_err(|_| "space epoch")?;
     let host = Arc::new(Host {
@@ -469,4 +484,17 @@ async fn run() -> Result<(), &'static str> {
     drop(host);
     worker.join().map_err(|_| "catalog shutdown")?;
     Ok(())
+}
+
+fn supervisor_shutdown() -> Result<oneshot::Receiver<()>, &'static str> {
+    let (stop, shutdown) = oneshot::channel();
+    std::thread::Builder::new()
+        .name("supervisor".into())
+        .spawn(move || {
+            let mut byte = [0];
+            let _ = io::stdin().lock().read(&mut byte);
+            let _ = stop.send(());
+        })
+        .map_err(|_| "supervisor thread")?;
+    Ok(shutdown)
 }

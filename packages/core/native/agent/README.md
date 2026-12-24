@@ -70,10 +70,14 @@ retrying the call in the main host.
 The standalone supervisor also accepts self-contained legacy ES modules.
 Use a default or single named factory returning only a `tool` map. Each entry
 needs a description and an execute function returning text. The optional
-`args` map contains JSON Schema properties with explicit types. All declared
-fields are required. The built-in helpers pass definitions through. Packages
-using `tool.schema`, third-party imports, Bun or Node globals, or additional
-hooks are outside this subset. The supervisor reports activation failures
+`args` map accepts JSON Schema properties with explicit types or common
+`tool.schema` builders (string, number, boolean, string enum and array).
+Builders support optional, describe, numeric int and numeric or string
+min/max. Arguments are required unless marked optional. The legacy worker
+checks declared types, required and unknown keys, enums, array items and
+bounds before calling the tool. This is a subset of JSON Schema and Zod.
+Third-party imports, Bun or Node globals and additional hooks remain
+unsupported. The supervisor reports activation failures
 separately so one unsupported plugin does not disable unrelated tools.
 
 ## Standalone server
@@ -188,12 +192,53 @@ resize, rename or remove one. A connection ticket from
 `POST /api/pty/{id}/connect-token` with `x-opencode-ticket: 1` is scoped to one terminal and valid for
 a single WebSocket connection to `/api/pty/{id}/connect` within 60 seconds.
 Reconnection can replay up to 2 MiB of recent output using a UTF-16 cursor.
-Terminals do not survive a server restart.
+These embedded terminals end with the server.
 
-The desktop still requires its existing service for multi-project sessions,
-persistent terminals, complete permissions, remote account management,
-model streaming and the full plugin lifecycle. Do not switch live profiles
-until those capabilities are verified.
+### Project and account isolation
+
+Start `arccode-server --workspace` over private pipes. Send one JSON object per
+line (32 KiB maximum). Responses contain either `ok` or `error`. No implicit
+project discovery, credentials on the command line or connection file.
+
+- `{op:"open", key, launch}` takes the interactive launch object described
+  above with embedded terminals disabled. Supply an existing canonical
+  project directory and a separate canonical data directory, with a unique
+  launch password for each project. Up to 16 projects may be managed.
+  The response gives the authenticated server URL. Each engine has a separate
+  session database, event feed and plugin inventory. Its local project ID is
+  `global`, scoped by the connection. Use `PATCH /api/project/global` to update
+  name, icon or startup command metadata. The root cannot be reassigned.
+- `{op:"terminal", key, password}` starts a dedicated terminal service on
+  demand, using a distinct credential. Use its `terminalURL` for the terminal
+  and event routes. The service has no chat database or model access.
+- `{op:"suspend", key}` shuts down only the agent engine. Stop active work
+  first. `{op:"resume", key}` starts a replacement if needed and returns its
+  current URL. The terminal service keeps its shell, live connections and
+  output history across this operation. `{op:"list"}` reports current URLs.
+- `{op:"close", key}` shuts down the project and its terminal service.
+  Closing the supervisor input terminates all services. The terminal does
+  not persist across supervisor exit or machine reboot.
+
+For named CLI profiles add `account: {id, directory}` to the private client
+object and use `providerID` equal to the client kind, a dot and the alias.
+Supply a canonical existing Claude configuration directory or Codex home.
+The launcher remains responsible for authenticating these profiles. An alias
+cannot be rebound to another directory within a project. `GET /api/provider`
+and `GET /api/provider/{id}` report configured providers, not login status.
+Loopback providers cannot use the reserved Claude or Codex identifiers.
+
+Before each external request the host queries the selected CLI for account
+status. The first successful identity check binds the session to a fingerprint
+of the provider, normalized email and reported organization or workspace.
+A failed check or changed fingerprint stops the request before transmitting
+the conversation. Older external sessions without an identity binding stay readable but cannot send history.
+The check and the request are separate processes. Do not switch the CLI
+profile during execution. A renamed workspace can require a new chat.
+
+Desktop integration still needs the existing service for shared project
+routing, persistent terminal handoff and snapshots, full permissions,
+account sign-in and renewal, provider streaming and the full plugin lifecycle.
+Keep live profiles on the existing service until compatibility is verified.
 
 ### Measurement
 

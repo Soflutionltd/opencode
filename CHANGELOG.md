@@ -2,6 +2,13 @@
 
 Release notes for OpenCode V2, newest first.
 
+## Soflution Desktop 0.0.50 (2026-12-24)
+
+- Add a native workspace supervisor for isolated project servers and independent terminal services. Keep terminal processes running across agent suspension and restart.
+- Persist project display metadata, expose the configured provider catalog and support named client profiles. Check the client-reported account before sending chat history and reject changed identities on existing bound sessions.
+- Adapt common legacy tool.schema declarations in the isolated Rust worker and validate required fields, types, enums, arrays and bounds before invocation.
+- Keep the existing desktop backend until the remaining live application contracts are supported.
+
 ## Soflution Desktop 0.0.49 (2026-12-24)
 
 - Add opt-in native project terminals to the standalone Rust server, including live input, resizing, bounded reconnect replay and single-use WebSocket tickets.

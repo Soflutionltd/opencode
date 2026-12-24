@@ -1,4 +1,4 @@
-//! Read-only project and session catalog for the standalone HTTP process.
+//! Project and session catalog for the standalone HTTP process.
 use super::Store;
 use rusqlite::{
     Connection, Error, OptionalExtension, Result, Row, params_from_iter, types::ValueRef,
@@ -256,4 +256,57 @@ fn title_pattern(search: &str) -> String {
     }
     glob.push('*');
     glob
+}
+impl Store {
+    pub fn bind_accounts(&mut self, bindings: &[(&str, Vec<u8>)]) -> Result<()> {
+        if bindings.is_empty() {
+            return Ok(());
+        }
+        let tx = self.0.transaction()?;
+        tx.execute_batch("CREATE TABLE IF NOT EXISTS native_account (provider TEXT PRIMARY KEY, profile BLOB NOT NULL UNIQUE)")?;
+        for (provider, profile) in bindings {
+            tx.execute("INSERT INTO native_account(provider,profile) VALUES(?,?) ON CONFLICT(provider) DO NOTHING",rusqlite::params![provider,profile])?;
+            if !tx
+                .prepare("SELECT 1 FROM native_account WHERE provider=? AND profile=?")?
+                .exists(rusqlite::params![provider, profile])?
+            {
+                return Err(Error::InvalidQuery);
+            }
+        }
+        tx.commit()
+    }
+
+    pub fn update_native_project(&mut self, id: &str, patch: &Value) -> Result<Option<Value>> {
+        let tx = self.0.transaction()?;
+        let updated = tx.execute(
+            "UPDATE project SET
+            name=coalesce(json_extract(?1,'$.name'),name),
+            icon_color=coalesce(json_extract(?1,'$.icon.color'),icon_color),
+            icon_url=coalesce(json_extract(?1,'$.icon.url'),icon_url),
+            icon_url_override=coalesce(json_extract(?1,'$.icon.override'),icon_url_override),
+            commands=coalesce(json_extract(?1,'$.commands'),commands),
+            time_updated=max(time_updated+1,cast(unixepoch('subsec')*1000 as integer))
+            WHERE id=?2 AND id='global'",
+            rusqlite::params![patch.to_string(), id],
+        )?;
+        if updated == 0 {
+            return Ok(None);
+        }
+        let row = tx.query_row(PROJECTS, [true], row_value)?;
+        tx.commit()?;
+        Ok(Some(row))
+    }
+}
+impl Store {
+    /// Lock a session to the first observed external account. A fresh chat may use a different account.
+    pub fn check_identity(&mut self, sid: &str, provider: &str, signature: &[u8]) -> Result<bool> {
+        let tx = self.0.transaction()?;
+        if signature.len() != 32 {
+            return Err(Error::InvalidQuery);
+        }
+        tx.execute("UPDATE native_session_identity SET signature=?3 WHERE session_id=?1 AND provider=?2 AND length(signature)=0",rusqlite::params![sid,provider,signature])?;
+        let matches=tx.prepare("SELECT 1 FROM native_session_identity WHERE session_id=? AND provider=? AND signature=?")?.exists(rusqlite::params![sid,provider,signature])?;
+        tx.commit()?;
+        Ok(matches)
+    }
 }

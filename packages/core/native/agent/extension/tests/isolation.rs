@@ -160,3 +160,56 @@ fn legacy_unsupported_hooks_never_activate() {
     );
     assert_eq!(replies[1]["error"], "setup");
 }
+#[test]
+fn legacy_schema_builders_validate_before_execution() {
+    let source = r#"import {tool} from "@opencode/plugin"
+    export const Words=async()=>({tool:{repeat:tool({
+      description:'Repeat a word',args:{
+        word:tool.schema.string().describe("Word").min(1),
+        n:tool.schema.number().int().min(1).max(5),
+        formats:tool.schema.array(tool.schema.enum(["upper","lower"])).optional()
+      },execute:({word,n})=>word.repeat(n)
+    })}})"#;
+    for (input, ok) in [
+        (json!({"word":"ok","n":2}), true),
+        (json!({"word":"ok","n":6}), false),
+        (json!({"n":1}), false),
+        (json!({"word":"k","n":1,"formats":["bad"]}), false),
+    ] {
+        let mut requests = vec![
+            json!({"op":"open","legacy_id":"words","source":source}),
+            json!({"op":"setup","options":{}}),
+            json!({"op":"call","name":"repeat","input":input}),
+        ];
+        if ok {
+            requests.push(json!({"op":"close"}))
+        }
+        let replies = run(requests, ok);
+        let schema = &replies[1]["tools"][0]["input"];
+        assert_eq!(schema["required"], json!(["word", "n"]));
+        assert_eq!(schema["properties"]["word"]["description"], "Word");
+        if ok {
+            assert_eq!(replies[2]["content"], "okok")
+        } else {
+            assert_eq!(replies[2]["error"], "input")
+        }
+    }
+}
+#[test]
+fn schema_chains_never_relax_constraints_and_use_js_length() {
+    let source = r#"import {tool} from "@opencode/plugin"
+    export const Check=()=>({tool:{check:tool({description:"check",args:{label:tool.schema.string().min(2).min(1).max(2).max(8)},execute:()=>"entered"})}})"#;
+    for (label, ok) in [("a", false), ("abc", false), ("🌍", true)] {
+        let packets = vec![
+            json!({"op":"open","legacy_id":"check","source":source}),
+            json!({"op":"setup","options":{}}),
+            json!({"op":"call","name":"check","input":{"label":label}}),
+        ];
+        let replies = run(packets, ok);
+        if ok {
+            assert_eq!(replies[2]["content"], "entered")
+        } else {
+            assert_eq!(replies[2]["error"], "input")
+        }
+    }
+}

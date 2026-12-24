@@ -29,9 +29,25 @@ pub struct Models {
 impl Models {
     pub fn new(entries: Vec<Endpoint>) -> Result<Self, &'static str> {
         let mut keys = HashSet::new();
+        let mut profiles = HashSet::new();
+        let mut external = HashSet::new();
+        for entry in &entries {
+            if let Some(client) = &entry.client {
+                external.insert(&entry.provider);
+                if let Some(account) = &client.account
+                    && !profiles.insert(&account.directory)
+                {
+                    return Err("duplicate account directory");
+                }
+            }
+        }
         for entry in &entries {
             match (&entry.port, &entry.client) {
-                (Some(_), None) => (),
+                (Some(_), None)
+                    if !matches!(entry.provider.as_str(), "codex" | "claude")
+                        && !external.contains(&entry.provider)
+                        && !entry.provider.starts_with("claude.")
+                        && !entry.provider.starts_with("codex.") => {}
                 (None, Some(client))
                     if !entry.stream && client.valid(&entry.provider, &entry.id) => {}
                 _ => return Err("invalid model transport"),
@@ -142,4 +158,17 @@ pub async fn text(State(host): State<Shared>, input: Result<Json<Input>, JsonRej
         Failure(StatusCode::BAD_GATEWAY, error)
     })?;
     Ok(Json(json!({"data":{"text":text}})))
+}
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn loopback_must_not_impersonate_account_providers() {
+        for id in ["codex", "claude", "codex.home", "claude.dev"] {
+            let model = serde_json::from_value(
+                serde_json::json!({"id":"default","providerID":id,"port":9001}),
+            )
+            .unwrap();
+            assert!(super::Models::new(vec![model]).is_err());
+        }
+    }
 }

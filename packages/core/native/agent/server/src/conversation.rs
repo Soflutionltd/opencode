@@ -171,6 +171,7 @@ impl Store {
         {
             return Err(invalid());
         }
+        tx.execute_batch("CREATE TABLE IF NOT EXISTS native_session_identity (session_id TEXT PRIMARY KEY REFERENCES session_v2(id) ON DELETE CASCADE, provider TEXT NOT NULL, signature BLOB NOT NULL)")?;
         tx.commit()?;
         Ok(Self(db, Some(dir.join("blobs"))))
     }
@@ -212,6 +213,12 @@ impl Store {
             &json!({"title":title,"model":model}),
         )?;
         tx.execute("INSERT INTO session_v2(id,project_id,slug,directory,title,model,agent,version,time_created,time_updated) SELECT ?1,id,?1,worktree,?2,?3,'build',?4,?5,?5 FROM project WHERE id='global'",params![sid,title,model.to_string(),env!("CARGO_PKG_VERSION"),at])?;
+        // Only a new session may acquire an identity. Never adopt unbound history from an older host.
+        if let Some(provider) = model["providerID"].as_str()
+            && matches!(provider.split('.').next(), Some("codex" | "claude"))
+        {
+            tx.execute("INSERT INTO native_session_identity(session_id,provider,signature) VALUES(?,?,zeroblob(0))",params![sid,provider])?;
+        }
         tx.commit()?;
         self.session(sid)?
             .map(|row| (row, Some(recorded)))

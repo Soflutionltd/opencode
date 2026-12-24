@@ -17,6 +17,8 @@ pub fn api(ctx: &mut Context) -> Module {
                 }),
             )
             .build();
+            let api = super::schema::api(ctx)?;
+            define.set(js_string!("schema"), api, true, ctx)?;
             let plugin = JsObject::with_null_proto();
             plugin.set(js_string!("define"), define.clone(), true, ctx)?;
             module.set_export(&js_string!("Plugin"), plugin.into())?;
@@ -100,27 +102,13 @@ pub fn setup(
             return Err("name");
         }
         let args = tool.get(js_string!("args"), ctx).map_err(|_| "schema")?;
-        let properties = if args.is_undefined() {
-            json!({})
-        } else {
-            args.to_json(ctx).map_err(|_| "schema")?.ok_or("schema")?
-        };
-        let fields = properties.as_object().ok_or("schema")?;
-        if fields.values().any(|field| {
-            !matches!(
-                field["type"].as_str(),
-                Some("string" | "number" | "integer" | "boolean" | "object" | "array")
-            )
-        }) {
-            return Err("schema");
-        }
+        let input = super::schema::parameters(&args, ctx)?;
         let execute = tool
             .get(js_string!("execute"), ctx)
             .map_err(|_| "execute")?
             .as_callable()
             .ok_or("execute")?;
-        let required = fields.keys().collect::<Vec<_>>();
-        definitions.push(json!({"name":name,"description":description,"input":{"type":"object","properties":properties,"required":required,"additionalProperties":false}}));
+        definitions.push(json!({"name":name,"description":description,"input":input}));
         tools.insert(name, execute);
     }
     Ok(json!({"tools":definitions}))

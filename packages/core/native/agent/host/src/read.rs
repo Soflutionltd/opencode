@@ -270,3 +270,55 @@ pub async fn sync(
     })
     .await
 }
+#[derive(Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct ProjectPatch {
+    canonical: Option<std::path::PathBuf>,
+    name: Option<String>,
+    icon: Option<std::collections::BTreeMap<String, String>>,
+    commands: Option<std::collections::BTreeMap<String, String>>,
+}
+pub async fn update_project(
+    State(host): State<Shared>,
+    Path(key): Path<String>,
+    Json(patch): Json<ProjectPatch>,
+) -> Reply {
+    if patch
+        .canonical
+        .as_ref()
+        .is_some_and(|path| *path != host.feed.directory)
+        || patch
+            .name
+            .as_ref()
+            .is_some_and(|s| s.len() > 512 || s.chars().any(char::is_control))
+        || patch.icon.iter().flatten().any(|(key, value)| {
+            !matches!(key.as_str(), "url" | "override" | "color")
+                || value.len() > 8192
+                || value.chars().any(char::is_control)
+        })
+        || patch
+            .commands
+            .iter()
+            .flatten()
+            .any(|(key, value)| key != "start" || value.len() > 8192 || value.contains('\0'))
+    {
+        return Err(invalid());
+    }
+    let feed = host.feed.clone();
+    host.persist(move |db| {
+        let row = db
+            .update_native_project(&key, &json!(patch))
+            .map_err(|_| unavailable())?
+            .ok_or_else(|| {
+                failure(
+                    StatusCode::NOT_FOUND,
+                    "ProjectNotFoundError",
+                    "Unknown project",
+                )
+            })?;
+        let info = project(row);
+        feed.send("project.updated", &info);
+        Ok(Json(info))
+    })
+    .await
+}

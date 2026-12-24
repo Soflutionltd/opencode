@@ -1,6 +1,7 @@
 //! One ES module per child. Only framed JSON on stdin/stdout crosses the boundary.
 #![forbid(unsafe_code)]
 mod legacy;
+mod schema;
 use boa_engine::{
     Context, JsNativeError, JsObject, JsValue, Module, NativeFunction, Source,
     builtins::promise::PromiseState,
@@ -112,6 +113,7 @@ struct Registry {
     cleanup: Option<JsObject>,
     active: bool,
     legacy: bool,
+    parameters: BTreeMap<String, Value>,
 }
 
 impl Registry {
@@ -122,6 +124,12 @@ impl Registry {
         if plugin.is_callable() {
             let definitions = legacy::setup(plugin, &mut self.tools, ctx)?;
             self.active = true;
+            for tool in definitions["tools"].as_array().ok_or("schema")? {
+                self.parameters.insert(
+                    tool["name"].as_str().ok_or("name")?.to_owned(),
+                    tool["input"].clone(),
+                );
+            }
             self.legacy = true;
             return Ok(definitions);
         }
@@ -220,6 +228,9 @@ impl Registry {
 
     fn call(&self, name: &str, input: Value, ctx: &mut Context) -> Reply<Value> {
         let execute = self.tools.get(name).ok_or("unknown")?;
+        if self.legacy {
+            schema::validate(self.parameters.get(name).ok_or("schema")?, &input)?;
+        }
         let args = JsValue::from_json(&input, ctx).map_err(|_| "input")?;
         let outcome = execute
             .call(&JsValue::undefined(), &[args], ctx)

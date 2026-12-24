@@ -201,6 +201,7 @@ async fn drain(host: &Shared, sid: &str, mut stop: watch::Receiver<bool>) -> Res
         };
         let mut state = host.live()?.lock().await;
         state.permissions.cancel(sid);
+        let blocked = matches!(&answer, Some(Err(Failure(StatusCode::UNAUTHORIZED, _))));
         let (outcome, text) = match answer {
             _ if *stop.borrow() => ("interrupted", None),
             None => ("interrupted", None),
@@ -220,6 +221,9 @@ async fn drain(host: &Shared, sid: &str, mut stop: watch::Receiver<bool>) -> Res
         let body = match outcome {
             "interrupted" => {
                 json!({"sessionID":sid,"reason":if state.stopping{"shutdown"}else{"user"}})
+            }
+            "failed" if blocked => {
+                json!({"sessionID":sid,"error":{"type":"AccountVerificationError","message":"Account not verified for this session"}})
             }
             "failed" => {
                 json!({"sessionID":sid,"error":{"type":"ExecutionError","message":"Session execution failed"}})
@@ -262,12 +266,27 @@ async fn run(host: &Shared, sid: &str, mut step: Step, mid: &str) -> Result<Stri
                 .await
                 .map_err(|_| unavailable())?;
             match &endpoint.client {
-                Some(client) => Answer::Text(
-                    client
-                        .answer(&step.messages)
-                        .await
-                        .map_err(|_| unavailable())?,
-                ),
+                Some(client) => {
+                    let signature = client.identity().await.map_err(|_| super::denied())?;
+                    let owner = sid.to_owned();
+                    let provider = endpoint.provider.clone();
+                    host.persist(move |db| {
+                        if !db
+                            .check_identity(&owner, &provider, &signature)
+                            .map_err(|_| unavailable())?
+                        {
+                            return Err(super::denied());
+                        }
+                        Ok(())
+                    })
+                    .await?;
+                    Answer::Text(
+                        client
+                            .answer(&step.messages)
+                            .await
+                            .map_err(|_| unavailable())?,
+                    )
+                }
                 None if endpoint.stream => {
                     let mut started = false;
                     let emit = |piece: &str| {
@@ -325,7 +344,11 @@ async fn run(host: &Shared, sid: &str, mut step: Step, mid: &str) -> Result<Stri
                     host.feed.send("permission.asked", &request);
                 }
                 if !receive.await.map_err(|_| unavailable())? {
-                    return Err(super::denied());
+                    return Err(super::failure(
+                        StatusCode::FORBIDDEN,
+                        "PermissionDenied",
+                        "Tool not approved",
+                    ));
                 }
                 let text = tools.call(&name, &input).await.map_err(|_| unavailable())?;
                 let part = json!({"type":"tool","id":call_id,"name":name,"state":{"status":"completed","input":input,"content":[{"type":"text","text":text}]}});
