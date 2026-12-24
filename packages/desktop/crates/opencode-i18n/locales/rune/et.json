@@ -1,4 +1,5 @@
 {
+  "rune.arc.freeModelUpgrade": "Pakkuja võimaldab seda tasuta mudelit kasutada ainult oma rakenduses. Värskendage ArcCode’i, kui saadaval on uuem versioon.",
   "rune.arc.deleteProject": "Kustuta projekt",
   "rune.arc.moveProject": "Teisalda projekti",
   "rune.arc.deleteProjectConfirm": "Kas kustutada „{{name}}“ ja aktiivsed vestlused ({{count}})? Arhiveeritud vestlused ja kohalikud failid säilivad.",

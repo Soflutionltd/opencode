@@ -1,4 +1,5 @@
 {
+  "rune.arc.freeModelUpgrade": "ຜູ້ໃຫ້ບໍລິການໃຫ້ໃຊ້ໂມເດວຟຣີນີ້ສະເພາະໃນແອັບຂອງຕົນເອງເທົ່ານັ້ນ. ອັບເດດ ArcCode ຖ້າມີເວີຊັນໃໝ່.",
   "rune.arc.deleteProject": "ລຶບໂຄງການ",
   "rune.arc.moveProject": "ຍ້າຍໄປໂຄງການ",
   "rune.arc.deleteProjectConfirm": "ລຶບ “{{name}}” ແລະການສົນທະນາທີ່ໃຊ້ຢູ່ ({{count}}) ບໍ? ການສົນທະນາທີ່ເກັບໄວ້ ແລະໄຟລ໌ໃນເຄື່ອງຈະຍັງຢູ່.",

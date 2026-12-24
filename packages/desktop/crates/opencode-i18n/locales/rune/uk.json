@@ -1,4 +1,5 @@
 {
+  "rune.arc.freeModelUpgrade": "Постачальник надає цю безкоштовну модель лише у власному застосунку. Оновіть ArcCode, якщо доступна новіша версія.",
   "rune.arc.deleteProject": "Видалити проєкт",
   "rune.arc.moveProject": "Перемістити до проєкту",
   "rune.arc.deleteProjectConfirm": "Видалити «{{name}}» і активні чати ({{count}})? Архівні чати й файли на диску залишаться.",

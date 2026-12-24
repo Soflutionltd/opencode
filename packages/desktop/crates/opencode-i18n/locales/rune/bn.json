@@ -1,4 +1,5 @@
 {
+  "rune.arc.freeModelUpgrade": "প্রদানকারী এই বিনামূল্যের মডেলটি শুধু নিজের অ্যাপে দেয়। নতুন সংস্করণ পাওয়া গেলে ArcCode আপডেট করুন।",
   "rune.arc.deleteProject": "প্রকল্প মুছুন",
   "rune.arc.moveProject": "প্রকল্পে সরান",
   "rune.arc.deleteProjectConfirm": "“{{name}}” ও সক্রিয় চ্যাট ({{count}}) মুছবেন? আর্কাইভ করা চ্যাট ও স্থানীয় ফাইল রাখা হবে।",

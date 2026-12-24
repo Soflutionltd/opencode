@@ -1,4 +1,5 @@
 {
+  "rune.arc.freeModelUpgrade": "Nhà cung cấp chỉ cho phép dùng mô hình miễn phí này trong ứng dụng của họ. Hãy cập nhật ArcCode nếu có phiên bản mới hơn.",
   "rune.arc.deleteProject": "Xóa dự án",
   "rune.arc.moveProject": "Chuyển sang dự án",
   "rune.arc.deleteProjectConfirm": "Xóa “{{name}}” và các cuộc trò chuyện đang hoạt động ({{count}})? Các cuộc trò chuyện đã lưu trữ và tệp cục bộ sẽ được giữ lại.",

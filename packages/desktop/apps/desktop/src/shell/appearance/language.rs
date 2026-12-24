@@ -35,16 +35,17 @@ pub(super) fn apply_host(host: &mut dyn AppearanceHost) {
 
 /// Settings' Language row: saves `id` and switches to it, the macOS menu bar included.
 pub(super) fn set_host(host: &mut dyn AppearanceHost, id: &str) {
-    if opencode_i18n::locales().iter().all(|l| l.id() != id) {
+    let system = id == opencode_i18n::SYSTEM_LANGUAGE;
+    if !system && opencode_i18n::locales().iter().all(|locale| locale.id() != id) {
         return;
     }
-    let id = id.to_owned();
-    if opencode_i18n::set_locale(&id) {
+    let language = (!system).then(|| id.to_owned());
+    if opencode_i18n::set_locale(if system { opencode_i18n::detect() } else { id }) {
         sync_runtime_locale(host);
         host.refresh_menubar();
         host.wake_all_windows();
     }
-    host::change_settings(host, |x| x.language = Some(id));
+    host::change_settings(host, |settings| settings.language = language);
 }
 
 /// Applies a live `settings.language` change (including `None` resetting to the system locale),

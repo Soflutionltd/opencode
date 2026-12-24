@@ -23,8 +23,17 @@ fn is_macos(_: &Settings, _: &dyn SettingsHost) -> bool {
     cfg!(target_os = "macos")
 }
 
-fn current_locale(_: &dyn SettingsHost) -> &str {
-    opencode_i18n::locale().id()
+fn current_locale(host: &dyn SettingsHost) -> &str {
+    host.settings().language.as_deref().unwrap_or(opencode_i18n::SYSTEM_LANGUAGE)
+}
+
+fn language_options(_: &dyn SettingsHost) -> Vec<(String, String)> {
+    let locales = opencode_i18n::locales();
+    let detected = locales[opencode_i18n::system_locale()].label();
+    let label = format!("{} ({detected})", t!("theme.scheme.system"));
+    std::iter::once((opencode_i18n::SYSTEM_LANGUAGE.to_owned(), label))
+        .chain(locales.iter().map(|locale| (locale.id().to_owned(), locale.label().to_owned())))
+        .collect()
 }
 
 /// New sessions start in: Default directory names the folder the server reports (`GET /api/location`).
@@ -122,7 +131,7 @@ pub(crate) const MAIN_PREFERENCES: &[PreferenceRow] = &[
         "settings-language-select",
         key!("settings.general.row.language.title"),
         RowDescription::Static(key!("settings.general.row.language.description")),
-        |_| opencode_i18n::locales().iter().map(|l| (l.id().to_owned(), l.label().to_owned())).collect(),
+        language_options,
         ChoiceCurrent::Borrowed(current_locale),
         ChoiceWrite::Host(|s, id, _| s.set_language(id)),
     )

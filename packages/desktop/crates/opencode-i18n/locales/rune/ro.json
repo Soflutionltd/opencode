@@ -1,4 +1,5 @@
 {
+  "rune.arc.freeModelUpgrade": "Furnizorul oferă acest model gratuit doar în propria aplicație. Actualizează ArcCode dacă este disponibilă o versiune mai nouă.",
   "rune.arc.deleteProject": "Șterge proiectul",
   "rune.arc.moveProject": "Mută în proiect",
   "rune.arc.deleteProjectConfirm": "Ștergi „{{name}}” și chaturile active ({{count}})? Chaturile arhivate și fișierele locale se păstrează.",

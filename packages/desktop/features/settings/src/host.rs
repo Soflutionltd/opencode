@@ -79,7 +79,7 @@ pub trait SettingsHost: opencode_kernel::AppEnv + opencode_kernel::AppFeedback +
 
     fn set_language(&mut self, id: &str) {
         let before = self.settings().to_json();
-        self.settings_mut().language = Some(id.to_owned());
+        self.settings_mut().language = (id != opencode_i18n::SYSTEM_LANGUAGE).then(|| id.to_owned());
         crate::persist_settings_diff(self.persists(), &before, self.settings());
     }
     fn set_auto_accept(&mut self, on: bool) {

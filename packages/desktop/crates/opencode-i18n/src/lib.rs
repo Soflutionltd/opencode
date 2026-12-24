@@ -167,6 +167,9 @@ pub fn set_locale(id: &str) -> bool {
     I18N.set_locale(index)
 }
 
+/// Picker value for following the OS. Stored as no language override.
+pub const SYSTEM_LANGUAGE: &str = "system";
+
 /// The id of the locale that best matches the system's preferred languages, else `en`.
 pub fn detect() -> &'static str {
     locales()[system_locale()].id()

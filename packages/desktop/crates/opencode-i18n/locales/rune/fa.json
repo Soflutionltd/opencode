@@ -1,4 +1,5 @@
 {
+  "rune.arc.freeModelUpgrade": "ارائه‌دهنده این مدل رایگان را فقط در برنامهٔ خودش ارائه می‌کند. اگر نسخهٔ جدیدتری در دسترس است، ArcCode را به‌روزرسانی کنید.",
   "rune.arc.deleteProject": "حذف پروژه",
   "rune.arc.moveProject": "انتقال به پروژه",
   "rune.arc.deleteProjectConfirm": "«{{name}}» و گفتگوهای فعال ({{count}}) حذف شوند؟ گفتگوهای بایگانی‌شده و فایل‌های محلی حفظ می‌شوند.",

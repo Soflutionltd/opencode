@@ -1,4 +1,5 @@
 {
+  "rune.arc.freeModelUpgrade": "يتيح المزوّد هذا النموذج المجاني في تطبيقه فقط. حدّث ArcCode إذا توفر إصدار أحدث.",
   "rune.arc.deleteProject": "حذف المشروع",
   "rune.arc.moveProject": "نقل إلى مشروع",
   "rune.arc.deleteProjectConfirm": "حذف «{{name}}» والمحادثات النشطة ({{count}})؟ ستبقى المحادثات المؤرشفة والملفات المحلية.",

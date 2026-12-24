@@ -1,4 +1,5 @@
 {
+  "rune.arc.freeModelUpgrade": "Pakalpojuma sniedzējs šo bezmaksas modeli piedāvā tikai savā lietotnē. Atjauniniet ArcCode, ja ir pieejama jaunāka versija.",
   "rune.arc.deleteProject": "Dzēst projektu",
   "rune.arc.moveProject": "Pārvietot uz projektu",
   "rune.arc.deleteProjectConfirm": "Dzēst “{{name}}” un aktīvās sarunas ({{count}})? Arhivētās sarunas un vietējie faili tiks saglabāti.",

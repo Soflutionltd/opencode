@@ -2,6 +2,11 @@
 
 Release notes for OpenCode V2, newest first.
 
+## Soflution Desktop 0.0.35 (2026-12-24)
+
+- Explain the provider's free-model upgrade refusal in the display language and offer a model switch where available. No provider or billing changes.
+- Show the detected system language in General settings and let users return to automatic selection after a manual choice.
+
 ## Soflution Desktop 0.0.34 (2026-12-23)
 
 - Include Rocketwright 2.16.16 with the Mac app. Browser access still requires activation and an approved extension profile. Existing managed connections are preserved.

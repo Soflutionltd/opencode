@@ -1,4 +1,5 @@
 {
+  "rune.arc.freeModelUpgrade": "A szolgáltató ezt az ingyenes modellt csak a saját alkalmazásában kínálja. Frissítse az ArcCode-ot, ha van újabb verzió.",
   "rune.arc.deleteProject": "Projekt törlése",
   "rune.arc.moveProject": "Áthelyezés projektbe",
   "rune.arc.deleteProjectConfirm": "Törli a(z) „{{name}}” projektet és az aktív csevegéseket ({{count}})? Az archivált csevegések és a helyi fájlok megmaradnak.",

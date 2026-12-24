@@ -1,4 +1,5 @@
 {
+  "rune.arc.freeModelUpgrade": "ผู้ให้บริการเปิดให้ใช้โมเดลฟรีนี้เฉพาะในแอปของตนเท่านั้น หากมีเวอร์ชันใหม่กว่า ให้อัปเดต ArcCode",
   "rune.arc.deleteProject": "ลบโปรเจกต์",
   "rune.arc.moveProject": "ย้ายไปยังโปรเจกต์",
   "rune.arc.deleteProjectConfirm": "ลบ “{{name}}” และแชตที่ใช้งานอยู่ ({{count}}) หรือไม่ แชตที่เก็บถาวรและไฟล์ในเครื่องจะยังอยู่",

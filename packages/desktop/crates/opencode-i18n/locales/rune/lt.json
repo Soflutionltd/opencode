@@ -1,4 +1,5 @@
 {
+  "rune.arc.freeModelUpgrade": "Teikėjas šį nemokamą modelį siūlo tik savo programėlėje. Atnaujinkite „ArcCode“, jei yra naujesnė versija.",
   "rune.arc.deleteProject": "Ištrinti projektą",
   "rune.arc.moveProject": "Perkelti į projektą",
   "rune.arc.deleteProjectConfirm": "Ištrinti „{{name}}“ ir aktyvius pokalbius ({{count}})? Archyvuoti pokalbiai ir vietiniai failai išliks.",

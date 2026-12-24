@@ -1,4 +1,5 @@
 {
+  "rune.arc.freeModelUpgrade": "此免費模型僅限在供應商自己的應用程式中使用。如有新版本，請更新 ArcCode。",
   "rune.arc.deleteProject": "刪除專案",
   "rune.arc.moveProject": "移至專案",
   "rune.arc.deleteProjectConfirm": "刪除「{{name}}」及其 {{count}} 個使用中的對話？已封存的對話和本機檔案會保留。",

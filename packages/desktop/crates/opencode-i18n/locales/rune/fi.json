@@ -1,4 +1,5 @@
 {
+  "rune.arc.freeModelUpgrade": "Palveluntarjoaja tarjoaa tämän maksuttoman mallin vain omassa sovelluksessaan. Päivitä ArcCode, jos uudempi versio on saatavilla.",
   "rune.arc.deleteProject": "Poista projekti",
   "rune.arc.moveProject": "Siirrä projektiin",
   "rune.arc.deleteProjectConfirm": "Poistetaanko ”{{name}}” ja aktiiviset keskustelut ({{count}})? Arkistoidut keskustelut ja paikalliset tiedostot säilyvät.",

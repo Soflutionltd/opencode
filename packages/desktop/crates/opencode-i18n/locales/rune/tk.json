@@ -1,4 +1,5 @@
 {
+  "rune.arc.freeModelUpgrade": "Üpçün ediji bu mugt modeli diňe öz programmasynda hödürleýär. Has täze wersiýa bar bolsa, ArcCode programmasyny täzeläň.",
   "rune.arc.deleteProject": "Taslamany poz",
   "rune.arc.moveProject": "Taslama geçir",
   "rune.arc.deleteProjectConfirm": "“{{name}}” we işjeň söhbetler ({{count}}) pozulsynmy? Arhiwlenen söhbetler we ýerli faýllar saklanar.",

@@ -1,4 +1,5 @@
 {
+  "rune.arc.freeModelUpgrade": "प्रदाता यह मुफ़्त मॉडल केवल अपने ऐप में उपलब्ध कराता है। नया संस्करण उपलब्ध हो तो ArcCode अपडेट करें।",
   "rune.arc.deleteProject": "प्रोजेक्ट मिटाएँ",
   "rune.arc.moveProject": "प्रोजेक्ट में ले जाएँ",
   "rune.arc.deleteProjectConfirm": "“{{name}}” और सक्रिय चैट ({{count}}) मिटाएँ? संग्रहित चैट और स्थानीय फ़ाइलें बनी रहेंगी।",

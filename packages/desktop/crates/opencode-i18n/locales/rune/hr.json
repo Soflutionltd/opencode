@@ -1,4 +1,5 @@
 {
+  "rune.arc.freeModelUpgrade": "Pružatelj nudi ovaj besplatni model samo u svojoj aplikaciji. Ažurirajte ArcCode ako je dostupna novija verzija.",
   "rune.arc.deleteProject": "Izbriši projekt",
   "rune.arc.moveProject": "Premjesti u projekt",
   "rune.arc.deleteProjectConfirm": "Izbrisati „{{name}}” i aktivne razgovore ({{count}})? Arhivirani razgovori i lokalne datoteke ostaju.",

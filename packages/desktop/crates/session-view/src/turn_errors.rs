@@ -153,6 +153,14 @@ pub fn unwrap_error(message: &str) -> String {
     }
 }
 
+// Match the provider's specific message, not unrelated HTTP 426 responses.
+fn free_model_upgrade(message: &str) -> bool {
+    let text = message.trim().strip_prefix("Error:").unwrap_or(message).trim();
+    opencode_i18n::ARCCODE
+        && text.strip_prefix("UpgradeRequired: ").unwrap_or(text)
+            == "Update OpenCode to the latest version to use free models."
+}
+
 /// A message with what's before its first colon in bold, as `SessionErrorMessage` sets it.
 fn titled(p: &Pal, message: &str) -> El {
     let mut t = text(message.to_owned()).key("message").font(UI).color(p.text);
@@ -460,6 +468,12 @@ pub(crate) fn step_error_impl<S: TimelineHost>(s: &S, p: &Pal, failure: Option<&
         return status_line::<S>(p, words, action.into_iter().collect());
     }
     let message = unwrap_error(failure.map_or(fallback, |f| f.message.as_str()));
+    if free_model_upgrade(&message) {
+        let action = s.can_switch_model().then(|| {
+            InlineAction::SwitchModel(opencode_i18n::t!("ui.sessionTurn.budgetLimit.switchModel").to_owned())
+        });
+        return status_line::<S>(p, opencode_i18n::t!("rune.arc.freeModelUpgrade").to_owned(), action.into_iter().collect());
+    }
     row().key("error").w_full().gap(8.0).role("alert").label(message.clone()).child(mark(p)).child(titled(p, &message))
 }
 
@@ -467,7 +481,12 @@ fn retry_copy_secs(r: &Retry, secs: i64) -> (String, String) {
     let message = if r.message.contains("exceeded your current quota") && r.message.contains("gemini") {
         opencode_i18n::t!("ui.sessionTurn.retry.geminiHot").to_owned()
     } else {
-        unwrap_error(&r.message)
+        let message = unwrap_error(&r.message);
+        if free_model_upgrade(&message) {
+            opencode_i18n::t!("rune.arc.freeModelUpgrade").to_owned()
+        } else {
+            message
+        }
     };
     let info = if secs > 0 {
         opencode_i18n::plural!("ui.sessionTurn.retry.attemptWaiting", secs, attempt = r.attempt)

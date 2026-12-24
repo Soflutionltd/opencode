@@ -1,4 +1,5 @@
 {
+  "rune.arc.freeModelUpgrade": "Sağlayıcı bu ücretsiz modeli yalnızca kendi uygulamasında sunuyor. Daha yeni bir sürüm varsa ArcCode’u güncelleyin.",
   "rune.arc.deleteProject": "Projeyi sil",
   "rune.arc.moveProject": "Projeye taşı",
   "rune.arc.deleteProjectConfirm": "“{{name}}” ve etkin sohbetler ({{count}}) silinsin mi? Arşivlenmiş sohbetler ve diskteki dosyalar korunur.",

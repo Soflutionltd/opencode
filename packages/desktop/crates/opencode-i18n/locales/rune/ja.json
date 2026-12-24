@@ -1,4 +1,5 @@
 {
+  "rune.arc.freeModelUpgrade": "この無料モデルは提供元のアプリでのみ利用できます。新しいバージョンがある場合は ArcCode を更新してください。",
   "rune.arc.deleteProject": "プロジェクトを削除",
   "rune.arc.moveProject": "プロジェクトに移動",
   "rune.arc.deleteProjectConfirm": "「{{name}}」とアクティブなチャット（{{count}} 件）を削除しますか？アーカイブ済みのチャットとディスク上のファイルは残ります。",

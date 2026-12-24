@@ -1,4 +1,5 @@
 {
+  "rune.arc.freeModelUpgrade": "Ofruesi e ofron këtë model falas vetëm në aplikacionin e vet. Përditëso ArcCode nëse ka një version më të ri.",
   "rune.arc.deleteProject": "Fshi projektin",
   "rune.arc.moveProject": "Zhvendos te projekti",
   "rune.arc.deleteProjectConfirm": "Të fshihet “{{name}}” dhe bisedat aktive ({{count}})? Bisedat e arkivuara dhe skedarët lokalë do të ruhen.",

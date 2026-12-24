@@ -1,4 +1,5 @@
 {
+  "rune.arc.freeModelUpgrade": "Poskytovateľ ponúka tento bezplatný model iba vo svojej aplikácii. Ak je dostupná novšia verzia, aktualizujte ArcCode.",
   "rune.arc.deleteProject": "Odstrániť projekt",
   "rune.arc.moveProject": "Presunúť do projektu",
   "rune.arc.deleteProjectConfirm": "Odstrániť „{{name}}“ a aktívne čety ({{count}})? Archivované čety a súbory na disku zostanú.",

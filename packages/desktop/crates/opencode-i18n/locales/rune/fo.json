@@ -1,4 +1,5 @@
 {
+  "rune.arc.freeModelUpgrade": "Veitarin bjóðar bert henda ókeypis leistin í sínum egna forriti. Dagfør ArcCode, um ein nýggjari útgáva er tøk.",
   "rune.arc.deleteProject": "Strika verkætlan",
   "rune.arc.moveProject": "Flyt í verkætlan",
   "rune.arc.deleteProjectConfirm": "Strika „{{name}}“ og virkin kjatt ({{count}})? Goymd kjatt og fílur á diskinum verða varðveitt.",

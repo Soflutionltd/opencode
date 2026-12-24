@@ -1,4 +1,5 @@
 {
+  "rune.arc.freeModelUpgrade": "Leverantören erbjuder den här gratismodellen endast i sin egen app. Uppdatera ArcCode om det finns en nyare version.",
   "rune.arc.deleteProject": "Radera projekt",
   "rune.arc.moveProject": "Flytta till projekt",
   "rune.arc.deleteProjectConfirm": "Radera ”{{name}}” och aktiva chattar ({{count}})? Arkiverade chattar och lokala filer behålls.",

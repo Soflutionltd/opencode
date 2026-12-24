@@ -1,4 +1,5 @@
 {
+  "rune.arc.freeModelUpgrade": "Le fournisseur réserve ce modèle gratuit à sa propre application. Mettez à jour ArcCode si une nouvelle version est disponible.",
   "rune.arc.fork": "Créer un fork",
   "rune.arc.voice": "Configurer la dictée avec Hex",
   "rune.performance.title": "Performances d’OpenCode",

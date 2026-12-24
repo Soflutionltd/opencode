@@ -1,4 +1,5 @@
 {
+  "rune.arc.freeModelUpgrade": "Dostawca udostępnia ten bezpłatny model tylko we własnej aplikacji. Zaktualizuj ArcCode, jeśli jest dostępna nowsza wersja.",
   "rune.arc.deleteProject": "Usuń projekt",
   "rune.arc.moveProject": "Przenieś do projektu",
   "rune.arc.deleteProjectConfirm": "Usunąć „{{name}}” i aktywne czaty ({{count}})? Zarchiwizowane czaty i pliki na dysku pozostaną.",

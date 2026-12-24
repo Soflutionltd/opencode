@@ -1,4 +1,5 @@
 {
+  "rune.arc.freeModelUpgrade": "සැපයුම්කරු මෙම නොමිලේ ලබා දෙන මාදිලිය පිරිනමන්නේ තම යෙදුම තුළ පමණි. නව අනුවාදයක් තිබේ නම් ArcCode යාවත්කාලීන කරන්න.",
   "rune.arc.deleteProject": "ව්‍යාපෘතිය මකන්න",
   "rune.arc.moveProject": "ව්‍යාපෘතියට ගෙන යන්න",
   "rune.arc.deleteProjectConfirm": "“{{name}}” සහ සක්‍රිය කතාබස් ({{count}}) මකන්නද? සංරක්ෂිත කතාබස් සහ දේශීය ගොනු ඉතිරි වේ.",

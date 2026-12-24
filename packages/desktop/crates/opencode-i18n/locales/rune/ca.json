@@ -1,4 +1,5 @@
 {
+  "rune.arc.freeModelUpgrade": "El proveïdor reserva aquest model gratuït per a la seva aplicació. Actualitza ArcCode si hi ha una versió més recent.",
   "rune.arc.deleteProject": "Suprimeix el projecte",
   "rune.arc.moveProject": "Mou a un projecte",
   "rune.arc.deleteProjectConfirm": "Voleu suprimir «{{name}}» i els xats actius ({{count}})? Es conservaran els xats arxivats i els fitxers locals.",

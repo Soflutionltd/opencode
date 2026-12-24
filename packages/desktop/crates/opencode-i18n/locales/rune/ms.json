@@ -1,4 +1,5 @@
 {
+  "rune.arc.freeModelUpgrade": "Penyedia hanya menawarkan model percuma ini dalam aplikasinya sendiri. Kemas kini ArcCode jika versi yang lebih baharu tersedia.",
   "rune.arc.deleteProject": "Padam projek",
   "rune.arc.moveProject": "Alih ke projek",
   "rune.arc.deleteProjectConfirm": "Padam “{{name}}” dan sembang aktif ({{count}})? Sembang yang diarkibkan dan fail setempat akan dikekalkan.",

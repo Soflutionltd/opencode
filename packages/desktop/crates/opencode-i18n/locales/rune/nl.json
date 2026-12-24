@@ -1,4 +1,5 @@
 {
+  "rune.arc.freeModelUpgrade": "De aanbieder biedt dit gratis model alleen in de eigen app aan. Werk ArcCode bij als er een nieuwere versie is.",
   "rune.arc.deleteProject": "Project verwijderen",
   "rune.arc.moveProject": "Naar project verplaatsen",
   "rune.arc.deleteProjectConfirm": "‘{{name}}’ en actieve chats ({{count}}) verwijderen? Gearchiveerde chats en lokale bestanden blijven bewaard.",

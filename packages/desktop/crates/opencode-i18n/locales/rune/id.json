@@ -1,4 +1,5 @@
 {
+  "rune.arc.freeModelUpgrade": "Penyedia hanya menawarkan model gratis ini di aplikasinya sendiri. Perbarui ArcCode jika versi yang lebih baru tersedia.",
   "rune.arc.deleteProject": "Hapus proyek",
   "rune.arc.moveProject": "Pindahkan ke proyek",
   "rune.arc.deleteProjectConfirm": "Hapus “{{name}}” dan percakapan aktif ({{count}})? Percakapan yang diarsipkan dan berkas lokal tetap disimpan.",

@@ -1,4 +1,5 @@
 {
+  "rune.arc.freeModelUpgrade": "Təchizatçı bu pulsuz modeli yalnız öz tətbiqində təklif edir. Daha yeni versiya varsa, ArcCode tətbiqini yeniləyin.",
   "rune.arc.deleteProject": "Layihəni sil",
   "rune.arc.moveProject": "Layihəyə köçür",
   "rune.arc.deleteProjectConfirm": "“{{name}}” və aktiv söhbətlər ({{count}}) silinsin? Arxivlənmiş söhbətlər və yerli fayllar saxlanacaq.",

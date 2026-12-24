@@ -1,4 +1,5 @@
 {
+  "rune.arc.freeModelUpgrade": "አቅራቢው ይህን ነፃ ሞዴል በራሱ መተግበሪያ ውስጥ ብቻ ያቀርባል። አዲስ ስሪት ካለ ArcCode ያዘምኑ።",
   "rune.arc.deleteProject": "ፕሮጀክት ሰርዝ",
   "rune.arc.moveProject": "ወደ ፕሮጀክት አንቀሳቅስ",
   "rune.arc.deleteProjectConfirm": "«{{name}}» እና ንቁ ውይይቶች ({{count}}) ይሰረዙ? በማህደር ያሉ ውይይቶችና የመሣሪያው ፋይሎች ይቀመጣሉ።",

@@ -1,4 +1,5 @@
 {
+  "rune.arc.freeModelUpgrade": "Þjónustuveitan býður þetta ókeypis líkan aðeins í sínu eigin forriti. Uppfærðu ArcCode ef nýrri útgáfa er í boði.",
   "rune.arc.deleteProject": "Eyða verkefni",
   "rune.arc.moveProject": "Færa í verkefni",
   "rune.arc.deleteProjectConfirm": "Eyða „{{name}}“ og virkum spjöllum ({{count}})? Eldri spjöll í safni og skrár á diski varðveitast.",

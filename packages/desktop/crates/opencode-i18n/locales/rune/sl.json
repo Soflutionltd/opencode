@@ -1,4 +1,5 @@
 {
+  "rune.arc.freeModelUpgrade": "Ponudnik ta brezplačni model ponuja samo v svoji aplikaciji. Če je na voljo novejša različica, posodobite ArcCode.",
   "rune.arc.deleteProject": "Izbriši projekt",
   "rune.arc.moveProject": "Premakni v projekt",
   "rune.arc.deleteProjectConfirm": "Izbrišem »{{name}}« in aktivne klepete ({{count}})? Arhivirani klepeti in lokalne datoteke ostanejo.",

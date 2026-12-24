@@ -1,4 +1,5 @@
 {
+  "rune.arc.freeModelUpgrade": "Provayder bu bepul modelni faqat oʻz ilovasida taqdim etadi. Yangiroq versiya mavjud boʻlsa, ArcCode ilovasini yangilang.",
   "rune.arc.deleteProject": "Loyihani oʻchirish",
   "rune.arc.moveProject": "Loyihaga koʻchirish",
   "rune.arc.deleteProjectConfirm": "“{{name}}” va faol chatlar ({{count}}) oʻchirilsinmi? Arxivlangan chatlar va mahalliy fayllar saqlanadi.",

@@ -1,4 +1,5 @@
 {
+  "rune.arc.freeModelUpgrade": "הספק מציע את המודל החינמי הזה רק ביישום שלו. אם קיימת גרסה חדשה יותר, יש לעדכן את ArcCode.",
   "rune.arc.deleteProject": "מחיקת הפרויקט",
   "rune.arc.moveProject": "העברה לפרויקט",
   "rune.arc.deleteProjectConfirm": "למחוק את ״{{name}}״ והשיחות הפעילות ({{count}})? שיחות בארכיון וקבצים מקומיים יישמרו.",

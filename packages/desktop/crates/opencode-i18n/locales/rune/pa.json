@@ -1,4 +1,5 @@
 {
+  "rune.arc.freeModelUpgrade": "فراہم کرن والا ایہ مفت ماڈل صرف اپنی ایپ وچ دیندا اے۔ جے نواں ورژن دستیاب اے تے ArcCode نوں اپ ڈیٹ کرو۔",
   "rune.arc.deleteProject": "ਪ੍ਰੋਜੈਕਟ ਮਿਟਾਓ",
   "rune.arc.moveProject": "ਪ੍ਰੋਜੈਕਟ ਵਿੱਚ ਭੇਜੋ",
   "rune.arc.deleteProjectConfirm": "“{{name}}” ਅਤੇ ਸਰਗਰਮ ਚੈਟਾਂ ({{count}}) ਮਿਟਾਉਣੀਆਂ ਹਨ? ਆਰਕਾਈਵ ਕੀਤੀਆਂ ਚੈਟਾਂ ਅਤੇ ਸਥਾਨਕ ਫ਼ਾਈਲਾਂ ਰਹਿਣਗੀਆਂ।",
