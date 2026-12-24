@@ -2,6 +2,10 @@
 
 Release notes for OpenCode V2, newest first.
 
+## Soflution Desktop 0.0.46 (2026-12-24)
+
+- Bind Rust controls for active run state transitions, pending approvals and extension selection in the Mac server. Retain the existing execution host and plugin runtime.
+
 ## Soflution Desktop 0.0.45 (2026-12-24)
 
 - Read pending messages and controls in admission order in the standalone server. Keep each queue scoped to its session. Reading the queue never claims or delivers work.

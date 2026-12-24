@@ -6,6 +6,11 @@ if (!binary) throw new Error("Set ARCCODE_AGENT_BINARY to the absolute path of t
 Bun.plugin(agentPolicy(binary))
 const policy = await import("../../core/src/session/runner/agent-policy.js")
 const binding = require(binary)
+const control = await import("../../core/src/runtime-control.js")
+for (const name of ["RunState", "ApprovalIndex", "PluginPlan"] as const) {
+  if (typeof binding[name] !== "function" || control[name] !== binding[name])
+    throw new Error("Missing native runtime control binding: " + name)
+}
 const storage = await import("../../core/src/database/native-store.js")
 if (typeof storage.open !== "function" || typeof binding.ServerStorage !== "function")
   throw new Error("Missing native server storage")

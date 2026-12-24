@@ -2,6 +2,7 @@
 #![forbid(unsafe_code)]
 
 pub mod accounts;
+pub mod control;
 pub mod provider;
 pub mod scheduler;
 pub mod tools;

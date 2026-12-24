@@ -1,5 +1,6 @@
 //! Node-API adapter. All decisions live in the runtime-independent engine.
 pub mod authorization;
+pub mod control;
 pub mod execution;
 pub mod io;
 pub mod snapshot;

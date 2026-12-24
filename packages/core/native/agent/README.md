@@ -8,6 +8,16 @@ Each attempt has a separate tool batch. Provider-executed tools bypass local
 dispatch. Local tools report success by slot, independent of completion order.
 The engine resolves competing failures and selects UTF-8 output boundaries.
 
+On macOS the same Rust engine tracks run interruption, joining, late wakes
+and settlement. Each location owns a pending approval index. Claiming a
+request before the first asynchronous action prevents a second reply and
+excludes it from shutdown cancellation. Only pending, non-mandatory
+requests are reconsidered after a saved grant. Extension selectors, guarded
+IDs, package replacement and first-wins activation order run in Rust.
+The host retains fibers, pending callbacks, policy evaluation, plugin
+imports, lifecycle hooks and the loaded modules. These controls are not
+a standalone session executor.
+
 Connection policy selects session WebSocket timeouts, classifies one-shot
 failures and tracks retry budgets per request. The host supplies timestamps,
 jitter samples and failure metadata. A certificate error stops before retry.

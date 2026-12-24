@@ -1,3 +1,4 @@
+import { PluginPlan } from "../runtime-control.js"
 export * as PluginSupervisor from "./supervisor.js"
 
 import { Event } from "@opencode/schema/config"
@@ -22,34 +23,20 @@ const resolve = Effect.fn("PluginSupervisor.resolve")(function* (
   install: boolean,
   running: ReadonlyMap<string, Plugin.Generation>,
 ) {
-  const matches = (selector: string, target: string) =>
-    selector === "*" || (selector.endsWith(".*") ? target.startsWith(selector.slice(0, -1)) : selector === target)
-  const definitions = [...pre, ...post]
-  const enabled = new Set(definitions.map((plugin) => plugin.id))
+  const plan = new PluginPlan(
+    pre.map((plugin) => plugin.id),
+    post.map((plugin) => plugin.id),
+    [...PluginInternal.guarded],
+  )
   const packages = new Map<string, Plugin.Generation>()
   const pending = new Set<string>()
   const failures = new Map<string, Plugin.Failure>()
-  const plugins = () => [...definitions, ...packages.values()]
 
   for (const operation of operations) {
-    if (operation.type === "remove") {
-      if (operation.target === "*") failures.clear()
-      plugins()
-        .filter((plugin) => matches(operation.target, plugin.id) && !PluginInternal.guarded.has(plugin.id))
-        .forEach((plugin) => enabled.delete(plugin.id))
-      continue
-    }
-
-    const matched = plugins().filter((plugin) => matches(operation.target, plugin.id))
-    const selectsPlugins =
-      matched.length > 0 ||
-      operation.target === "*" ||
-      operation.target.endsWith(".*") ||
-      operation.target.startsWith("opencode.")
-    if (selectsPlugins) {
-      matched.forEach((plugin) => enabled.add(plugin.id))
-      continue
-    }
+    const remove = operation.type === "remove"
+    const selected = plan.select(operation.target, remove)
+    if (remove && operation.target === "*") failures.clear()
+    if (remove || selected) continue
 
     const plugin = yield* modules.load(operation, { install }).pipe(
       Effect.catchCause((cause) => {
@@ -61,8 +48,7 @@ const resolve = Effect.fn("PluginSupervisor.resolve")(function* (
       }),
     )
     if ("blocked" in plugin) {
-      const previous = packages.get(operation.target)
-      if (previous) enabled.delete(previous.id)
+      plan.replace(operation.target)
       packages.delete(operation.target)
       failures.delete(operation.target)
       continue
@@ -81,36 +67,31 @@ const resolve = Effect.fn("PluginSupervisor.resolve")(function* (
       const retained = packages.get(operation.target) ?? running.get(operation.target)
       if (!retained) continue
       packages.set(operation.target, retained)
-      enabled.add(retained.id)
+      plan.replace(operation.target, retained.id)
       continue
     }
     failures.delete(operation.target)
-    const previous = packages.get(operation.target)
-    if (previous) enabled.delete(previous.id)
+    plan.replace(operation.target, plugin.id)
     packages.set(operation.target, plugin)
-    enabled.add(plugin.id)
   }
 
-  const ordered = [
-    ...pre.filter((plugin) => enabled.has(plugin.id)),
-    ...[...packages.values()].filter((plugin) => enabled.has(plugin.id)),
-    ...post.filter((plugin) => enabled.has(plugin.id)),
-  ]
-  // Registry activation dies on a duplicate ID, which would drop the whole generation including builtins.
-  // Keep the first occurrence in boot order and report later ones like any other plugin setup failure.
-  const duplicate = (plugin: Plugin.Generation, index: number) =>
-    ordered.findIndex((other) => other.id === plugin.id) !== index
+  const entries = [...packages.values()]
+  const ordered = [...pre, ...entries, ...post]
+  // Keep the first enabled occurrence in boot order and report later collisions.
+  const order = plan.order(entries.map((plugin) => plugin.id))
   return {
-    plugins: ordered.filter((plugin, index) => !duplicate(plugin, index)),
-    packages: new Map([...packages].filter(([, plugin]) => enabled.has(plugin.id))),
+    plugins: ordered.filter((_, index) => order[index] === 1),
+    packages: new Map([...packages].filter((_, index) => order[pre.length + index] !== 0)),
     failures: [
       ...failures.values(),
-      ...ordered.filter(duplicate).map((plugin) => ({
-        id: Plugin.ID.make(plugin.id),
-        source: plugin.source ?? { type: "builtin" as const },
-        state: { status: "failed" as const, error: `Duplicate plugin ID: ${plugin.id}` },
-        features: plugin.features ?? { server: true as const },
-      })),
+      ...ordered
+        .filter((_, index) => order[index] === 2)
+        .map((plugin) => ({
+          id: Plugin.ID.make(plugin.id),
+          source: plugin.source ?? { type: "builtin" as const },
+          state: { status: "failed" as const, error: `Duplicate plugin ID: ${plugin.id}` },
+          features: plugin.features ?? { server: true as const },
+        })),
     ],
     pending: [...pending],
   }

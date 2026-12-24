@@ -13,7 +13,7 @@ dependencies = [
 
 [[package]]
 name = "arccode-agent"
-version = "0.0.45"
+version = "0.0.46"
 dependencies = [
  "arccode-agent-engine",
  "arccode-agent-runtime",
@@ -28,11 +28,11 @@ dependencies = [
 
 [[package]]
 name = "arccode-agent-engine"
-version = "0.0.45"
+version = "0.0.46"
 
 [[package]]
 name = "arccode-agent-runtime"
-version = "0.0.45"
+version = "0.0.46"
 dependencies = [
  "futures-util",
  "reqwest",
@@ -42,7 +42,7 @@ dependencies = [
 
 [[package]]
 name = "arccode-host"
-version = "0.0.45"
+version = "0.0.46"
 dependencies = [
  "arccode-server",
  "axum",
@@ -62,7 +62,7 @@ dependencies = [
 
 [[package]]
 name = "arccode-server"
-version = "0.0.45"
+version = "0.0.46"
 dependencies = [
  "rusqlite",
  "rustix",
@@ -73,7 +73,7 @@ dependencies = [
 
 [[package]]
 name = "arccode-settings"
-version = "0.0.45"
+version = "0.0.46"
 dependencies = [
  "regex",
  "serde",
