@@ -138,13 +138,7 @@ fn render(db: &Store, row: Message) -> Result<Value, Failure> {
                 }
             }
         }
-        "user" => {
-            if let Some(files) = item.get_mut("files").and_then(Value::as_array_mut) {
-                for file in files {
-                    media::restore(db, file, false)?;
-                }
-            }
-        }
+        "user" => restore_files(db, &mut item)?,
         "assistant" => {
             let stored = row.stored_parts.ok_or_else(unavailable)?;
             let content = item
@@ -277,6 +271,68 @@ pub async fn list(
             .map(|row| render(db, row))
             .collect::<Result<Vec<_>, _>>()?;
         Ok(crate::page_response(messages, page))
+    })
+    .await
+}
+
+fn restore_files(db: &Store, item: &mut Value) -> Result<(), Failure> {
+    if let Some(files) = item.get_mut("files") {
+        for file in files.as_array_mut().ok_or_else(unavailable)? {
+            media::restore(db, file, false)?;
+        }
+    }
+    Ok(())
+}
+
+pub async fn inbox(State(host): State<Shared>, Path(session): Path<String>) -> Reply {
+    host.read(move |db| {
+        require_session(db, &session)?;
+        let mut pending = db.inbox(&session).map_err(|_| unavailable())?;
+        for entry in &mut pending {
+            let item = entry.as_object_mut().ok_or_else(unavailable)?;
+            let created = item.remove("time_created").ok_or_else(unavailable)?;
+            item.insert("time".into(), json!({"created":created}));
+            if !matches!(entry["delivery"].as_str(), Some("steer" | "queue")) {
+                return Err(unavailable());
+            }
+            let kind = entry["type"].as_str().ok_or_else(unavailable)?;
+            let fields: &[&str] = match kind {
+                "user" => &["text", "agents", "skills", "files", "metadata"],
+                "synthetic" => &["text", "description", "metadata"],
+                "move" => &["location", "projectID", "subpath"],
+                "compaction" => &[],
+                _ => return Err(unavailable()),
+            };
+            let user = kind == "user";
+            let prompt = user || kind == "synthetic";
+            let moving = kind == "move";
+            let payload = &mut entry["payload"];
+            payload
+                .as_object_mut()
+                .ok_or_else(unavailable)?
+                .retain(|key, _| fields.contains(&key.as_str()));
+            if prompt && !payload["text"].is_string() {
+                return Err(unavailable());
+            }
+            if user {
+                restore_files(db, payload)?;
+            }
+            if moving {
+                if !payload["location"]["directory"].is_string()
+                    || !payload["projectID"].is_string()
+                {
+                    return Err(unavailable());
+                }
+                payload["location"]
+                    .as_object_mut()
+                    .ok_or_else(unavailable)?
+                    .retain(|key, _| key == "directory");
+            }
+        }
+        Ok(Json(Value::Object(serde_json::Map::from_iter([(
+            "data".into(),
+            Value::Array(pending),
+        )]))))
     })
     .await
 }

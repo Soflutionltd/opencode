@@ -44,8 +44,7 @@ pub(super) fn row_value(row: &Row<'_>) -> Result<Value> {
     let mut fields = Map::new();
     for (index, key) in row.as_ref().column_names().enumerate() {
         let value = match row.get_ref(index)? {
-            ValueRef::Null => Value::Null,
-            ValueRef::Integer(value) if key == "doorbell" => Value::Bool(value != 0),
+            ValueRef::Null => continue,
             ValueRef::Integer(value) => Value::from(value),
             ValueRef::Real(value) => Value::from(value),
             ValueRef::Text(text)
@@ -54,7 +53,7 @@ pub(super) fn row_value(row: &Row<'_>) -> Result<Value> {
                     "sandboxes"
                         | "commands"
                         | "fork_boundary"
-                        | "summary_diffs"
+                        | "payload"
                         | "metadata"
                         | "revert"
                         | "permission"
@@ -71,10 +70,10 @@ pub(super) fn row_value(row: &Row<'_>) -> Result<Value> {
     Ok(Value::Object(fields))
 }
 
-const FIELDS:&str="id,project_id,workspace_id,parent_id,fork_session_id,fork_boundary,slug,directory,path,title,version,share_url,
-    summary_additions,summary_deletions,summary_files,summary_diffs,metadata,cost,tokens_input,tokens_output,
-    tokens_reasoning,tokens_cache_read,tokens_cache_write,revert,permission,agent,model,time_created,time_updated,
-    time_busy,time_idle,time_viewed,idle_outcome,time_compacting,time_archived,time_suspended,resume_attempts,doorbell";
+// Do not read summary_diffs here. It can dwarf the entire public history page.
+const FIELDS:&str="id,project_id,parent_id,fork_session_id,fork_boundary,directory,path,title,
+    metadata,cost,tokens_input,tokens_output,tokens_reasoning,tokens_cache_read,tokens_cache_write,
+    revert,permission,agent,model,time_created,time_updated,time_busy,time_idle,time_viewed,idle_outcome,time_archived";
 
 impl Store {
     pub fn reader(path: &Path, data_dir: &Path) -> Result<Self> {
@@ -125,6 +124,22 @@ impl Store {
             .query_map([archived], row_value)?
             .collect()
     }
+    pub fn session_exists(&self, id: &str) -> Result<bool> {
+        self.0
+            .prepare_cached("SELECT 1 FROM session_v2 WHERE id=?")?
+            .exists([id])
+    }
+
+    pub fn inbox(&self, id: &str) -> Result<Vec<Value>> {
+        self.0
+            .prepare_cached(
+                "SELECT id,session_id AS sessionID,type,payload,delivery,time_created
+                FROM session_inbox WHERE session_id=? ORDER BY enqueued_seq ASC",
+            )?
+            .query_map([id], row_value)?
+            .collect()
+    }
+
     pub fn session(&self, id: &str) -> Result<Option<Value>> {
         self.0
             .prepare_cached(&format!("SELECT {FIELDS} FROM session_v2 WHERE id=?"))?

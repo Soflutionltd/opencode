@@ -61,7 +61,7 @@ is created or migrated. SQLite may initialize its own WAL and shared memory
 files on macOS. Application reads use a read-only connection.
 
 This process handles info, JSON pairing, project listing, session and message
-pages and lookups, media, blob metadata and byte ranges, and space sync.
+pages and lookups, pending inbox entries, media, blob metadata and byte ranges, and space sync.
 Without an effective per-location media flag, session messages use inline
 media. No request is forwarded to the live service. Session mutations, active
 streams, tools, approvals, plugin execution and model connections remain on

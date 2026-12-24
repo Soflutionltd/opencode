@@ -133,7 +133,16 @@ async fn read_server_works_without_a_script_runtime() {
         let db = Connection::open(&path).unwrap();
         db.execute_batch("INSERT INTO space(space,key,value,revision) VALUES ('','epoch','local',0),('prefs','lang','en',1),('prefs','old',NULL,2);
             INSERT INTO session_message(id,session_id,type,seq,time_created,time_updated,data) VALUES ('msg_file','ses_b','user',4,1,1,'{}')").unwrap();
-        db.execute("UPDATE session_message SET data=? WHERE id='msg_file'", [json!({"time":{"created":1},"text":"media","files":[{"uri":format!("media:{hash}"),"mime":"text/plain"}]}).to_string()]).unwrap();
+        db.execute("UPDATE session_message SET data=? WHERE id='msg_file'", [json!({"time":{"created":1},"text":"media","files":[{"uri":format!("media:{hash}"),"mime":"text/plain","source":{"type":"inline"}}]}).to_string()]).unwrap();
+        db.execute_batch(r#"
+            INSERT INTO session_inbox(id,session_id,type,payload,delivery,enqueued_seq,time_created) VALUES
+                ('msg_last_pending','ses_b','move','{"location":{"directory":"/work","workspaceID":"wrk_hidden"},"projectID":"global"}','steer',9,1),
+                ('msg_queued','ses_b','user','{}','queue',1,5),
+                ('msg_service','ses_b','synthetic','{"text":"ping","description":"check"}','steer',3,6),
+                ('msg_compact','ses_b','compaction','{}','steer',8,9),
+                ('msg_elsewhere','ses_c','user','{"text":"unrelated"}','queue',1,1);
+            UPDATE session_inbox SET payload=(SELECT data FROM session_message WHERE id='msg_file') WHERE id='msg_queued';
+        "#).unwrap();
         for (id, mime, session) in [
             (first_id, "video/mp4", "ses_retired"),
             (last_id, "video/mpeg", "ses_retired"),
@@ -323,6 +332,28 @@ async fn read_server_works_without_a_script_runtime() {
         sync(json!([{"space":""}])).send().await.unwrap().status(),
         400
     );
+    let pending = read("/api/session/ses_b/inbox").await;
+    assert_eq!(pending, read("/api/session/ses_b/inbox").await);
+    assert_eq!(pending["data"].as_array().unwrap().len(), 4);
+    let queue = &pending["data"];
+    assert_eq!(queue[0]["id"], "msg_queued");
+    assert_eq!(queue[0]["sessionID"], "ses_b");
+    assert_eq!(queue[0]["delivery"], "queue");
+    assert_eq!(queue[0]["time"], json!({"created":5}));
+    assert_eq!(
+        queue[0]["payload"]["files"][0]["source"],
+        json!({"type":"inline"})
+    );
+    assert_eq!(queue[0]["payload"]["files"][0]["data"], "dGVzdCBtZWRpYQ==");
+    assert!(queue[0]["payload"].get("time").is_none());
+    assert_eq!(queue[1]["payload"]["description"], "check");
+    assert_eq!(queue[2]["type"], "compaction");
+    assert_eq!(
+        queue[3]["payload"]["location"],
+        json!({"directory":"/work"})
+    );
+    assert_eq!(read("/api/session/ses_a/inbox").await["data"], json!([]));
+    assert_eq!(status("/api/session/ses_missing/inbox").await, 404);
     let inline = get("/api/session/ses_b/message/msg_file")
         .header("x-opencode-capabilities", "experimental-media-uri")
         .send()

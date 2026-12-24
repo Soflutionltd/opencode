@@ -2,6 +2,11 @@
 
 Release notes for OpenCode V2, newest first.
 
+## Soflution Desktop 0.0.45 (2026-12-24)
+
+- Read pending messages and controls in admission order in the standalone server. Keep each queue scoped to its session. Reading the queue never claims or delivers work.
+- Avoid fetching file diffs and internal recovery state during history navigation. Check session existence without decoding session content for message and queue lookups.
+
 ## Soflution Desktop 0.0.44 (2026-12-24)
 
 - Add a standalone, authenticated Rust read server to the internal Mac build. It starts without a JavaScript runtime and exits when its supervising process disconnects.

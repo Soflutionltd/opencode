@@ -96,17 +96,35 @@ fn session_info(mut row: Value) -> Value {
     }))
 }
 
-pub fn require_session(db: &Store, id: &str) -> Result<Value, Failure> {
+fn missing(id: &str) -> Failure {
+    Failure(
+        StatusCode::NOT_FOUND,
+        json!({"_tag":"SessionNotFoundError","sessionID":id,"message":format!("Session not found: {id}")}),
+    )
+}
+
+pub fn require_session(db: &Store, id: &str) -> Result<(), Failure> {
     if !id.starts_with("ses") {
         return Err(invalid());
     }
-    db.session(id).map_err(|_|unavailable())?.ok_or_else(||
-        Failure(StatusCode::NOT_FOUND,json!({"_tag":"SessionNotFoundError","sessionID":id,"message":format!("Session not found: {id}")})))
+    if !db.session_exists(id).map_err(|_| unavailable())? {
+        return Err(missing(id));
+    }
+    Ok(())
 }
 
 pub async fn session(State(host): State<Shared>, Path(id): Path<String>) -> Reply {
-    host.read(move |db| Ok(Json(json!({"data":session_info(require_session(db,&id)?)}))))
-        .await
+    if !id.starts_with("ses") {
+        return Err(invalid());
+    }
+    host.read(move |db| {
+        let row = db
+            .session(&id)
+            .map_err(|_| unavailable())?
+            .ok_or_else(|| missing(&id))?;
+        Ok(Json(json!({"data":session_info(row)})))
+    })
+    .await
 }
 
 #[derive(Clone, Copy, Serialize, Deserialize)]

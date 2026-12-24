@@ -207,6 +207,7 @@ fn router(host: Shared) -> Router {
         .route("/api/session", get(read::sessions))
         .route("/api/session/active", get(unsupported))
         .route("/api/session/{session}", get(read::session))
+        .route("/api/session/{session}/inbox", get(message::inbox))
         .route("/api/session/{session}/message", get(message::list))
         .route(
             "/api/session/{session}/message/{message}",
