@@ -166,6 +166,10 @@ pub(super) fn navigation(s: &App, p: &Pal, leading: f32) -> El {
         .child(arrow(true))
 }
 
+pub(crate) fn divider(p: &Pal) -> El {
+    el().mx(8.0).h(1.0).fill(p.border).a11y_hidden()
+}
+
 pub(super) fn brand(s: &App, p: &Pal) -> El {
     let menu = button(p, "arc-home", t!("home.title"))
         .gap(7.0)
@@ -233,7 +237,7 @@ pub(super) fn brand(s: &App, p: &Pal) -> El {
                 .child(titlebar::search_button(p, s.search_label())),
         )
         .child(shortcuts(s, p))
-        .child(el().key("arc-divider").mx(8.0).h(1.0).fill(p.border).a11y_hidden())
+        .child(divider(p).key("arc-divider"))
 }
 
 fn shortcuts(s: &App, p: &Pal) -> El {

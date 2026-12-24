@@ -508,6 +508,16 @@ pub fn view(s: &App, p: &Pal) -> El {
             }
             blocks = flush_blocks(blocks, &mut block_gap_run);
             y += above;
+            // Use the existing gap so the virtual list keeps the same scroll offsets.
+            let above = if matches!(section.heading, Some(SectionHeading::Recent)) && above > 0.0 {
+                blocks = blocks.child(
+                    col().key("arc-recent-gap").w_full().h(above).pr(3.0).justify_center()
+                        .child(crate::view::arc::divider(p).key("arc-recent-divider")),
+                );
+                0.0
+            } else {
+                above
+            };
             let mut header = None;
             let mut rows = Vec::new();
             let mut gap_run: Option<(usize, f32)> = None;

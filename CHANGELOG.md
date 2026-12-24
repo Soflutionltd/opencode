@@ -2,6 +2,10 @@
 
 Release notes for OpenCode V2, newest first.
 
+## Soflution Desktop 0.0.36 (2026-12-24)
+
+- Match the divider above Recent to the one below Extensions without changing sidebar spacing.
+
 ## Soflution Desktop 0.0.35 (2026-12-24)
 
 - Explain the provider's free-model upgrade refusal in the display language and offer a model switch where available. No provider or billing changes.
