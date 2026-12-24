@@ -10,20 +10,12 @@ pub fn available(host: &dyn SettingsHost) -> bool {
         && host.active_server_key() == ServerKey::SIDECAR.into()
 }
 
-pub fn launch(host: &mut dyn SettingsHost, page: &str) {
+pub fn open(host: &mut dyn SettingsHost, page: &str, tx: &mut Tx) {
     if !available(host) { return; }
     let dir = host.active_session_directory().or_else(|| host.server_directory().map(str::to_owned)).unwrap_or_default();
-    let locale = opencode_i18n::locale().id();
-    let spawned = std::env::current_exe().and_then(|exe| {
-        std::process::Command::new(exe.with_file_name("arc-settings"))
-            .args([dir.as_str(), locale, page])
-            .spawn()
-    });
-    match spawned {
-        Ok(mut child) => {
-            std::thread::spawn(move || { let _ = child.wait(); });
-        }
-        Err(_) => host.toast_fail("ArcCode".to_owned(), if locale == "fr" { "Impossible d’ouvrir les paramètres." } else { "Could not open settings." }.to_owned()),
+    if !host.open_assistant_panel(&dir, page, tx) {
+        let french = opencode_i18n::locale().id() == "fr";
+        host.toast_fail("ArcCode".to_owned(), if french { "Impossible d’ouvrir les paramètres." } else { "Could not open settings." }.to_owned());
     }
 }
 
@@ -39,6 +31,6 @@ pub(super) fn links<H: SettingsHost + 'static>(p: &Pal) -> El {
             .role("button").label(label).focusable(true).hover(p.layer1)
             .child(icon(glyph,16.0).color(p.icon_muted))
             .child(text(label).font(opencode_ui::style::UI).color(p.text).truncate())
-            .on_press(move |host: &mut H, _: &mut Tx| launch(host,key))
+            .on_press(move |host: &mut H, tx: &mut Tx| open(host, key, tx))
     }))
 }

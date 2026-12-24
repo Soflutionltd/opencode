@@ -135,6 +135,11 @@ pub(crate) static SETTINGS_SCREEN: opencode_kernel::Slot<SettingsScreen> = openc
 pub(crate) static SETTINGS_PAGES: opencode_kernel::Slot<pages::State> = opencode_kernel::Slot::new();
 
 impl SettingsHost for App {
+    #[cfg(target_os = "macos")]
+    fn open_assistant_panel(&mut self, directory: &str, page: &str, tx: &mut Tx) -> bool {
+        crate::view::arc::panel::open(self, directory, page, tx)
+    }
+
     crate::kernel::impl_app_field_methods!(settings => get: settings, mut: settings_mut -> Settings);
     crate::kernel::impl_app_slot_methods!(SETTINGS_PAGES => get: settings_pages, mut: settings_pages_mut -> pages::State);
     crate::kernel::delegate_app_host_methods!(

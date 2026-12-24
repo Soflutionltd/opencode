@@ -196,10 +196,7 @@ function render() {
   const sidebar = get("aside"),
     header = get("header"),
     nav = get("nav")
-  sidebar.replaceChildren(
-    button("‹   ArcCode", () => call("close")),
-    node("small", "", t("Assistant settings", "Paramètres de l’assistant")),
-  )
+  sidebar.replaceChildren(node("small", "", t("Assistant settings", "Paramètres de l’assistant")))
   for (const [key, name] of Object.entries(pages())) {
     const entry = button(name, () => switchPage(key), key === page ? "current" : "")
     entry.prepend(node("span", "", { extensions: "◫", memory: "◎", rules: "◇" }[key]))

@@ -2,6 +2,10 @@
 
 Release notes for OpenCode V2, newest first.
 
+## Soflution Desktop 0.0.39 (2026-12-24)
+
+- Open Extensions, Memory, Rules and browser settings inside the current Mac window and return to the previous screen without losing the draft.
+
 ## Soflution Desktop 0.0.38 (2026-12-24)
 
 - Align conversation and project context menu labels by removing leading icons while keeping submenu arrows and destructive action colors.

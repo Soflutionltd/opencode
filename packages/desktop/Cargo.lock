@@ -9,6 +9,14 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "683d7910e743518b0e34f1186f92494becacb047c7b6bf616c96772180fef923"
 
 [[package]]
+name = "arc-settings-macos"
+version = "0.0.1"
+dependencies = [
+ "rune",
+ "serde_json",
+]
+
+[[package]]
 name = "authenticode"
 version = "0.0.1"
 dependencies = [
@@ -992,8 +1000,9 @@ dependencies = [
 
 [[package]]
 name = "opencode-desktop"
-version = "0.0.38"
+version = "0.0.39"
 dependencies = [
+ "arc-settings-macos",
  "base64",
  "browser-extensions",
  "browser-pane",

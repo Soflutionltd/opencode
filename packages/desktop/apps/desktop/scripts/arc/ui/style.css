@@ -83,11 +83,6 @@ aside button:hover:not(:disabled),
 aside button.current {
   background: var(--selected);
 }
-aside button:first-child {
-  font-size: 17px;
-  font-weight: 650;
-  margin-bottom: 32px;
-}
 aside button span {
   display: inline-block;
   width: 25px;

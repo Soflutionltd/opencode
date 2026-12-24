@@ -1,0 +1,16 @@
+[package]
+name = "arc-settings-macos"
+version = "0.0.1"
+edition.workspace = true
+license.workspace = true
+publish = false
+
+[target.'cfg(target_os = "macos")'.dependencies]
+rune.workspace = true
+
+[build-dependencies]
+serde_json.workspace = true
+
+[lints.rust]
+unsafe_op_in_unsafe_fn = "deny"
+unused_must_use = "deny"

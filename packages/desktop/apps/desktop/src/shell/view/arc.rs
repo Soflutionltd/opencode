@@ -6,6 +6,8 @@ use opencode_ui::popup::{self, Item, Menu, MenuButton as _};
 
 #[cfg(target_os = "macos")]
 mod usage;
+#[cfg(target_os = "macos")]
+pub(crate) mod panel;
 pub(crate) mod projects;
 pub(crate) mod chat;
 pub(crate) mod access;
@@ -210,7 +212,7 @@ pub(super) fn brand(s: &App, p: &Pal) -> El {
                     Some("browser") => {
                         #[cfg(target_os = "macos")]
                         if opencode_feature_settings::arc::available(s) {
-                            opencode_feature_settings::arc::launch(s, "browser");
+                            opencode_feature_settings::arc::open(s, "browser", tx);
                             return;
                         }
                         crate::settings::open_settings_tx(s, Page::Extensions, tx);
@@ -284,7 +286,7 @@ fn shortcuts(s: &App, p: &Pal) -> El {
             .on_press(|s: &mut App, tx: &mut Tx| {
                 #[cfg(target_os = "macos")]
                 if opencode_feature_settings::arc::available(s) {
-                    opencode_feature_settings::arc::launch(s, "extensions");
+                    opencode_feature_settings::arc::open(s, "extensions", tx);
                     return;
                 }
                 crate::settings::open_settings_tx(s, Page::Extensions, tx);

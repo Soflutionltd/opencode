@@ -32,6 +32,8 @@ use crate::types::{ReduceMotion, Renderer, RendererOverride, TextRenderer};
 
 /// Object-safe host boundary for the Settings screen, preferences, search, and all built-in pages.
 pub trait SettingsHost: opencode_kernel::AppEnv + opencode_kernel::AppFeedback + opencode_kernel::AppOverlays {
+    #[cfg(target_os = "macos")]
+    fn open_assistant_panel(&mut self, directory: &str, page: &str, tx: &mut Tx) -> bool;
     fn settings(&self) -> &Settings;
     fn settings_mut(&mut self) -> &mut Settings;
     fn settings_open(&self) -> bool;

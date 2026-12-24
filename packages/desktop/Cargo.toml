@@ -45,6 +45,7 @@ members = [
     "features/updater",
     "features/windows",
     "features/workspace-tools",
+    "crates/arc-settings-macos",
     "crates/authenticode",
     "crates/browser-extensions",
     "crates/browser-pane",
