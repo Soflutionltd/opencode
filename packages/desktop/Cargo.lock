@@ -992,7 +992,7 @@ dependencies = [
 
 [[package]]
 name = "opencode-desktop"
-version = "0.0.37"
+version = "0.0.38"
 dependencies = [
  "base64",
  "browser-extensions",

@@ -106,7 +106,7 @@ fn add_to(s: &App, uid: &str, keys: Vec<String>) -> Menu {
     let own = doc.section_of(uid).map(|x| x.id.as_str());
     let mut sub = Menu::new(t!("rune.sections.addTo"))
         .min_width(164.0)
-        .item(Item::new("sec:new", t!("rune.sections.new")).icon(&ic::PLUS).keycaps(keys));
+        .item(Item::new("sec:new", t!("rune.sections.new")).keycaps(keys));
     if !doc.sections.is_empty() {
         sub = sub.separator();
         for x in &doc.sections {

@@ -269,7 +269,11 @@ pub fn session_row_menu_items(app: &App, session_id: &str) -> Vec<(String, Strin
                 continue;
             }
             let enabled = enabled_fn.is_none_or(|f| cx::enter(app, || eval_bool(script, &f, &args, true)));
-            let icon = spec.icon.as_deref().map(|n| crate::plugin_host::icons::resolve(pid, n));
+            let icon = if crate::view::arc::enabled() {
+                None
+            } else {
+                spec.icon.as_deref().map(|n| crate::plugin_host::icons::resolve(pid, n))
+            };
             out.push((spec.order.unwrap_or(0), (key.to_owned(), spec.title, enabled, icon)));
         }
     }

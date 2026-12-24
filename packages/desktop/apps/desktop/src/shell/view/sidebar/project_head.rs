@@ -107,7 +107,7 @@ pub(crate) fn open_menu(s: &mut App, g: Group, at: PopupAnchor, tx: &mut Tx) {
         }
         menu = menu
             .item(Item::new("pin-project", if pinned { t!("rune.arc.unpinProject") } else { t!("rune.arc.pinProject") }))
-            .item(Item::new("edit", t!("rune.arc.projectSettings")).icon(&ic::SETTINGS_GEAR))
+            .item(Item::new("edit", t!("rune.arc.projectSettings")))
             .separator();
         if g.server.is_sidecar() && crate::view::arc::projects::local(s)
             && crate::view::arc::projects::find(crate::view::arc::projects::groups(s), &project.directory).is_none() {
@@ -115,17 +115,17 @@ pub(crate) fn open_menu(s: &mut App, g: Group, at: PopupAnchor, tx: &mut Tx) {
         }
         if !chats.is_empty() && matches!(&g.clear, Clear::Hide(_)) {
             let mut destinations = Menu::new(t!("rune.arc.sectionChats"))
-                .item(Item::new("section-new", t!("rune.sections.new")).icon(&ic::PLUS));
+                .item(Item::new("section-new", t!("rune.sections.new")));
             for section in &sections.doc.sections {
                 destinations = destinations.item(Item::new(format!("section:{}", section.id), section.name.clone()));
             }
             menu = menu.submenu("section", t!("rune.arc.sectionChats"), destinations);
         }
         if !chats.is_empty() || s.persists() {
-            menu = menu.item(Item::new("archive", t!("rune.arc.archiveChats")).icon(&ic::ARROW_DOWN_TO_LINE));
+            menu = menu.item(Item::new("archive", t!("rune.arc.archiveChats")));
         }
         if !archived.is_empty() || s.persists() {
-            menu = menu.item(Item::new("restore", t!("rune.arc.restoreChats")).icon(&ic::RESET));
+            menu = menu.item(Item::new("restore", t!("rune.arc.restoreChats")));
         }
         menu = menu.separator();
     }
@@ -156,7 +156,7 @@ pub(crate) fn open_menu(s: &mut App, g: Group, at: PopupAnchor, tx: &mut Tx) {
         }
         menu = menu.separator().item(Item::new("close", t!("common.close")));
         if group_key.is_some() {
-            menu = menu.item(Item::new("delete-project", t!("rune.arc.deleteProject")).icon(&ic::OUTLINE_TRASH).danger(true));
+            menu = menu.item(Item::new("delete-project", t!("rune.arc.deleteProject")).danger(true));
         }
     }
     tx.instant();

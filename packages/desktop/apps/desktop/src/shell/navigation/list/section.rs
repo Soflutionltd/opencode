@@ -274,7 +274,7 @@ pub(super) fn render_section_header(s: &App, p: &Pal, sec: &Section, options: bo
                     let sections = crate::tabs::sections::state(s);
                     let pinned = sections.pinned_groups.contains(&key);
                     let mut destinations = Menu::new(t!("rune.arc.sectionChats"))
-                        .item(Item::new("section-new", t!("rune.sections.new")).icon(&ic::PLUS));
+                        .item(Item::new("section-new", t!("rune.sections.new")));
                     for section in &sections.doc.sections {
                         destinations = destinations.item(Item::new(format!("section:{}", section.id), section.name.clone()));
                     }
@@ -283,8 +283,8 @@ pub(super) fn render_section_header(s: &App, p: &Pal, sec: &Section, options: bo
                         .item(Item::new("edit", t!("rune.arc.manageFolders")))
                         .submenu("section", t!("rune.arc.sectionChats"), destinations)
                         .separator()
-                        .item(Item::new("archive", t!("rune.arc.archiveChats")).icon(&ic::ARROW_DOWN_TO_LINE))
-                        .item(Item::new("restore", t!("rune.arc.restoreChats")).icon(&ic::RESET))
+                        .item(Item::new("archive", t!("rune.arc.archiveChats")))
+                        .item(Item::new("restore", t!("rune.arc.restoreChats")))
                         .separator()
                         .item(Item::new("fold", if folded { t!("rune.navigation.section.expand") } else { t!("rune.navigation.section.collapse") }));
                     return popup::open(s, menu, press, tx, move |s: &mut App, picked, tx| match picked {

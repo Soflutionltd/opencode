@@ -2,6 +2,10 @@
 
 Release notes for OpenCode V2, newest first.
 
+## Soflution Desktop 0.0.38 (2026-12-24)
+
+- Align conversation and project context menu labels by removing leading icons while keeping submenu arrows and destructive action colors.
+
 ## Soflution Desktop 0.0.37 (2026-12-24)
 
 - Switch between Arc conversations and ArcCode projects without sharing chat history or drafts.

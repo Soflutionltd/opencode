@@ -281,7 +281,7 @@ pub(super) fn open_session_menu(
     if live {
         menu = menu.item(pin.clone());
     }
-    menu = menu.item(Item::new("rename", t!("common.rename")).icon(&ic::EDIT).enabled(!regenerating));
+    menu = menu.item(Item::new("rename", t!("common.rename")).enabled(!regenerating));
     if let Some(crate::session_menu::Line::Sub { id: sid, title, enabled, menu: sub }) = copy_sub {
         menu = menu.submenu_enabled(sid, title, enabled, sub);
     }
@@ -352,13 +352,13 @@ pub(super) fn open_session_menu(
         if s.active_session_id() == Some(id) && crate::servers::runtime::active(s) == server && s.can_fork_session() {
             fork = fork.item(Item::new("fork-message", t!("command.session.fork")));
         }
-        menu = menu.submenu_icon("fork", t!("rune.arc.fork"), &ic::FORK, fork);
+        menu = menu.submenu("fork", t!("rune.arc.fork"), fork);
         menu = menu.item(Item::new("window", t!("rune.arc.newWindow")).enabled(s.persists()));
-        menu = menu.separator().item(Item::new("archive", t!("common.archive")).icon(&ic::ARROW_DOWN_TO_LINE));
+        menu = menu.separator().item(Item::new("archive", t!("common.archive")));
     } else if live && archive_action == ArchiveAction::Unarchive {
-        menu = menu.item(Item::new("unarchive", t!("sidebar.inbox.unarchive")).icon(&ic::RESET));
+        menu = menu.item(Item::new("unarchive", t!("sidebar.inbox.unarchive")));
     }
-    menu = menu.item(Item::new("delete", format!("{}\u{2026}", t!("common.delete"))).icon(&ic::OUTLINE_TRASH).danger(true));
+    menu = menu.item(Item::new("delete", format!("{}\u{2026}", t!("common.delete"))).danger(true));
     let (srv, sid, suid) = (server.clone(), id.to_owned(), uid.to_owned());
     s.kernel.slots.get_mut(&crate::session_menu::MENUS).on = Some(target.clone());
     tx.instant();
