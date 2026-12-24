@@ -2,6 +2,7 @@
 #![forbid(unsafe_code)]
 mod auth;
 mod blobs;
+mod generate;
 mod media;
 mod message;
 mod read;
@@ -33,6 +34,7 @@ type Reply = Result<Json<Value>, Failure>;
 type Task = Box<dyn FnOnce(&mut Store) + Send>;
 struct Host {
     auth: Auth,
+    models: generate::Models,
     epoch: String,
     address: String,
     jobs: mpsc::Sender<Task>,
@@ -117,7 +119,12 @@ async fn access(State(host): State<Shared>, req: Request, next: Next) -> Respons
             "Local client required",
         )
         .into_response()
-    } else if !redeem && !host.auth.authorized(headers) {
+    } else if !redeem
+        && !host.auth.authorized(
+            headers,
+            !req.uri().path().starts_with("/api/experimental/generate"),
+        )
+    {
         denied().into_response()
     } else {
         next.run(req).await
@@ -199,6 +206,8 @@ fn router(host: Shared) -> Router {
             "/auth/connect/{code}",
             get(connect).head(|| async { StatusCode::METHOD_NOT_ALLOWED }),
         )
+        .route("/api/experimental/generate/text", post(generate::text))
+        .route("/api/experimental/generate", post(generate::text))
         .route("/api/project", get(read::projects))
         .route("/api/experimental/media/{hash}", get(media::get))
         .route("/api/experimental/blob", get(blobs::list))
@@ -225,6 +234,8 @@ struct Start {
     #[serde(rename = "dataDir")]
     data_dir: PathBuf,
     password: String,
+    #[serde(default, rename = "localModels")]
+    local_models: Vec<generate::Endpoint>,
 }
 
 #[tokio::main(flavor = "current_thread")]
@@ -264,7 +275,8 @@ async fn run() -> Result<(), &'static str> {
         }
         "database"
     })?;
-    drop(start);
+    let models = generate::Models::new(start.local_models)?;
+    drop(start.password);
     let listener = TcpListener::bind((std::net::Ipv4Addr::LOCALHOST, 0))
         .await
         .map_err(|_| "listener")?;
@@ -291,6 +303,7 @@ async fn run() -> Result<(), &'static str> {
     getrandom::fill(&mut epoch).map_err(|_| "space epoch")?;
     let app = router(Arc::new(Host {
         auth,
+        models,
         epoch: format!("{:032x}", u128::from_be_bytes(epoch)),
         address: address.clone(),
         jobs,

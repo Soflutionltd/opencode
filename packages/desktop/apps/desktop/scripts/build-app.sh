@@ -730,7 +730,10 @@ if [ "$BUNDLE_ID" = com.soflution.opencode.live ]; then
       SQLITE3_NO_PKG_CONFIG=1 cargo build --locked --release --manifest-path "$ROOT/../core/native/agent/Cargo.toml" \
         --target "$target_triple" --target-dir "$cli_dir/target"
       SQLITE3_NO_PKG_CONFIG=1 cargo build --locked --release --manifest-path "$ROOT/../core/native/agent/Cargo.toml" \
-        --target "$target_triple" --target-dir "$cli_dir/target" -p arccode-host
+        --target "$target_triple" --target-dir "$cli_dir/target" -p arccode-host -p arccode-extension
+      extension_host="$APP/Contents/MacOS/arccode-extension"
+      cp "$cli_dir/target/$target_triple/release/arccode-extension" "$extension_host"
+      codesign --force --sign - "$extension_host"
       native_server="$APP/Contents/MacOS/arccode-server"
       cp "$cli_dir/target/$target_triple/release/arccode-server" "$native_server"
       otool -L "$native_server" | grep -q '/usr/lib/libsqlite3.dylib' || { echo "ArcCode server requires system SQLite" >&2; exit 1; }

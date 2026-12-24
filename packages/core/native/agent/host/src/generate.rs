@@ -1,0 +1,126 @@
+use super::{Failure, Reply, Shared, failure, invalid};
+use arccode_agent_runtime::local;
+use axum::{
+    Json,
+    extract::{State, rejection::JsonRejection},
+    http::StatusCode,
+};
+use serde::Deserialize;
+use serde_json::json;
+use std::collections::HashSet;
+use tokio::sync::Semaphore;
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Endpoint {
+    #[serde(rename = "providerID")]
+    provider: String,
+    id: String,
+    port: std::num::NonZeroU16,
+}
+pub struct Models {
+    entries: Vec<Endpoint>,
+    slots: Semaphore,
+}
+impl Models {
+    pub fn new(entries: Vec<Endpoint>) -> Result<Self, &'static str> {
+        let mut keys = HashSet::new();
+        for entry in &entries {
+            if [&entry.provider, &entry.id]
+                .iter()
+                .any(|key| key.trim().is_empty() || key.chars().any(char::is_control))
+                || !keys.insert((&entry.provider, &entry.id))
+            {
+                return Err("invalid local model");
+            }
+        }
+        Ok(Self {
+            entries,
+            slots: Semaphore::new(4),
+        })
+    }
+}
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Model {
+    #[serde(rename = "providerID")]
+    provider: String,
+    id: String,
+    variant: Option<String>,
+}
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Input {
+    prompt: String,
+    model: Option<Model>,
+}
+
+fn unavailable() -> Failure {
+    failure(
+        StatusCode::SERVICE_UNAVAILABLE,
+        "ServiceUnavailableError",
+        "Local generation unavailable",
+    )
+}
+pub async fn text(State(host): State<Shared>, input: Result<Json<Input>, JsonRejection>) -> Reply {
+    let Json(input) = input.map_err(|_| invalid())?;
+    let models = &host.models;
+    let default = models.entries.first().ok_or_else(unavailable)?;
+    let entry = if let Some(model) = input.model {
+        let error = |tag: &str, status: StatusCode| {
+            Failure(
+                status,
+                json!({"_tag":tag,"providerID":model.provider,"modelID":model.id,"message":"Local model unavailable"}),
+            )
+        };
+        if !models
+            .entries
+            .iter()
+            .any(|entry| entry.provider == model.provider)
+        {
+            return Err(error("ProviderNotFoundError", StatusCode::NOT_FOUND));
+        }
+        let entry = models
+            .entries
+            .iter()
+            .find(|entry| entry.provider == model.provider && entry.id == model.id)
+            .ok_or_else(|| error("ModelNotFoundError", StatusCode::NOT_FOUND))?;
+        if model
+            .variant
+            .as_deref()
+            .is_some_and(|variant| variant != "default")
+        {
+            return Err(Failure(
+                StatusCode::UNPROCESSABLE_ENTITY,
+                json!({"_tag":"UnsupportedModelError","providerID":model.provider,"modelID":model.id,"capability":"variant","message":"Unsupported local variant"}),
+            ));
+        }
+        entry
+    } else {
+        default
+    };
+    let _slot = models.slots.try_acquire().map_err(|_| unavailable())?;
+    let text = local::generate(entry.port.get(), &entry.id, &input.prompt)
+        .await
+        .map_err(|err| {
+            let reason = match err {
+                local::Failure::Status(401 | 403) => "authentication",
+                local::Failure::Status(429) => "rate_limit",
+                local::Failure::Status(400 | 422) => "invalid_request",
+                local::Failure::Status(503) => "overloaded",
+                local::Failure::ContentFilter => "content_filter",
+                _ => "provider",
+            };
+            let mut error = json!({
+                "_tag": "ProviderRequestError",
+                "providerID": entry.provider,
+                "reason": reason,
+                "message": "Local generation failed"
+            });
+            if let local::Failure::Status(code) = err {
+                error["status"] = json!(code);
+            }
+            Failure(StatusCode::BAD_GATEWAY, error)
+        })?;
+    Ok(Json(json!({"data":{"text":text}})))
+}

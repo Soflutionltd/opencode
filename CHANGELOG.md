@@ -2,6 +2,11 @@
 
 Release notes for OpenCode V2, newest first.
 
+## Soflution Desktop 0.0.47 (2026-12-24)
+
+- Run opt-in JavaScript tool extensions in dedicated Rust processes with a bounded message channel and a per-request timeout. Existing plugins still use the current host.
+- Add authenticated local text generation to the standalone Rust server for explicitly configured loopback models. Interactive agent sessions still use the existing server.
+
 ## Soflution Desktop 0.0.46 (2026-12-24)
 
 - Bind Rust controls for active run state transitions, pending approvals and extension selection in the Mac server. Retain the existing execution host and plugin runtime.

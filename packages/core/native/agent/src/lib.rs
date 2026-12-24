@@ -2,6 +2,7 @@
 pub mod authorization;
 pub mod control;
 pub mod execution;
+pub mod extension;
 pub mod io;
 pub mod snapshot;
 pub mod storage;

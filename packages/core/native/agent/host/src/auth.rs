@@ -31,7 +31,7 @@ impl Auth {
         }
     }
 
-    pub fn authorized(&self, headers: &HeaderMap) -> bool {
+    pub fn authorized(&self, headers: &HeaderMap, allow_pair: bool) -> bool {
         let Some((scheme, encoded)) = headers
             .get(header::AUTHORIZATION)
             .and_then(|h| h.to_str().ok())
@@ -52,6 +52,9 @@ impl Auth {
         };
         if bool::from(self.password.ct_eq(&Sha256::digest(pass))) {
             return true;
+        }
+        if !allow_pair {
+            return false;
         }
         let Some((stamp, signature)) = std::str::from_utf8(pass)
             .ok()

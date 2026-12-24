@@ -47,6 +47,26 @@ host transactions stay on the original connection so reads see uncommitted
 writes and rollbacks remain atomic. Bun still hosts the HTTP service, session
 execution and plugins.
 
+## Isolated JavaScript tools
+
+The internal macOS build includes a separate Rust executable,
+`arccode-extension`. A package opts in by pointing its server entry to
+a self-contained `.arc.js` or `.arc.mjs` ES module. The native supervisor
+starts a short-lived discovery process and a fresh child per active generation.
+The child uses Boa, an empty environment and no module loader, filesystem,
+network or shell API. This is process separation, not an OS sandbox or a
+memory quota. Only install trusted packages.
+
+The default export has a string `id` and `setup(context)`. Setup receives
+JSON options and can register up to 64 tools through
+`context.tool.transform(editor => editor.add(tool))`. Each tool supplies
+a name, description, object input schema and an execute function returning
+`{ content: string }`. Setup may return a cleanup function. Promises must
+settle locally. Frames including JSON overhead and newline are limited to
+1 MiB. A failed or timed-out exchange (5 seconds) ends the worker without
+retrying the call in the main host. Other plugin formats and the orchestration
+of interactive sessions still require the previous runtime.
+
 ## Standalone read server
 
 The internal macOS build also packages the separate `arccode-server` executable
@@ -74,8 +94,20 @@ This process handles info, JSON pairing, project listing, session and message
 pages and lookups, pending inbox entries, media, blob metadata and byte ranges, and space sync.
 Without an effective per-location media flag, session messages use inline
 media. No request is forwarded to the live service. Session mutations, active
-streams, tools, approvals, plugin execution and model connections remain on
-the existing host. Do not select the read server as the desktop backend.
+streams, tools, approvals, plugin execution and remote model connections
+remain on the existing host. Do not select this server as the desktop backend.
+
+### Local text generation
+
+Optionally supply `localModels` in the same private launch object, an ordered
+list of unique `{ providerID, id, port }` entries. The first is the default.
+With this list, the launch credential can call
+`POST /api/experimental/generate/text` with `{ prompt, model?: { providerID, id } }`.
+Pairing tokens do not grant generation access. The handler independently
+submits a non-streaming chat completion to the selected loopback port,
+without forwarding client credentials. No tool calls, remote endpoints,
+variants or history writes are supported. A maximum of four requests can
+run concurrently. Without the list, generation is unavailable.
 
 For isolated performance checks, compare separate processes with identical
 temporary databases and empty profiles. Verify response bodies and decoded

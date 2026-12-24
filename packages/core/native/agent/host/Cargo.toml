@@ -1,6 +1,6 @@
 [package]
 name = "arccode-host"
-version = "0.0.46"
+version = "0.0.47"
 edition = "2024"
 publish = false
 license = "MIT"
@@ -10,6 +10,7 @@ name = "arccode-server"
 path = "src/main.rs"
 
 [dependencies]
+arccode-agent-runtime = { path = "../runtime" }
 arccode-server = { path = "../server" }
 axum = { version = "0.8.9", default-features = false, features = ["http1", "json", "tokio", "query"] }
 base64 = "0.23"

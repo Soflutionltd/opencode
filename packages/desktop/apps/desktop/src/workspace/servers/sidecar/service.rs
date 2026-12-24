@@ -221,6 +221,18 @@ impl Contender {
         let Some((program, args)) = command.split_first() else {
             return Err(opencode_i18n::t!("rune.sidecar.missingCommand").into());
         };
+        #[cfg(target_os = "macos")]
+        let env = &{
+            let mut vars = env.clone();
+            vars.remove("ARCCODE_EXTENSION_EXECUTABLE");
+            if let Ok(app) = std::env::current_exe() {
+                let worker = app.with_file_name("arccode-extension");
+                if worker.is_file() {
+                    vars.insert("ARCCODE_EXTENSION_EXECUTABLE".into(), worker.to_string_lossy().into_owned());
+                }
+            }
+            vars
+        };
         let mut child = process::spawn_detached(program, args, env).map_err(start_failed)?;
         let pid = child.id();
         let stderr = Arc::new(Mutex::new(Vec::new()));

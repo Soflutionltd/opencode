@@ -4,11 +4,21 @@ import type { BunPlugin } from "bun"
 // when the desktop stages the CLI outside the application bundle.
 export function agentPolicy(
   binary: string,
-  onLoad?: (component: "scheduler" | "snapshots" | "permissions" | "storage" | "transfer" | "control") => void,
+  onLoad?: (
+    component: "scheduler" | "snapshots" | "permissions" | "storage" | "transfer" | "control" | "extension",
+  ) => void,
 ): BunPlugin {
   return {
     name: "arccode-agent",
     setup(build) {
+      build.onLoad({ filter: /[/\\]plugin[/\\]native-extension\.ts$/ }, () => {
+        onLoad?.("extension")
+        return {
+          contents: `const { ExtensionWorker } = require(${JSON.stringify(binary)})
+          export const start = () => ExtensionWorker.start()`,
+          loader: "js",
+        }
+      })
       build.onLoad({ filter: /[/\\]core[/\\]src[/\\]runtime-control\.ts$/ }, () => {
         onLoad?.("control")
         return {

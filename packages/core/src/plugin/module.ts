@@ -15,6 +15,7 @@ import { fileURLToPath, pathToFileURL } from "url"
 import type { ConfigPluginSource } from "../config/plugin/source.js"
 import type { Generation } from "../plugin.js"
 import { readGuiFiles } from "./gui.js"
+import { isolated } from "./isolated.js"
 import { PluginPromise } from "./promise.js"
 import { Config } from "../config.js"
 import { ManagedPolicy } from "../managed-policy.js"
@@ -89,7 +90,10 @@ const IGNORED_GUI_DIRS = [".git", "node_modules", "target"]
 
 function watchTarget(file: string, ignore?: readonly string[]): Promise<Watcher.WatchInput> {
   return stat(file).then(
-    (info) => (info.isDirectory() ? { path: file, type: "directory", ...(ignore?.length ? { ignore } : {}) } : { path: file, type: "file" }),
+    (info) =>
+      info.isDirectory()
+        ? { path: file, type: "directory", ...(ignore?.length ? { ignore } : {}) }
+        : { path: file, type: "file" },
     (cause) => {
       if (path.dirname(file) === file) throw cause
       return watchTarget(path.dirname(file))
@@ -152,7 +156,7 @@ const load = Effect.fn("PluginModule.load")(function* (
   // A package with only a GUI part (and maybe a TUI part) has nothing to run here: its id is its package name, and its
   // other parts load from this listing.
   const server = entrypoint
-    ? yield* loadServer(entrypoint, local ? sources : undefined, installed?.revision)
+    ? yield* loadServer(entrypoint, local ? sources : undefined, installed?.revision, watch)
     : undefined
   const plugin = server?.plugin ?? {
     id: Host.packageID(installed ?? { directory: operation.target }),
@@ -260,7 +264,20 @@ const loadServer = Effect.fn("PluginModule.loadServer")(function* (
   entrypoint: string,
   sources: ReturnType<typeof createPluginSources> | undefined,
   revision: string | undefined,
+  watch: (file: string) => Effect.Effect<void>,
 ) {
+  const file = entrypoint.startsWith("file:") ? fileURLToPath(entrypoint) : entrypoint
+  if (/\.arc\.m?js$/i.test(file)) {
+    if (sources) yield* watch(file)
+    return yield* Effect.tryPromise({
+      try: async () => {
+        const info = await stat(file)
+        if (!info.isFile() || info.size > 1024 * 1024) throw new Error("Invalid extension file")
+        return isolated(await readFile(file, "utf8"))
+      },
+      catch: (cause) => new LoadError({ message: "Unable to open isolated extension", cause }),
+    })
+  }
   const loaded = yield* Effect.promise(() =>
     sources ? sources.read(entrypoint) : Host.load(entrypoint).then((module) => ({ module, version: revision })),
   )

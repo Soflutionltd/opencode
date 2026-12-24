@@ -19,6 +19,10 @@ impl Drop for Process {
 }
 
 fn start(db: &Path, data_dir: &Path) -> (Process, String) {
+    configured(db, data_dir, json!([]))
+}
+
+fn configured(db: &Path, data_dir: &Path, models: Value) -> (Process, String) {
     let mut child = Process(
         Command::new(env!("CARGO_BIN_EXE_arccode-server"))
             .env_clear()
@@ -36,7 +40,7 @@ fn start(db: &Path, data_dir: &Path) -> (Process, String) {
     writeln!(
         child.0.stdin.as_mut().unwrap(),
         "{}",
-        json!({"database":db,"dataDir":data_dir,"password":password})
+        json!({"database":db,"dataDir":data_dir,"password":password,"localModels":models})
     )
     .unwrap();
     (child, password)
@@ -248,6 +252,19 @@ async fn read_server_works_without_a_script_runtime() {
             .status()
             .is_success()
     );
+    for route in [
+        "/api/experimental/generate",
+        "/api/experimental/generate/text",
+    ] {
+        let response = client
+            .post(format!("{url}{route}"))
+            .basic_auth("opencode", token["token"].as_str())
+            .json(&json!({"prompt":"Test"}))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::UNAUTHORIZED);
+    }
     assert_eq!(read("/api/project").await.as_array().unwrap().len(), 1);
     assert_eq!(
         read("/api/project?archived=true")
@@ -476,4 +493,110 @@ async fn read_server_works_without_a_script_runtime() {
         tokio::time::sleep(Duration::from_millis(30)).await;
     }
     panic!("server did not stop when the supervisor disconnected");
+}
+
+#[tokio::test]
+async fn local_generation_does_not_create_history_or_forward_server_credentials() {
+    use axum::{Json, Router, http::HeaderMap, routing::post};
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let endpoint = Router::new().route(
+        "/v1/chat/completions",
+        post(|headers: HeaderMap, Json(body): Json<Value>| async move {
+            assert!(!headers.contains_key("authorization"));
+            assert_eq!(body["model"], "local-model");
+            if body["messages"][0]["content"] == "Filter" {
+                return Json(json!({"choices":[{"finish_reason":"content_filter"}]}));
+            }
+            if body["messages"][0]["content"] == "Tools" {
+                return Json(json!({"choices":[{"message":{"role":"assistant","content":"invalid","tool_calls":[{}]}}]}));
+            }
+            assert_eq!(body["messages"], json!([{"role":"user","content":"Test"}]));
+            Json(json!({"choices":[{"message":{"role":"assistant","content":"Tested"}}]}))
+        }),
+    );
+    let server = tokio::spawn(async move { axum::serve(listener, endpoint).await.unwrap() });
+    let directory = tempfile::tempdir().unwrap();
+    let path = directory.path().join("catalog.sqlite");
+    fixture(&path);
+    let before = std::fs::read(&path).unwrap();
+    let (mut child, password) = configured(
+        &path,
+        directory.path(),
+        json!([{"id":"local-model","providerID":"local","port":port}]),
+    );
+    let mut line = String::new();
+    BufReader::new(child.0.stdout.take().unwrap())
+        .read_line(&mut line)
+        .unwrap();
+    let ready: Value = serde_json::from_str(&line).unwrap();
+    let url = format!(
+        "{}/api/experimental/generate/text",
+        ready["url"].as_str().unwrap()
+    );
+    let client = Client::builder()
+        .no_proxy()
+        .timeout(Duration::from_secs(5))
+        .build()
+        .unwrap();
+    assert_eq!(
+        client
+            .post(&url)
+            .json(&json!({"prompt":"Test"}))
+            .send()
+            .await
+            .unwrap()
+            .status(),
+        StatusCode::UNAUTHORIZED
+    );
+    let request = |body: Value| {
+        client
+            .post(&url)
+            .basic_auth("opencode", Some(&password))
+            .json(&body)
+    };
+    for (model, expected) in [
+        (json!({"providerID":"local","id":"other"}), 404),
+        (json!({"providerID":"remote","id":"local-model"}), 404),
+        (
+            json!({"providerID":"local","id":"local-model","variant":"unknown"}),
+            422,
+        ),
+        (
+            json!({"providerID":"local","id":"local-model","port":port}),
+            400,
+        ),
+    ] {
+        assert_eq!(
+            request(json!({"prompt":"Test","model":model}))
+                .send()
+                .await
+                .unwrap()
+                .status()
+                .as_u16(),
+            expected
+        );
+    }
+    for (prompt, reason) in [("Filter", "content_filter"), ("Tools", "provider")] {
+        let response = request(json!({"prompt":prompt})).send().await.unwrap();
+        assert_eq!(response.status(), StatusCode::BAD_GATEWAY);
+        assert_eq!(response.json::<Value>().await.unwrap()["reason"], reason);
+    }
+    for body in [
+        json!({"prompt":"Test"}),
+        json!({"prompt":"Test","model":{"id":"local-model","providerID":"local"}}),
+    ] {
+        let response = request(body)
+            .send()
+            .await
+            .unwrap()
+            .error_for_status()
+            .unwrap()
+            .json::<Value>()
+            .await
+            .unwrap();
+        assert_eq!(response, json!({"data":{"text":"Tested"}}));
+    }
+    assert_eq!(std::fs::read(&path).unwrap(), before);
+    server.abort();
 }

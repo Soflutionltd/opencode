@@ -6,6 +6,9 @@ if (!binary) throw new Error("Set ARCCODE_AGENT_BINARY to the absolute path of t
 Bun.plugin(agentPolicy(binary))
 const policy = await import("../../core/src/session/runner/agent-policy.js")
 const binding = require(binary)
+const extension = await import("../../core/src/plugin/native-extension.js")
+if (typeof binding.ExtensionWorker?.start !== "function" || typeof extension.start !== "function")
+  throw new Error("Missing isolated extension worker")
 const control = await import("../../core/src/runtime-control.js")
 for (const name of ["RunState", "ApprovalIndex", "PluginPlan"] as const) {
   if (typeof binding[name] !== "function" || control[name] !== binding[name])

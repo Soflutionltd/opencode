@@ -264,10 +264,12 @@ export default { path: file, sha256: ${JSON.stringify(ripgrep.sha256)} }`
   }
   if (
     arc &&
-    ["scheduler", "snapshots", "permissions", "storage", "transfer", "control"].some((part) => !bound.has(part))
+    ["scheduler", "snapshots", "permissions", "storage", "transfer", "control", "extension"].some(
+      (part) => !bound.has(part),
+    )
   )
     throw new Error(
-      "ArcCode did not bind native runtime control, scheduler, permissions, storage, transfers and snapshot codec",
+      "ArcCode did not bind native runtime control, isolated extensions, scheduler, permissions, storage, transfers and snapshot codec",
     )
   verifySimulationGraph(simulationInputs)
   const executableName = item.os === "win32" ? `${binary}.exe` : binary
