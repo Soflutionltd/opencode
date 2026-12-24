@@ -2,6 +2,12 @@
 
 Release notes for OpenCode V2, newest first.
 
+## Soflution Desktop 0.0.48 (2026-12-24)
+
+- Add opt-in interactive sessions to the standalone Rust server, with per-project storage, durable prompt admission, history, interruption and restart recovery.
+- Support one-time tool approval and rejection for isolated JavaScript extensions with compatible local models. Add direct text-only connections to explicitly selected native Claude and Codex clients on macOS.
+- Keep the existing desktop backend and live data unchanged while native coverage is incomplete.
+
 ## Soflution Desktop 0.0.47 (2026-12-24)
 
 - Run opt-in JavaScript tool extensions in dedicated Rust processes with a bounded message channel and a per-request timeout. Existing plugins still use the current host.

@@ -62,7 +62,7 @@ pub async fn projects(State(host): State<Shared>, Query(query): Query<Projects>)
     .await
 }
 
-fn session_info(mut row: Value) -> Value {
+pub(super) fn session_info(mut row: Value) -> Value {
     let mut metadata = row["metadata"].take();
     if let Some(fields) = metadata.as_object_mut()
         && fields.remove("$opencode_experimental_cwd").is_some()

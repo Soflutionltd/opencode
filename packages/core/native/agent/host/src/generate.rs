@@ -14,18 +14,25 @@ use tokio::sync::Semaphore;
 #[serde(deny_unknown_fields)]
 pub struct Endpoint {
     #[serde(rename = "providerID")]
-    provider: String,
-    id: String,
-    port: std::num::NonZeroU16,
+    pub(super) provider: String,
+    pub(super) id: String,
+    pub(super) port: Option<std::num::NonZeroU16>,
+    pub(super) client: Option<super::clients::Client>,
 }
 pub struct Models {
-    entries: Vec<Endpoint>,
-    slots: Semaphore,
+    pub(super) entries: Vec<Endpoint>,
+    pub(super) slots: Semaphore,
+    pub(super) workers: Semaphore,
 }
 impl Models {
     pub fn new(entries: Vec<Endpoint>) -> Result<Self, &'static str> {
         let mut keys = HashSet::new();
         for entry in &entries {
+            match (&entry.port, &entry.client) {
+                (Some(_), None) => (),
+                (None, Some(client)) if client.valid(&entry.provider, &entry.id) => (),
+                _ => return Err("invalid model transport"),
+            }
             if [&entry.provider, &entry.id]
                 .iter()
                 .any(|key| key.trim().is_empty() || key.chars().any(char::is_control))
@@ -37,16 +44,17 @@ impl Models {
         Ok(Self {
             entries,
             slots: Semaphore::new(4),
+            workers: Semaphore::new(4),
         })
     }
 }
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
-struct Model {
+pub(super) struct Model {
     #[serde(rename = "providerID")]
-    provider: String,
-    id: String,
-    variant: Option<String>,
+    pub(super) provider: String,
+    pub(super) id: String,
+    pub(super) variant: Option<String>,
 }
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -62,11 +70,9 @@ fn unavailable() -> Failure {
         "Local generation unavailable",
     )
 }
-pub async fn text(State(host): State<Shared>, input: Result<Json<Input>, JsonRejection>) -> Reply {
-    let Json(input) = input.map_err(|_| invalid())?;
-    let models = &host.models;
+pub(super) fn select(models: &Models, requested: Option<Model>) -> Result<&Endpoint, Failure> {
     let default = models.entries.first().ok_or_else(unavailable)?;
-    let entry = if let Some(model) = input.model {
+    let entry = if let Some(model) = requested {
         let error = |tag: &str, status: StatusCode| {
             Failure(
                 status,
@@ -99,28 +105,38 @@ pub async fn text(State(host): State<Shared>, input: Result<Json<Input>, JsonRej
     } else {
         default
     };
+    Ok(entry)
+}
+pub async fn text(State(host): State<Shared>, input: Result<Json<Input>, JsonRejection>) -> Reply {
+    let Json(input) = input.map_err(|_| invalid())?;
+    let models = &host.models;
+    let entry = select(models, input.model)?;
     let _slot = models.slots.try_acquire().map_err(|_| unavailable())?;
-    let text = local::generate(entry.port.get(), &entry.id, &input.prompt)
-        .await
-        .map_err(|err| {
-            let reason = match err {
-                local::Failure::Status(401 | 403) => "authentication",
-                local::Failure::Status(429) => "rate_limit",
-                local::Failure::Status(400 | 422) => "invalid_request",
-                local::Failure::Status(503) => "overloaded",
-                local::Failure::ContentFilter => "content_filter",
-                _ => "provider",
-            };
-            let mut error = json!({
-                "_tag": "ProviderRequestError",
-                "providerID": entry.provider,
-                "reason": reason,
-                "message": "Local generation failed"
-            });
-            if let local::Failure::Status(code) = err {
-                error["status"] = json!(code);
-            }
-            Failure(StatusCode::BAD_GATEWAY, error)
-        })?;
+    let text = local::generate(
+        entry.port.ok_or_else(unavailable)?.get(),
+        &entry.id,
+        &input.prompt,
+    )
+    .await
+    .map_err(|err| {
+        let reason = match err {
+            local::Failure::Status(401 | 403) => "authentication",
+            local::Failure::Status(429) => "rate_limit",
+            local::Failure::Status(400 | 422) => "invalid_request",
+            local::Failure::Status(503) => "overloaded",
+            local::Failure::ContentFilter => "content_filter",
+            _ => "provider",
+        };
+        let mut error = json!({
+            "_tag": "ProviderRequestError",
+            "providerID": entry.provider,
+            "reason": reason,
+            "message": "Local generation failed"
+        });
+        if let local::Failure::Status(code) = err {
+            error["status"] = json!(code);
+        }
+        Failure(StatusCode::BAD_GATEWAY, error)
+    })?;
     Ok(Json(json!({"data":{"text":text}})))
 }

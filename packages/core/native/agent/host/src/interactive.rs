@@ -1,0 +1,378 @@
+use super::{
+    Failure, Host, Reply, Shared, extensions::Tools, generate, invalid, permissions::Approvals,
+    read, unavailable,
+};
+use arccode_agent_runtime::local::{self, Answer};
+use arccode_server::conversation::{Step, id};
+use axum::{
+    Json,
+    extract::{Path, State},
+    http::StatusCode,
+};
+use serde::Deserialize;
+use serde_json::json;
+use std::{collections::BTreeMap, path::PathBuf, sync::Arc};
+use tokio::sync::{Mutex, oneshot, watch};
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Profile {
+    pub directory: PathBuf,
+    #[serde(default)]
+    pub extensions: Vec<PathBuf>,
+}
+
+#[derive(Default)]
+pub struct StateMap {
+    pub permissions: Approvals,
+    running: BTreeMap<String, watch::Sender<bool>>,
+    stopping: bool,
+}
+
+impl Host {
+    pub fn live(&self) -> Result<&Mutex<StateMap>, Failure> {
+        self.interactive.as_ref().ok_or_else(unavailable)
+    }
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Session {
+    id: Option<String>,
+    model: Option<generate::Model>,
+    title: Option<String>,
+}
+
+pub(super) fn key(candidate: Option<String>, prefix: &str) -> Result<String, Failure> {
+    match candidate {
+        None => id(prefix).map_err(|_| unavailable()),
+        Some(text)
+            if text.starts_with(prefix)
+                && text.len() <= 128
+                && text
+                    .bytes()
+                    .all(|c| c.is_ascii_alphanumeric() || matches!(c, b'_' | b'-')) =>
+        {
+            Ok(text)
+        }
+        _ => Err(invalid()),
+    }
+}
+
+pub async fn create(State(host): State<Shared>, Json(input): Json<Session>) -> Reply {
+    host.live()?;
+    let sid = key(input.id, "ses")?;
+    let endpoint = generate::select(&host.models, input.model)?;
+    let model = json!({"providerID":endpoint.provider,"id":endpoint.id,"variant":"default"});
+    let title = input.title.unwrap_or_default();
+    host.read(move |db| {
+        let row = db
+            .create_native(&sid, &title, &model)
+            .map_err(|_| unavailable())?;
+        Ok(Json(json!({"data":read::session_info(row)})))
+    })
+    .await
+}
+
+pub async fn active(State(host): State<Shared>) -> Reply {
+    let guard = host.live()?.lock().await;
+    let map = guard
+        .running
+        .keys()
+        .map(|sid| (sid.clone(), json!({"type":"running"})))
+        .collect::<serde_json::Map<_, _>>();
+    Ok(Json(json!({"data":map})))
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Prompt {
+    id: Option<String>,
+    text: String,
+    delivery: Option<String>,
+}
+
+pub async fn prompt(
+    State(host): State<Shared>,
+    Path(sid): Path<String>,
+    Json(input): Json<Prompt>,
+) -> Reply {
+    host.live()?;
+    let mid = key(input.id, "msg")?;
+    let delivery = input.delivery.unwrap_or_else(|| "steer".into());
+    if !matches!(delivery.as_str(), "steer" | "queue")
+        || input.text.trim().is_empty()
+        || input.text.len() > 128 * 1024
+    {
+        return Err(invalid());
+    }
+    // Once an admission starts, losing the HTTP client must not lose the wake.
+    tokio::spawn(async move {
+        let mut state = host.live()?.lock().await;
+        if state.stopping {
+            return Err(unavailable());
+        }
+        let owner = sid.clone();
+        let admission = host
+            .read(move |db| {
+                read::require_session(db, &owner)?;
+                db.admit_native(&owner, &mid, &input.text, &delivery)
+                    .map_err(|_| unavailable())?
+                    .ok_or_else(|| {
+                        super::failure(
+                            StatusCode::CONFLICT,
+                            "ConflictError",
+                            "Message already belongs to another session",
+                        )
+                    })
+            })
+            .await?;
+        if admission.pending {
+            wake(&mut state, &host, sid);
+        }
+        Ok(Json(json!({"data":admission.item})))
+    })
+    .await
+    .map_err(|_| unavailable())?
+}
+
+pub fn wake(state: &mut StateMap, host: &Shared, sid: String) {
+    if state.running.contains_key(&sid) {
+        return;
+    }
+    let (interrupt, receiver) = watch::channel(false);
+    state.running.insert(sid.clone(), interrupt);
+    let shared = Arc::clone(host);
+    tokio::spawn(async move {
+        if drain(&shared, &sid, receiver).await.is_err() {
+            if let Ok(lock) = shared.live() {
+                let mut state = lock.lock().await;
+                state.permissions.cancel(&sid);
+                state.running.remove(&sid);
+                state.stopping = true;
+                for sender in state.running.values() {
+                    sender.send_replace(true);
+                }
+            }
+            eprintln!("ArcCode session storage failed. Restart before admitting prompts.");
+        }
+    });
+}
+
+async fn drain(host: &Shared, sid: &str, mut stop: watch::Receiver<bool>) -> Result<(), Failure> {
+    loop {
+        let step = {
+            let mut state = host.live()?.lock().await;
+            if state.stopping {
+                state.running.remove(sid);
+                return Ok(());
+            }
+            let owner = sid.to_owned();
+            let Some(step) = host
+                .persist(move |db| db.next_native(&owner).map_err(|_| unavailable()))
+                .await?
+            else {
+                state.running.remove(sid);
+                return Ok(());
+            };
+            step
+        };
+        let answer = tokio::select! {
+            biased;
+            _=stop.wait_for(|signal|*signal)=>None,
+            reply=run(host,sid,step)=>Some(reply)
+        };
+        let mut state = host.live()?.lock().await;
+        state.permissions.cancel(sid);
+        let (outcome, text) = match answer {
+            _ if *stop.borrow() => ("interrupted", None),
+            None => ("interrupted", None),
+            Some(Ok(text)) => ("succeeded", Some(text)),
+            Some(Err(_)) => ("failed", None),
+        };
+        let owner = sid.to_owned();
+        host.persist(move |db| {
+            db.finish_native(&owner, outcome, text)
+                .map_err(|_| unavailable())
+        })
+        .await?;
+        if let Some(sender) = state.running.get(sid) {
+            sender.send_replace(false);
+        }
+    }
+}
+
+async fn run(host: &Shared, sid: &str, mut step: Step) -> Result<String, Failure> {
+    let _workers = if host.sources.is_empty() {
+        None
+    } else {
+        Some(
+            host.models
+                .workers
+                .acquire()
+                .await
+                .map_err(|_| unavailable())?,
+        )
+    };
+    let tools = Tools::load(&host.sources)
+        .await
+        .map_err(|_| unavailable())?;
+    for number in 0..=8 {
+        let model = serde_json::from_value(step.model).map_err(|_| invalid())?;
+        let endpoint = generate::select(&host.models, Some(model))?;
+        let answer = {
+            let _slot = host
+                .models
+                .slots
+                .acquire()
+                .await
+                .map_err(|_| unavailable())?;
+            match &endpoint.client {
+                Some(client) => Answer::Text(
+                    client
+                        .answer(&step.messages)
+                        .await
+                        .map_err(|_| unavailable())?,
+                ),
+                None => local::complete(
+                    endpoint.port.ok_or_else(unavailable)?.get(),
+                    &endpoint.id,
+                    &step.messages,
+                    &tools.definitions,
+                )
+                .await
+                .map_err(|_| unavailable())?,
+            }
+        };
+        match answer {
+            Answer::Text(text) => {
+                tools.close().await.map_err(|_| unavailable())?;
+                return Ok(text);
+            }
+            Answer::Call {
+                id: call_id,
+                name,
+                input,
+            } => {
+                if number == 8 {
+                    return Err(unavailable());
+                }
+                let key = id("per").map_err(|_| unavailable())?;
+                let (send, receive) = oneshot::channel();
+                let request = json!({"id":key,"sessionID":sid,"action":format!("extension.{name}"),"resources":[input.to_string()],"metadata":{"tool":name,"input":input}});
+                host.live()?
+                    .lock()
+                    .await
+                    .permissions
+                    .ask(sid, request, Some(send))?;
+                if !receive.await.map_err(|_| unavailable())? {
+                    return Err(super::denied());
+                }
+                let text = tools.call(&name, &input).await.map_err(|_| unavailable())?;
+                let part = json!({"type":"tool","id":call_id,"name":name,"state":{"status":"completed","input":input,"content":[{"type":"text","text":text}]}});
+                let owner = sid.to_owned();
+                step = host
+                    .persist(move |db| db.native_tool(&owner, part).map_err(|_| unavailable()))
+                    .await?;
+            }
+        }
+    }
+    Err(unavailable())
+}
+
+pub async fn wait(
+    State(host): State<Shared>,
+    Path(sid): Path<String>,
+) -> Result<StatusCode, Failure> {
+    let owner = sid.clone();
+    host.read(move |db| read::require_session(db, &owner))
+        .await?;
+    let receiver = host
+        .live()?
+        .lock()
+        .await
+        .running
+        .get(&sid)
+        .map(watch::Sender::subscribe);
+    if let Some(mut pending) = receiver {
+        while pending.changed().await.is_ok() {}
+    }
+    Ok(StatusCode::NO_CONTENT)
+}
+
+pub async fn interrupt(State(host): State<Shared>, Path(sid): Path<String>) -> Reply {
+    let owner = sid.clone();
+    host.read(move |db| read::require_session(db, &owner))
+        .await?;
+    let state = host.live()?.lock().await;
+    let interrupted = state
+        .running
+        .get(&sid)
+        .is_some_and(|sender| !sender.send_replace(true));
+    Ok(Json(json!({"interrupted":interrupted})))
+}
+
+pub async fn stop(host: &Shared) {
+    if let Some(lock) = &host.interactive {
+        let mut state = lock.lock().await;
+        state.stopping = true;
+        for sender in state.running.values() {
+            sender.send_replace(true);
+        }
+    }
+}
+
+pub async fn drained(lock: &Mutex<StateMap>) {
+    let pending = lock
+        .lock()
+        .await
+        .running
+        .values()
+        .map(watch::Sender::subscribe)
+        .collect::<Vec<_>>();
+    for mut receiver in pending {
+        while receiver.changed().await.is_ok() {}
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{Task, auth::Auth};
+    use arccode_server::Store;
+
+    #[tokio::test]
+    async fn completed_work_waits_for_storage_capacity() {
+        let (jobs, mut queue) = tokio::sync::mpsc::channel::<Task>(1);
+        let host = Host {
+            auth: Auth::new(&"a".repeat(32)),
+            models: generate::Models::new(vec![]).unwrap(),
+            interactive: Some(Default::default()),
+            sources: vec![],
+            epoch: String::new(),
+            address: String::new(),
+            jobs,
+        };
+        let dir = tempfile::tempdir().unwrap();
+        let mut store = Store::interactive(
+            &dir.path().join("interactive.sqlite"),
+            dir.path(),
+            dir.path(),
+        )
+        .unwrap();
+        let permit = host.jobs.reserve().await.unwrap();
+        assert!(host.read(|_| Ok(())).await.is_err());
+        let write = host.persist(|db| {
+            db.create_native("ses_a", "", &json!({"id":"local","providerID":"local"}))
+                .map_err(|_| unavailable())
+        });
+        tokio::pin!(write);
+        assert!(futures_util::poll!(&mut write).is_pending());
+        drop(permit);
+        let (saved, ()) = tokio::join!(write, async {
+            queue.recv().await.unwrap()(&mut store);
+        });
+        assert!(saved.is_ok());
+        assert!(store.session("ses_a").unwrap().is_some());
+    }
+}

@@ -64,10 +64,11 @@ a name, description, object input schema and an execute function returning
 `{ content: string }`. Setup may return a cleanup function. Promises must
 settle locally. Frames including JSON overhead and newline are limited to
 1 MiB. A failed or timed-out exchange (5 seconds) ends the worker without
-retrying the call in the main host. Other plugin formats and the orchestration
-of interactive sessions still require the previous runtime.
+retrying the call in the main host. Other plugin formats and live desktop sessions still require the previous runtime.
 
-## Standalone read server
+## Standalone server
+
+### Read-only mode (default)
 
 The internal macOS build also packages the separate `arccode-server` executable
 from the `arccode-host` crate. It runs without a JS runtime. The desktop does
@@ -109,11 +110,56 @@ without forwarding client credentials. No tool calls, remote endpoints,
 variants or history writes are supported. A maximum of four requests can
 run concurrently. Without the list, generation is unavailable.
 
+### Interactive mode (isolated profiles only)
+
+Set `interactive` in the private launch object to `{ directory, extensions? }`.
+Supply an absolute existing project directory, an existing private `dataDir`,
+and `database` equal to `<dataDir>/interactive.sqlite`. This opens a single-owner,
+single-project database and returns `readOnly: false`. Use a new directory
+outside any synced profile. Existing files must match the interactive format
+and the project's canonical path. Pairing is unavailable. Use the launch
+credential for every request. Never import this database into desktop history.
+
+At least one `localModels` entry is required. Create a session with
+`POST /api/session` and an optional `model` selected from the allowlist.
+Submit `{ text, id?, delivery? }` to `POST /api/session/{session}/prompt`.
+Admission is durable and duplicate user message IDs preserve the first input.
+Each prompt is delivered in a separate transaction. Steered prompts precede
+queued prompts between runs. Read messages after
+`POST /api/experimental/session/{session}/wait`, or interrupt with
+`POST /api/session/{session}/interrupt`. On restart, pending prompts resume
+and in-flight work is marked interrupted to avoid duplicate calls.
+
+For tool-capable loopback models, `extensions` accepts up to eight absolute
+`.arc.js` or `.arc.mjs` paths. Workers are per prompt. Each tool call needs
+a fresh decision. Read `GET /api/session/{session}/permission`, then send
+`{ decision: "once" }` or `{ decision: "reject" }` to
+`POST /api/session/{session}/permission/{request}/reply`. Persistent grants
+are unsupported. The limit is eight tool calls per prompt.
+
+For macOS text-only sessions the supervisor can instead supply entries
+`{ providerID, id: "default", client: { kind, executable } }`. Both providerID
+and kind must be `claude` or both must be `codex`. The trusted supervisor must
+select a verified native executable by absolute path, isolate the profile and
+provide the client's authenticated environment (HOME for Claude, CODEX_HOME
+for Codex). No shell wrappers, command-line credentials or HTTP-supplied paths.
+The selected external client handles authentication, model defaults and network
+requests. Each request sends the session text history to that client in a
+temporary working directory. Client-local chat persistence is disabled.
+These profiles cannot load extensions. The stateless generation endpoint
+only supports loopback ports.
+
+This mode does not implement the desktop event stream, terminal, complete
+permission policy, remote account management or general plugin lifecycle.
+Keep the existing server for the desktop until those features are verified.
+
+### Measurement
+
 For isolated performance checks, compare separate processes with identical
 temporary databases and empty profiles. Verify response bodies and decoded
 pagination cursors before timing requests. Alternate launch order. Measure
 time to authenticated info, resident memory after warmup and latency and
-throughput on the same queries. An optimized read-only executable and a
+throughput on the same queries. An optimized standalone executable and a
 full service loaded from source have different startup work. These figures
 cannot predict desktop memory or generation speed.
 

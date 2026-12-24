@@ -1,10 +1,14 @@
-//! Supervised, loopback-only read server. The parent owns a private input pipe.
+//! Supervised, loopback-only server. The parent owns a private input pipe.
 #![forbid(unsafe_code)]
 mod auth;
 mod blobs;
+mod clients;
+mod extensions;
 mod generate;
+mod interactive;
 mod media;
 mod message;
+mod permissions;
 mod read;
 
 use arccode_server::Store;
@@ -35,6 +39,8 @@ type Task = Box<dyn FnOnce(&mut Store) + Send>;
 struct Host {
     auth: Auth,
     models: generate::Models,
+    interactive: Option<tokio::sync::Mutex<interactive::StateMap>>,
+    sources: Vec<String>,
     epoch: String,
     address: String,
     jobs: mpsc::Sender<Task>,
@@ -78,6 +84,21 @@ fn denied() -> Failure {
 }
 
 impl Host {
+    // A saturated read queue must never discard an admitted step or its result.
+    async fn persist<T: Send + 'static>(
+        &self,
+        action: impl FnOnce(&mut Store) -> Result<T, Failure> + Send + 'static,
+    ) -> Result<T, Failure> {
+        let (reply, rx) = oneshot::channel();
+        self.jobs
+            .send(Box::new(move |store| {
+                let _ = reply.send(action(store));
+            }))
+            .await
+            .map_err(|_| unavailable())?;
+        rx.await.map_err(|_| unavailable())?
+    }
+
     async fn read<T: Send + 'static>(
         &self,
         action: impl FnOnce(&mut Store) -> Result<T, Failure> + Send + 'static,
@@ -122,7 +143,8 @@ async fn access(State(host): State<Shared>, req: Request, next: Next) -> Respons
     } else if !redeem
         && !host.auth.authorized(
             headers,
-            !req.uri().path().starts_with("/api/experimental/generate"),
+            host.interactive.is_none()
+                && !req.uri().path().starts_with("/api/experimental/generate"),
         )
     {
         denied().into_response()
@@ -185,7 +207,7 @@ async fn info(State(host): State<Shared>) -> Json<Value> {
     Json(
         json!({"version":env!("CARGO_PKG_VERSION"),"pid":std::process::id(),
       "urls":[format!("http://{}",host.address)],"paths":{"tmp":std::env::temp_dir()},
-      "capabilities":{"persistentPty":false,"readOnly":true}}),
+      "capabilities":{"persistentPty":false,"readOnly":host.interactive.is_none()}}),
     )
 }
 
@@ -198,14 +220,47 @@ async fn unsupported() -> Failure {
 }
 
 fn router(host: Shared) -> Router {
-    Router::new()
+    let router = if host.interactive.is_some() {
+        Router::new()
+            .route(
+                "/api/session",
+                get(read::sessions).post(interactive::create),
+            )
+            .route("/api/session/active", get(interactive::active))
+            .route("/api/session/{session}/prompt", post(interactive::prompt))
+            .route(
+                "/api/session/{session}/interrupt",
+                post(interactive::interrupt),
+            )
+            .route(
+                "/api/experimental/session/{session}/wait",
+                post(interactive::wait),
+            )
+            .route(
+                "/api/session/{session}/permission",
+                get(permissions::list).post(permissions::create),
+            )
+            .route(
+                "/api/session/{session}/permission/{request}",
+                get(permissions::get),
+            )
+            .route(
+                "/api/session/{session}/permission/{request}/reply",
+                post(permissions::reply),
+            )
+    } else {
+        Router::new()
+            .route("/api/session", get(read::sessions))
+            .route("/api/session/active", get(unsupported))
+            .route("/api/pair", post(pair))
+            .route(
+                "/auth/connect/{code}",
+                get(connect).head(|| async { StatusCode::METHOD_NOT_ALLOWED }),
+            )
+    };
+    router
         .route("/api/info", get(info))
-        .route("/api/pair", post(pair))
         .route("/api/experimental/space/sync", post(read::sync))
-        .route(
-            "/auth/connect/{code}",
-            get(connect).head(|| async { StatusCode::METHOD_NOT_ALLOWED }),
-        )
         .route("/api/experimental/generate/text", post(generate::text))
         .route("/api/experimental/generate", post(generate::text))
         .route("/api/project", get(read::projects))
@@ -213,8 +268,6 @@ fn router(host: Shared) -> Router {
         .route("/api/experimental/blob", get(blobs::list))
         .route("/api/experimental/blob/{id}", get(blobs::one))
         .route("/api/experimental/blob/{id}/content", get(blobs::content))
-        .route("/api/session", get(read::sessions))
-        .route("/api/session/active", get(unsupported))
         .route("/api/session/{session}", get(read::session))
         .route("/api/session/{session}/inbox", get(message::inbox))
         .route("/api/session/{session}/message", get(message::list))
@@ -236,6 +289,7 @@ struct Start {
     password: String,
     #[serde(default, rename = "localModels")]
     local_models: Vec<generate::Endpoint>,
+    interactive: Option<interactive::Profile>,
 }
 
 #[tokio::main(flavor = "current_thread")]
@@ -261,7 +315,7 @@ async fn run() -> Result<(), &'static str> {
     let start: Start = serde_json::from_str(&input).map_err(|_| "configuration")?;
     drop(input);
     if !start.database.is_absolute()
-        || !start.database.is_file()
+        || (start.interactive.is_none() && !start.database.is_file())
         || start.password.len() < 32
         || start.password.len() > 256
         || start.password.chars().any(char::is_control)
@@ -269,13 +323,37 @@ async fn run() -> Result<(), &'static str> {
         return Err("configuration");
     }
     let auth = Auth::new(&start.password);
-    let mut store = Store::reader(&start.database, &start.data_dir).map_err(|error| {
+    let models = generate::Models::new(start.local_models)?;
+    let live = start.interactive.is_some();
+    if models.entries.iter().any(|entry| entry.client.is_some())
+        && !start
+            .interactive
+            .as_ref()
+            .is_some_and(|profile| profile.extensions.is_empty())
+    {
+        return Err("official clients require an isolated text-only profile");
+    }
+    let mut sources = Vec::new();
+    let mut store = if let Some(profile) = start.interactive {
+        if models.entries.is_empty() {
+            return Err("no configured models");
+        }
+        sources = extensions::sources(&profile.extensions)?;
+        Store::interactive(&start.database, &start.data_dir, &profile.directory)
+    } else {
+        Store::reader(&start.database, &start.data_dir)
+    }
+    .map_err(|error| {
         if let Some(code) = error.sqlite_error_code() {
             eprintln!("Storage status: {code:?}");
         }
         "database"
     })?;
-    let models = generate::Models::new(start.local_models)?;
+    let waiting = if live {
+        store.recover_native().map_err(|_| "session recovery")?
+    } else {
+        vec![]
+    };
     drop(start.password);
     let listener = TcpListener::bind((std::net::Ipv4Addr::LOCALHOST, 0))
         .await
@@ -301,25 +379,36 @@ async fn run() -> Result<(), &'static str> {
         .map_err(|_| "supervisor thread")?;
     let mut epoch = [0; 16];
     getrandom::fill(&mut epoch).map_err(|_| "space epoch")?;
-    let app = router(Arc::new(Host {
+    let host = Arc::new(Host {
+        interactive: live.then(Default::default),
+        sources,
         auth,
         models,
         epoch: format!("{:032x}", u128::from_be_bytes(epoch)),
         address: address.clone(),
         jobs,
-    }));
+    });
+    if let Some(lock) = &host.interactive {
+        let mut state = lock.lock().await;
+        for sid in waiting {
+            interactive::wake(&mut state, &host, sid);
+        }
+    }
+    let app = router(host.clone());
     writeln!(
         io::stdout(),
         "{}",
-        json!({"url":format!("http://{address}"),"readOnly":true})
+        json!({"url":format!("http://{address}"),"readOnly":!live})
     )
     .map_err(|_| "ready")?;
     io::stdout().flush().map_err(|_| "flush")?;
     let (draining, drain) = oneshot::channel();
     {
+        let stopping = host.clone();
         let serving = std::future::IntoFuture::into_future(
-            axum::serve(listener, app).with_graceful_shutdown(async {
+            axum::serve(listener, app).with_graceful_shutdown(async move {
                 let _ = shutdown.await;
+                interactive::stop(&stopping).await;
                 let _ = draining.send(());
             }),
         );
@@ -329,6 +418,10 @@ async fn run() -> Result<(), &'static str> {
             _=drain=>tokio::time::timeout(Duration::from_secs(5),&mut serving).await.map_err(|_| "shutdown deadline")?.map_err(|_| "HTTP shutdown")?,
         }
     }
+    if let Some(lock) = &host.interactive {
+        interactive::drained(lock).await;
+    }
+    drop(host);
     worker.join().map_err(|_| "catalog shutdown")?;
     Ok(())
 }

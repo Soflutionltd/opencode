@@ -1,0 +1,392 @@
+//! Single-owner native sessions. Never open an existing desktop profile for writing.
+use super::{Store, recovery};
+use rusqlite::{Connection, OpenFlags, OptionalExtension, Result, params};
+use serde_json::{Value, json};
+use std::{
+    path::Path,
+    time::{SystemTime, UNIX_EPOCH},
+};
+
+const PROFILE: i32 = 0x41524331;
+
+fn now() -> i64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_millis() as i64
+}
+
+pub fn id(prefix: &str) -> Result<String> {
+    let mut bytes = [0; 16];
+    getrandom::fill(&mut bytes).map_err(|_| rusqlite::Error::InvalidQuery)?;
+    Ok(format!("{prefix}_{:032x}", u128::from_le_bytes(bytes)))
+}
+
+fn event(db: &Connection, sid: &str, kind: &str, created: i64, body: &Value) -> Result<i64> {
+    let seq:i64=db.query_row("INSERT INTO event_sequence(aggregate_id,seq) VALUES(?1,1) ON CONFLICT(aggregate_id) DO UPDATE SET seq=seq+1 RETURNING seq",[sid],|row|row.get(0))?;
+    db.execute(
+        "INSERT INTO event(id,aggregate_id,seq,created,type,data) VALUES(?,?,?,?,?,?)",
+        params![id("evt")?, sid, seq, created, kind, body.to_string()],
+    )?;
+    Ok(seq)
+}
+
+fn message(
+    db: &Connection,
+    sid: &str,
+    mid: &str,
+    kind: &str,
+    seq: i64,
+    at: i64,
+    body: Value,
+) -> Result<()> {
+    db.execute("INSERT INTO session_message(id,session_id,type,seq,time_created,time_updated,data) VALUES(?,?,?,?,?,?,?)",params![mid,sid,kind,seq,at,at,body.to_string()])?;
+    db.execute(
+        "UPDATE session_v2 SET time_updated=? WHERE id=?",
+        params![at, sid],
+    )?;
+    Ok(())
+}
+
+pub struct Step {
+    pub model: Value,
+    pub messages: Vec<Value>,
+}
+
+pub struct Admission {
+    pub item: Value,
+    pub pending: bool,
+}
+
+fn idle(db: &Connection, sid: &str, outcome: &str, at: i64) -> Result<()> {
+    let mid = id("msg")?;
+    let seq = event(
+        db,
+        sid,
+        "session.idle",
+        at,
+        &json!({"id":mid,"outcome":outcome}),
+    )?;
+    message(
+        db,
+        sid,
+        &mid,
+        "idle",
+        seq,
+        at,
+        json!({"time":{"created":at},"outcome":outcome}),
+    )?;
+    db.execute(
+        "UPDATE session_v2 SET time_idle=?1,time_busy=NULL,idle_outcome=?2 WHERE id=?3",
+        params![at, outcome, sid],
+    )?;
+    recovery::release(db, sid)?;
+    Ok(())
+}
+
+impl Store {
+    pub fn interactive(path: &Path, dir: &Path, project: &Path) -> Result<Self> {
+        let invalid = || rusqlite::Error::InvalidQuery;
+        if !project.is_absolute()
+            || !project.is_dir()
+            || !dir.is_dir()
+            || !path.is_absolute()
+            || path.parent() != Some(dir)
+            || path.file_name() != Some(std::ffi::OsStr::new("interactive.sqlite"))
+        {
+            return Err(invalid());
+        }
+        let directory = project.canonicalize().map_err(|_| invalid())?;
+        let fresh = match std::fs::File::create_new(path) {
+            Ok(file) => {
+                #[cfg(unix)]
+                {
+                    use std::os::unix::fs::PermissionsExt;
+                    file.set_permissions(std::fs::Permissions::from_mode(0o600))
+                        .map_err(|_| invalid())?;
+                }
+                true
+            }
+            Err(err)
+                if err.kind() == std::io::ErrorKind::AlreadyExists
+                    && !path.is_symlink()
+                    && path.is_file() =>
+            {
+                false
+            }
+            _ => return Err(invalid()),
+        };
+        if !fresh {
+            let check = Connection::open_with_flags(path, OpenFlags::SQLITE_OPEN_READ_ONLY)?;
+            if check.pragma_query_value(None, "application_id", |r| r.get::<_, i32>(0))? != PROFILE
+            {
+                return Err(invalid());
+            }
+        }
+        let mut db = Connection::open_with_flags(path, OpenFlags::SQLITE_OPEN_READ_WRITE)?;
+        db.execute_batch("PRAGMA trusted_schema=OFF; PRAGMA foreign_keys=ON; PRAGMA locking_mode=EXCLUSIVE; PRAGMA synchronous=FULL;")?;
+        let tx = db.transaction_with_behavior(rusqlite::TransactionBehavior::Exclusive)?;
+        if fresh {
+            let schema = include_str!("../../../../src/database/schema.gen.ts");
+            for section in schema.split("CREATE TABLE ").skip(1) {
+                let (definition, _) = section.split_once(");").ok_or_else(invalid)?;
+                tx.execute_batch(&format!(
+                    "CREATE TABLE {});",
+                    definition.replace("\\`", "`")
+                ))?;
+            }
+            tx.execute_batch("CREATE INDEX native_history ON session_message(session_id,seq); CREATE INDEX native_inbox ON session_inbox(session_id,enqueued_seq); CREATE UNIQUE INDEX native_events ON event(aggregate_id,seq);")?;
+            tx.pragma_update(None, "application_id", PROFILE)?;
+            tx.execute("INSERT INTO project(id,worktree,time_created,time_updated,sandboxes) VALUES('global',?1,?2,?2,'[]')",params![directory.to_str().ok_or_else(invalid)?,now()])?;
+        }
+        if tx.pragma_query_value(None, "application_id", |r| r.get::<_, i32>(0))? != PROFILE
+            || tx.query_row("SELECT worktree FROM project WHERE id='global'", [], |r| {
+                r.get::<_, String>(0)
+            })? != directory.to_str().ok_or_else(invalid)?
+        {
+            return Err(invalid());
+        }
+        tx.commit()?;
+        Ok(Self(db, Some(dir.join("blobs"))))
+    }
+
+    pub fn recover_native(&mut self) -> Result<Vec<String>> {
+        let tx = self.0.transaction()?;
+        let interrupted = tx
+            .prepare("SELECT id FROM session_v2 WHERE time_suspended IS NOT NULL")?
+            .query_map([], |r| r.get::<_, String>(0))?
+            .collect::<Result<Vec<_>>>()?;
+        // A crashed request may already have reached a provider. Don't spend or act twice.
+        for sid in interrupted {
+            idle(&tx, &sid, "interrupted", now())?;
+        }
+        let waiting = tx
+            .prepare("SELECT DISTINCT session_id FROM session_inbox WHERE wake_on_restart=1")?
+            .query_map([], |r| r.get(0))?
+            .collect::<Result<Vec<_>>>()?;
+        tx.commit()?;
+        Ok(waiting)
+    }
+
+    pub fn create_native(&mut self, sid: &str, title: &str, model: &Value) -> Result<Value> {
+        if let Some(record) = self.session(sid)? {
+            return Ok(record);
+        }
+        let tx = self.0.transaction()?;
+        let at = now();
+        event(
+            &tx,
+            sid,
+            "session.created",
+            at,
+            &json!({"title":title,"model":model}),
+        )?;
+        tx.execute("INSERT INTO session_v2(id,project_id,slug,directory,title,model,agent,version,time_created,time_updated) SELECT ?1,id,?1,worktree,?2,?3,'build',?4,?5,?5 FROM project WHERE id='global'",params![sid,title,model.to_string(),env!("CARGO_PKG_VERSION"),at])?;
+        tx.commit()?;
+        self.session(sid)?
+            .ok_or(rusqlite::Error::QueryReturnedNoRows)
+    }
+
+    pub fn admit_native(
+        &mut self,
+        sid: &str,
+        mid: &str,
+        text: &str,
+        delivery: &str,
+    ) -> Result<Option<Admission>> {
+        let tx = self.0.transaction()?;
+        let existing=tx.query_row("SELECT session_id,type FROM session_inbox WHERE id=?1 UNION ALL SELECT session_id,type FROM session_message WHERE id=?1",[mid],|r|Ok((r.get::<_,String>(0)?,r.get::<_,String>(1)?))).optional()?;
+        if let Some((owner, kind)) = existing {
+            if owner != sid || kind != "user" {
+                return Ok(None);
+            }
+            let raw=tx.query_row("SELECT data FROM event WHERE aggregate_id=? AND type='session.inbox.enqueued' AND json_extract(data,'$.id')=?",params![sid,mid],|r|r.get::<_,String>(0))?;
+            let item = serde_json::from_str(&raw).map_err(|_| rusqlite::Error::InvalidQuery)?;
+            return Ok(Some(Admission {
+                item,
+                pending: false,
+            }));
+        }
+        let at = now();
+        let payload = json!({"text":text});
+        let item = json!({"type":"user","id":mid,"sessionID":sid,"delivery":delivery,"payload":payload,"time":{"created":at}});
+        let seq = event(&tx, sid, "session.inbox.enqueued", at, &item)?;
+        tx.execute("INSERT INTO session_inbox(id,session_id,type,payload,delivery,wake_on_restart,enqueued_seq,time_created) VALUES(?,?,'user',?,?,1,?,?)",params![mid,sid,payload.to_string(),delivery,seq,at])?;
+        tx.commit()?;
+        Ok(Some(Admission {
+            item,
+            pending: true,
+        }))
+    }
+
+    pub fn next_native(&mut self, sid: &str) -> Result<Option<Step>> {
+        let tx = self.0.transaction()?;
+        let ordering = "SELECT id,payload,time_created FROM session_inbox WHERE session_id=?1 ORDER BY delivery='steer' DESC,enqueued_seq LIMIT 1";
+        let Some((mid, payload, created)) = tx
+            .query_row(ordering, [sid], |r| {
+                Ok((
+                    r.get::<_, String>(0)?,
+                    r.get::<_, String>(1)?,
+                    r.get::<_, i64>(2)?,
+                ))
+            })
+            .optional()?
+        else {
+            return Ok(None);
+        };
+        let mut user: Value =
+            serde_json::from_str(&payload).map_err(|_| rusqlite::Error::InvalidQuery)?;
+        user["time"] = json!({"created":created});
+        let at = now();
+        let seq = event(&tx, sid, "session.inbox.delivered", at, &json!({"id":mid}))?;
+        message(&tx, sid, &mid, "user", seq, at, user)?;
+        tx.execute("DELETE FROM session_inbox WHERE id=?", [mid])?;
+        recovery::claim(&tx, sid, at)?;
+        tx.execute(
+            "UPDATE session_v2 SET time_busy=?1,time_idle=NULL,idle_outcome=NULL WHERE id=?2",
+            params![at, sid],
+        )?;
+        tx.commit()?;
+        self.native_history(sid).map(Some)
+    }
+
+    fn native_history(&self, sid: &str) -> Result<Step> {
+        let model = self
+            .session(sid)?
+            .ok_or(rusqlite::Error::QueryReturnedNoRows)?["model"]
+            .take();
+        let mut messages = Vec::new();
+        let mut history=self.0.prepare_cached("SELECT type,data FROM session_message WHERE session_id=? AND type IN ('user','assistant') ORDER BY seq")?;
+        let mut rows = history.query([sid])?;
+        while let Some(row) = rows.next()? {
+            let kind: String = row.get(0)?;
+            let value: Value = serde_json::from_str(&row.get::<_, String>(1)?)
+                .map_err(|_| rusqlite::Error::InvalidQuery)?;
+            let part = &value["content"][0];
+            if kind == "user" {
+                messages.push(json!({"role":"user","content":value["text"]}));
+            } else if part["type"] == "tool" {
+                messages.push(json!({"role":"assistant","content":null,"tool_calls":[{"id":part["id"],"type":"function","function":{"name":part["name"],"arguments":part["state"]["input"].to_string()}}]}));
+                messages.push(json!({"role":"tool","tool_call_id":part["id"],"content":part["state"]["content"][0]["text"]}));
+            } else {
+                messages.push(json!({"role":"assistant","content":part["text"]}));
+            }
+        }
+        Ok(Step { model, messages })
+    }
+
+    pub fn native_tool(&mut self, sid: &str, mut part: Value) -> Result<Step> {
+        let tx = self.0.transaction()?;
+        let at = now();
+        let mid = id("msg")?;
+        let model = tx.query_row("SELECT model FROM session_v2 WHERE id=?", [sid], |r| {
+            r.get::<_, String>(0)
+        })?;
+        let model: Value =
+            serde_json::from_str(&model).map_err(|_| rusqlite::Error::InvalidQuery)?;
+        let seq = event(
+            &tx,
+            sid,
+            "session.tool.completed",
+            at,
+            &json!({"id":mid,"part":part}),
+        )?;
+        part["time"] = json!({"created":at,"completed":at});
+        message(
+            &tx,
+            sid,
+            &mid,
+            "assistant",
+            seq,
+            at,
+            json!({"agent":"build","model":model,"time":{"created":at,"completed":at},"content":[part],"finish":"tool-calls"}),
+        )?;
+        tx.commit()?;
+        self.native_history(sid)
+    }
+
+    pub fn finish_native(&mut self, sid: &str, outcome: &str, text: Option<String>) -> Result<()> {
+        let tx = self.0.transaction()?;
+        let at = now();
+        if let Some(text) = text {
+            let mid = id("msg")?;
+            let model = tx.query_row("SELECT model FROM session_v2 WHERE id=?", [sid], |r| {
+                r.get::<_, String>(0)
+            })?;
+            let model: Value =
+                serde_json::from_str(&model).map_err(|_| rusqlite::Error::InvalidQuery)?;
+            let seq = event(
+                &tx,
+                sid,
+                "session.assistant",
+                at,
+                &json!({"id":mid,"text":text}),
+            )?;
+            message(
+                &tx,
+                sid,
+                &mid,
+                "assistant",
+                seq,
+                at,
+                json!({"agent":"build","model":model,"time":{"created":at,"completed":at},"content":[{"type":"text","text":text}],"finish":"stop"}),
+            )?;
+        }
+        idle(&tx, sid, outcome, at)?;
+        tx.commit()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn restart_preserves_pending_messages_without_replaying_work() {
+        let profile = tempfile::tempdir().unwrap();
+        let dir = profile.path();
+        let path = dir.join("interactive.sqlite");
+        let mut store = Store::interactive(&path, dir, dir).unwrap();
+        let sid = "ses_1";
+        store
+            .create_native(sid, "example", &json!({"id":"model","providerID":"local"}))
+            .unwrap();
+        store.admit_native(sid, "msg_a", "alpha", "steer").unwrap();
+        store.admit_native(sid, "msg_b", "beta", "queue").unwrap();
+        store.admit_native(sid, "msg_c", "gamma", "steer").unwrap();
+        let step = store.next_native(sid).unwrap().unwrap();
+        assert_eq!(step.messages.len(), 1);
+        assert_eq!(step.messages[0]["content"], "alpha");
+        drop(store);
+        let other = tempfile::tempdir().unwrap();
+        assert!(Store::interactive(&path, dir, other.path()).is_err());
+        let mut reopened = Store::interactive(&path, dir, dir).unwrap();
+        assert_eq!(reopened.recover_native().unwrap(), [sid]);
+        assert_eq!(
+            reopened.session(sid).unwrap().unwrap()["idle_outcome"],
+            "interrupted"
+        );
+        let step = reopened.next_native(sid).unwrap().unwrap();
+        assert_eq!(step.messages.len(), 2);
+        assert_eq!(step.messages[1]["content"], "gamma");
+        reopened
+            .finish_native(sid, "succeeded", Some("ok".into()))
+            .unwrap();
+        let step = reopened.next_native(sid).unwrap().unwrap();
+        assert_eq!(step.messages[3]["content"], "beta");
+        assert!(reopened.inbox(sid).unwrap().is_empty());
+    }
+
+    #[test]
+    fn never_migrate_an_existing_foreign_database() {
+        let profile = tempfile::tempdir().unwrap();
+        let path = profile.path().join("interactive.sqlite");
+        Connection::open(&path)
+            .unwrap()
+            .execute_batch("CREATE TABLE unrelated(id INTEGER PRIMARY KEY);")
+            .unwrap();
+        let bytes = std::fs::read(&path).unwrap();
+        assert!(Store::interactive(&path, profile.path(), profile.path()).is_err());
+        assert_eq!(std::fs::read(path).unwrap(), bytes);
+    }
+}
