@@ -1,10 +1,11 @@
 //! One ES module per child. Only framed JSON on stdin/stdout crosses the boundary.
 #![forbid(unsafe_code)]
+mod legacy;
 use boa_engine::{
     Context, JsNativeError, JsObject, JsValue, Module, NativeFunction, Source,
     builtins::promise::PromiseState,
     js_string,
-    module::IdleModuleLoader,
+    module::MapModuleLoader,
     object::{FunctionObjectBuilder, builtins::JsArray},
 };
 use serde::Deserialize;
@@ -21,9 +22,17 @@ type Reply<T> = Result<T, &'static str>;
 #[derive(Deserialize)]
 #[serde(tag = "op", rename_all = "lowercase", deny_unknown_fields)]
 enum Request {
-    Open { source: String },
-    Setup { options: Value },
-    Call { name: String, input: Value },
+    Open {
+        source: String,
+        legacy_id: Option<String>,
+    },
+    Setup {
+        options: Value,
+    },
+    Call {
+        name: String,
+        input: Value,
+    },
     Close,
 }
 
@@ -49,14 +58,27 @@ fn string(object: &JsObject, key: &str, ctx: &mut Context) -> Reply<String> {
 }
 
 fn load(source: String, ctx: &mut Context) -> Reply<JsObject> {
-    let module = Module::parse(Source::from_bytes(&source), None, ctx).map_err(|_| "syntax")?;
+    // Boa 0.22 rejects a bare async arrow as the default export. Group only
+    // standalone factories, before evaluation, leaving all other modules intact.
+    let module = match Module::parse(Source::from_bytes(&source), None, ctx) {
+        Ok(module) => module,
+        Err(_) => {
+            let arrow = source
+                .trim()
+                .strip_prefix("export default ")
+                .filter(|body| body.starts_with("async () =>") || body.starts_with("async()=>"))
+                .ok_or("syntax")?;
+            let body = arrow.strip_suffix(';').unwrap_or(arrow);
+            let grouped = format!("export default ({body})");
+            Module::parse(Source::from_bytes(&grouped), None, ctx).map_err(|_| "syntax")?
+        }
+    };
     let pending = module.load_link_evaluate(ctx);
     finish(pending.into(), ctx)?;
-    let plugin = module
-        .get_value(js_string!("default"), ctx)
-        .map_err(|_| "module")?
-        .as_object()
-        .ok_or("default")?;
+    let plugin = legacy::factory(&module, ctx)?;
+    if plugin.is_callable() {
+        return Ok(plugin);
+    }
     if plugin
         .get(js_string!("setup"), ctx)
         .map_err(|_| "setup")?
@@ -66,6 +88,14 @@ fn load(source: String, ctx: &mut Context) -> Reply<JsObject> {
         return Err("setup");
     }
     Ok(plugin)
+}
+
+fn tool_name(name: &str) -> bool {
+    !name.is_empty()
+        && name.len() <= 64
+        && name
+            .bytes()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, b'_' | b'-'))
 }
 
 fn method(ctx: &mut Context, object: &JsObject, name: &str, callback: NativeFunction) -> Reply<()> {
@@ -81,12 +111,19 @@ struct Registry {
     tools: BTreeMap<String, JsObject>,
     cleanup: Option<JsObject>,
     active: bool,
+    legacy: bool,
 }
 
 impl Registry {
     fn setup(&mut self, plugin: &JsObject, options: Value, ctx: &mut Context) -> Reply<Value> {
         if self.active || !options.is_object() {
             return Err("setup");
+        }
+        if plugin.is_callable() {
+            let definitions = legacy::setup(plugin, &mut self.tools, ctx)?;
+            self.active = true;
+            self.legacy = true;
+            return Ok(definitions);
         }
         let list = JsArray::new(ctx).map_err(|_| "tools")?;
         let editor = JsObject::with_null_proto();
@@ -154,12 +191,7 @@ impl Registry {
                 .as_object()
                 .ok_or("tool")?;
             let name = string(&item, "name", ctx)?;
-            if name.is_empty()
-                || name.len() > 64
-                || !name
-                    .bytes()
-                    .all(|c| c.is_ascii_alphanumeric() || matches!(c, b'_' | b'-'))
-            {
+            if !tool_name(&name) {
                 return Err("name");
             }
             let description = string(&item, "description", ctx)?;
@@ -192,7 +224,13 @@ impl Registry {
         let outcome = execute
             .call(&JsValue::undefined(), &[args], ctx)
             .map_err(|_| "execute")?;
-        let response = finish(outcome, ctx)?.as_object().ok_or("output")?;
+        let response = finish(outcome, ctx)?;
+        if self.legacy
+            && let Some(text) = response.as_string()
+        {
+            return Ok(json!({"content":text.to_std_string().map_err(|_|"output")?}));
+        }
+        let response = response.as_object().ok_or("output")?;
         Ok(json!({"content":string(&response,"content",ctx)?}))
     }
 }
@@ -236,17 +274,23 @@ fn serve() -> Reply<()> {
     )
     .map_err(|_| "limits")?;
     let mut reader = io::stdin().lock();
-    let Some(Request::Open { source }) = read(&mut reader)? else {
+    let Some(Request::Open { source, legacy_id }) = read(&mut reader)? else {
         return Err("open");
     };
+    let loader = Rc::new(MapModuleLoader::new());
     let mut ctx = Context::builder()
-        .module_loader(Rc::new(IdleModuleLoader))
+        .module_loader(loader.clone())
         .build()
         .map_err(|_| "context")?;
     ctx.runtime_limits_mut().set_loop_iteration_limit(1_000_000);
     ctx.runtime_limits_mut().set_recursion_limit(128);
+    loader.insert("@opencode/plugin", legacy::api(&mut ctx));
     let plugin = load(source, &mut ctx)?;
-    let id = string(&plugin, "id", &mut ctx)?;
+    let id = if plugin.is_callable() {
+        legacy_id.ok_or("id")?
+    } else {
+        string(&plugin, "id", &mut ctx)?
+    };
     if id.trim().is_empty() || id.len() > 128 || id.chars().any(char::is_control) {
         return Err("id");
     }

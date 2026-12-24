@@ -3,6 +3,7 @@
 mod auth;
 mod blobs;
 mod clients;
+mod events;
 mod extensions;
 mod generate;
 mod interactive;
@@ -10,6 +11,7 @@ mod media;
 mod message;
 mod permissions;
 mod read;
+mod terminal;
 
 use arccode_server::Store;
 use auth::Auth;
@@ -38,9 +40,12 @@ type Reply = Result<Json<Value>, Failure>;
 type Task = Box<dyn FnOnce(&mut Store) + Send>;
 struct Host {
     auth: Auth,
+    feed: events::Feed,
+    terminals: terminal::Terminals,
     models: generate::Models,
     interactive: Option<tokio::sync::Mutex<interactive::StateMap>>,
-    sources: Vec<String>,
+    sources: Vec<extensions::Source>,
+    plugins: tokio::sync::OnceCell<Vec<Value>>,
     epoch: String,
     address: String,
     jobs: mpsc::Sender<Task>,
@@ -141,11 +146,13 @@ async fn access(State(host): State<Shared>, req: Request, next: Next) -> Respons
         )
         .into_response()
     } else if !redeem
-        && !host.auth.authorized(
-            headers,
-            host.interactive.is_none()
-                && !req.uri().path().starts_with("/api/experimental/generate"),
-        )
+        && !terminal::ticket_request(&host, &req).unwrap_or_else(|| {
+            host.auth.authorized(
+                headers,
+                host.interactive.is_none()
+                    && !req.uri().path().starts_with("/api/experimental/generate"),
+            )
+        })
     {
         denied().into_response()
     } else {
@@ -220,8 +227,24 @@ async fn unsupported() -> Failure {
 }
 
 fn router(host: Shared) -> Router {
-    let router = if host.interactive.is_some() {
+    let router = if host.terminals.enabled {
         Router::new()
+            .route("/api/pty", get(terminal::list).post(terminal::create))
+            .route(
+                "/api/pty/{key}",
+                get(terminal::get)
+                    .put(terminal::update)
+                    .delete(terminal::remove),
+            )
+            .route("/api/pty/{key}/connect-token", post(terminal::token))
+            .route("/api/pty/{key}/connect", get(terminal::connect))
+    } else {
+        Router::new()
+    };
+    let router = if host.interactive.is_some() {
+        router
+            .route("/api/event", get(events::subscribe))
+            .route("/api/plugin", get(extensions::list))
             .route(
                 "/api/session",
                 get(read::sessions).post(interactive::create),
@@ -333,11 +356,23 @@ async fn run() -> Result<(), &'static str> {
     {
         return Err("official clients require an isolated text-only profile");
     }
+    if models.entries.iter().any(|entry| entry.stream)
+        && !start
+            .interactive
+            .as_ref()
+            .is_some_and(|profile| profile.extensions.is_empty())
+    {
+        return Err("streaming requires an interactive text-only profile");
+    }
     let mut sources = Vec::new();
+    let mut directory = PathBuf::new();
+    let mut terminals = terminal::Terminals::default();
     let mut store = if let Some(profile) = start.interactive {
         if models.entries.is_empty() {
             return Err("no configured models");
         }
+        terminals.enabled = profile.terminal;
+        directory = profile.directory.canonicalize().map_err(|_| "project")?;
         sources = extensions::sources(&profile.extensions)?;
         Store::interactive(&start.database, &start.data_dir, &profile.directory)
     } else {
@@ -381,7 +416,10 @@ async fn run() -> Result<(), &'static str> {
     getrandom::fill(&mut epoch).map_err(|_| "space epoch")?;
     let host = Arc::new(Host {
         interactive: live.then(Default::default),
+        terminals,
+        feed: events::Feed::new(directory),
         sources,
+        plugins: Default::default(),
         auth,
         models,
         epoch: format!("{:032x}", u128::from_be_bytes(epoch)),
@@ -394,6 +432,8 @@ async fn run() -> Result<(), &'static str> {
             interactive::wake(&mut state, &host, sid);
         }
     }
+    let inventory =
+        (!host.sources.is_empty()).then(|| tokio::spawn(extensions::inventory(Arc::clone(&host))));
     let app = router(host.clone());
     writeln!(
         io::stdout(),
@@ -408,6 +448,8 @@ async fn run() -> Result<(), &'static str> {
         let serving = std::future::IntoFuture::into_future(
             axum::serve(listener, app).with_graceful_shutdown(async move {
                 let _ = shutdown.await;
+                stopping.feed.stop.send_replace(true);
+                stopping.terminals.stop();
                 interactive::stop(&stopping).await;
                 let _ = draining.send(());
             }),
@@ -420,6 +462,9 @@ async fn run() -> Result<(), &'static str> {
     }
     if let Some(lock) = &host.interactive {
         interactive::drained(lock).await;
+    }
+    if let Some(task) = inventory {
+        task.await.map_err(|_| "plugin inventory")?;
     }
     drop(host);
     worker.join().map_err(|_| "catalog shutdown")?;

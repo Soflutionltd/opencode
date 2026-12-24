@@ -22,13 +22,32 @@ pub fn id(prefix: &str) -> Result<String> {
     Ok(format!("{prefix}_{:032x}", u128::from_le_bytes(bytes)))
 }
 
-fn event(db: &Connection, sid: &str, kind: &str, created: i64, body: &Value) -> Result<i64> {
+pub struct Recorded {
+    pub id: String,
+    pub seq: i64,
+    pub created: i64,
+    pub kind: &'static str,
+}
+
+fn event(
+    db: &Connection,
+    sid: &str,
+    kind: &'static str,
+    created: i64,
+    body: &Value,
+) -> Result<Recorded> {
+    let key = id("evt")?;
     let seq:i64=db.query_row("INSERT INTO event_sequence(aggregate_id,seq) VALUES(?1,1) ON CONFLICT(aggregate_id) DO UPDATE SET seq=seq+1 RETURNING seq",[sid],|row|row.get(0))?;
     db.execute(
         "INSERT INTO event(id,aggregate_id,seq,created,type,data) VALUES(?,?,?,?,?,?)",
-        params![id("evt")?, sid, seq, created, kind, body.to_string()],
+        params![key, sid, seq, created, kind, body.to_string()],
     )?;
-    Ok(seq)
+    Ok(Recorded {
+        id: key,
+        seq,
+        kind,
+        created,
+    })
 }
 
 fn message(
@@ -49,21 +68,27 @@ fn message(
 }
 
 pub struct Step {
+    pub delivery: Option<(Recorded, String, Recorded)>,
     pub model: Value,
     pub messages: Vec<Value>,
 }
 
 pub struct Admission {
     pub item: Value,
-    pub pending: bool,
+    pub enqueued: Option<Recorded>,
 }
 
-fn idle(db: &Connection, sid: &str, outcome: &str, at: i64) -> Result<()> {
+fn idle(db: &Connection, sid: &str, outcome: &str, at: i64) -> Result<Recorded> {
     let mid = id("msg")?;
-    let seq = event(
+    let recorded = event(
         db,
         sid,
-        "session.idle",
+        match outcome {
+            "succeeded" => "session.execution.succeeded",
+            "failed" => "session.execution.failed",
+            "interrupted" => "session.execution.interrupted",
+            _ => return Err(rusqlite::Error::InvalidQuery),
+        },
         at,
         &json!({"id":mid,"outcome":outcome}),
     )?;
@@ -72,7 +97,7 @@ fn idle(db: &Connection, sid: &str, outcome: &str, at: i64) -> Result<()> {
         sid,
         &mid,
         "idle",
-        seq,
+        recorded.seq,
         at,
         json!({"time":{"created":at},"outcome":outcome}),
     )?;
@@ -81,7 +106,7 @@ fn idle(db: &Connection, sid: &str, outcome: &str, at: i64) -> Result<()> {
         params![at, outcome, sid],
     )?;
     recovery::release(db, sid)?;
-    Ok(())
+    Ok(recorded)
 }
 
 impl Store {
@@ -168,13 +193,18 @@ impl Store {
         Ok(waiting)
     }
 
-    pub fn create_native(&mut self, sid: &str, title: &str, model: &Value) -> Result<Value> {
+    pub fn create_native(
+        &mut self,
+        sid: &str,
+        title: &str,
+        model: &Value,
+    ) -> Result<(Value, Option<Recorded>)> {
         if let Some(record) = self.session(sid)? {
-            return Ok(record);
+            return Ok((record, None));
         }
         let tx = self.0.transaction()?;
         let at = now();
-        event(
+        let recorded = event(
             &tx,
             sid,
             "session.created",
@@ -184,6 +214,7 @@ impl Store {
         tx.execute("INSERT INTO session_v2(id,project_id,slug,directory,title,model,agent,version,time_created,time_updated) SELECT ?1,id,?1,worktree,?2,?3,'build',?4,?5,?5 FROM project WHERE id='global'",params![sid,title,model.to_string(),env!("CARGO_PKG_VERSION"),at])?;
         tx.commit()?;
         self.session(sid)?
+            .map(|row| (row, Some(recorded)))
             .ok_or(rusqlite::Error::QueryReturnedNoRows)
     }
 
@@ -204,18 +235,18 @@ impl Store {
             let item = serde_json::from_str(&raw).map_err(|_| rusqlite::Error::InvalidQuery)?;
             return Ok(Some(Admission {
                 item,
-                pending: false,
+                enqueued: None,
             }));
         }
         let at = now();
         let payload = json!({"text":text});
         let item = json!({"type":"user","id":mid,"sessionID":sid,"delivery":delivery,"payload":payload,"time":{"created":at}});
-        let seq = event(&tx, sid, "session.inbox.enqueued", at, &item)?;
-        tx.execute("INSERT INTO session_inbox(id,session_id,type,payload,delivery,wake_on_restart,enqueued_seq,time_created) VALUES(?,?,'user',?,?,1,?,?)",params![mid,sid,payload.to_string(),delivery,seq,at])?;
+        let recorded = event(&tx, sid, "session.inbox.enqueued", at, &item)?;
+        tx.execute("INSERT INTO session_inbox(id,session_id,type,payload,delivery,wake_on_restart,enqueued_seq,time_created) VALUES(?,?,'user',?,?,1,?,?)",params![mid,sid,payload.to_string(),delivery,recorded.seq,at])?;
         tx.commit()?;
         Ok(Some(Admission {
             item,
-            pending: true,
+            enqueued: Some(recorded),
         }))
     }
 
@@ -238,16 +269,19 @@ impl Store {
             serde_json::from_str(&payload).map_err(|_| rusqlite::Error::InvalidQuery)?;
         user["time"] = json!({"created":created});
         let at = now();
-        let seq = event(&tx, sid, "session.inbox.delivered", at, &json!({"id":mid}))?;
-        message(&tx, sid, &mid, "user", seq, at, user)?;
-        tx.execute("DELETE FROM session_inbox WHERE id=?", [mid])?;
+        let recorded = event(&tx, sid, "session.inbox.delivered", at, &json!({"id":mid}))?;
+        message(&tx, sid, &mid, "user", recorded.seq, at, user)?;
+        tx.execute("DELETE FROM session_inbox WHERE id=?", [&mid])?;
+        let started = event(&tx, sid, "session.execution.started", at, &json!({}))?;
         recovery::claim(&tx, sid, at)?;
         tx.execute(
             "UPDATE session_v2 SET time_busy=?1,time_idle=NULL,idle_outcome=NULL WHERE id=?2",
             params![at, sid],
         )?;
         tx.commit()?;
-        self.native_history(sid).map(Some)
+        let mut step = self.native_history(sid)?;
+        step.delivery = Some((recorded, mid, started));
+        Ok(Some(step))
     }
 
     fn native_history(&self, sid: &str) -> Result<Step> {
@@ -272,7 +306,11 @@ impl Store {
                 messages.push(json!({"role":"assistant","content":part["text"]}));
             }
         }
-        Ok(Step { model, messages })
+        Ok(Step {
+            delivery: None,
+            model,
+            messages,
+        })
     }
 
     pub fn native_tool(&mut self, sid: &str, mut part: Value) -> Result<Step> {
@@ -284,7 +322,7 @@ impl Store {
         })?;
         let model: Value =
             serde_json::from_str(&model).map_err(|_| rusqlite::Error::InvalidQuery)?;
-        let seq = event(
+        let recorded = event(
             &tx,
             sid,
             "session.tool.completed",
@@ -297,7 +335,7 @@ impl Store {
             sid,
             &mid,
             "assistant",
-            seq,
+            recorded.seq,
             at,
             json!({"agent":"build","model":model,"time":{"created":at,"completed":at},"content":[part],"finish":"tool-calls"}),
         )?;
@@ -305,35 +343,37 @@ impl Store {
         self.native_history(sid)
     }
 
-    pub fn finish_native(&mut self, sid: &str, outcome: &str, text: Option<String>) -> Result<()> {
+    pub fn finish_native(
+        &mut self,
+        sid: &str,
+        outcome: &str,
+        answer: Option<(String, String)>,
+    ) -> Result<(Recorded, Option<(Recorded, Value)>)> {
         let tx = self.0.transaction()?;
         let at = now();
-        if let Some(text) = text {
-            let mid = id("msg")?;
+        let mut completed = None;
+        if let Some((mid, text)) = answer {
             let model = tx.query_row("SELECT model FROM session_v2 WHERE id=?", [sid], |r| {
                 r.get::<_, String>(0)
             })?;
             let model: Value =
                 serde_json::from_str(&model).map_err(|_| rusqlite::Error::InvalidQuery)?;
-            let seq = event(
-                &tx,
-                sid,
-                "session.assistant",
-                at,
-                &json!({"id":mid,"text":text}),
-            )?;
+            let body = json!({"sessionID":sid,"assistantMessageID":mid,"ordinal":0,"text":text});
+            let recorded = event(&tx, sid, "session.text.ended", at, &body)?;
             message(
                 &tx,
                 sid,
                 &mid,
                 "assistant",
-                seq,
+                recorded.seq,
                 at,
                 json!({"agent":"build","model":model,"time":{"created":at,"completed":at},"content":[{"type":"text","text":text}],"finish":"stop"}),
             )?;
+            completed = Some((recorded, body));
         }
-        idle(&tx, sid, outcome, at)?;
-        tx.commit()
+        let record = idle(&tx, sid, outcome, at)?;
+        tx.commit()?;
+        Ok((record, completed))
     }
 }
 
@@ -370,7 +410,7 @@ mod tests {
         assert_eq!(step.messages.len(), 2);
         assert_eq!(step.messages[1]["content"], "gamma");
         reopened
-            .finish_native(sid, "succeeded", Some("ok".into()))
+            .finish_native(sid, "succeeded", Some((id("msg").unwrap(), "ok".into())))
             .unwrap();
         let step = reopened.next_native(sid).unwrap().unwrap();
         assert_eq!(step.messages[3]["content"], "beta");

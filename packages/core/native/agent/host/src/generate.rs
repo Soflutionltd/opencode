@@ -16,6 +16,8 @@ pub struct Endpoint {
     #[serde(rename = "providerID")]
     pub(super) provider: String,
     pub(super) id: String,
+    #[serde(default)]
+    pub(super) stream: bool,
     pub(super) port: Option<std::num::NonZeroU16>,
     pub(super) client: Option<super::clients::Client>,
 }
@@ -30,7 +32,8 @@ impl Models {
         for entry in &entries {
             match (&entry.port, &entry.client) {
                 (Some(_), None) => (),
-                (None, Some(client)) if client.valid(&entry.provider, &entry.id) => (),
+                (None, Some(client))
+                    if !entry.stream && client.valid(&entry.provider, &entry.id) => {}
                 _ => return Err("invalid model transport"),
             }
             if [&entry.provider, &entry.id]

@@ -1,6 +1,6 @@
 [package]
 name = "arccode-agent-runtime"
-version = "0.0.48"
+version = "0.0.49"
 edition = "2024"
 publish = false
 license = "MIT"

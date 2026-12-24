@@ -1,6 +1,6 @@
 [package]
 name = "arccode-host"
-version = "0.0.48"
+version = "0.0.49"
 edition = "2024"
 publish = false
 license = "MIT"
@@ -13,7 +13,7 @@ path = "src/main.rs"
 arccode-agent-engine = { path = "../engine" }
 arccode-agent-runtime = { path = "../runtime" }
 arccode-server = { path = "../server" }
-axum = { version = "0.8.9", default-features = false, features = ["http1", "json", "tokio", "query"] }
+axum = { version = "0.8.9", default-features = false, features = ["http1", "json", "tokio", "query", "ws"] }
 base64 = "0.23"
 getrandom = "0.4"
 hmac = "0.12"
@@ -24,8 +24,12 @@ subtle = "2.6"
 tokio = { version = "1.55", features = ["rt", "net", "macros", "time", "sync", "fs", "io-util", "process"] }
 futures-util = { version = "0.3", default-features = false, features = ["std"] }
 
+portable-pty = "0.9.0"
+rustix = { version = "1.1", features = ["process"] }
+url = "2"
 tempfile = "3"
 
 [dev-dependencies]
+tokio-tungstenite = "0.30"
 rusqlite = { version = "0.44", default-features = false }
 reqwest = { version = "0.13.5", default-features = false, features = ["json"] }

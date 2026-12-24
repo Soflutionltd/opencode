@@ -20,6 +20,8 @@ pub struct Profile {
     pub directory: PathBuf,
     #[serde(default)]
     pub extensions: Vec<PathBuf>,
+    #[serde(default)]
+    pub terminal: bool,
 }
 
 #[derive(Default)]
@@ -65,10 +67,14 @@ pub async fn create(State(host): State<Shared>, Json(input): Json<Session>) -> R
     let endpoint = generate::select(&host.models, input.model)?;
     let model = json!({"providerID":endpoint.provider,"id":endpoint.id,"variant":"default"});
     let title = input.title.unwrap_or_default();
+    let feed = host.feed.clone();
     host.read(move |db| {
-        let row = db
+        let (row,created) = db
             .create_native(&sid, &title, &model)
             .map_err(|_| unavailable())?;
+        if let Some(record)=created{
+            feed.committed(&sid,record,json!({"sessionID":sid,"projectID":"global","location":{"directory":feed.directory},"slug":sid,"title":title,"model":model,"agent":"build","version":env!("CARGO_PKG_VERSION")}));
+        }
         Ok(Json(json!({"data":read::session_info(row)})))
     })
     .await
@@ -127,7 +133,8 @@ pub async fn prompt(
                     })
             })
             .await?;
-        if admission.pending {
+        if let Some(record)=admission.enqueued {
+            host.feed.committed(&sid,record,json!({"sessionID":sid,"inboxID":admission.item["id"],"item":{"type":"user","payload":admission.item["payload"],"delivery":admission.item["delivery"]}}));
             wake(&mut state, &host, sid);
         }
         Ok(Json(json!({"data":admission.item})))
@@ -142,6 +149,7 @@ pub fn wake(state: &mut StateMap, host: &Shared, sid: String) {
     }
     let (interrupt, receiver) = watch::channel(false);
     state.running.insert(sid.clone(), interrupt);
+    host.feed.status(&sid, "busy");
     let shared = Arc::clone(host);
     tokio::spawn(async move {
         if drain(&shared, &sid, receiver).await.is_err() {
@@ -149,6 +157,7 @@ pub fn wake(state: &mut StateMap, host: &Shared, sid: String) {
                 let mut state = lock.lock().await;
                 state.permissions.cancel(&sid);
                 state.running.remove(&sid);
+                shared.feed.status(&sid, "idle");
                 state.stopping = true;
                 for sender in state.running.values() {
                     sender.send_replace(true);
@@ -165,44 +174,66 @@ async fn drain(host: &Shared, sid: &str, mut stop: watch::Receiver<bool>) -> Res
             let mut state = host.live()?.lock().await;
             if state.stopping {
                 state.running.remove(sid);
+                host.feed.status(sid, "idle");
                 return Ok(());
             }
             let owner = sid.to_owned();
-            let Some(step) = host
+            let Some(mut step) = host
                 .persist(move |db| db.next_native(&owner).map_err(|_| unavailable()))
                 .await?
             else {
                 state.running.remove(sid);
+                host.feed.status(sid, "idle");
                 return Ok(());
             };
+            if let Some((delivery, mid, started)) = step.delivery.take() {
+                host.feed
+                    .committed(sid, delivery, json!({"sessionID":sid,"inboxID":mid}));
+                host.feed.committed(sid, started, json!({"sessionID":sid}));
+            }
             step
         };
+        let mid = id("msg").map_err(|_| unavailable())?;
         let answer = tokio::select! {
             biased;
             _=stop.wait_for(|signal|*signal)=>None,
-            reply=run(host,sid,step)=>Some(reply)
+            reply=run(host,sid,step,&mid)=>Some(reply)
         };
         let mut state = host.live()?.lock().await;
         state.permissions.cancel(sid);
         let (outcome, text) = match answer {
             _ if *stop.borrow() => ("interrupted", None),
             None => ("interrupted", None),
-            Some(Ok(text)) => ("succeeded", Some(text)),
+            Some(Ok(text)) => ("succeeded", Some((mid, text))),
             Some(Err(_)) => ("failed", None),
         };
         let owner = sid.to_owned();
-        host.persist(move |db| {
-            db.finish_native(&owner, outcome, text)
-                .map_err(|_| unavailable())
-        })
-        .await?;
+        let (record, completed) = host
+            .persist(move |db| {
+                db.finish_native(&owner, outcome, text)
+                    .map_err(|_| unavailable())
+            })
+            .await?;
+        if let Some((ended, body)) = completed {
+            host.feed.committed(sid, ended, body);
+        }
+        let body = match outcome {
+            "interrupted" => {
+                json!({"sessionID":sid,"reason":if state.stopping{"shutdown"}else{"user"}})
+            }
+            "failed" => {
+                json!({"sessionID":sid,"error":{"type":"ExecutionError","message":"Session execution failed"}})
+            }
+            _ => json!({"sessionID":sid}),
+        };
+        host.feed.committed(sid, record, body);
         if let Some(sender) = state.running.get(sid) {
             sender.send_replace(false);
         }
     }
 }
 
-async fn run(host: &Shared, sid: &str, mut step: Step) -> Result<String, Failure> {
+async fn run(host: &Shared, sid: &str, mut step: Step, mid: &str) -> Result<String, Failure> {
     let _workers = if host.sources.is_empty() {
         None
     } else {
@@ -217,6 +248,9 @@ async fn run(host: &Shared, sid: &str, mut step: Step) -> Result<String, Failure
     let tools = Tools::load(&host.sources)
         .await
         .map_err(|_| unavailable())?;
+    if !host.sources.is_empty() && !tools.has_active() {
+        return Err(unavailable());
+    }
     for number in 0..=8 {
         let model = serde_json::from_value(step.model).map_err(|_| invalid())?;
         let endpoint = generate::select(&host.models, Some(model))?;
@@ -234,6 +268,31 @@ async fn run(host: &Shared, sid: &str, mut step: Step) -> Result<String, Failure
                         .await
                         .map_err(|_| unavailable())?,
                 ),
+                None if endpoint.stream => {
+                    let mut started = false;
+                    let emit = |piece: &str| {
+                        if !started {
+                            started = true;
+                            host.feed.send(
+                                "session.text.started",
+                                &json!({"sessionID":sid,"assistantMessageID":mid,"ordinal":0}),
+                            );
+                        }
+                        host.feed.send(
+                            "session.text.delta",
+                            &json!({"sessionID":sid,"assistantMessageID":mid,"ordinal":0,"delta":piece}),
+                        );
+                    };
+                    let reply = local::stream_text(
+                        endpoint.port.ok_or_else(unavailable)?.get(),
+                        &endpoint.id,
+                        &step.messages,
+                        emit,
+                    )
+                    .await
+                    .map_err(|_| unavailable())?;
+                    Answer::Text(reply)
+                }
                 None => local::complete(
                     endpoint.port.ok_or_else(unavailable)?.get(),
                     &endpoint.id,
@@ -260,11 +319,11 @@ async fn run(host: &Shared, sid: &str, mut step: Step) -> Result<String, Failure
                 let key = id("per").map_err(|_| unavailable())?;
                 let (send, receive) = oneshot::channel();
                 let request = json!({"id":key,"sessionID":sid,"action":format!("extension.{name}"),"resources":[input.to_string()],"metadata":{"tool":name,"input":input}});
-                host.live()?
-                    .lock()
-                    .await
-                    .permissions
-                    .ask(sid, request, Some(send))?;
+                {
+                    let mut state = host.live()?.lock().await;
+                    state.permissions.ask(sid, request.clone(), Some(send))?;
+                    host.feed.send("permission.asked", &request);
+                }
                 if !receive.await.map_err(|_| unavailable())? {
                     return Err(super::denied());
                 }
@@ -348,7 +407,10 @@ mod tests {
             auth: Auth::new(&"a".repeat(32)),
             models: generate::Models::new(vec![]).unwrap(),
             interactive: Some(Default::default()),
+            feed: crate::events::Feed::new(Default::default()),
+            terminals: Default::default(),
             sources: vec![],
+            plugins: Default::default(),
             epoch: String::new(),
             address: String::new(),
             jobs,

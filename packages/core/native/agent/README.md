@@ -53,8 +53,9 @@ The internal macOS build includes a separate Rust executable,
 `arccode-extension`. A package opts in by pointing its server entry to
 a self-contained `.arc.js` or `.arc.mjs` ES module. The native supervisor
 starts a short-lived discovery process and a fresh child per active generation.
-The child uses Boa, an empty environment and no module loader, filesystem,
-network or shell API. This is process separation, not an OS sandbox or a
+The child uses Boa and an empty environment. Its in-memory module loader
+only provides the built-in `@opencode/plugin` helpers `tool` and `Plugin.define`.
+It provides no filesystem, network or shell API. This is process separation, not an OS sandbox or a
 memory quota. Only install trusted packages.
 
 The default export has a string `id` and `setup(context)`. Setup receives
@@ -64,7 +65,16 @@ a name, description, object input schema and an execute function returning
 `{ content: string }`. Setup may return a cleanup function. Promises must
 settle locally. Frames including JSON overhead and newline are limited to
 1 MiB. A failed or timed-out exchange (5 seconds) ends the worker without
-retrying the call in the main host. Other plugin formats and live desktop sessions still require the previous runtime.
+retrying the call in the main host.
+
+The standalone supervisor also accepts self-contained legacy ES modules.
+Use a default or single named factory returning only a `tool` map. Each entry
+needs a description and an execute function returning text. The optional
+`args` map contains JSON Schema properties with explicit types. All declared
+fields are required. The built-in helpers pass definitions through. Packages
+using `tool.schema`, third-party imports, Bun or Node globals, or additional
+hooks are outside this subset. The supervisor reports activation failures
+separately so one unsupported plugin does not disable unrelated tools.
 
 ## Standalone server
 
@@ -112,7 +122,7 @@ run concurrently. Without the list, generation is unavailable.
 
 ### Interactive mode (isolated profiles only)
 
-Set `interactive` in the private launch object to `{ directory, extensions? }`.
+Set `interactive` in the private launch object to `{ directory, extensions?, terminal? }`.
 Supply an absolute existing project directory, an existing private `dataDir`,
 and `database` equal to `<dataDir>/interactive.sqlite`. This opens a single-owner,
 single-project database and returns `readOnly: false`. Use a new directory
@@ -131,7 +141,9 @@ queued prompts between runs. Read messages after
 and in-flight work is marked interrupted to avoid duplicate calls.
 
 For tool-capable loopback models, `extensions` accepts up to eight absolute
-`.arc.js` or `.arc.mjs` paths. Workers are per prompt. Each tool call needs
+local `.js` or `.mjs` paths, including `.arc.js` and `.arc.mjs`. Workers
+are per prompt. Read `GET /api/plugin` for the startup inventory. It may
+initially be empty. Refresh on `plugin.updated`. Each tool call needs
 a fresh decision. Read `GET /api/session/{session}/permission`, then send
 `{ decision: "once" }` or `{ decision: "reject" }` to
 `POST /api/session/{session}/permission/{request}/reply`. Persistent grants
@@ -149,9 +161,39 @@ temporary working directory. Client-local chat persistence is disabled.
 These profiles cannot load extensions. The stateless generation endpoint
 only supports loopback ports.
 
-This mode does not implement the desktop event stream, terminal, complete
-permission policy, remote account management or general plugin lifecycle.
-Keep the existing server for the desktop until those features are verified.
+### Live events and terminals
+
+Subscribe to `GET /api/event` in interactive mode. Repeat the `types` query
+parameter to filter events. After `server.connected`, read the current
+snapshots. The stream covers session creation, inbox delivery, execution
+and status, permission requests and replies, plugin discovery and terminal
+lifecycle. Committed session events carry the original sequence and ID.
+Slow subscribers disconnect on overflow. Reconnect and reread snapshots
+after any gap. The feed does not replay history.
+
+Set `stream: true` on a loopback model in an interactive profile without
+extensions to request streaming chat completions. Text deltas are provisional.
+Only an explicit stop followed by the completion marker commits a response.
+A truncated response fails the execution. On failure or interruption discard
+the preview. For both streaming and buffered responses, `session.text.ended`
+carries the committed assistant message ID and full text. External clients
+deliver buffered responses only.
+
+Only enable `terminal: true` in the private launch object for trusted users.
+An authenticated caller can run shell commands with the user's privileges.
+The initial working directory is restricted to the project and HOME is
+temporary. Neither constraint confines subsequent shell commands.
+Use `/api/pty` to create or list terminals and `/api/pty/{id}` to read,
+resize, rename or remove one. A connection ticket from
+`POST /api/pty/{id}/connect-token` with `x-opencode-ticket: 1` is scoped to one terminal and valid for
+a single WebSocket connection to `/api/pty/{id}/connect` within 60 seconds.
+Reconnection can replay up to 2 MiB of recent output using a UTF-16 cursor.
+Terminals do not survive a server restart.
+
+The desktop still requires its existing service for multi-project sessions,
+persistent terminals, complete permissions, remote account management,
+model streaming and the full plugin lifecycle. Do not switch live profiles
+until those capabilities are verified.
 
 ### Measurement
 

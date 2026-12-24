@@ -90,11 +90,9 @@ pub async fn create(
     let owner = sid.clone();
     host.read(move |db| require_session(db, &owner)).await?;
     let request = json!({"id":key,"sessionID":sid,"action":ask.action,"resources":ask.resources});
-    host.live()?
-        .lock()
-        .await
-        .permissions
-        .ask(&sid, request, None)?;
+    let mut state = host.live()?.lock().await;
+    state.permissions.ask(&sid, request.clone(), None)?;
+    host.feed.send("permission.asked", &request);
     Ok(Json(json!({"data":{"id":key,"effect":"ask"}})))
 }
 pub async fn list(State(host): State<Shared>, Path(sid): Path<String>) -> Reply {
@@ -142,5 +140,9 @@ pub async fn reply(
     if let Some(sender) = pending.sender {
         sender.send(allow).map_err(|_| invalid())?;
     }
+    host.feed.send(
+        "permission.replied",
+        &json!({"sessionID":sid,"requestID":key,"reply":answer.decision}),
+    );
     Ok(StatusCode::NO_CONTENT)
 }

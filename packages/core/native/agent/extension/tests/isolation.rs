@@ -109,3 +109,54 @@ async fn supervisor_serializes_concurrent_calls_and_rejects_closed_channels() {
     worker.close().await.unwrap();
     assert!(worker.request(&open).await.is_err());
 }
+#[test]
+fn legacy_factories_and_plugin_helpers_run_without_host_imports() {
+    for source in [
+        r#"import {tool} from "@opencode/plugin"
+           export const Upper = async () => ({ tool: { upper: tool({
+               description:"Uppercase", args:{text:{type:"string"}},
+               async execute({text}) {return text.toUpperCase()}
+           }) }})"#,
+        r#"export default async () => ({tool:{upper:{description:"Uppercase",args:{text:{type:"string"}},execute:({text})=>text.toUpperCase()}}});"#,
+        r#"export default () => ({tool:{upper:{description:"Uppercase",args:{text:{type:"string"}},execute:({text})=>text.toUpperCase()}}})"#,
+    ] {
+        let replies = run(
+            vec![
+                json!({"op":"open","legacy_id":"upper","source":source}),
+                json!({"op":"setup","options":{}}),
+                json!({"op":"call","name":"upper","input":{"text":"été"}}),
+                json!({"op":"close"}),
+            ],
+            true,
+        );
+        assert_eq!(
+            replies[1]["tools"][0]["input"]["properties"]["text"]["type"],
+            "string"
+        );
+        assert_eq!(replies[2]["content"], "ÉTÉ");
+    }
+    let source = format!(
+        "import {{Plugin}} from \"@opencode/plugin\"; export default Plugin.define({})",
+        PLUGIN.strip_prefix("export default ").unwrap()
+    );
+    let replies = run(
+        vec![
+            json!({"op":"open","source":source}),
+            json!({"op":"setup","options":{}}),
+        ],
+        true,
+    );
+    assert_eq!(replies[1]["tools"][0]["name"], "count");
+}
+#[test]
+fn legacy_unsupported_hooks_never_activate() {
+    let source = "export default () => ({tool:{}, event:()=>{}})";
+    let replies = run(
+        vec![
+            json!({"op":"open","legacy_id":"mixed","source":source}),
+            json!({"op":"setup","options":{}}),
+        ],
+        false,
+    );
+    assert_eq!(replies[1]["error"], "setup");
+}

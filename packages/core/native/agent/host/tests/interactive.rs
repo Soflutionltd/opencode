@@ -30,6 +30,12 @@ impl Drop for Server {
 }
 impl Server {
     fn new(home: &std::path::Path, port: u16) -> Self {
+        Self::launch(home, port, false)
+    }
+    fn launch(home: &std::path::Path, port: u16, terminal: bool) -> Self {
+        Self::configured(home, port, terminal, false)
+    }
+    fn configured(home: &std::path::Path, port: u16, terminal: bool, stream: bool) -> Self {
         let mut process = Command::new(env!("CARGO_BIN_EXE_arccode-server"))
             .env_clear()
             .env("PATH", "")
@@ -43,7 +49,7 @@ impl Server {
         getrandom::fill(&mut bytes).unwrap();
         let secret = URL_SAFE_NO_PAD.encode(bytes);
         let config = json!({"database":home.join("interactive.sqlite"),"dataDir":home,"password":secret,
-          "localModels":[{"providerID":"local","id":"chat","port":port}],"interactive":{"directory":home}});
+          "localModels":[{"providerID":"local","id":"chat","port":port,"stream":stream}],"interactive":{"directory":home,"terminal":terminal}});
         writeln!(process.stdin.as_mut().unwrap(), "{config}").unwrap();
         let mut line = String::new();
         BufReader::new(process.stdout.take().unwrap())
@@ -127,6 +133,18 @@ async fn durable_session_history_and_authorizations_are_scoped() {
     let task = tokio::spawn(async move { axum::serve(listener, endpoint).await.unwrap() });
     let directory = tempfile::tempdir().unwrap();
     let service = Server::new(directory.path(), port);
+    let mut stream = service
+        .client
+        .get(format!("{}/event", service.base))
+        .basic_auth("opencode", Some(&service.secret))
+        .send()
+        .await
+        .unwrap();
+    let mut buffer = String::new();
+    assert_eq!(
+        frame(&mut stream, &mut buffer).await["type"],
+        "server.connected"
+    );
     for sid in ["ses_a", "ses_b"] {
         let created = service
             .submit("session", json!({"id":sid,"title":sid}))
@@ -138,6 +156,12 @@ async fn durable_session_history_and_authorizations_are_scoped() {
             created
         );
     }
+    for sid in ["ses_a", "ses_b"] {
+        let created = frame(&mut stream, &mut buffer).await;
+        assert_eq!(created["type"], "session.created");
+        assert_eq!(created["durable"]["aggregateID"], sid);
+        assert_eq!(created["durable"]["seq"], 1);
+    }
     let admission = service
         .submit(
             "session/ses_a/prompt",
@@ -145,6 +169,26 @@ async fn durable_session_history_and_authorizations_are_scoped() {
         )
         .await;
     service.wait("ses_a").await;
+    let mut sequence = 1;
+    for kind in [
+        "session.inbox.enqueued",
+        "session.status",
+        "session.inbox.delivered",
+        "session.execution.started",
+        "session.text.ended",
+        "session.execution.succeeded",
+        "session.status",
+    ] {
+        let event = frame(&mut stream, &mut buffer).await;
+        assert_eq!(event["type"], kind);
+        assert_eq!(event["data"]["sessionID"], "ses_a");
+        if kind != "session.status" {
+            let seq = event["durable"]["seq"].as_i64().unwrap();
+            assert!(seq > sequence);
+            sequence = seq;
+        }
+    }
+    drop(stream);
     assert_eq!(
         service
             .submit(
@@ -239,5 +283,307 @@ async fn durable_session_history_and_authorizations_are_scoped() {
     codes.sort();
     assert_eq!(codes, [204, 404]);
     assert_eq!(service.get("session/ses_a/permission").await, json!([]));
+    task.abort();
+}
+
+async fn frame(stream: &mut reqwest::Response, buffer: &mut String) -> Value {
+    loop {
+        if let Some(end) = buffer.find("\n\n") {
+            let raw = buffer.drain(..end + 2).collect::<String>();
+            if let Some(payload) = raw.strip_prefix("data:") {
+                return serde_json::from_str(payload).unwrap();
+            }
+        }
+        buffer.push_str(std::str::from_utf8(&stream.chunk().await.unwrap().unwrap()).unwrap());
+    }
+}
+
+#[tokio::test]
+async fn terminal_stream_tickets_and_replay() {
+    tokio::time::timeout(Duration::from_secs(12), terminal_run())
+        .await
+        .expect("terminal timed out")
+}
+
+async fn terminal_run() {
+    use futures_util::{SinkExt, StreamExt};
+    use tokio_tungstenite::{connect_async, tungstenite::Message};
+    let home = tempfile::tempdir().unwrap();
+    let service = Server::launch(home.path(), 1, true);
+    let mut stream=service.client.get(format!("{}/event?types=pty.created&types=pty.exited&types=permission.asked&types=permission.replied",service.base))
+        .basic_auth("opencode",Some(&service.secret)).send().await.unwrap().error_for_status().unwrap();
+    let mut buffer = String::new();
+    assert_eq!(
+        frame(&mut stream, &mut buffer).await["type"],
+        "server.connected"
+    );
+    assert_eq!(
+        service
+            .post("pty", json!({"cwd":"/"}))
+            .send()
+            .await
+            .unwrap()
+            .status(),
+        StatusCode::BAD_REQUEST
+    );
+    assert_eq!(
+        service
+            .post(
+                "pty",
+                json!({"command":"/bin/sh","env":{"SECRET":"invalid"}})
+            )
+            .send()
+            .await
+            .unwrap()
+            .status(),
+        StatusCode::BAD_REQUEST
+    );
+    let info = service.submit("pty", json!({"title":"local"})).await;
+    assert_eq!(
+        frame(&mut stream, &mut buffer).await["data"]["info"],
+        info["data"]
+    );
+    let key = info["data"]["id"].as_str().unwrap();
+    let url = format!("pty/{key}");
+    let target = format!("{}/{}", service.base, url);
+    let resized = service
+        .client
+        .put(&target)
+        .basic_auth("opencode", Some(&service.secret))
+        .json(&json!({"size":{"rows":42,"cols":107},"title":"resized"}))
+        .send()
+        .await
+        .unwrap();
+    assert!(resized.status().is_success());
+    assert_eq!(service.get(&url).await["title"], "resized");
+    let ticket_path = format!("{url}/connect-token");
+    assert_eq!(
+        service
+            .post(&ticket_path, json!({}))
+            .send()
+            .await
+            .unwrap()
+            .status(),
+        StatusCode::UNAUTHORIZED
+    );
+    let mint = || {
+        service
+            .post(&ticket_path, json!({}))
+            .header("x-opencode-ticket", "1")
+            .send()
+    };
+    let token = mint().await.unwrap().json::<Value>().await.unwrap();
+    let ws = target.replacen("http:", "ws:", 1);
+    let one = format!(
+        "{ws}/connect?ticket={}",
+        token["data"]["ticket"].as_str().unwrap()
+    );
+    let (mut socket, _) = connect_async(&one).await.expect("connect");
+    assert!(connect_async(&one).await.is_err());
+    assert!(
+        connect_async(format!("{ws}/connect?ticket=wrong"))
+            .await
+            .is_err()
+    );
+    let cursor = loop {
+        if let Message::Binary(raw) = socket.next().await.unwrap().unwrap() {
+            assert_eq!(raw[0], 0);
+            break serde_json::from_slice::<Value>(&raw[1..]).unwrap()["cursor"]
+                .as_u64()
+                .unwrap();
+        }
+    };
+    socket
+        .send(Message::Text("stty size; printf '\\303\\251\\n'\n".into()))
+        .await
+        .unwrap();
+    let mut seen = String::new();
+    while !seen.contains("42 107") || !seen.contains('é') {
+        if let Message::Text(text) = socket.next().await.unwrap().unwrap() {
+            seen.push_str(&text)
+        }
+    }
+    socket.close(None).await.unwrap();
+    let token = mint().await.unwrap().json::<Value>().await.unwrap();
+    let (mut again, _) = connect_async(format!(
+        "{ws}/connect?cursor={cursor}&ticket={}",
+        token["data"]["ticket"].as_str().unwrap()
+    ))
+    .await
+    .expect("reconnect");
+    let mut replay = String::new();
+    loop {
+        match again.next().await.unwrap().unwrap() {
+            Message::Text(text) => replay.push_str(&text),
+            Message::Binary(raw) => {
+                let end = serde_json::from_slice::<Value>(&raw[1..]).unwrap();
+                assert_eq!(end["cursor"], cursor + replay.encode_utf16().count() as u64);
+                break;
+            }
+            _ => (),
+        }
+    }
+    assert!(replay.contains("42 107") && replay.contains('é'));
+    again.send(Message::Text("exit 7\n".into())).await.unwrap();
+    let exited = frame(&mut stream, &mut buffer).await;
+    assert_eq!(exited["type"], "pty.exited");
+    assert_eq!(exited["data"]["exitCode"], 7);
+    assert_eq!(service.get(&url).await["status"], "exited");
+    assert_eq!(
+        service
+            .client
+            .delete(&target)
+            .basic_auth("opencode", Some(&service.secret))
+            .send()
+            .await
+            .unwrap()
+            .status(),
+        StatusCode::NO_CONTENT
+    );
+    assert_eq!(service.get("pty").await, json!([]));
+    service.submit("session", json!({"id":"ses_stream"})).await;
+    service
+        .submit(
+            "session/ses_stream/permission",
+            json!({"id":"per_1","action":"test","resources":["src"]}),
+        )
+        .await;
+    assert_eq!(
+        frame(&mut stream, &mut buffer).await["type"],
+        "permission.asked"
+    );
+    let status = service
+        .post(
+            "session/ses_stream/permission/per_1/reply",
+            json!({"decision":"reject"}),
+        )
+        .send()
+        .await
+        .unwrap()
+        .status();
+    assert_eq!(status, StatusCode::NO_CONTENT);
+    assert_eq!(
+        frame(&mut stream, &mut buffer).await["data"]["reply"],
+        "reject"
+    );
+    service.submit("pty", json!({})).await;
+    drop(service);
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn closing_terminal_releases_foreground_job() {
+    use rustix::process::{Pid, test_kill_process};
+    let home = tempfile::tempdir().unwrap();
+    let service = Server::launch(home.path(), 1, true);
+    let response = service
+        .submit(
+            "pty",
+            json!({"args":["-c","/bin/sh -c 'echo $$ > child.pid; exec /bin/sleep 20'; exit"]}),
+        )
+        .await;
+    let key = response["data"]["id"].as_str().unwrap();
+    let child = tokio::time::timeout(Duration::from_secs(3), async {
+        loop {
+            if let Ok(value) = std::fs::read_to_string(home.path().join("child.pid"))
+                && let Ok(pid) = value.trim().parse::<i32>()
+            {
+                break Pid::from_raw(pid).unwrap();
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .unwrap();
+    assert!(test_kill_process(child).is_ok());
+    let deleted = service
+        .client
+        .delete(format!("{}/pty/{key}", service.base))
+        .basic_auth("opencode", Some(&service.secret))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(deleted.status(), StatusCode::NO_CONTENT);
+    tokio::time::timeout(Duration::from_secs(3), async {
+        while test_kill_process(child).is_ok() {
+            tokio::time::sleep(Duration::from_millis(30)).await;
+        }
+    })
+    .await
+    .expect("foreground process still running");
+}
+
+#[tokio::test]
+async fn provisional_text_arrives_before_completion_and_truncated_streams_fail() {
+    use axum::body::Body;
+    use futures_util::{StreamExt, stream};
+    use std::{convert::Infallible, sync::Arc};
+    let resume = Arc::new(tokio::sync::Notify::new());
+    let gate = resume.clone();
+    let endpoint=Router::new().route("/v1/chat/completions",post(move |Json(request):Json<Value>|async move{
+        assert_eq!(request["stream"],true);
+        let truncated=request["messages"][0]["content"]=="truncate";
+        let initial=": keepalive\r\n\r\ndata: {\"choices\":[{\"delta\":{\"content\":\"été\"}}]}\r\n\r\n";
+        let boundary=initial.find('é').unwrap()+1;
+        let first=stream::iter([Ok::<_,Infallible>(&initial.as_bytes()[..boundary]),Ok(&initial.as_bytes()[boundary..])]);
+        let last=stream::once(async move{
+            if truncated{return Ok::<_,Infallible>(&b""[..])}
+            gate.notified().await;
+            Ok(&b"data: {\"choices\":[{\"delta\":{\"content\":\"!\"},\"finish_reason\":\"stop\"}]}\n\ndata: [DONE]\n\n"[..])
+        });
+        ([("content-type","text/event-stream")],Body::from_stream(first.chain(last)))
+    }));
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let task = tokio::spawn(async move { axum::serve(listener, endpoint).await.unwrap() });
+    let home = tempfile::tempdir().unwrap();
+    let service = Server::configured(home.path(), port, false, true);
+    let mut stream=service.client.get(format!("{}/event?types=session.text.started&types=session.text.delta&types=session.text.ended&types=session.execution.failed",service.base))
+        .basic_auth("opencode",Some(&service.secret)).send().await.unwrap();
+    let mut buffer = String::new();
+    assert_eq!(
+        frame(&mut stream, &mut buffer).await["type"],
+        "server.connected"
+    );
+    for (sid, text) in [("ses_full", "hello"), ("ses_partial", "truncate")] {
+        service.submit("session", json!({"id":sid})).await;
+        service
+            .submit(&format!("session/{sid}/prompt"), json!({"text":text}))
+            .await;
+        let started = frame(&mut stream, &mut buffer).await;
+        assert_eq!(started["type"], "session.text.started");
+        let mid = &started["data"]["assistantMessageID"];
+        let delta = frame(&mut stream, &mut buffer).await;
+        assert_eq!(delta["type"], "session.text.delta");
+        assert_eq!(delta["data"]["delta"], "été");
+        assert_eq!(&delta["data"]["assistantMessageID"], mid);
+        if sid == "ses_full" {
+            resume.notify_one();
+            assert_eq!(frame(&mut stream, &mut buffer).await["data"]["delta"], "!");
+            let end = frame(&mut stream, &mut buffer).await;
+            assert_eq!(end["type"], "session.text.ended");
+            assert_eq!(&end["data"]["assistantMessageID"], mid);
+            assert_eq!(end["data"]["text"], "été!");
+            assert!(end["durable"]["seq"].is_number());
+            service.wait(sid).await;
+            let messages = service.get("session/ses_full/message").await;
+            assert_eq!(&messages[1]["id"], mid);
+            assert_eq!(messages[1]["content"][0]["text"], "été!");
+        } else {
+            assert_eq!(
+                frame(&mut stream, &mut buffer).await["type"],
+                "session.execution.failed"
+            );
+            service.wait(sid).await;
+            assert!(
+                !service
+                    .get("session/ses_partial/message")
+                    .await
+                    .to_string()
+                    .contains("été")
+            );
+        }
+    }
+    drop(stream);
     task.abort();
 }

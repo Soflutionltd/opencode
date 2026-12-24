@@ -2,6 +2,13 @@
 
 Release notes for OpenCode V2, newest first.
 
+## Soflution Desktop 0.0.49 (2026-12-24)
+
+- Add opt-in native project terminals to the standalone Rust server, including live input, resizing, bounded reconnect replay and single-use WebSocket tickets.
+- Stream session, permission, terminal and plugin changes via server-sent events. Support progressive replies from opt-in local text models and reject incomplete streams. Keep durable session event identifiers and sequence numbers aligned with committed writes.
+- Discover local extensions asynchronously and run compatible legacy JavaScript tool factories in separate Rust workers. Report unsupported plugins individually.
+- Keep the existing desktop service in place pending full client and plugin compatibility.
+
 ## Soflution Desktop 0.0.48 (2026-12-24)
 
 - Add opt-in interactive sessions to the standalone Rust server, with per-project storage, durable prompt admission, history, interruption and restart recovery.
