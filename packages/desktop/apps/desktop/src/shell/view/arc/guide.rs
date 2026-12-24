@@ -112,7 +112,7 @@ fn articles() -> [Vec<&'static str>; 10] {
         ],
         vec![
             tr("Agents", "Agents"),
-            tr("Rules and safeguards", "Règles et garde-fous"),
+            tr("Rules and hooks", "Règles et hooks"),
             tr(
                 "Rules determine whether an action is allowed, requires approval or is denied.",
                 "Une règle indique si une action peut être effectuée, doit être confirmée ou doit être refusée.",

@@ -156,8 +156,8 @@ const tabs = () =>
     : page === "rules"
       ? {
           permissions: t("Permissions", "Autorisations"),
-          instructions: t("Instructions", "Consignes"),
-          guards: t("Guardrails and hooks", "Garde-fous et hooks"),
+          instructions: t("Rules", "Règles"),
+          guards: t("Hooks", "Hooks"),
           history: t("History", "Historique"),
         }
       : {}
@@ -183,8 +183,8 @@ async function save(patch) {
   notice(
     patch.items || "instructions" in patch || "preferences" in patch || "memory" in patch
       ? t(
-          "Saved. Restart ArcCode to reload extensions and instructions.",
-          "Enregistré. Redémarrez ArcCode pour recharger les extensions et les consignes.",
+          "Saved. Restart ArcCode to reload extensions and rules.",
+          "Enregistré. Redémarrez ArcCode pour recharger les extensions et les règles.",
         )
       : t(
           "Saved. The next action will use the new rules.",
@@ -226,7 +226,7 @@ function render() {
     )
     header.append(button(t("＋ Add", "＋ Ajouter"), custom, "primary"))
   }
-  if (page === "rules") header.append(button(t("＋ Add rule", "＋ Ajouter une règle"), newRule, "primary"))
+  if (page === "rules") header.append(button("＋ " + addRuleLabel(), newRule, "primary"))
   search.placeholder =
     page === "rules"
       ? t("Search for an action or a rule", "Rechercher une action ou une règle")
@@ -462,8 +462,8 @@ function details(item, installed) {
             "Le serveur reçoit les arguments transmis à ses outils. Une connexion peut être nécessaire.",
           ),
           skill: t(
-            "These instructions may guide the agent when loaded.",
-            "Ces consignes peuvent guider l’agent une fois chargées.",
+            "This skill can guide the agent once loaded.",
+            "Ce skill peut guider l’agent une fois chargé.",
           ),
           plugin: t(
             "This plugin can run code with your account permissions. Only enable trusted sources.",
@@ -517,7 +517,7 @@ function details(item, installed) {
 }
 function rules() {
   if (tab === "instructions")
-    return editor("instructions", t("Instructions for the assistant", "Consignes de l’assistant"))
+    return editor("instructions", t("Rules for the assistant", "Règles de l’assistant"))
   if (tab === "history") {
     body.append(
       paragraph(
@@ -554,7 +554,7 @@ function rules() {
   ]
   if (db.internal) checks.pop()
   if (tab === "guards") {
-    title(t("Built-in checks before execution", "Contrôles intégrés avant exécution"))
+    title(t("Built-in hooks", "Hooks intégrés"))
     for (const [name, hint, effect] of checks) {
       if (!matches(name, hint)) continue
       const line = row(name, hint, "◇")
@@ -564,12 +564,12 @@ function rules() {
     body.append(
       paragraph(
         t(
-          "Custom checks run before tools. This panel never runs arbitrary scripts. Agent and team restrictions still apply.",
-          "Les contrôles personnalisés s’appliquent avant chaque outil. Cet écran n’exécute aucun script libre. Les restrictions de l’agent et de l’équipe restent prioritaires.",
+          "Hooks check actions before tools run. This panel never runs arbitrary scripts. Agent and team restrictions still apply.",
+          "Les hooks vérifient les actions avant chaque appel d’outil. Cet écran n’exécute aucun script libre. Les restrictions de l’agent et de l’équipe restent prioritaires.",
         ),
       ),
     )
-    title(t("My checks", "Mes contrôles"))
+    title(t("My hooks", "Mes hooks"))
     for (const r of db.state.rules) {
       if (!matches(label(r.action), r.match)) continue
       const line = row(label(r.action), r.match || t("All resources", "Toutes les ressources"))
@@ -579,7 +579,7 @@ function rules() {
       )
       body.append(line)
     }
-    body.append(button(t("Add a check", "Ajouter un contrôle"), newRule, "outline"))
+    body.append(button(addRuleLabel(), newRule, "outline"))
     return
   }
   const info = row(
@@ -665,8 +665,11 @@ function actionFields(resourceLabel) {
     }
   }
 }
+function addRuleLabel() {
+  return tab === "guards" ? t("Add a hook", "Ajouter un hook") : t("Add a rule", "Ajouter une règle")
+}
 function newRule() {
-  sheet(t("Add a rule", "Ajouter une règle"))
+  sheet(addRuleLabel())
   const action = actionFields(
     t("Path or command contains (optional)", "Le chemin ou la commande contient (facultatif)"),
   )

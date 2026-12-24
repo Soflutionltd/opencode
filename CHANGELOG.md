@@ -2,6 +2,10 @@
 
 Release notes for OpenCode V2, newest first.
 
+## Soflution Desktop 0.0.41 (2026-12-24)
+
+- Name the assistant tabs Rules and Hooks consistently in English and French, including the editor, save message and help. Existing rules and permissions are unchanged.
+
 ## Soflution Desktop 0.0.40 (2026-12-24)
 
 - Use Skills and Rules consistently in the extension panel, settings and help, including French labels and skill activity.
