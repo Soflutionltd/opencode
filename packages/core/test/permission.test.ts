@@ -959,6 +959,36 @@ describe("Permission", () => {
     }),
   )
 
+  it.effect("does not reject an approval already being answered during shutdown", () =>
+    Effect.gen(function* () {
+      yield* setup()
+      const { service, fiber, request } = yield* waitForRequest()
+      const bus = yield* Bus.Service
+      const replies: string[] = []
+      const duplicates: string[] = []
+      const unsubscribe = yield* bus.listen((event) => {
+        if (event.type !== Permission.Event.Replied.type) return Effect.void
+        const response = Schema.decodeUnknownSync(Permission.Event.Replied.data)(event.data)
+        if (response.requestID !== request.id) return Effect.void
+        replies.push(response.reply)
+        if (response.reply !== "once") return Effect.void
+        return service.reply({ requestID: request.id, reply: "reject" }).pipe(
+          Effect.match({
+            onFailure: (error) => duplicates.push(error._tag),
+            onSuccess: () => duplicates.push("accepted"),
+          }),
+          Effect.andThen(service.close),
+        )
+      })
+      yield* Effect.addFinalizer(() => unsubscribe)
+      yield* service.reply({ requestID: request.id, reply: "once" })
+      expect(duplicates).toEqual(["Permission.NotFoundError"])
+      expect(replies).toEqual(["once"])
+      yield* Fiber.join(fiber)
+      expect(yield* service.list()).toEqual([])
+    }),
+  )
+
   it.effect("keeps evaluating allow and deny rules after closing prompts", () =>
     Effect.gen(function* () {
       yield* setup([

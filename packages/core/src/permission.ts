@@ -1,5 +1,6 @@
 export * as Permission from "./permission.js"
 
+import { ApprovalIndex } from "./runtime-control.js"
 import { makeLocationNode } from "@opencode/util/effect/app-node"
 import { isRecord } from "@opencode/util/record"
 import path from "node:path"
@@ -203,13 +204,33 @@ const layer = Layer.effect(
     const saved = yield* PermissionSaved.Service
     const hooks = yield* PluginHooks.Service
     const options = yield* evaluateOptions
-    const pending = new Map<ID, Pending>()
+    const pending = new Map<string, Pending>()
+    const approvals = new ApprovalIndex()
+    const remove = (item: Pending) => {
+      if (pending.get(item.request.id) !== item) return
+      approvals.remove(item.request.id)
+      pending.delete(item.request.id)
+    }
+    const candidates = (ids: string[]) =>
+      ids.flatMap((id) => {
+        const item = pending.get(id)
+        return item ? [item] : []
+      })
+    const claim = (item: Pending) => pending.get(item.request.id) === item && approvals.claim(item.request.id)
     const parents = new Map<string, Tool.CallID>()
     let closed = false
+    const release = (item: Pending) =>
+      Effect.suspend(() => {
+        if (closed) return Deferred.fail(item.deferred, new CancelledError()).pipe(Effect.asVoid)
+        if (pending.get(item.request.id) === item) approvals.release(item.request.id)
+        return Effect.void
+      })
 
     const close = Effect.gen(function* () {
       closed = true
-      yield* Effect.forEach(Array.from(pending.values()), (item) =>
+      const outstanding = candidates(approvals.close())
+      pending.clear()
+      yield* Effect.forEach(outstanding, (item) =>
         bus
           .publish(Permission.Event.Replied, {
             sessionID: item.request.sessionID,
@@ -218,7 +239,6 @@ const layer = Layer.effect(
           })
           .pipe(Effect.ensuring(Deferred.fail(item.deferred, new CancelledError()))),
       )
-      pending.clear()
     }).pipe(Effect.uninterruptible)
     yield* Effect.addFinalizer(() => close)
 
@@ -357,11 +377,19 @@ const layer = Layer.effect(
             yield* Deferred.fail(deferred, new CancelledError())
             return item
           }
-          if (pending.has(request.id)) return yield* new AlreadyExistsError({ requestID: request.id })
+          if (
+            !approvals.insert(
+              request.id,
+              request.sessionID,
+              request.source?.messageID,
+              request.metadata?.required === true,
+            )
+          )
+            return yield* new AlreadyExistsError({ requestID: request.id })
           pending.set(request.id, item)
           yield* bus
             .publish(Permission.Event.Asked, request)
-            .pipe(Effect.onError(() => Effect.sync(() => pending.delete(request.id))))
+            .pipe(Effect.onError(() => Effect.sync(() => remove(item))))
           return item
         }),
       )
@@ -449,7 +477,7 @@ const layer = Layer.effect(
               Effect.catchTag(["Permission.DeclinedError", "Permission.CancelledError"], Effect.die),
               Effect.ensuring(
                 Effect.sync(() => {
-                  pending.delete(item.request.id)
+                  remove(item)
                 }),
               ),
             )
@@ -472,61 +500,48 @@ const layer = Layer.effect(
       Effect.uninterruptible(
         Effect.gen(function* () {
           const existing = pending.get(input.requestID)
-          if (!existing) return yield* new NotFoundError({ requestID: input.requestID })
-          yield* bus.publish(Permission.Event.Replied, {
-            sessionID: existing.request.sessionID,
-            requestID: existing.request.id,
-            reply: input.reply,
-          })
-
-          if (input.reply === "reject") {
-            yield* Deferred.fail(
-              existing.deferred,
-              input.message ? new CorrectedError({ feedback: input.message }) : new DeclinedError(),
-            )
-            pending.delete(input.requestID)
-            for (const [id, item] of pending) {
-              if (item.request.sessionID !== existing.request.sessionID) continue
-              if (item.request.source?.messageID !== existing.request.source?.messageID) continue
+          if (closed || !existing || !claim(existing)) return yield* new NotFoundError({ requestID: input.requestID })
+          const settle = (item: Pending) =>
+            Effect.gen(function* () {
               yield* bus.publish(Permission.Event.Replied, {
                 sessionID: item.request.sessionID,
                 requestID: item.request.id,
-                reply: "reject",
+                reply: input.reply,
               })
-              // Feedback applies to the whole batch, so parallel asks don't end the step.
-              yield* Deferred.fail(
-                item.deferred,
-                input.message ? new CorrectedError({ feedback: input.message }) : new DeclinedError(),
-              )
-              pending.delete(id)
+              if (input.reply === "reject") {
+                // Corrections apply to the entire parallel batch.
+                yield* Deferred.fail(
+                  item.deferred,
+                  input.message ? new CorrectedError({ feedback: input.message }) : new DeclinedError(),
+                )
+              } else {
+                if (item === existing && input.reply === "always" && item.request.save?.length) {
+                  yield* saved.add({
+                    projectID: location.project.id,
+                    action: item.request.action,
+                    resources: item.request.save,
+                  })
+                }
+                yield* Deferred.succeed(item.deferred, undefined)
+              }
+              remove(item)
+            }).pipe(Effect.onError(() => release(item)))
+
+          yield* settle(existing)
+          if (input.reply === "reject") {
+            for (const item of candidates(
+              approvals.siblings(existing.request.sessionID, existing.request.source?.messageID),
+            )) {
+              if (claim(item)) yield* settle(item)
             }
             return
           }
-
-          if (input.reply === "always" && existing.request.save?.length) {
-            yield* saved.add({
-              projectID: location.project.id,
-              action: existing.request.action,
-              resources: existing.request.save,
-            })
-          }
-          yield* Deferred.succeed(existing.deferred, undefined)
-          pending.delete(input.requestID)
           if (input.reply !== "always" || !existing.request.save?.length) return
-
-          for (const [id, item] of pending) {
-            if (item.request.metadata?.required === true) continue
+          for (const item of candidates(approvals.recheck())) {
             const result = yield* evaluateInput({ ...item.request, agent: item.agent }).pipe(
               Effect.catchTag("Session.NotFoundError", () => Effect.undefined),
             )
-            if (result?.effect !== "allow") continue
-            yield* bus.publish(Permission.Event.Replied, {
-              sessionID: item.request.sessionID,
-              requestID: item.request.id,
-              reply: "always",
-            })
-            yield* Deferred.succeed(item.deferred, undefined)
-            pending.delete(id)
+            if (result?.effect === "allow" && claim(item)) yield* settle(item)
           }
         }),
       ),
@@ -541,7 +556,7 @@ const layer = Layer.effect(
     })
 
     const forSession = Effect.fn("Permission.forSession")(function* (sessionID: SessionSchema.ID) {
-      return Array.from(pending.values(), (item) => item.request).filter((request) => request.sessionID === sessionID)
+      return candidates(approvals.session(sessionID)).map((item) => item.request)
     })
 
     // Standalone asks have no awaiting fiber, so a Session delete must reject them at the owner.
