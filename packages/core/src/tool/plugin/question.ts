@@ -10,16 +10,18 @@ import { Question } from "@opencode/schema/question"
 
 export const name = "question"
 
-export const description = `Use this tool when you need to ask the user questions during execution. This allows you to:
-1. Gather user preferences or requirements
-2. Clarify ambiguous instructions
-3. Get decisions on implementation choices as you work
-4. Offer choices to the user about what direction to take.
+export const description = `Ask the user one or more questions and wait for the answers. The user sees a form with selectable options and a text field.
+
+Always use this tool when you need the user to choose, confirm or clarify something before you can continue, including at the end of your work. Never write the options (such as A, B or C) in your reply and wait for the user to type one: they can't select them there. Write any context the user needs in your reply first, then call this tool with short options.
+
+Don't use it for decisions you can make yourself, or for optional next steps that block nothing.
 
 Usage notes:
+- Ask everything you need in one call, with one entry per question
+- Write the questions and options in the language you use with the user
 - A "Type your own answer" option is added automatically; don't include a separate option for free form answers
 - Set \`multiple: true\` to allow selecting more than one option
-- If you recommend a specific option, make that the first option in the list and add "(Recommended)" at the end of the label`
+- If you recommend a specific option, make that the first option in the list and add "(Recommended)", in the user's language, at the end of the label`
 
 export const Input = Schema.Struct({
   questions: Schema.Array(Question.Prompt).check(Schema.isNonEmpty()).annotate({ description: "Questions to ask" }),
