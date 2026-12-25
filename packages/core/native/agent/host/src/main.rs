@@ -4,6 +4,7 @@ mod accounts;
 mod auth;
 mod blobs;
 mod clients;
+mod desktop;
 mod events;
 mod extensions;
 mod generate;
@@ -255,6 +256,11 @@ fn router(host: Shared) -> Router {
                 "/api/project/{project}",
                 axum::routing::patch(read::update_project),
             )
+            .route("/api/model", get(desktop::models))
+            .route("/api/model/default", get(desktop::preferred))
+            .route("/api/config", get(desktop::config))
+            .route("/api/agent", get(desktop::agents))
+            .route("/api/agent/{id}", get(desktop::agent))
             .route("/api/provider", get(accounts::list))
             .route("/api/provider/{provider}", get(accounts::one))
             .route(
@@ -354,10 +360,28 @@ async fn run() -> Result<(), &'static str> {
     if mode.as_deref() == Some(std::ffi::OsStr::new("--terminal-service")) {
         return workspace::terminals(input).await;
     }
-    if mode.is_some() {
+    let inspect = mode.as_deref() == Some(std::ffi::OsStr::new("--inspect"));
+    if mode.is_some() && !inspect {
         return Err("unknown mode");
     }
-    let start: Start = serde_json::from_str(&input).map_err(|_| "configuration")?;
+    let mut start: Start = serde_json::from_str(&input).map_err(|_| "configuration")?;
+    // A diagnostic must never resume queued prompts, spawn tools or touch a project database.
+    let _scratch = if inspect {
+        let directory = tempfile::tempdir().map_err(|_| "diagnostic storage")?;
+        start.data_dir = directory
+            .path()
+            .canonicalize()
+            .map_err(|_| "diagnostic storage")?;
+        start.database = start.data_dir.join("interactive.sqlite");
+        let project = start
+            .interactive
+            .as_mut()
+            .ok_or("interactive diagnostic required")?;
+        project.terminal = false;
+        Some(directory)
+    } else {
+        None
+    };
     drop(input);
     if !start.database.is_absolute()
         || (start.interactive.is_none() && !start.database.is_file())
@@ -395,7 +419,9 @@ async fn run() -> Result<(), &'static str> {
         }
         terminals.enabled = profile.terminal;
         directory = profile.directory.canonicalize().map_err(|_| "project")?;
-        sources = extensions::sources(&profile.extensions)?;
+        if !inspect {
+            sources = extensions::sources(&profile.extensions)?;
+        }
         Store::interactive(&start.database, &start.data_dir, &profile.directory)
     } else {
         Store::reader(&start.database, &start.data_dir)

@@ -6,7 +6,12 @@ type Result<T> = std::result::Result<T, &'static str>;
 
 pub struct Source {
     path: PathBuf,
+    bundle: Result<Bundle>,
+}
+
+struct Bundle {
     text: String,
+    modules: BTreeMap<String, String>,
     legacy_id: String,
 }
 
@@ -51,10 +56,11 @@ impl Tools {
         Ok(tools)
     }
     async fn activate(&mut self, source: &Source, exe: &std::path::Path) -> Result<String> {
+        let source = source.bundle.as_ref().map_err(|error| *error)?;
         let worker = Worker::spawn(exe)?;
         let info = exchange(
             &worker,
-            json!({"op":"open","source":source.text,"legacy_id":source.legacy_id}),
+            json!({"op":"open","source":source.text,"modules":source.modules,"legacy_id":source.legacy_id}),
         )
         .await?;
         let key = info["id"].as_str().ok_or("Missing identity")?.to_owned();
@@ -81,11 +87,11 @@ impl Tools {
     pub fn has_active(&self) -> bool {
         !self.workers.is_empty()
     }
-    pub async fn call(&self, name: &str, input: &Value) -> Result<String> {
+    pub async fn call(&self, name: &str, input: &Value, context: Value) -> Result<String> {
         let index = *self.routes.get(name).ok_or("Unknown tool")?;
         let reply = exchange(
             &self.workers[index],
-            json!({"op":"call","name":name,"input":input}),
+            json!({"op":"call","name":name,"input":input,"context":context}),
         )
         .await?;
         reply["content"]
@@ -105,34 +111,17 @@ pub fn sources(files: &[PathBuf]) -> Result<Vec<Source>> {
     if files.len() > 8 {
         return Err("Too many extensions");
     }
-    files
+    Ok(files
         .iter()
-        .map(|file| {
-            let name = file.to_str().ok_or("Invalid extension")?;
-            if !file.is_absolute()
-                || !(name.ends_with(".js") || name.ends_with(".mjs"))
-                || file.is_symlink()
-                || !file.is_file()
-                || file.metadata().map_err(|_| "Missing extension")?.len() > 1024 * 1024
-            {
-                return Err("Invalid extension");
-            }
-            let text = std::fs::read_to_string(file).map_err(|_| "Missing extension")?;
-            let legacy_id = file
-                .file_stem()
-                .and_then(|stem| stem.to_str())
-                .ok_or("Invalid identity")?
-                .to_owned();
-            Ok(Source {
-                path: file.clone(),
-                text,
-                legacy_id,
-            })
+        .map(|path| Source {
+            path: path.clone(),
+            bundle: package::source(path),
         })
-        .collect()
+        .collect())
 }
 
-// Probe a fresh generation in the background. HTTP handlers only see settled snapshots.
+mod package;
+
 pub async fn inventory(host: super::Shared) {
     let mut stop = host.feed.stop.subscribe();
     let probe = async {

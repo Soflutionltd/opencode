@@ -13,7 +13,10 @@
 
 #![deny(unsafe_code)]
 
+mod background;
 mod cli;
+mod native;
+pub(crate) use native::print_status;
 pub mod host;
 mod probe;
 mod process;
@@ -158,6 +161,10 @@ pub fn disable() {
         }
     }
     let (reuse, isolated) = server_flags();
+    if native::selected() {
+        native::disable();
+        return;
+    }
     // Never stop a reused development server (`background-service.ts:123`).
     if reuse {
         return;
@@ -199,6 +206,7 @@ pub fn reconnect_with_tokens() -> Result<(Server, (u64, u64)), String> {
 /// official Desktop's CLI (mirroring official Desktop's `ctx.cli` in
 /// `packages/gui-plugins/src/pairing/main.ts:76-81`).
 pub fn resolve_cli_command() -> (Option<Vec<String>>, BTreeMap<String, String>) {
+    if native::selected() { return (None, BTreeMap::new()); }
     let (_, isolated) = server_flags();
     let env = shell_env::service_env(isolated);
     let command = cli::resolve(&env, isolated).ok().map(|c| c.command).filter(|c| !c.is_empty());
@@ -208,6 +216,7 @@ pub fn resolve_cli_command() -> (Option<Vec<String>>, BTreeMap<String, String>) 
 /// Non-blocking CLI command resolution for `App:CliCommand()`: uses the cached resolved CLI or
 /// fast path lookup without spawning `--version` on the UI thread.
 pub fn cached_cli_command() -> Option<Vec<String>> {
+    if native::selected() { return None; }
     let (_, isolated) = server_flags();
     let env = shell_env::service_env(isolated);
     cli::resolve_fast(&env, isolated).filter(|c| !c.is_empty())
@@ -217,6 +226,7 @@ pub fn cached_cli_command() -> Option<Vec<String>> {
 /// probe has not settled yet: uses the cached resolved CLI version or a cached read of the
 /// bundled `opencode-cli.version` without spawning `--version` on the UI thread.
 pub fn cached_cli_version() -> Option<String> {
+    if native::selected() { return Some(env!("CARGO_PKG_VERSION").to_owned()); }
     let (reuse, isolated) = server_flags();
     if reuse {
         return None;
@@ -232,18 +242,21 @@ pub fn login_env() -> Option<BTreeMap<String, String>> {
 
 /// Bundled CLI version required before adopting `service.json` ahead of [`connection`].
 pub(crate) fn bundled_probe_version() -> Option<String> {
+    if native::selected() { return Some(env!("CARGO_PKG_VERSION").to_owned()); }
     let (reuse, isolated) = server_flags();
     if reuse || isolated { None } else { cli::bundled_probe_version() }
 }
 
 /// Registration `service.json` path from the cached login-shell env (never spawns a shell).
 pub(crate) fn registration_file_cached() -> Option<PathBuf> {
+    if native::selected() { return None; }
     let (reuse, isolated) = server_flags();
     registration_file(reuse, isolated, Some(&shell_env::cached_service_env(isolated)))
 }
 
 /// Rejects `head_start` candidates conflicting with a published sidecar or `bundled_probe_version`.
 pub(crate) fn head_start_matches(candidate: &Server) -> bool {
+    if native::selected() { return false; }
     if let Some(cur) = current() && (cur.base != candidate.base || cur.auth_header() != candidate.auth_header()) {
         return false;
     }
@@ -411,6 +424,7 @@ pub fn dispose() {
 /// `opencode#66499`). Never stops a reused development server.
 pub fn shutdown_on_quit(stop_service: bool) {
     dispose();
+    if native::selected() { native::stop(); return; }
     if !stop_service || !managed() {
         return;
     }
@@ -666,6 +680,7 @@ pub(crate) fn registered_profile() -> Option<Server> {
 /// Fast non-spawning initial probe (packages/desktop/src/main/service/sidecar-probe.ts,
 /// background-service.ts:44-50).
 fn probe_initial() -> Option<ConnectedService> {
+    if native::selected() { return None; }
     let (reuse, isolated) = server_flags();
     let file = registration_file_cached()?;
     let required = bundled_probe_version();
@@ -718,95 +733,8 @@ fn registration_file(reuse: bool, isolated: bool, env: Option<&BTreeMap<String, 
 
 /// BackgroundService.ensure (packages/desktop/src/main/service/background-service.ts:52-156).
 fn ensure_service(mode: ConnectMode, policy: VersionPolicy, disposed: &AtomicBool) -> Result<ConnectedService, String> {
-    let (reuse, isolated) = server_flags();
-    let mut env = shell_env::service_env(isolated);
-    let resolved = cli::resolve(&env, isolated)?;
-    let file =
-        registration_file(reuse, isolated, Some(&env)).ok_or_else(|| "Could not resolve service registration path".to_owned())?;
-    if let Some(saved) = shell_env::saved_service_env(&file, &env)
-        && !saved.is_empty()
-    {
-        let keys: Vec<&str> = saved.keys().map(String::as_str).collect();
-        eprintln!(
-            "opencode-rune: applying saved background service env keys: {}",
-            keys.join(", ")
-        );
-        shell_env::apply_saved_service_env(&mut env, saved);
+    if native::selected() {
+        return native::connect(disposed);
     }
-
-    let bundled_version = if reuse || !resolved.bundled { None } else { resolved.version.clone() };
-    let version = match policy {
-        VersionPolicy::Standard => {
-            bundled_version.as_deref().and_then(|v| cli::service_version(isolated, mode, v))
-        }
-        VersionPolicy::RequireBundled => {
-            if reuse {
-                None
-            } else {
-                let Some(v) = bundled_version.as_deref() else {
-                    return Err(version_notice::ERR_NO_BUNDLED.to_owned());
-                };
-                Some(v.to_owned())
-            }
-        }
-    };
-
-    let mut command = resolved.command.clone();
-    command.push("serve".into());
-    command.push("--service".into());
-    if isolated {
-        // 0x0c0c = 3084 (background-service.ts:67): fixed port prevents two isolated servers
-        // from booting against the same database.
-        command.push("--hostname".into());
-        command.push("0.0.0.0".into());
-        command.push("--port".into());
-        command.push(0x0c0c_u16.to_string());
-    }
-
-    let run = |req_version: Option<&str>| {
-        service::ensure(
-            &service::EnsureOptions {
-                file: &file,
-                version: req_version,
-                command: &command,
-                env: &env,
-                timing: service::DEFAULT_TIMING,
-                on_retry: &report_retry_notice,
-            },
-            disposed,
-        )
-    };
-
-    let discovered = match run(version.as_deref()) {
-        Ok(found) => found,
-        Err(err)
-            if resolved.bundled
-                && cli::should_retry_ensure(version.as_deref(), &err)
-                && resolved.version.is_some() =>
-        {
-            run(resolved.version.as_deref())?
-        }
-        Err(err) => return Err(err),
-    };
-
-    let password = discovered
-        .endpoint
-        .password
-        .filter(|p| !p.is_empty())
-        .ok_or_else(|| "V2 CLI background service did not provide authentication".to_owned())?;
-    let origin = service::normalize_origin(&discovered.endpoint.url)
-        .ok_or_else(|| format!("Invalid background service URL: {}", discovered.endpoint.url))?;
-
-    let running_version = discovered.version.or_else(|| service::read_info(&file).and_then(|i| i.version));
-    cli::spawn_clean_stages(mode, &resolved, running_version.as_deref(), discovered.pid, discovered.adopted_existing);
-
-    let adopted = running_version.map(|version| version_notice::AdoptedService {
-        pid: Some(discovered.pid),
-        version,
-    });
-    Ok(ConnectedService {
-        http: HttpBase::new(origin).with_password(password),
-        adopted,
-        bundled_version,
-    })
+    background::ensure_service(mode, policy, disposed)
 }

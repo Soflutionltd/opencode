@@ -18,6 +18,10 @@ enum Kind {
 #[serde(deny_unknown_fields)]
 pub struct Client {
     kind: Kind,
+    #[serde(default, rename = "fileIdentity")]
+    file_identity: bool,
+    #[serde(skip)]
+    verified: tokio::sync::Mutex<Option<Verified>>,
     executable: PathBuf,
     pub(super) account: Option<Account>,
 }
@@ -58,7 +62,8 @@ impl Client {
                         .is_ok_and(|dir| dir == account.directory)
             }
         };
-        if !cfg!(target_os = "macos")
+        if (self.file_identity && !matches!(self.kind, Kind::Codex))
+            || !cfg!(target_os = "macos")
             || !valid_identity
             || model != "default"
             || !self.executable.is_absolute()
@@ -131,7 +136,21 @@ impl Client {
         Ok(command)
     }
 
-    pub async fn answer(&self, messages: &[Value]) -> Result<String, ()> {
+    pub async fn answer(&self, messages: &[Value], check: &Check) -> Result<String, ()> {
+        let response = self.execute(messages, check).await;
+        if response.is_err() && self.file_identity {
+            let mut slot = self.verified.lock().await;
+            if slot
+                .as_ref()
+                .is_some_and(|entry| entry.check.revision == check.revision)
+            {
+                *slot = None;
+            }
+        }
+        response
+    }
+
+    async fn execute(&self, messages: &[Value], check: &Check) -> Result<String, ()> {
         if messages.is_empty()
             || messages.iter().any(|message| {
                 !matches!(message["role"].as_str(), Some("user" | "assistant"))
@@ -171,32 +190,38 @@ impl Client {
                 "--output-format",
                 "json",
             ]),
-            Kind::Codex => command.args([
-                "exec",
-                "--ephemeral",
-                "--ignore-user-config",
-                "--skip-git-repo-check",
-                "--sandbox",
-                "read-only",
-                "--json",
-                "-c",
-                "history.persistence=\"none\"",
-                "-c",
-                "project_doc_max_bytes=0",
-                "-c",
-                "features.memories=false",
-                "-c",
-                "features.shell_tool=false",
-                "-c",
-                "features.unified_exec=false",
-                "-c",
-                "features.plugins=false",
-                "-c",
-                "web_search=\"disabled\"",
-                "-",
-            ]),
+            Kind::Codex => {
+                command.arg("exec");
+                self.pin_store(&mut command);
+                command.args([
+                    "--ephemeral",
+                    "--ignore-user-config",
+                    "--skip-git-repo-check",
+                    "--sandbox",
+                    "read-only",
+                    "--json",
+                    "-c",
+                    "history.persistence=\"none\"",
+                    "-c",
+                    "project_doc_max_bytes=0",
+                    "-c",
+                    "features.memories=false",
+                    "-c",
+                    "features.shell_tool=false",
+                    "-c",
+                    "features.unified_exec=false",
+                    "-c",
+                    "features.plugins=false",
+                    "-c",
+                    "web_search=\"disabled\"",
+                    "-",
+                ])
+            }
         };
         tokio::time::timeout(Duration::from_secs(120), async {
+            if self.revision()? != check.revision {
+                return Err(());
+            }
             let mut child = command.spawn().map_err(|_| ())?;
             let mut stdin = child.stdin.take().ok_or(())?;
             let mut stdout = child.stdout.take().ok_or(())?.take(LIMIT + 1);
@@ -211,6 +236,12 @@ impl Client {
                 return Err(());
             }
             let status = child.wait().await.map_err(|_| ())?;
+            if matches!(self.kind, Kind::Claude)
+                && let Some(reason) = claude_failure(&bytes)
+            {
+                eprintln!("ArcCode claude rejected {reason}");
+                return Err(());
+            }
             if !status.success() {
                 eprintln!(
                     "ArcCode {} client exit: {:?}",
@@ -231,6 +262,30 @@ impl Client {
     }
 }
 
+fn claude_failure(bytes: &[u8]) -> Option<&'static str> {
+    #[derive(Deserialize)]
+    struct Status<'a> {
+        #[serde(rename = "type")]
+        kind: &'a str,
+        api_error_status: Option<u16>,
+        is_error: Option<bool>,
+    }
+    let status: Status = serde_json::from_slice(bytes).ok()?;
+    if status.kind != "result" {
+        return None;
+    }
+    match status.api_error_status {
+        Some(401) => Some("authentication"),
+        Some(403) => Some("forbidden"),
+        Some(429) => Some("rate-limit"),
+        Some(529) => Some("overload"),
+        Some(500..) => Some("server"),
+        Some(400..) => Some("request"),
+        _ if status.is_error == Some(true) => Some("client"),
+        _ => None,
+    }
+}
+
 impl Kind {
     fn text(&self, bytes: &[u8]) -> Result<String, ()> {
         let mut text = None;
@@ -241,7 +296,12 @@ impl Kind {
         {
             let event: Value = serde_json::from_slice(line).map_err(|_| ())?;
             match (self, event["type"].as_str()) {
-                (Self::Claude, Some("result")) if event["is_error"] == false => {
+                (Self::Claude, Some("result"))
+                    if event["is_error"] == false
+                        && event["api_error_status"]
+                            .as_u64()
+                            .is_none_or(|status| status < 400) =>
+                {
                     text = event["result"].as_str().map(str::to_owned);
                     complete = true;
                 }
@@ -266,7 +326,7 @@ impl Kind {
 
 impl Client {
     // Query only the authenticated identity. Never request a token or start a chat.
-    pub async fn identity(&self) -> Result<Vec<u8>, ()> {
+    async fn probe(&self) -> Result<Vec<u8>, ()> {
         use sha2::{Digest, Sha256};
         let work = tempfile::tempdir().map_err(|_| ())?;
         let mut command = self.command(work.path())?;
@@ -297,8 +357,10 @@ impl Client {
                     fingerprint(&account, "orgId")?
                 }
                 Kind::Codex => {
+                    command.arg("app-server");
+                    self.pin_store(&mut command);
                     let mut child = command
-                        .args(["app-server", "--listen", "stdio://"])
+                        .args(["--listen", "stdio://"])
                         .spawn()
                         .map_err(|_| ())?;
                     let mut input = child.stdin.take().ok_or(())?;
@@ -316,7 +378,7 @@ impl Client {
                     if account["account"]["type"] != "chatgpt" {
                         return Err(());
                     }
-                    if tokio::time::timeout(Duration::from_secs(1), child.wait())
+                    if tokio::time::timeout(Duration::from_millis(100), child.wait())
                         .await
                         .is_err()
                     {
@@ -391,5 +453,157 @@ mod tests {
                 .text(br#"{"type":"result","is_error":true,"result":"failure"}"#)
                 .is_err()
         );
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+struct Revision {
+    device: u64,
+    inode: u64,
+    size: u64,
+    changed: (i64, i64),
+    modified: (i64, i64),
+}
+
+impl Revision {
+    fn read(path: &std::path::Path) -> Result<Self, ()> {
+        use std::os::unix::fs::MetadataExt;
+        // Follow profile symlinks. No credential bytes are opened by the server.
+        let file = path.metadata().map_err(|_| ())?;
+        if !file.is_file() || file.len() == 0 {
+            return Err(());
+        }
+        Ok(Self {
+            device: file.dev(),
+            inode: file.ino(),
+            size: file.len(),
+            changed: (file.ctime(), file.ctime_nsec()),
+            modified: (file.mtime(), file.mtime_nsec()),
+        })
+    }
+}
+
+#[derive(Clone, Copy)]
+pub(super) struct Check {
+    pub signature: [u8; 32],
+    revision: Option<[Revision; 2]>,
+}
+
+struct Verified {
+    check: Check,
+    started: std::time::Instant,
+}
+
+impl Verified {
+    fn matches(&self, revision: Option<[Revision; 2]>) -> bool {
+        revision.is_some()
+            && self.check.revision == revision
+            && self.started.elapsed() < Duration::from_secs(30)
+    }
+}
+
+impl Client {
+    fn pin_store(&self, command: &mut Command) {
+        if self.file_identity {
+            command.args(["-c", r#"cli_auth_credentials_store="file""#]);
+        }
+    }
+
+    fn revision(&self) -> Result<Option<[Revision; 2]>, ()> {
+        if !self.file_identity {
+            return Ok(None);
+        }
+        let profile = match &self.account {
+            Some(account) => account.directory.clone(),
+            None => PathBuf::from(env::var_os("CODEX_HOME").ok_or(())?),
+        };
+        Ok(Some([
+            Revision::read(&profile.join("auth.json"))?,
+            Revision::read(&self.executable)?,
+        ]))
+    }
+
+    pub(super) async fn identity(&self) -> Result<Check, ()> {
+        let start = std::time::Instant::now();
+        let mut slot = if self.file_identity {
+            Some(self.verified.lock().await)
+        } else {
+            None
+        };
+        let revision = self.revision()?;
+        let (check, origin) = if let Some(record) = slot.as_deref().and_then(Option::as_ref)
+            && record.matches(revision)
+        {
+            (record.check, "reuse")
+        } else {
+            if let Some(cache) = slot.as_deref_mut() {
+                *cache = None;
+            }
+            let started = std::time::Instant::now();
+            let signature = self.probe().await?.try_into().map_err(|_| ())?;
+            if self.revision()? != revision {
+                return Err(());
+            }
+            let check = Check {
+                signature,
+                revision,
+            };
+            if let Some(cache) = slot.as_deref_mut() {
+                *cache = Some(Verified { check, started });
+            }
+            (check, "probe")
+        };
+        if env::var_os("ARCCODE_ACCOUNT_TIMING").is_some() {
+            eprintln!(
+                "account {} {origin} {}us",
+                self.provider(),
+                start.elapsed().as_micros()
+            );
+        }
+        Ok(check)
+    }
+}
+
+#[cfg(test)]
+mod revisions {
+    use super::{Check, Revision, Verified};
+    use std::{
+        fs,
+        time::{Duration, Instant},
+    };
+
+    #[test]
+    fn rejects_api_errors_even_if_the_cli_claims_success() {
+        let reply=br#"{"type":"result","is_error":false,"api_error_status":429,"result":"untrusted text"}"#;
+        assert_eq!(super::claude_failure(reply), Some("rate-limit"));
+        assert!(super::Kind::Claude.text(reply).is_err());
+    }
+
+    #[test]
+    fn only_a_current_file_profile_can_reuse_a_probe() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("sample");
+        let link = dir.path().join("profile");
+        fs::write(&file, b"alpha").unwrap();
+        std::os::unix::fs::symlink(&file, &link).unwrap();
+        let read = || Some([Revision::read(&link).unwrap(); 2]);
+        let mut verified = Verified {
+            check: Check {
+                signature: [0; 32],
+                revision: read(),
+            },
+            started: Instant::now(),
+        };
+        assert!(verified.matches(read()));
+        assert!(!verified.matches(None));
+        verified.started -= Duration::from_secs(31);
+        assert!(!verified.matches(read()));
+        verified.started = Instant::now();
+        let replacement = dir.path().join("replacement");
+        fs::write(&replacement, b"bravo").unwrap();
+        fs::rename(replacement, &file).unwrap();
+        assert!(!verified.matches(read()));
+        fs::remove_file(file).unwrap();
+        assert!(Revision::read(&link).is_err());
     }
 }

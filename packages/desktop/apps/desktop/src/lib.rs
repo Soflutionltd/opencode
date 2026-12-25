@@ -566,6 +566,9 @@ pub fn run_native() {
     #[cfg(windows)]
     install::run_if_asked();
     launch::print_version_if_asked();
+    if std::env::args_os().nth(1).is_some_and(|arg| arg == "--native-server-status") {
+        return servers::sidecar::print_status();
+    }
     #[cfg(target_os = "macos")]
     rune::handoff::stage_warm_macos_if_asked(Some(&format!(
         "opencode-rune {} ({})",

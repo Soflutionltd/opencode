@@ -39,7 +39,15 @@ impl Host {
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
+struct Location {
+    directory: PathBuf,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct Session {
+    location: Option<Location>,
+    agent: Option<String>,
     id: Option<String>,
     model: Option<generate::Model>,
     title: Option<String>,
@@ -63,6 +71,13 @@ pub(super) fn key(candidate: Option<String>, prefix: &str) -> Result<String, Fai
 
 pub async fn create(State(host): State<Shared>, Json(input): Json<Session>) -> Reply {
     host.live()?;
+    if input
+        .location
+        .is_some_and(|location| location.directory != host.feed.directory)
+        || input.agent.is_some_and(|agent| agent != "build")
+    {
+        return Err(invalid());
+    }
     let sid = key(input.id, "ses")?;
     let endpoint = generate::select(&host.models, input.model)?;
     let model = json!({"providerID":endpoint.provider,"id":endpoint.id,"variant":"default"});
@@ -92,7 +107,24 @@ pub async fn active(State(host): State<Shared>) -> Reply {
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
+struct Selection {
+    agent: Option<String>,
+    model: Option<SelectedModel>,
+}
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct SelectedModel {
+    #[serde(rename = "modelID")]
+    id: String,
+    #[serde(rename = "providerID")]
+    provider: String,
+    variant: Option<String>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct Prompt {
+    metadata: Option<Selection>,
     id: Option<String>,
     text: String,
     delivery: Option<String>,
@@ -122,6 +154,14 @@ pub async fn prompt(
         let admission = host
             .read(move |db| {
                 read::require_session(db, &owner)?;
+                if let Some(selected)=input.metadata {
+                    let session=db.session(&owner).map_err(|_|unavailable())?.ok_or_else(invalid)?;
+                    let current=&session["model"];
+                    if selected.agent.is_some_and(|id|session["agent"]!=id)
+                        || selected.model.is_some_and(|model|current["id"]!=model.id || current["providerID"]!=model.provider || model.variant.is_some_and(|variant|variant!="default")){
+                        return Err(super::failure(StatusCode::CONFLICT,"ConflictError","Session selection changed"));
+                    }
+                }
                 db.admit_native(&owner, &mid, &input.text, &delivery)
                     .map_err(|_| unavailable())?
                     .ok_or_else(|| {
@@ -267,7 +307,8 @@ async fn run(host: &Shared, sid: &str, mut step: Step, mid: &str) -> Result<Stri
                 .map_err(|_| unavailable())?;
             match &endpoint.client {
                 Some(client) => {
-                    let signature = client.identity().await.map_err(|_| super::denied())?;
+                    let check = client.identity().await.map_err(|_| super::denied())?;
+                    let signature = check.signature;
                     let owner = sid.to_owned();
                     let provider = endpoint.provider.clone();
                     host.persist(move |db| {
@@ -282,7 +323,7 @@ async fn run(host: &Shared, sid: &str, mut step: Step, mid: &str) -> Result<Stri
                     .await?;
                     Answer::Text(
                         client
-                            .answer(&step.messages)
+                            .answer(&step.messages, &check)
                             .await
                             .map_err(|_| unavailable())?,
                     )
@@ -350,7 +391,11 @@ async fn run(host: &Shared, sid: &str, mut step: Step, mid: &str) -> Result<Stri
                         "Tool not approved",
                     ));
                 }
-                let text = tools.call(&name, &input).await.map_err(|_| unavailable())?;
+                let context = json!({"sessionID":sid,"messageID":mid,"id":call_id,"agent":"build"});
+                let text = tools
+                    .call(&name, &input, context)
+                    .await
+                    .map_err(|_| unavailable())?;
                 let part = json!({"type":"tool","id":call_id,"name":name,"state":{"status":"completed","input":input,"content":[{"type":"text","text":text}]}});
                 let owner = sid.to_owned();
                 step = host

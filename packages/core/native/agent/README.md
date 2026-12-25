@@ -44,17 +44,22 @@ without moving file contents across the binding. Use `SQLITE3_NO_PKG_CONFIG=1`
 for local macOS Cargo builds and tests to link the system SQLite library.
 The host owns migrations. In-memory databases, injected connections and active
 host transactions stay on the original connection so reads see uncommitted
-writes and rollbacks remain atomic. Bun still hosts the HTTP service, session
-execution and plugins.
+writes and rollbacks remain atomic. The standard desktop profile still uses
+the Bun service. The isolated native profile uses the Rust service described below.
 
 ## Isolated JavaScript tools
 
 The internal macOS build includes a separate Rust executable,
 `arccode-extension`. A package opts in by pointing its server entry to
-a self-contained `.arc.js` or `.arc.mjs` ES module. The native supervisor
+a self-contained `.arc.js` or `.arc.mjs` ES module. An absolute directory
+can also hold a flat package with a `package.json` containing a name, type
+`module`, a main file and a files array listing its JavaScript helpers.
+Only explicit sibling .js or .mjs files are snapshotted. Up to 64 helpers
+can import one another. Links, traversal and wildcard entries fail activation.
+The manifest and sources share a 1 MiB budget. The native supervisor
 starts a short-lived discovery process and a fresh child per active generation.
 The child uses Boa and an empty environment. Its in-memory module loader
-only provides the built-in `@opencode/plugin` helpers `tool` and `Plugin.define`.
+provides the bundled sources and the built-in `@opencode/plugin` helpers `tool` and `Plugin.define`.
 It provides no filesystem, network or shell API. This is process separation, not an OS sandbox or a
 memory quota. Only install trusted packages.
 
@@ -62,12 +67,23 @@ The default export has a string `id` and `setup(context)`. Setup receives
 JSON options and can register up to 64 tools through
 `context.tool.transform(editor => editor.add(tool))`. Each tool supplies
 a name, description, object input schema and an execute function returning
-`{ content: string }`. Setup may return a cleanup function. Promises must
+`{ content: string }`. Setup may return a cleanup function. Hook and transform registrations return promises that
+resolve to handles with an idempotent dispose method. The worker applies transforms still registered
+at the end of setup in order, then fixes the catalog for that generation.
+Late registrations cannot replace an approved definition. Promises must
 settle locally. Frames including JSON overhead and newline are limited to
 1 MiB. A failed or timed-out exchange (5 seconds) ends the worker without
 retrying the call in the main host.
 
-The standalone supervisor also accepts self-contained legacy ES modules.
+Setup can also register `context.tool.hook("execute.before", callback)`
+and `context.tool.hook("execute.after", callback)` with disposable registrations.
+These are scoped to this worker's own tools. The before hook runs after
+approval and may veto a call. Changing the tool or its approved input aborts
+the call. The after hook can edit the text of a successful result. Neither
+hook is a global permission policy. The second argument to execute carries
+the session, message, agent and call IDs.
+
+The standalone supervisor also accepts legacy ES module factories.
 Use a default or single named factory returning only a `tool` map. Each entry
 needs a description and an execute function returning text. The optional
 `args` map accepts JSON Schema properties with explicit types or common
@@ -227,13 +243,43 @@ cannot be rebound to another directory within a project. `GET /api/provider`
 and `GET /api/provider/{id}` report configured providers, not login status.
 Loopback providers cannot use the reserved Claude or Codex identifiers.
 
-Before each external request the host queries the selected CLI for account
-status. The first successful identity check binds the session to a fingerprint
+By default each external request queries the selected CLI for account
+status. For a trusted Codex profile known to use file storage, set
+`fileIdentity: true` on its client. Both commands pin that storage mode.
+The host can reuse the verified fingerprint for up to 30 seconds in the same
+process while file and executable metadata match. It checks again immediately
+before dispatch. Replacements, changed metadata and failed requests invalidate
+reuse. A missing file fails closed. Never enable this for keychain profiles.
+`ARCCODE_ACCOUNT_TIMING=1` logs only provider kind, check path and microseconds. The first successful identity check binds the session to a fingerprint
 of the provider, normalized email and reported organization or workspace.
 A failed check or changed fingerprint stops the request before transmitting
 the conversation. Older external sessions without an identity binding stay readable but cannot send history.
 The check and the request are separate processes. Do not switch the CLI
 profile during execution. A renamed workspace can require a new chat.
+
+### Isolated desktop connection
+
+For a private Mac development build of ArcCode, `ARCCODE_NATIVE_ONLY=1`
+selects the native server at compile time and skips the old CLI build,
+CLI download and Node-API bridge in build-app.sh. A standard internal build
+can select the same path at launch with `ARCCODE_NATIVE_SERVER=1`.
+The server and worker must be executable siblings of the desktop binary.
+This path requires a dedicated absolute `RUNE_DIRS_ROOT`. Supply a trusted
+`native.json` in that directory with just `interactive` and `localModels`.
+The desktop creates its own data directory and generates a new password
+in memory. The startup pipe remains open until shutdown. A missing server,
+version mismatch or invalid launch configuration fails without switching
+to another service.
+
+Supply model metadata as `catalog: { released, context, output }` on each
+endpoint for the desktop picker. Use a release timestamp in milliseconds
+and positive context and output limits in tokens. Unknown pricing is an
+empty tier list. Catalog reads fail explicitly if metadata is unavailable.
+The desktop can open a Build session in the selected directory and submit
+plain text carrying the same agent and model. Other selections are rejected.
+The desktop flag `--native-server-status` reports catalog counts without a
+window. It launches a disposable server with temporary storage, no extension
+activation and no terminals. It does not open the profile's database.
 
 Desktop integration still needs the existing service for shared project
 routing, persistent terminal handoff and snapshots, full permissions,
@@ -252,7 +298,7 @@ cannot predict desktop memory or generation speed.
 
 ## Desktop integration
 
-Internal ArcCode macOS builds embed the Node-API adapter and a worker-based
+Standard internal ArcCode macOS builds embed the Node-API adapter and a worker-based
 Zstandard codec for code execution snapshots. The scheduler only receives tags,
 counts and flags. The codec owns a copy of the input bytes until its worker
 finishes. Existing frames without a declared size are read as streams.

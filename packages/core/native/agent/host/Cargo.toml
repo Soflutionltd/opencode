@@ -1,6 +1,6 @@
 [package]
 name = "arccode-host"
-version = "0.0.50"
+version = "0.0.51"
 edition = "2024"
 publish = false
 license = "MIT"
@@ -25,7 +25,7 @@ tokio = { version = "1.55", features = ["rt", "net", "macros", "time", "sync", "
 futures-util = { version = "0.3", default-features = false, features = ["std"] }
 
 portable-pty = "0.9.0"
-rustix = { version = "1.1", features = ["process"] }
+rustix = { version = "1.1", features = ["process","fs"] }
 url = "2"
 tempfile = "3"
 

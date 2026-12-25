@@ -2,6 +2,14 @@
 
 Release notes for OpenCode V2, newest first.
 
+## Soflution Desktop 0.0.51 (2026-12-24)
+
+- Connect an isolated macOS desktop profile to its own Rust server. Check the process ID and version before publishing its authenticated loopback endpoint. Add a private native-only packaging path and a disposable catalog diagnostic.
+- Add desktop picker catalogs and validate project, agent and model selection before accepting text prompts.
+- Reuse short-lived verified account fingerprints for explicitly file-backed Codex profiles. Invalidate changed profiles and failed requests. Classify Claude authentication failures without logging provider messages.
+- Load multi-file tool packages from explicit manifests in isolated Rust workers. Honor disposable tool registrations, run scoped execution hooks after approval and reject changes to the approved action. Report individual activation failures.
+- Keep the standard desktop service for existing profiles until the remaining production contracts are supported.
+
 ## Soflution Desktop 0.0.50 (2026-12-24)
 
 - Add a native workspace supervisor for isolated project servers and independent terminal services. Keep terminal processes running across agent suspension and restart.

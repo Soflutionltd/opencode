@@ -213,3 +213,78 @@ fn schema_chains_never_relax_constraints_and_use_js_length() {
         }
     }
 }
+#[test]
+fn legacy_package_resolves_only_supplied_sources() {
+    let source = r#"import {tool} from "@opencode/plugin"
+        import {decorate} from "./util.mjs"
+        export const Tools = async () => ({tool:{echo:tool({description:"Echo",args:{word:tool.schema.string()},execute({word}){return decorate(word)}})}})"#;
+    let replies = run(
+        vec![
+            json!({"op":"open","legacy_id":"sample","source":source,"modules":{"util.mjs":"import {end} from './end.js'; export function decorate(word){return word+end}","end.js":"export const end='!' "}}),
+            json!({"op":"setup","options":{}}),
+            json!({"op":"call","name":"echo","input":{"word":"hello"}}),
+            json!({"op":"close"}),
+        ],
+        true,
+    );
+    assert_eq!(replies[2]["content"], "hello!");
+    run(
+        vec![json!({"op":"open","legacy_id":"sample","source":source})],
+        false,
+    );
+}
+#[test]
+fn scoped_tool_hooks_respect_approved_input_and_cleanup() {
+    let source = r#"export default {id:"hooked",async setup(ctx){
+        const registration=await ctx.tool.hook("execute.before",()=>{throw Error()})
+        await registration.dispose()
+        await ctx.tool.hook("execute.before",event=>{
+            if(event.sessionID!=="ses_local" || event.id!=="call_1") throw Error()
+            if(event.input.change) event.input.value="edited"
+        })
+        await ctx.tool.hook("execute.after",async event=>{event.result.content+="!"})
+        await ctx.tool.transform(editor=>editor.add({name:"echo",description:"Echo",input:{type:"object"},
+            execute(input, context){return {content:context.messageID+input.value}}}))
+    }}"#;
+    for change in [false, true] {
+        let answers = run(
+            vec![
+                json!({"op":"open","source":source}),
+                json!({"op":"setup","options":{}}),
+                json!({"op":"call","name":"echo","input":{"change":change,"value":"hello"},"context":{"id":"call_1","sessionID":"ses_local","messageID":"msg_ok"}}),
+            ],
+            !change,
+        );
+        if change {
+            assert_eq!(answers[2]["error"], "unapproved change");
+        } else {
+            assert_eq!(answers[2]["content"], "msg_okhello!");
+        }
+    }
+}
+
+#[test]
+fn disposed_transform_does_not_run_or_publish_a_tool() {
+    let source = r#"export default {id:"dynamic",async setup(ctx){
+        const discarded = await ctx.tool.transform(()=>{ throw Error("disposed") })
+        await discarded.dispose().then(()=>discarded.dispose())
+        await ctx.tool.hook("execute.before",()=>{throw Error()}).then(entry=>entry.dispose())
+        const active = await ctx.tool.transform(editor=>editor.add({
+            name:"current",description:"Current",input:{type:"object"},
+            execute(){return {content:"ok"}}
+        }))
+        return ()=>active.dispose()
+    }}"#;
+    let replies = run(
+        vec![
+            json!({"op":"open","source":source}),
+            json!({"op":"setup","options":{}}),
+            json!({"op":"call","name":"current","input":{}}),
+            json!({"op":"close"}),
+        ],
+        true,
+    );
+    assert_eq!(replies[1]["tools"].as_array().unwrap().len(), 1);
+    assert_eq!(replies[2]["content"], "ok");
+    assert_eq!(replies[3]["closed"], true);
+}

@@ -1,5 +1,6 @@
 //! One ES module per child. Only framed JSON on stdin/stdout crosses the boundary.
 #![forbid(unsafe_code)]
+mod hooks;
 mod legacy;
 mod schema;
 use boa_engine::{
@@ -26,6 +27,8 @@ enum Request {
     Open {
         source: String,
         legacy_id: Option<String>,
+        #[serde(default)]
+        modules: BTreeMap<String, String>,
     },
     Setup {
         options: Value,
@@ -33,6 +36,7 @@ enum Request {
     Call {
         name: String,
         input: Value,
+        context: Option<Value>,
     },
     Close,
 }
@@ -61,7 +65,11 @@ fn string(object: &JsObject, key: &str, ctx: &mut Context) -> Reply<String> {
 fn load(source: String, ctx: &mut Context) -> Reply<JsObject> {
     // Boa 0.22 rejects a bare async arrow as the default export. Group only
     // standalone factories, before evaluation, leaving all other modules intact.
-    let module = match Module::parse(Source::from_bytes(&source), None, ctx) {
+    let module = match Module::parse(
+        Source::from_bytes(&source).with_path(std::path::Path::new("bundle/entry")),
+        None,
+        ctx,
+    ) {
         Ok(module) => module,
         Err(_) => {
             let arrow = source
@@ -111,6 +119,7 @@ fn method(ctx: &mut Context, object: &JsObject, name: &str, callback: NativeFunc
 struct Registry {
     tools: BTreeMap<String, JsObject>,
     cleanup: Option<JsObject>,
+    hooks: Option<JsArray>,
     active: bool,
     legacy: bool,
     parameters: BTreeMap<String, Value>,
@@ -154,21 +163,8 @@ impl Registry {
             ),
         )?;
         let domain = JsObject::with_null_proto();
-        method(
-            ctx,
-            &domain,
-            "transform",
-            NativeFunction::from_copy_closure_with_captures(
-                |_, args, editor, ctx| {
-                    let callback = args
-                        .first()
-                        .and_then(JsValue::as_callable)
-                        .ok_or_else(JsNativeError::typ)?;
-                    callback.call(&JsValue::undefined(), &[editor.clone().into()], ctx)
-                },
-                editor,
-            ),
-        )?;
+        self.hooks = Some(hooks::install(&domain, ctx)?);
+        let transforms = hooks::transforms(&domain, ctx)?;
         let host = JsObject::with_null_proto();
         host.set(js_string!("tool"), domain, true, ctx)
             .map_err(|_| "tool")?;
@@ -187,6 +183,7 @@ impl Registry {
         if !cleanup.is_undefined() {
             self.cleanup = Some(cleanup.as_callable().ok_or("cleanup")?);
         }
+        hooks::materialize(transforms, editor, ctx)?;
         let mut definitions = Vec::new();
         let count = list.length(ctx).map_err(|_| "tools")?;
         if count == 0 || count > 64 {
@@ -226,14 +223,18 @@ impl Registry {
         Ok(json!({"tools":definitions}))
     }
 
-    fn call(&self, name: &str, input: Value, ctx: &mut Context) -> Reply<Value> {
+    fn call(&self, name: &str, input: Value, context: Value, ctx: &mut Context) -> Reply<Value> {
         let execute = self.tools.get(name).ok_or("unknown")?;
         if self.legacy {
             schema::validate(self.parameters.get(name).ok_or("schema")?, &input)?;
         }
+        if let Some(slots) = &self.hooks {
+            hooks::trigger(slots, &context, name, &input, None, ctx)?;
+        }
+        let execution = JsValue::from_json(&context, ctx).map_err(|_| "context")?;
         let args = JsValue::from_json(&input, ctx).map_err(|_| "input")?;
         let outcome = execute
-            .call(&JsValue::undefined(), &[args], ctx)
+            .call(&JsValue::undefined(), &[args, execution], ctx)
             .map_err(|_| "execute")?;
         let response = finish(outcome, ctx)?;
         if self.legacy
@@ -242,7 +243,13 @@ impl Registry {
             return Ok(json!({"content":text.to_std_string().map_err(|_|"output")?}));
         }
         let response = response.as_object().ok_or("output")?;
-        Ok(json!({"content":string(&response,"content",ctx)?}))
+        let output = json!({"content":string(&response,"content",ctx)?});
+        match &self.hooks {
+            Some(slots) => {
+                hooks::trigger(slots, &context, name, &input, Some(&output), ctx)?.ok_or("output")
+            }
+            None => Ok(output),
+        }
     }
 }
 
@@ -285,7 +292,12 @@ fn serve() -> Reply<()> {
     )
     .map_err(|_| "limits")?;
     let mut reader = io::stdin().lock();
-    let Some(Request::Open { source, legacy_id }) = read(&mut reader)? else {
+    let Some(Request::Open {
+        source,
+        legacy_id,
+        modules,
+    }) = read(&mut reader)?
+    else {
         return Err("open");
     };
     let loader = Rc::new(MapModuleLoader::new());
@@ -296,6 +308,20 @@ fn serve() -> Reply<()> {
     ctx.runtime_limits_mut().set_loop_iteration_limit(1_000_000);
     ctx.runtime_limits_mut().set_recursion_limit(128);
     loader.insert("@opencode/plugin", legacy::api(&mut ctx));
+    if modules.len() > 64 {
+        return Err("modules");
+    }
+    for (name, body) in modules {
+        if !matches!(std::path::Path::new(&name).file_name(), Some(file) if file == name.as_str())
+            || !(name.ends_with(".js") || name.ends_with(".mjs"))
+        {
+            return Err("module");
+        }
+        let path = std::path::Path::new("bundle").join(name);
+        let module = Module::parse(Source::from_bytes(&body).with_path(&path), None, &mut ctx)
+            .map_err(|_| "module")?;
+        loader.insert(path.to_str().ok_or("module")?, module);
+    }
     let plugin = load(source, &mut ctx)?;
     let id = if plugin.is_callable() {
         legacy_id.ok_or("id")?
@@ -311,7 +337,16 @@ fn serve() -> Reply<()> {
         match request {
             Request::Open { .. } => return Err("open"),
             Request::Setup { options } => send(registry.setup(&plugin, options, &mut ctx)?)?,
-            Request::Call { name, input } => send(registry.call(&name, input, &mut ctx)?)?,
+            Request::Call {
+                name,
+                input,
+                context,
+            } => send(registry.call(
+                &name,
+                input,
+                context.unwrap_or_else(|| json!({})),
+                &mut ctx,
+            )?)?,
             Request::Close => {
                 if let Some(cleanup) = registry.cleanup.take() {
                     let outcome = cleanup

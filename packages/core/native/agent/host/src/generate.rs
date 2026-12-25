@@ -13,6 +13,7 @@ use tokio::sync::Semaphore;
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Endpoint {
+    pub(super) catalog: Option<super::desktop::Catalog>,
     #[serde(rename = "providerID")]
     pub(super) provider: String,
     pub(super) id: String,
@@ -32,6 +33,13 @@ impl Models {
         let mut profiles = HashSet::new();
         let mut external = HashSet::new();
         for entry in &entries {
+            if entry
+                .catalog
+                .as_ref()
+                .is_some_and(|limits| limits.output > limits.context)
+            {
+                return Err("invalid model limits");
+            }
             if let Some(client) = &entry.client {
                 external.insert(&entry.provider);
                 if let Some(account) = &client.account

@@ -36,7 +36,17 @@ impl Server {
         Self::configured(home, port, terminal, false)
     }
     fn configured(home: &std::path::Path, port: u16, terminal: bool, stream: bool) -> Self {
+        Self::start(home, port, terminal, stream, &[])
+    }
+    fn start(
+        home: &std::path::Path,
+        port: u16,
+        terminal: bool,
+        stream: bool,
+        args: &[&str],
+    ) -> Self {
         let mut process = Command::new(env!("CARGO_BIN_EXE_arccode-server"))
+            .args(args)
             .env_clear()
             .env("PATH", "")
             .env("HOME", home)
@@ -49,7 +59,7 @@ impl Server {
         getrandom::fill(&mut bytes).unwrap();
         let secret = URL_SAFE_NO_PAD.encode(bytes);
         let config = json!({"database":home.join("interactive.sqlite"),"dataDir":home,"password":secret,
-          "localModels":[{"providerID":"local","id":"chat","port":port,"stream":stream}],"interactive":{"directory":home,"terminal":terminal}});
+          "localModels":[{"providerID":"local","id":"chat","port":port,"stream":stream,"catalog":{"context":8192,"output":2048,"released":1700000000000u64}}],"interactive":{"directory":home,"terminal":terminal}});
         writeln!(process.stdin.as_mut().unwrap(), "{config}").unwrap();
         let mut line = String::new();
         BufReader::new(process.stdout.take().unwrap())
@@ -586,4 +596,102 @@ async fn provisional_text_arrives_before_completion_and_truncated_streams_fail()
     }
     drop(stream);
     task.abort();
+}
+
+#[tokio::test]
+async fn desktop_boot_and_first_text_prompt_respect_the_selected_project() {
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let endpoint = Router::new().route(
+        "/v1/chat/completions",
+        post(|| async {
+            Json(json!({"choices":[{"message":{"role":"assistant","content":"received"}}]}))
+        }),
+    );
+    let task = tokio::spawn(async move { axum::serve(listener, endpoint).await.unwrap() });
+    let home = tempfile::tempdir().unwrap();
+    let path = home.path().canonicalize().unwrap();
+    let service = Server::new(&path, port);
+    assert_eq!(service.get("config").await, json!([]));
+    assert_eq!(service.get("provider").await[0]["id"], "local");
+    let agent = service.get("agent").await;
+    assert_eq!(agent[0], service.get("agent/build").await);
+    let list = service.get("model").await;
+    assert_eq!(list[0], service.get("model/default").await);
+    assert_eq!(list[0]["limit"]["context"], 8192);
+    assert_eq!(list[0]["time"]["released"], 1700000000000u64);
+    assert_eq!(list[0]["cost"], json!([]));
+    assert_eq!(service.get("model?types=transcription").await, json!([]));
+    let mut body = json!({"id":"ses_desktop","location":{"directory":path.join("other")},"agent":"build","model":{"providerID":"local","id":"chat"}});
+    assert_eq!(
+        service
+            .post("session", body.clone())
+            .send()
+            .await
+            .unwrap()
+            .status(),
+        StatusCode::BAD_REQUEST
+    );
+    body["location"]["directory"] = json!(path);
+    let session = service.submit("session", body).await;
+    assert_eq!(session["data"]["id"], "ses_desktop");
+    let route = "session/ses_desktop/prompt";
+    let mut message = json!({"text":"hello","metadata":{"agent":"build","model":{"providerID":"local","modelID":"other"}}});
+    assert_eq!(
+        service
+            .post(route, message.clone())
+            .send()
+            .await
+            .unwrap()
+            .status(),
+        StatusCode::CONFLICT
+    );
+    message["metadata"]["model"]["modelID"] = json!("chat");
+    service.submit(route, message).await;
+    service.wait("ses_desktop").await;
+    assert_eq!(
+        service.get("session/ses_desktop/message").await[0]["outcome"],
+        "succeeded"
+    );
+    task.abort();
+}
+
+#[tokio::test]
+async fn inspection_does_not_read_or_resume_the_profile_inbox() {
+    let home = tempfile::tempdir().unwrap();
+    let dir = home.path().canonicalize().unwrap();
+    let open =
+        || arccode_server::Store::interactive(&dir.join("interactive.sqlite"), &dir, &dir).unwrap();
+    let sid = "ses_queued";
+    let inbox = {
+        let mut store = open();
+        store
+            .create_native(sid, "Queued", &json!({"providerID":"local","id":"chat"}))
+            .unwrap();
+        store
+            .admit_native(sid, "msg_waiting", "pending", "queue")
+            .unwrap()
+            .unwrap();
+        assert_eq!(store.recover_native().unwrap(), [sid]);
+        store.inbox(sid).unwrap()
+    };
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    listener.set_nonblocking(true).unwrap();
+    let service = Server::start(
+        &dir,
+        listener.local_addr().unwrap().port(),
+        true,
+        false,
+        &["--inspect"],
+    );
+    assert_eq!(service.get("session").await, json!([]));
+    assert_eq!(service.get("model").await[0]["id"], "chat");
+    drop(service);
+    assert_eq!(
+        listener.accept().unwrap_err().kind(),
+        std::io::ErrorKind::WouldBlock
+    );
+    let mut store = open();
+    assert_eq!(store.inbox(sid).unwrap(), inbox);
+    assert_eq!(store.recover_native().unwrap(), [sid]);
 }
