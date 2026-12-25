@@ -229,7 +229,7 @@ fn compute_run_flags(slice: &[Step<'_>], after_changes: &HashSet<&str>, output_a
                 if file_tool(st) || matches!(t.name, "edit" | "multiedit" | "write" | "patch" | "apply_patch" | "execute") { flags |= RUN_FILE_DIFF; }
                 if !t.files.is_empty() { flags |= RUN_MEDIA; }
                 if after_changes.contains(t.id) || (has_out && output_after.contains_key(t.id)) { flags |= RUN_OUTPUT_AFTER; }
-                if super::codemode::split_tool_namespace(t.name).is_some()
+                if (super::is_hub_tool(t.name) || super::codemode::split_tool_namespace(t.name).is_some())
                     && crate::tools::codemode::mcp_min_width(t.summary(), t.name, t.summary().repeat_count()).is_some_and(|w| w.is_finite() && w > 0.0)
                 { flags |= RUN_MCP_WIDTH; }
                 if t.summary().shell_id().is_some()

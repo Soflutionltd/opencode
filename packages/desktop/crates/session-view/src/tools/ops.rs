@@ -133,7 +133,7 @@ pub(super) fn shows_body_inner(s: &dyn ToolsOps, cx: Ctx<'_>, c: &Call<'_>, afte
             display_open(s, cx, c, opens)
         }
         name if media::media_tool(name).is_some() => s.media_shows_body(cx, c),
-        name if crate::turns::codemode::split_tool_namespace(name).is_some() => {
+        name if crate::turns::is_hub_tool(name) || crate::turns::codemode::split_tool_namespace(name).is_some() => {
             let sum = c.summary();
             let opens = s.mcp_expandable(cx.session, sum, name, sum.repeat_count());
             display_open(s, cx, c, opens)
@@ -164,7 +164,7 @@ pub(super) fn classify_tool(s: &dyn ToolsOps, cx: Ctx<'_>, c: &Call<'_>, is_shel
         "websearch" => ToolRoute::Websearch,
         "skill" => ToolRoute::Skill,
         name if media::media_tool(name).is_some() => ToolRoute::Media,
-        name if crate::turns::codemode::split_tool_namespace(name).is_some() => ToolRoute::Mcp,
+        name if crate::turns::is_hub_tool(name) || crate::turns::codemode::split_tool_namespace(name).is_some() => ToolRoute::Mcp,
         _ => ToolRoute::Generic,
     }
 }

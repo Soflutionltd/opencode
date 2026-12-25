@@ -80,7 +80,7 @@ pub(super) fn track_width_upper(a: &activity::Activity) -> f32 {
             if ci > 0 {
                 w += 16.0;
             }
-            w += str_width_upper(&c.text);
+            w += str_width_upper(&c.text) + super::mark_width(c);
         }
         if idx + 1 < len {
             w += 12.0 + 10.0;
@@ -102,7 +102,7 @@ fn measure_clause_width(c: &Clause) -> f32 {
             return w;
         }
     }
-    rune::text::measure(&c.text, &[], UI, None).0
+    rune::text::measure(&c.text, &[], UI, None).0 + super::mark_width(c)
 }
 
 #[inline]

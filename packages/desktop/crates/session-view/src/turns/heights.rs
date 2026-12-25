@@ -592,7 +592,7 @@ fn tool_body_height(s: &dyn ops::HeightsOps, cx: Ctx<'_>, c: &Call<'_>, after_ch
             (s.estimate_file_calls_height(cx.session, &[*c]) - ROW_MIN_H).max(0.0)
         }
         "websearch" => websearch_body_height(c),
-        name if crate::turns::codemode::split_tool_namespace(name).is_some() => {
+        name if crate::turns::is_hub_tool(name) || crate::turns::codemode::split_tool_namespace(name).is_some() => {
             custom_tool_body_height(c)
         }
         _ => 0.0,

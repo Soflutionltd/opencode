@@ -80,6 +80,17 @@ pub fn namespace_chip(p: &Pal, name: &str) -> El {
     .help_above()
 }
 
+// The two posts and blue hub from the McpHub mark, drawn at text size
+// without decoding a bitmap on the timeline.
+pub(crate) fn hub_mark(p: &Pal) -> El {
+    let ink = if p.dark { p.text } else { rune::Color::srgba_u8(30, 30, 32, 255) };
+    rune::el().size(14.0, 14.0)
+        .child(el().absolute(3.0, 6.0).size(8.0, 2.0).fill(rune::Color::srgba_u8(174, 198, 229, 255)))
+        .child(el().absolute(0.5, 0.0).size(3.5, 14.0).radius(1.75).fill(ink))
+        .child(el().absolute(10.0, 0.0).size(3.5, 14.0).radius(1.75).fill(ink))
+        .child(el().absolute(4.25, 4.25).size(5.5, 5.5).radius(2.75).fill(rune::Color::srgba_u8(0, 102, 204, 255)))
+}
+
 /// Expanded `Called` row chip: borderless whisper-tint monospace pill styling `namespace` in
 /// `p.muted`, `.` in `p.faint`, and `method` in `p.text`.
 fn called_chip(p: &Pal, name: &str) -> El {
@@ -211,7 +222,8 @@ pub(crate) fn mcp_min_width(
     if ci.arg_count == 0 {
         return None;
     }
-    if ci.has_complex_arg {
+    // Hub arguments are only shown in the disclosure, even when they fit inline.
+    if ci.has_complex_arg || crate::turns::is_hub_tool(tool_name) {
         return Some(f32::INFINITY);
     }
     let called_w = rune::text::measure(
@@ -286,11 +298,15 @@ fn mcp_trigger_button_face(p: &Pal, c: &Call, d: Display, expandable: bool, titl
         .min_w(0.0)
         .child_exit(rune::Transition::none())
         .child(title);
-    if split_tool_namespace(c.name).is_some() {
+    let hub = crate::turns::is_hub_tool(c.name);
+    if hub {
+        words = words.child(row().gap(4.0).center_y().child(hub_mark(p))
+            .child(text(crate::turns::HUB_TITLE).font(UI).color(p.text)));
+    } else if split_tool_namespace(c.name).is_some() {
         words = words.child(called_chip(p, c.name));
     }
     let mut inline_args = None;
-    if let Some(ci) = ci.filter(|_| arg_count > 0 && !(expandable && d.open())) {
+    if let Some(ci) = ci.filter(|_| !hub && arg_count > 0 && !(expandable && d.open())) {
         // Build the entire `(k1: v1, k2: v2, ...)` preview as one styled text run so earlier
         // arguments stay intact and truncation/fade occurs only once at the far right edge
         // (`codemode-tools.tsx:161-177`, `timeline-next.css:760-769`).
@@ -337,7 +353,7 @@ fn mcp_trigger_button_face(p: &Pal, c: &Call, d: Display, expandable: bool, titl
             UI,
             CHIP_FONT,
         ));
-    } else if expandable && let Some(ci) = ci.filter(|ci| arg_count > 0 && !ci.mcp_args.is_empty()) {
+    } else if !hub && expandable && let Some(ci) = ci.filter(|ci| arg_count > 0 && !ci.mcp_args.is_empty()) {
         let mut buf = String::from("(");
         for (idx, (k, preview)) in ci.mcp_args.iter().enumerate() {
             if idx > 0 {
@@ -373,7 +389,7 @@ fn mcp_trigger_button_face(p: &Pal, c: &Call, d: Display, expandable: bool, titl
             .center()
             .frame_motion(INSTANT)
             .child(arrow(p, d.open()));
-        let mut label = format!("{called} {}", c.name);
+        let mut label = format!("{called} {}", if hub { crate::turns::HUB_TITLE } else { c.name });
         if let Some(args) = inline_args.filter(|s| !s.is_empty()) {
             label.push(' ');
             label.push_str(&args);

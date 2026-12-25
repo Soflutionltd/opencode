@@ -221,6 +221,8 @@ impl<'s> Counts<'s> {
                 let name = rules::current_name(raw_name);
                 if name == crate::turns::codemode::CODEMODE_LLM_TOOL {
                     bump(&mut self.model_calls, 1);
+                } else if crate::turns::is_hub_tool(name) {
+                    self.use_tool(crate::turns::HUB_TITLE, false);
                 } else if let Some((ns, _)) = crate::turns::codemode::split_tool_namespace(name) {
                     if self.seen_namespaces.insert(ns) {
                         self.direct_namespaces.push(ns);
