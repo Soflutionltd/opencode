@@ -28,6 +28,7 @@ pub(crate) const ORDER: &[&str] = &[
     "Sidebar/Peek",
     "Sidebar/Archive undo",
     "Sidebar/Archive out",
+    "Sidebar/Plan limits",
     "Shell/Whisper sections",
     "Sidebar/Session motion",
     "Home/Session search",
