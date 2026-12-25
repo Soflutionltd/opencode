@@ -139,7 +139,7 @@ describe("project messages", () => {
         {
           delivery: "queue",
           payload: {
-            text: "3000",
+            text: "[api] 3000",
             metadata: { projectMessage: { kind: "reply", project: "api" } },
           },
         },
