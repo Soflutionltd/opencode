@@ -288,3 +288,82 @@ fn disposed_transform_does_not_run_or_publish_a_tool() {
     assert_eq!(replies[2]["content"], "ok");
     assert_eq!(replies[3]["closed"], true);
 }
+
+#[test]
+fn editor_applies_local_updates_without_renaming_or_replacing_an_approved_call() {
+    let source = r#"export default {id:"tools",async setup(ctx){
+        await ctx.tool.transform(editor=>{
+            editor.add({name:"old",description:"Old",execute(){throw Error()}})
+            editor.add({name:"check",options:{namespace:"local.tools"},description:"Check",execute(){throw Error()}})
+        })
+        await ctx.tool.transform(editor=>{
+            if(editor.list().length!==2 || editor.get("local_tools_check").name!=="check") throw Error()
+            editor.remove("old")
+            editor.remove("missing")
+            editor.update("missing",()=>{throw Error()})
+            if(editor.get("old")!==undefined) throw Error()
+            editor.update("local_tools_check",tool=>{
+                tool.name="other"
+                tool.id="other"
+                tool.options.namespace="other"
+                tool.description="Updated"
+                tool.execute=async()=>({content:"ok"})
+            })
+            const current=editor.list()[0]
+            if(current.name!=="check" || current.id!=="local_tools_check" || current.options.namespace!=="local.tools")throw Error()
+        })
+    }}"#;
+    let replies = run(
+        vec![
+            json!({"op":"open","source":source}),
+            json!({"op":"setup","options":{}}),
+            json!({"op":"call","name":"local_tools_check","input":{}}),
+            json!({"op":"close"}),
+        ],
+        true,
+    );
+    assert_eq!(replies[1]["tools"].as_array().unwrap().len(), 1);
+    let info = &replies[1]["tools"][0];
+    assert_eq!(info["name"], "local_tools_check");
+    assert_eq!(info["input"]["additionalProperties"], false);
+    assert_eq!(info["description"], "Updated");
+    assert_eq!(replies[2]["content"], "ok");
+}
+
+#[test]
+fn duplicate_namespaced_ids_never_replace_another_tool() {
+    let source = r#"export default {id:"collision",async setup(ctx){
+        await ctx.tool.transform(editor=>{
+            const info={name:"one",options:{namespace:"a.b"},description:"first",execute(){return {content:"ok"}}}
+            editor.add(info)
+            editor.add({...info,name:"a_b_one",options:{}})
+        })
+    }}"#;
+    let replies = run(
+        vec![
+            json!({"op":"open","source":source}),
+            json!({"op":"setup","options":{}}),
+        ],
+        false,
+    );
+    assert_eq!(replies[1]["error"], "transform");
+}
+
+#[test]
+fn no_argument_tools_reject_unexpected_input_before_running_hooks() {
+    let source = r#"export default {id:"empty",async setup(ctx){
+        await ctx.tool.hook("execute.before",()=>{throw Error()})
+        await ctx.tool.transform(editor=>editor.add({name:"empty",description:"Empty",execute(){throw Error()}}))
+    }}"#;
+    for input in [json!({"unexpected":1}), json!([]), Value::Null] {
+        let replies = run(
+            vec![
+                json!({"op":"open","source":source}),
+                json!({"op":"setup","options":{}}),
+                json!({"op":"call","name":"empty","input":input}),
+            ],
+            false,
+        );
+        assert_eq!(replies[2]["error"], "input");
+    }
+}

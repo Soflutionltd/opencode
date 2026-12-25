@@ -1,5 +1,6 @@
 //! One ES module per child. Only framed JSON on stdin/stdout crosses the boundary.
 #![forbid(unsafe_code)]
+mod editor;
 mod hooks;
 mod legacy;
 mod schema;
@@ -142,26 +143,8 @@ impl Registry {
             self.legacy = true;
             return Ok(definitions);
         }
-        let list = JsArray::new(ctx).map_err(|_| "tools")?;
         let editor = JsObject::with_null_proto();
-        method(
-            ctx,
-            &editor,
-            "add",
-            NativeFunction::from_copy_closure_with_captures(
-                |_, args, entries, ctx| {
-                    if entries.length(ctx)? >= 64 {
-                        return Err(JsNativeError::range().with_message("Tool limit").into());
-                    }
-                    let Some(info) = args.first().and_then(JsValue::as_object) else {
-                        return Err(JsNativeError::typ().into());
-                    };
-                    entries.push(info, ctx)?;
-                    Ok(JsValue::undefined())
-                },
-                list.clone(),
-            ),
-        )?;
+        let entries = editor::install(&editor, ctx)?;
         let domain = JsObject::with_null_proto();
         self.hooks = Some(hooks::install(&domain, ctx)?);
         let transforms = hooks::transforms(&domain, ctx)?;
@@ -184,6 +167,7 @@ impl Registry {
             self.cleanup = Some(cleanup.as_callable().ok_or("cleanup")?);
         }
         hooks::materialize(transforms, editor, ctx)?;
+        let list = editor::snapshot(entries, ctx)?;
         let mut definitions = Vec::new();
         let count = list.length(ctx).map_err(|_| "tools")?;
         if count == 0 || count > 64 {
@@ -195,17 +179,19 @@ impl Registry {
                 .map_err(|_| "tool")?
                 .as_object()
                 .ok_or("tool")?;
-            let name = string(&item, "name", ctx)?;
+            let name = string(&item, "id", ctx)?;
             if !tool_name(&name) {
                 return Err("name");
             }
             let description = string(&item, "description", ctx)?;
-            let input = item
-                .get(js_string!("input"), ctx)
-                .map_err(|_| "input")?
-                .to_json(ctx)
-                .map_err(|_| "input")?
-                .ok_or("input")?;
+            let raw = item.get(js_string!("input"), ctx).map_err(|_| "input")?;
+            let input = if raw.is_null_or_undefined() {
+                let empty = json!({"type":"object","properties":{},"required":[],"additionalProperties":false});
+                self.parameters.insert(name.clone(), empty.clone());
+                empty
+            } else {
+                raw.to_json(ctx).map_err(|_| "input")?.ok_or("input")?
+            };
             if !input.is_object() || input["type"] != "object" || description.len() > 8192 {
                 return Err("schema");
             }
@@ -225,8 +211,10 @@ impl Registry {
 
     fn call(&self, name: &str, input: Value, context: Value, ctx: &mut Context) -> Reply<Value> {
         let execute = self.tools.get(name).ok_or("unknown")?;
-        if self.legacy {
-            schema::validate(self.parameters.get(name).ok_or("schema")?, &input)?;
+        if let Some(schema) = self.parameters.get(name) {
+            schema::validate(schema, &input)?;
+        } else if self.legacy {
+            return Err("schema");
         }
         if let Some(slots) = &self.hooks {
             hooks::trigger(slots, &context, name, &input, None, ctx)?;
