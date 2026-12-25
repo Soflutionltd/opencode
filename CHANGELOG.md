@@ -2,6 +2,11 @@
 
 Release notes for OpenCode V2, newest first.
 
+## Soflution Desktop 0.0.53 (2026-12-25)
+
+- Show a single MCP Hub label and mark in activity summaries, keeping tool identifiers intact for execution.
+- Explain terminal approvals in plain language, localize French permission prompts and expose commands and grant scope in Details. Keep one-time restrictions enforced.
+
 ## Soflution Desktop 0.0.52 (2026-12-25)
 
 - Route sessions, terminal access, plugin discovery and events by project in the isolated Rust desktop service. Verify project bindings on restart and prevent single-folder clients from reopening a multi-project database.

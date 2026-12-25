@@ -290,7 +290,7 @@ fn permission_card_frame(
     mut details: Option<El>,
     script: Option<El>,
     source: Option<El>,
-    (deny, approve): (El, El),
+    (always, deny, approve): (Option<El>, El, El),
     fade: rune::Transition,
 ) -> El {
     let queue_counter = (total > 1)
@@ -330,6 +330,9 @@ fn permission_card_frame(
             let body = col().grow(1.0).min_w(0.0).gap(10.0).children(details).child(script);
             details = Some(row().w_full().child(el().w(ICON_W + 8.0)).child(body));
             footer
+        } else if always.is_some() {
+            header = Some(heading.w_full());
+            footer
         } else if let Some(details) = details.take() {
             header = Some(heading.w_full());
             footer.child(row().grow(1.0).min_w(200.0).child(el().w(ICON_W + 8.0)).child(details.grow(1.0).min_w(0.0).shrink()))
@@ -342,9 +345,11 @@ fn permission_card_frame(
     footer = footer.child(
         row()
             .key("permission-actions")
+            .grow(if always.is_some() { 1.0 } else { 0.0 })
             .gap(8.0)
             .flex_wrap()
             .justify_end()
+            .children(always.map(|button| row().grow(1.0).child(button)))
             .child(deny)
             .child(approve),
     );
@@ -377,6 +382,29 @@ pub fn automation_question(action: &str) -> String {
         "read" => t!("rune.permission.automationRead").to_owned(),
         _ => t!("rune.permission.automation", action = action),
     }
+}
+
+// Only describe a specific operation for an exact match. Compound scripts
+// can have unrelated side effects, so never present them as read-only.
+fn command_question(action: &str, resources: &[String]) -> String {
+    if let [command] = resources {
+        match command.trim() {
+            "git status" | "git status -sb" | "git status --short" | "git status --porcelain" =>
+                return t!("rune.permission.gitStatus").to_owned(),
+            "git log" | "git log -1" | "git log --oneline" =>
+                return t!("rune.permission.gitHistory").to_owned(),
+            _ => {}
+        }
+    }
+    if resources.len() > 1 {
+        let includes = |verb: &str| resources.iter().any(|line| {
+            line.split_ascii_whitespace().take(2).eq(["git", verb])
+        });
+        if includes("status") && includes("log") {
+            return t!("rune.permission.gitOverview").to_owned();
+        }
+    }
+    question(action, resources.len())
 }
 
 fn question(action: &str, count: usize) -> String {
@@ -456,18 +484,26 @@ fn build_permission_details(
     message: String,
     input: Option<&PermissionInput>,
     expanded: bool,
+    allow_always: bool,
     resources: Vec<String>,
     automation: Option<&PermissionAutomation>,
     schedule: Option<String>,
 ) -> (String, Vec<(String, Detail)>, String) {
+    let shell = matches!(action, "shell" | "bash") && automation.is_none();
     let title = match input {
         _ if automation.is_some() => automation_question(action),
         Some(PermissionInput::Publish { title, .. }) =>
             t!("rune.permission.publish", title = crate::tools::plain::one_line(title)),
+        Some(PermissionInput::Shell { command, .. })
+            if !command.is_empty() && resources.len() <= 1 =>
+        {
+            command_question(action, std::slice::from_ref(command))
+        }
+        _ if shell => command_question(action, &resources),
         _ => question(action, resources.len()),
     };
     let args = match input {
-        Some(PermissionInput::Arguments(args)) => args.as_slice(),
+        Some(PermissionInput::Arguments(args) | PermissionInput::Shell { args, .. }) => args.as_slice(),
         _ => &[],
     };
     let raw_args = args.iter().map(|(key, value)| (format!("{key}: {value}"), Detail::Argument));
@@ -475,12 +511,35 @@ fn build_permission_details(
     if let Some(who) = who {
         lines.push((who, Detail::Text));
     }
-    if !message.is_empty() {
+    // Keep real policy messages visible. Only the engine's synthetic origin tag is redundant.
+    let origin_tag = message.strip_prefix(action).is_some_and(|tag| {
+        matches!(tag, " (builtin)" | " (engine)" | " (conversation)" | " (global)" | " (project)" | " (local)")
+    });
+    if !message.is_empty() && !(shell && origin_tag) {
         lines.push((message, Detail::Text));
     }
     let is_shell = matches!(action, "shell" | "bash");
     let wildcard_is_scope = is_shell || action == "external_directory";
-    if let Some(job) = automation {
+    if shell {
+        if expanded {
+            let mut shown = None;
+            if let Some(PermissionInput::Shell { command, save, .. }) = input {
+                if !command.is_empty() {
+                    lines.push((command.clone(), Detail::Code));
+                    shown = Some(command.as_str());
+                }
+                if allow_always && !save.is_empty() {
+                    lines.push((t!("rune.permission.savedScope").to_owned(), Detail::Summary));
+                    lines.push((save.join("\n"), Detail::Code));
+                }
+            }
+            lines.extend(raw_args);
+            if !resources.is_empty() && !(resources.len() == 1 && shown == Some(resources[0].as_str())) {
+                lines.push((t!("rune.permission.requested").to_owned(), Detail::Summary));
+                push_resources(&mut lines, true, resources);
+            }
+        }
+    } else if let Some(job) = automation {
         let name = match (job.name.is_empty(), schedule) {
             (false, Some(when)) => format!("{} · {when}", job.name),
             (false, None) => job.name.clone(),
@@ -644,6 +703,7 @@ fn face_inner(s: &dyn face_ops::PermFaceOps, p: &Pal) -> Option<Vec<El>> {
             message,
             input,
             can_save,
+            required,
             automation,
             ..
         },
@@ -658,17 +718,25 @@ fn face_inner(s: &dyn face_ops::PermFaceOps, p: &Pal) -> Option<Vec<El>> {
         .and_then(|job| job.trigger.as_ref())
         .map(|trigger| s.schedule(trigger));
     let code = automation.as_ref().map(|job| job.code.as_str()).filter(|code| !code.trim().is_empty());
+    let shell = matches!(action.as_str(), "shell" | "bash") && automation.is_none();
     let source = match input.as_deref() {
         _ if code.is_some() => Some(t!("rune.permission.script").to_owned()),
         _ if automation.is_some() => None,
         Some(PermissionInput::Publish { provider, .. }) if !provider.is_empty() => Some(capitalize(provider)),
-        Some(_) => Some(t!("rune.permission.details").to_owned()),
-        None => None,
+        None if !shell => None,
+        _ => Some(t!("rune.permission.details").to_owned()),
     };
     let expanded = source.is_some() && s.dock().permission.expanded();
-    let (title, lines, mut said) = build_permission_details(
-        &action, who, message, input.as_deref(), expanded, resources, automation.as_deref(), schedule,
+    let allow_always = can_save && !required;
+    let (title, mut lines, mut said) = build_permission_details(
+        &action, who, message, input.as_deref(), expanded, allow_always, resources, automation.as_deref(), schedule,
     );
+    if shell && expanded && !allow_always {
+        let reason = t!("rune.permission.oneTimeOnly");
+        lines.insert(0, (reason.to_owned(), Detail::Summary));
+        said.push_str(" ");
+        said.push_str(reason);
+    }
     let limit = s.pane_h().map_or(PATTERNS_MAX_H, |h| (h * 0.4).min(PATTERNS_MAX_H));
     let script = code.filter(|_| expanded).map(|code| {
         said.push_str(". ");
@@ -694,7 +762,23 @@ fn face_inner(s: &dyn face_ops::PermFaceOps, p: &Pal) -> Option<Vec<El>> {
         if live { s.wire_answer(b, std::rc::Rc::clone(&bound), decision) } else { b }
     };
     let deny = answer("perm-deny", t!("ui.permission.deny"), Variant::Neutral, "reject");
-    let approve = if !can_save {
+    let always = shell.then(|| {
+        let label = t!("ui.permission.allowAlways");
+        if allow_always {
+            let button = answer("perm-always", label, Variant::Ghost, "always");
+            match input.as_deref() {
+                Some(PermissionInput::Shell { save, .. }) if !save.is_empty() => {
+                    let scope = format!("{}\n{}", t!("rune.permission.savedScope"), save.join("\n"));
+                    button.description(scope.clone()).help(scope).help_above()
+                }
+                _ => button,
+            }
+        } else {
+            button(p, "perm-always", label, Variant::Ghost, None, false)
+                .help(t!("rune.permission.oneTimeOnly")).help_above()
+        }
+    });
+    let approve = if shell || !can_save {
         let label = if automation.is_some() { t!("rune.permission.allowAutomation") } else { t!("ui.permission.allowOnce") };
         answer("perm-once", label, Variant::Submit, "once")
     } else {
@@ -707,7 +791,7 @@ fn face_inner(s: &dyn face_ops::PermFaceOps, p: &Pal) -> Option<Vec<El>> {
     };
     let source = source.map(|label| {
         let button = row().key("perm-details").role("button")
-            .label(if code.is_some() { label.clone() } else { t!("rune.permission.detailsFor", action = action.as_str()) })
+            .label(if code.is_some() || shell { label.clone() } else { t!("rune.permission.detailsFor", action = action.as_str()) })
             .expanded(expanded).gap(4.0).center_y().max_w(176.0).shrink().min_w(0.0).radius(4.0)
             .child(text(label).font(HINT).color(p.muted).wrap_anywhere().shrink().min_w(0.0).dir(Direction::Ltr))
             .child(icon(&ic::CHEVRON_DOWN, 14.0).color(p.icon_muted)
@@ -730,15 +814,13 @@ fn face_inner(s: &dyn face_ops::PermFaceOps, p: &Pal) -> Option<Vec<El>> {
         details,
         script,
         source,
-        (deny, approve),
+        (always, deny, approve),
         face_transition(s.knobs()),
     );
     Some(vec![card])
 }
 
-/// A nonempty `save` list in `packages/schema/src/permission.ts` offers a persistent choice.
-/// Rune groups the approvals into a split button under the scrolling details so a long script
-/// never pushes the controls away from the composer's bottom edge.
+/// Keep one-time approval primary for terminal commands. The server alone can offer saving.
 #[inline]
 pub fn face<S: DockHost>(s: &S, p: &Pal) -> Option<Vec<El>> {
     face_inner(s, p)

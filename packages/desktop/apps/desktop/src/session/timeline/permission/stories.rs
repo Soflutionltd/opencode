@@ -12,7 +12,7 @@ const ID: &str = "per_story_permission";
 const VARIANTS: &[(&str, usize)] = &[
     ("Bash", 0), ("Long list", 1), ("No description", 2), ("Long command", 3),
     ("Queued", 4), ("Automation", 5), ("Long script", 6), ("Once only", 7), ("No target", 8),
-    ("File read", 9), ("Tool arguments", 10),
+    ("File read", 9), ("Tool arguments", 10), ("Project overview", 11),
 ];
 const KEYS: &[Trigger] = &[
     replay(open),
@@ -54,6 +54,23 @@ fn open(s: &mut App, _: &mut Play<App>) {
 
 fn ask_soon(s: &mut App) {
     let sid = crate::stories::sid(s);
+    if *s.fixture_run.variant == 11 {
+        use opencode_kit::model::{Assistant, Message, Part, ToolPayload, ToolStatus};
+        if let Some(transcript) = s.transcripts.get_mut(&sid) {
+            let name = "McpHub_mcphub_bootstrap";
+            let tool = Part::tool(
+                "call_overview".to_owned(), name, ToolStatus::Completed, vec![],
+                ToolPayload::new(name, json!({}), json!({})),
+            );
+            transcript.messages.push(Message::User {
+                id: "msg_overview_0".into(), text: "Check the project history and local changes.".into(),
+            });
+            transcript.messages.push(Message::Assistant(Assistant {
+                id: "msg_overview_1".into(), completed: Some(1).into(),
+                parts: vec![tool].into(), ..Default::default()
+            }));
+        }
+    }
     if *s.fixture_run.variant == 4 {
         let ask1 = json!({ "id": ID, "sessionID": sid, "action": "bash", "resources": ["echo FIRST_REQUEST"], "save": ["echo FIRST_REQUEST"] });
         let ask2 = json!({ "id": "per_story_permission_2", "sessionID": sid, "action": "bash", "resources": ["echo SECOND_REQUEST"], "save": ["echo SECOND_REQUEST"] });
@@ -86,6 +103,11 @@ fn ask_soon(s: &mut App) {
         10 => json!({
             "id": ID, "sessionID": sid, "action": "github_create_issue", "resources": ["*"], "save": ["*"],
             "metadata": { "input": { "repository": "acme/lumen", "title": "Fix reconnect backoff" } }
+        }),
+        11 => json!({
+            "id": ID, "sessionID": sid, "action": "shell", "message": "shell (builtin)",
+            "resources": ["git log -1", "git status -sb"],
+            "metadata": { "required": true, "command": "git log -1 && git status -sb" }
         }),
         _ => json!({ "id": ID, "sessionID": sid, "action": action, "resources": resources, "save": resources }),
     };

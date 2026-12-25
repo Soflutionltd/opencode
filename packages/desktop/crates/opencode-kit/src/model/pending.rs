@@ -20,6 +20,7 @@ pub struct PermissionAutomation {
 #[derive(Clone, Debug, Hash, PartialEq)]
 pub enum PermissionInput {
     Arguments(Vec<(String, String)>),
+    Shell { args: Vec<(String, String)>, command: String, save: Vec<String> },
     Publish { title: String, provider: String, destination: String, visibility: String },
 }
 

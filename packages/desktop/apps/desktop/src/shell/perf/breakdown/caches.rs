@@ -298,6 +298,9 @@ fn pending_heap_bytes(p: &opencode_kit::model::Pending) -> usize {
                 std::mem::size_of_val(input) + match input {
                     PermissionInput::Arguments(args) => vec_bytes(args)
                         + sat_sum(args.iter().map(|(key, val)| key.capacity() + val.capacity())),
+                    PermissionInput::Shell { args, command, save } => vec_bytes(args)
+                        + sat_sum(args.iter().map(|(key, val)| key.capacity() + val.capacity()))
+                        + command.capacity() + vec_bytes(save) + sat_sum(save.iter().map(String::capacity)),
                     PermissionInput::Publish { title, provider, destination, visibility } =>
                         title.capacity() + provider.capacity() + destination.capacity() + visibility.capacity(),
                 }
