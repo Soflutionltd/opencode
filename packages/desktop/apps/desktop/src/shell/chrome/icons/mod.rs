@@ -30,6 +30,16 @@ pub fn prepare(s: &App, cx: &Cx<App>) {
     s.appearance_state.icons.set_finish(Finish::Dome);
 }
 
+/// What a project's tile shows. ArcCode uses its letter unless the user chose an image: a file
+/// found in the folder can be a fork's or a dependency's logo.
+fn subject(project: &Project) -> project_icon::Project<'_> {
+    let mut subject = project_icon::Project::from(project);
+    if opencode_i18n::ARCCODE && project.icon.override_url.is_empty() {
+        subject.image = None;
+    }
+    subject
+}
+
 /// A project's 16 pt icon, or its letter tile for `name` when the project isn't known.
 pub fn badge(s: &App, p: &Pal, project: Option<&Project>, name: &str) -> El {
     badge_at(s, p, project, name, 16.0)
@@ -39,7 +49,7 @@ pub fn badge(s: &App, p: &Pal, project: Option<&Project>, name: &str) -> El {
 pub fn badge_at(s: &App, p: &Pal, project: Option<&Project>, name: &str, size: f32) -> El {
     let pal = palette(p);
     match project {
-        Some(x) => s.appearance_state.icons.view(&pal, x, size),
+        Some(x) => s.appearance_state.icons.view(&pal, subject(x), size),
         None => s.appearance_state.icons.view(&pal, project_icon::Project::named(name), size),
     }
 }
@@ -49,7 +59,7 @@ pub fn tab_badge(s: &App, p: &Pal, project: Option<&Project>, name: &str, shortc
     let pal = palette(p);
     let label = shortcut.map(|n| n.to_string());
     match project {
-        Some(x) => s.appearance_state.icons.view_with_label(&pal, x, 16.0, label.as_deref(), show_hints),
+        Some(x) => s.appearance_state.icons.view_with_label(&pal, subject(x), 16.0, label.as_deref(), show_hints),
         None => s.appearance_state.icons.view_with_label(&pal, project_icon::Project::named(name), 16.0, label.as_deref(), show_hints),
     }
 }
@@ -63,7 +73,7 @@ pub fn shortcut_badge(p: &Pal, shortcut: usize) -> El {
 /// it when `open`, and the unread dot on its corner when `unread`, cut clear of the badge.
 pub fn session_avatar(s: &App, p: &Pal, project: Option<&Project>, name: &str, open: bool, unread: bool) -> El {
     let face = if unread {
-        let project = project.map(Into::into).unwrap_or_else(|| project_icon::Project::named(name));
+        let project = project.map(subject).unwrap_or_else(|| project_icon::Project::named(name));
         s.appearance_state.icons.unread_face(&palette(p), project)
     } else { badge(s, p, project, name) };
     let mut avatar = el().key("badge").size(16.0, 16.0).a11y_hidden().child(face);
