@@ -155,34 +155,6 @@ fn sort_motion() -> rune::Anim {
     ))
 }
 
-#[inline(never)]
-pub(super) fn icon_button_face(
-    p: &Pal,
-    key: &str,
-    label: &str,
-    glyph: &'static Icon,
-    side: f32,
-    size: f32,
-) -> El {
-    row()
-        .key(key.to_owned())
-        .role("button")
-        .label(label.to_owned())
-        .size(side, side)
-        .center()
-        .radius(4.0)
-        .hover(p.hover)
-        .press(p.pressed)
-        .child(
-            el().key("ink")
-                .transition(rune::Transition::none())
-                .center()
-                .inert()
-                .a11y_hidden()
-                .child(icon(glyph, size).color(p.icon_muted)),
-        )
-}
-
 pub(super) struct QueueRowPrep {
     pub ink_key: Option<String>,
     pub counts: String,
@@ -284,6 +256,44 @@ fn apply_carry(
     line
 }
 
+const REDIRECT: Icon = Icon {
+    name: "queue-redirect",
+    view: 16.0,
+    body: r#"<path d="M3 3.5V9H13M10 6L13 9L10 12" stroke="currentColor"/>"#,
+};
+pub(super) const EDIT: Icon = Icon {
+    name: "queue-edit",
+    view: 16.0,
+    body: r#"<path d="M2.60419 10.9167V13.3958H5.08335L13.3959 5.08333L10.9167 2.60416L2.60419 10.9167Z" stroke="currentColor"/>"#,
+};
+
+/// An icon with its name beside it, so the action reads without hovering.
+#[inline(never)]
+pub(super) fn action_button_face(p: &Pal, key: &'static str, label: &'static str, glyph: &'static Icon) -> El {
+    row()
+        .key(key)
+        .role("button")
+        .label(label)
+        .h(24.0)
+        .pl(5.0)
+        .pr(8.0)
+        .center_y()
+        .radius(4.0)
+        .hover(p.hover)
+        .press(p.pressed)
+        .child(
+            row()
+                .key("ink")
+                .transition(rune::Transition::none())
+                .gap(4.0)
+                .center_y()
+                .inert()
+                .a11y_hidden()
+                .child(icon(glyph, 16.0).color(p.icon_muted))
+                .child(text(label).font(UI_MED).color(p.muted)),
+        )
+}
+
 #[inline(never)]
 pub(super) fn steer_button_face(
     p: &Pal,
@@ -295,27 +305,7 @@ pub(super) fn steer_button_face(
     } else {
         opencode_i18n::t!("session.queue.send")
     };
-    let steer_ink = row()
-        .key("ink")
-        .transition(rune::Transition::none())
-        .gap(2.0)
-        .center_y()
-        .inert()
-        .a11y_hidden()
-        .child(icon(&ic::ARROW_UP, 16.0).color(p.icon_muted))
-        .child(text(steer_label).font(UI_MED).color(p.faint));
-    let steer = row()
-        .key("steer")
-        .role("button")
-        .label(steer_label)
-        .h(24.0)
-        .pl(4.0)
-        .pr(9.0)
-        .center_y()
-        .radius(4.0)
-        .hover(p.hover)
-        .press(p.pressed)
-        .child(steer_ink)
+    let steer = action_button_face(p, "steer", steer_label, &REDIRECT)
         .child(marker(format!("steer-{index}")));
     if busy {
         let s = steer
@@ -484,7 +474,7 @@ pub(super) fn build_pending_actions(p: &Pal) -> El {
 pub(super) fn build_actions_row(
     inert: bool,
     steer: Option<El>,
-    undo: Option<El>,
+    edit: Option<El>,
     remove: El,
 ) -> El {
     let actions = row()
@@ -492,7 +482,7 @@ pub(super) fn build_actions_row(
         .gap(4.0)
         .center_y()
         .children(steer)
-        .children(undo)
+        .children(edit)
         .child(remove);
     if inert { actions.inert() } else { actions }
 }

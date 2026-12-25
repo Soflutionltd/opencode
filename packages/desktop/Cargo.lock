@@ -1000,7 +1000,7 @@ dependencies = [
 
 [[package]]
 name = "opencode-desktop"
-version = "0.0.60"
+version = "0.0.61"
 dependencies = [
  "arc-settings-macos",
  "base64",

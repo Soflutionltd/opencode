@@ -43,7 +43,7 @@ checksum = "2cb931c189b85683d69a5cfad41d4d418671e1ac413dd209f3f2fc31e3cfd902"
 
 [[package]]
 name = "arccode-agent"
-version = "0.0.60"
+version = "0.0.61"
 dependencies = [
  "arccode-agent-engine",
  "arccode-agent-runtime",
@@ -58,11 +58,11 @@ dependencies = [
 
 [[package]]
 name = "arccode-agent-engine"
-version = "0.0.60"
+version = "0.0.61"
 
 [[package]]
 name = "arccode-agent-runtime"
-version = "0.0.60"
+version = "0.0.61"
 dependencies = [
  "futures-util",
  "reqwest",
@@ -73,7 +73,7 @@ dependencies = [
 
 [[package]]
 name = "arccode-extension"
-version = "0.0.60"
+version = "0.0.61"
 dependencies = [
  "arccode-agent-runtime",
  "boa_engine",
@@ -85,7 +85,7 @@ dependencies = [
 
 [[package]]
 name = "arccode-host"
-version = "0.0.60"
+version = "0.0.61"
 dependencies = [
  "arccode-agent-engine",
  "arccode-agent-runtime",
@@ -113,7 +113,7 @@ dependencies = [
 
 [[package]]
 name = "arccode-server"
-version = "0.0.60"
+version = "0.0.61"
 dependencies = [
  "getrandom 0.4.4",
  "rusqlite",
@@ -125,7 +125,7 @@ dependencies = [
 
 [[package]]
 name = "arccode-settings"
-version = "0.0.60"
+version = "0.0.61"
 dependencies = [
  "regex",
  "serde",
