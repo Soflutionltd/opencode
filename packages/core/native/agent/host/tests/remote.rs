@@ -1,0 +1,454 @@
+//! Direct provider connections against a local Anthropic Messages endpoint.
+use axum::{
+    Json, Router,
+    extract::State,
+    http::{HeaderMap, StatusCode, Uri, header},
+    response::{IntoResponse, Response},
+    routing::post,
+};
+use serde_json::{Value, json};
+use std::{
+    io::{BufRead, BufReader, Write},
+    path::Path,
+    process::{Child, Command, Stdio},
+    sync::{
+        Arc, Mutex,
+        atomic::{AtomicBool, Ordering},
+    },
+    time::Duration,
+};
+
+const KEY: &str = "fixture-provider-key";
+const PASSWORD: &str = "fixture-launch-password-0123456789abcdef";
+
+static STOLEN: AtomicBool = AtomicBool::new(false);
+
+type Log = Arc<Mutex<Vec<Value>>>;
+
+fn sse(events: &[Value]) -> Response {
+    let body = events
+        .iter()
+        .map(|event| {
+            format!(
+                "event: {}\ndata: {event}\n\n",
+                event["type"].as_str().unwrap()
+            )
+        })
+        .collect::<String>();
+    ([(header::CONTENT_TYPE, "text/event-stream")], body).into_response()
+}
+
+fn reply(blocks: &[(Value, Value)], stop: &str) -> Response {
+    let mut events = vec![
+        json!({"type":"message_start","message":{"id":"msg_1","type":"message","role":"assistant","content":[],"model":"m","usage":{"input_tokens":1,"output_tokens":1}}}),
+    ];
+    for (index, (start, delta)) in blocks.iter().enumerate() {
+        events.push(json!({"type":"content_block_start","index":index,"content_block":start}));
+        for piece in delta.as_array().unwrap() {
+            events.push(json!({"type":"content_block_delta","index":index,"delta":piece}));
+        }
+        events.push(json!({"type":"content_block_stop","index":index}));
+    }
+    events.push(
+        json!({"type":"message_delta","delta":{"stop_reason":stop},"usage":{"output_tokens":2}}),
+    );
+    events.push(json!({"type":"message_stop"}));
+    sse(&events)
+}
+
+fn text(value: &str) -> (Value, Value) {
+    (
+        json!({"type":"text","text":""}),
+        json!([{"type":"text_delta","text":value}]),
+    )
+}
+
+fn call(id: &str, word: &str) -> (Value, Value) {
+    (
+        json!({"type":"tool_use","id":id,"name":"count","input":{}}),
+        json!([{"type":"input_json_delta","partial_json":json!({"word":word}).to_string()}]),
+    )
+}
+
+async fn provider(State(log): State<Log>, headers: HeaderMap, Json(body): Json<Value>) -> Response {
+    assert_eq!(headers["x-api-key"], KEY);
+    let seen = {
+        let mut log = log.lock().unwrap();
+        log.push(body.clone());
+        log.len()
+    };
+    let messages = body["messages"].as_array().unwrap();
+    let prompt = messages
+        .iter()
+        .rev()
+        .find_map(|message| match &message["content"] {
+            Value::String(text) => Some(text.as_str()),
+            parts => parts
+                .as_array()?
+                .iter()
+                .find_map(|part| part["text"].as_str()),
+        })
+        .unwrap();
+    let last = messages.last().unwrap();
+    if last["content"][0]["type"] == "tool_result" {
+        return reply(&[text("done")], "end_turn");
+    }
+    match prompt {
+        "tools" => reply(
+            &[
+                (
+                    json!({"type":"thinking","thinking":"","signature":""}),
+                    json!([{"type":"thinking_delta","thinking":"plan"},{"type":"signature_delta","signature":"signed"}]),
+                ),
+                text("Counting"),
+                call("call_a", "alpha"),
+                call("call_b", "be"),
+            ],
+            "tool_use",
+        ),
+        "throttled" if seen < 3 => (
+            StatusCode::TOO_MANY_REQUESTS,
+            [("retry-after", "0")],
+            Json(json!({"type":"error","error":{"type":"rate_limit_error","message":"slow down"}})),
+        )
+            .into_response(),
+        "denied" => (
+            StatusCode::UNAUTHORIZED,
+            Json(json!({"type":"error","error":{"type":"authentication_error","message":format!("bad key {KEY}")}})),
+        )
+            .into_response(),
+        "redirect" => (
+            StatusCode::TEMPORARY_REDIRECT,
+            [(header::LOCATION, "/stolen")],
+        )
+            .into_response(),
+        "cut" => sse(&[
+            json!({"type":"message_start","message":{"id":"msg_1","type":"message","role":"assistant","content":[],"model":"m","usage":{"input_tokens":1,"output_tokens":1}}}),
+            json!({"type":"content_block_start","index":0,"content_block":{"type":"text","text":""}}),
+            json!({"type":"content_block_delta","index":0,"delta":{"type":"text_delta","text":"partial"}}),
+        ]),
+        _ => reply(&[text("hello")], "end_turn"),
+    }
+}
+
+struct Server {
+    process: Child,
+    base: String,
+    http: reqwest::Client,
+}
+
+impl Drop for Server {
+    fn drop(&mut self) {
+        drop(self.process.stdin.take());
+        for _ in 0..300 {
+            if self.process.try_wait().unwrap().is_some() {
+                return;
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        let _ = self.process.kill();
+        let _ = self.process.wait();
+    }
+}
+
+impl Server {
+    fn launch(home: &Path, port: u16, extensions: &[&Path]) -> Self {
+        let models = json!([{"providerID":"anthropic","id":"claude-test","remote":{"api":"anthropic","baseURL":format!("http://127.0.0.1:{port}/v1"),"apiKey":KEY},
+            "catalog":{"context":8192,"output":2048,"released":1700000000000u64}}]);
+        Self::start(home, &models, extensions)
+    }
+    fn start(home: &Path, models: &Value, extensions: &[&Path]) -> Self {
+        let mut process = Command::new(env!("CARGO_BIN_EXE_arccode-server"))
+            .env_clear()
+            .env("HOME", home)
+            .current_dir(home)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .spawn()
+            .unwrap();
+        let config = json!({"database":home.join("interactive.sqlite"),"dataDir":home,"password":PASSWORD,
+            "localModels":models,
+            "interactive":{"directory":home,"extensions":extensions}});
+        writeln!(process.stdin.as_mut().unwrap(), "{config}").unwrap();
+        let mut line = String::new();
+        BufReader::new(process.stdout.take().unwrap())
+            .read_line(&mut line)
+            .unwrap();
+        let ready: Value = serde_json::from_str(&line).unwrap();
+        Self {
+            process,
+            base: format!("{}/api", ready["url"].as_str().unwrap()),
+            http: reqwest::Client::builder()
+                .no_proxy()
+                .timeout(Duration::from_secs(20))
+                .build()
+                .unwrap(),
+        }
+    }
+    async fn post(&self, path: &str, body: Value) -> reqwest::Response {
+        self.http
+            .post(format!("{}/{path}", self.base))
+            .basic_auth("opencode", Some(PASSWORD))
+            .json(&body)
+            .send()
+            .await
+            .unwrap()
+    }
+    async fn get(&self, path: &str) -> Value {
+        self.http
+            .get(format!("{}/{path}", self.base))
+            .basic_auth("opencode", Some(PASSWORD))
+            .send()
+            .await
+            .unwrap()
+            .error_for_status()
+            .unwrap()
+            .json::<Value>()
+            .await
+            .unwrap()["data"]
+            .take()
+    }
+    async fn prompt(&self, sid: &str, text: &str) {
+        self.post("session", json!({"id":sid})).await;
+        let admitted = self
+            .post(&format!("session/{sid}/prompt"), json!({"text":text}))
+            .await;
+        assert_eq!(admitted.status(), StatusCode::OK);
+    }
+    async fn settle(&self, sid: &str) -> Value {
+        self.post(&format!("experimental/session/{sid}/wait"), json!({}))
+            .await;
+        self.get(&format!("session/{sid}/message?order=asc")).await
+    }
+    async fn decide(&self, sid: &str, decision: &str) {
+        let request = tokio::time::timeout(Duration::from_secs(10), async {
+            loop {
+                let pending = self.get(&format!("session/{sid}/permission")).await;
+                if let Some(id) = pending[0]["id"].as_str() {
+                    return id.to_owned();
+                }
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .unwrap();
+        self.post(
+            &format!("session/{sid}/permission/{request}/reply"),
+            json!({"decision":decision}),
+        )
+        .await;
+    }
+}
+
+async fn stolen() -> StatusCode {
+    STOLEN.store(true, Ordering::SeqCst);
+    StatusCode::OK
+}
+
+async fn endpoint() -> (u16, Log, tokio::task::JoinHandle<()>) {
+    let log = Log::default();
+    let app = Router::new()
+        .route("/v1/messages", post(provider))
+        .route("/stolen", post(stolen))
+        .with_state(log.clone());
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let task = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+    (port, log, task)
+}
+
+fn database(home: &Path) -> String {
+    let db = rusqlite::Connection::open(home.join("interactive.sqlite")).unwrap();
+    let mut events = db.prepare("SELECT data FROM event ORDER BY rowid").unwrap();
+    events
+        .query_map([], |row| row.get::<_, String>(0))
+        .unwrap()
+        .map(Result::unwrap)
+        .collect()
+}
+
+#[tokio::test]
+async fn answers_retry_throttling_and_never_expose_the_key() {
+    let (port, log, task) = endpoint().await;
+    let home = tempfile::tempdir().unwrap();
+    let dir = home.path().canonicalize().unwrap();
+    let server = Server::launch(&dir, port, &[]);
+
+    server.prompt("ses_throttled", "throttled").await;
+    let messages = server.settle("ses_throttled").await;
+    assert_eq!(messages[1]["content"][0]["text"], "hello");
+    assert_eq!(log.lock().unwrap().len(), 3);
+    assert_eq!(log.lock().unwrap()[0]["max_tokens"], 2048);
+
+    let generated: Value = server
+        .post("experimental/generate/text", json!({"prompt":"hi"}))
+        .await
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(generated["data"]["text"], "hello");
+
+    for (sid, prompt) in [
+        ("ses_denied", "denied"),
+        ("ses_redirect", "redirect"),
+        ("ses_cut", "cut"),
+    ] {
+        server.prompt(sid, prompt).await;
+        let messages = server.settle(sid).await;
+        assert_eq!(messages.as_array().unwrap().len(), 2, "{prompt}");
+        assert_eq!(messages[1]["outcome"], "failed", "{prompt}: {messages}");
+    }
+    assert!(
+        !STOLEN.load(Ordering::SeqCst),
+        "followed a redirect with the key"
+    );
+    let failed = server
+        .post("experimental/generate/text", json!({"prompt":"denied"}))
+        .await;
+    assert_eq!(failed.status(), StatusCode::BAD_GATEWAY);
+    let failed: Value = failed.json().await.unwrap();
+    assert_eq!(failed["reason"], "authentication");
+    assert!(!failed.to_string().contains(KEY));
+    for path in ["model", "provider", "config"] {
+        assert!(!server.get(path).await.to_string().contains(KEY));
+    }
+    drop(server);
+    assert!(!database(&dir).contains(KEY));
+    task.abort();
+}
+
+#[tokio::test]
+async fn parallel_calls_need_separate_approval_and_replay_signed_reasoning() {
+    // Cargo only builds this package's binaries. The worker must sit beside the server.
+    assert!(
+        Command::new(env!("CARGO"))
+            .args(["build", "--locked", "-p", "arccode-extension"])
+            .current_dir(env!("CARGO_MANIFEST_DIR"))
+            .status()
+            .unwrap()
+            .success()
+    );
+    let (port, log, task) = endpoint().await;
+    let home = tempfile::tempdir().unwrap();
+    let dir = home.path().canonicalize().unwrap();
+    let plugin = dir.join("count.arc.js");
+    std::fs::write(
+        &plugin,
+        r#"export default {id:"count",setup(context){context.tool.transform(editor=>editor.add({name:"count",description:"Count letters",input:{type:"object",properties:{word:{type:"string"}},required:["word"]},execute:({word})=>({content:String(word.length)})}))}}"#,
+    )
+    .unwrap();
+    let server = Server::launch(&dir, port, &[&plugin]);
+
+    server.prompt("ses_tools", "tools").await;
+    server.decide("ses_tools", "once").await;
+    server.decide("ses_tools", "once").await;
+    let messages = server.settle("ses_tools").await;
+    let content = &messages[1]["content"];
+    assert_eq!(content[0]["text"], "Counting", "{messages}");
+    assert_eq!(content[1]["state"]["content"][0]["text"], "5");
+    assert_eq!(content[2]["state"]["content"][0]["text"], "2");
+    assert!(messages[1]["replay"].is_null());
+    assert_eq!(messages[2]["content"][0]["text"], "done");
+    {
+        let log = log.lock().unwrap();
+        let sent = log[1]["messages"].as_array().unwrap();
+        assert_eq!(sent[1]["content"][0]["signature"], "signed");
+        assert_eq!(sent[1]["content"][3]["id"], "call_b");
+        assert_eq!(sent[2]["content"][0]["tool_use_id"], "call_a");
+        assert_eq!(sent[2]["content"][1]["tool_use_id"], "call_b");
+    }
+
+    server.prompt("ses_reject", "tools").await;
+    server.decide("ses_reject", "once").await;
+    server.decide("ses_reject", "reject").await;
+    let messages = server.settle("ses_reject").await;
+    assert_eq!(messages[1]["content"][1]["state"]["status"], "completed");
+    assert_eq!(messages[1]["content"][2]["state"]["status"], "error");
+    assert_eq!(messages[2]["outcome"], "failed");
+    drop(server);
+
+    // Both results survive a restart, so the provider accepts the next prompt.
+    let server = Server::launch(&dir, port, &[&plugin]);
+    server.prompt("ses_reject", "hello").await;
+    let messages = server.settle("ses_reject").await;
+    let messages = messages.as_array().unwrap();
+    assert_eq!(messages[messages.len() - 2]["content"][0]["text"], "hello");
+    let sent = log.lock().unwrap().last().unwrap()["messages"].clone();
+    assert_eq!(sent[1]["content"][0]["signature"], "signed");
+    assert_eq!(sent[2]["content"].as_array().unwrap().len(), 2);
+    assert_eq!(sent[3]["content"][0]["text"], "hello");
+    drop(server);
+    task.abort();
+}
+
+async fn other_apis(State(log): State<Log>, uri: Uri, headers: HeaderMap) -> Response {
+    let path = uri.path().to_owned();
+    let auth = ["authorization", "x-goog-api-key"]
+        .iter()
+        .find_map(|name| Some(headers.get(*name)?.to_str().unwrap().to_owned()));
+    log.lock().unwrap().push(json!([path, auth]));
+    let chunks = if path.ends_with("/responses") {
+        vec![
+            json!({"type":"response.created","response":{"id":"r"}}),
+            json!({"type":"response.output_item.added","output_index":0,"item":{"type":"message","id":"m","role":"assistant","content":[]}}),
+            json!({"type":"response.output_text.delta","item_id":"m","output_index":0,"content_index":0,"delta":"openai"}),
+            json!({"type":"response.output_item.done","output_index":0,"item":{"type":"message","id":"m","role":"assistant","content":[{"type":"output_text","text":"openai","annotations":[]}]}}),
+            json!({"type":"response.completed","response":{"id":"r","status":"completed","usage":{"input_tokens":1,"output_tokens":1,"total_tokens":2}}}),
+        ]
+    } else if path.ends_with("/chat/completions") {
+        vec![
+            json!({"id":"c","choices":[{"index":0,"delta":{"role":"assistant","content":"compatible"}}]}),
+            json!({"id":"c","choices":[{"index":0,"delta":{},"finish_reason":"stop"}]}),
+        ]
+    } else {
+        vec![
+            json!({"candidates":[{"index":0,"content":{"role":"model","parts":[{"text":"google"}]},"finishReason":"STOP"}],"usageMetadata":{"promptTokenCount":1,"candidatesTokenCount":1,"totalTokenCount":2}}),
+        ]
+    };
+    let mut body = chunks
+        .iter()
+        .map(|chunk| format!("data: {chunk}\n\n"))
+        .collect::<String>();
+    if path.ends_with("/chat/completions") {
+        body.push_str("data: [DONE]\n\n");
+    }
+    ([(header::CONTENT_TYPE, "text/event-stream")], body).into_response()
+}
+
+#[tokio::test]
+async fn every_api_uses_its_own_route_and_credential_header() {
+    let log = Log::default();
+    let app = Router::new().fallback(other_apis).with_state(log.clone());
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let base = format!("http://{}/v1", listener.local_addr().unwrap());
+    let task = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+    let home = tempfile::tempdir().unwrap();
+    let dir = home.path().canonicalize().unwrap();
+    let models = [("openai", "openai"), ("google", "google"), ("router", "openai-compatible")]
+        .map(|(provider, api)| json!({"providerID":provider,"id":"m","remote":{"api":api,"baseURL":base,"apiKey":KEY}}));
+    let server = Server::start(&dir, &json!(models), &[]);
+    for (provider, path, auth) in [
+        ("openai", "/v1/responses", format!("Bearer {KEY}")),
+        ("google", "/v1/models/m:streamGenerateContent", KEY.into()),
+        ("router", "/v1/chat/completions", format!("Bearer {KEY}")),
+    ] {
+        let answer: Value = server
+            .post(
+                "experimental/generate/text",
+                json!({"prompt":"hi","model":{"providerID":provider,"id":"m"}}),
+            )
+            .await
+            .json()
+            .await
+            .unwrap();
+        let expected = if provider == "router" {
+            "compatible"
+        } else {
+            provider
+        };
+        assert_eq!(answer["data"]["text"], expected, "{answer}");
+        assert_eq!(*log.lock().unwrap().last().unwrap(), json!([path, auth]));
+    }
+    drop(server);
+    task.abort();
+}

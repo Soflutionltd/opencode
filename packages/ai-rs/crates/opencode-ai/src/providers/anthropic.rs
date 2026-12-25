@@ -30,14 +30,12 @@ impl_provider_named_api!(
 impl Anthropic {
     /// Build the Anthropic provider reading `ANTHROPIC_API_KEY` lazily into `x-api-key`.
     pub fn from_env() -> Self {
-        let mut pb = Provider::builder("anthropic")
+        let pb = Provider::builder("anthropic")
             .base_url(anthropic_messages::DEFAULT_BASE_URL)
             .auth(AuthSource::header_env("x-api-key", ["ANTHROPIC_API_KEY"]))
             .api(anthropic_messages::api());
         #[cfg(feature = "catalog")]
-        {
-            pb = pb.catalog(crate::catalog::anthropic().clone());
-        }
+        let pb = pb.catalog(crate::catalog::anthropic().clone());
         Self::from_provider(pb.build_builtin())
     }
 }

@@ -2,9 +2,9 @@
 //! following `packages/cli-rs/crates/api/src/transport.rs`.
 
 use std::collections::BTreeMap;
+use std::sync::LazyLock;
 #[cfg(feature = "rustls-ring")]
-use std::sync::OnceLock;
-use std::sync::{Arc, LazyLock};
+use std::sync::{Arc, OnceLock};
 
 use futures_util::StreamExt;
 #[cfg(feature = "rustls-ring")]

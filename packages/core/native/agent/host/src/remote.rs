@@ -1,0 +1,321 @@
+//! Direct provider connections. Credentials arrive over the private launch pipe and stay in memory.
+use super::{Failure, extensions::Tools, generate};
+use arccode_server::conversation::Step;
+use axum::http::StatusCode;
+use opencode_ai::{
+    AiError, AiErrorReason, AssistantMessage, Client, FinishReason, HttpOptions, Message, Model,
+    Request, ReqwestTransport, Secret, StreamEvent, TextPart, Timeout, TimeoutConfig, ToolCallPart,
+    ToolDefinition, ToolResultPart, ToolResultValue,
+    providers::{
+        anthropic::Anthropic, google::Google, openai::OpenAi, openai_compatible::OpenAiCompatible,
+    },
+};
+use reqwest::Url;
+use serde::Deserialize;
+use serde_json::{Value, json};
+use std::{
+    sync::{Arc, LazyLock},
+    time::Duration,
+};
+
+const RETRIES: u32 = 3;
+const LIMIT: usize = 4 * 1024 * 1024;
+
+#[derive(Deserialize, Clone, Copy, PartialEq)]
+#[serde(rename_all = "kebab-case")]
+enum Api {
+    Openai,
+    Anthropic,
+    Google,
+    OpenaiCompatible,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Remote {
+    api: Api,
+    #[serde(rename = "baseURL")]
+    base: Option<String>,
+    #[serde(rename = "apiKey")]
+    key: Secret,
+}
+
+// Never follow a redirect: provider keys travel in headers reqwest does not strip.
+static CLIENT: LazyLock<Result<Client, ()>> = LazyLock::new(|| {
+    let http = reqwest::Client::builder()
+        .redirect(reqwest::redirect::Policy::none())
+        .retry(reqwest::retry::never())
+        .pool_max_idle_per_host(4)
+        .build()
+        .map_err(|_| ())?;
+    Client::builder()
+        .transport(Arc::new(ReqwestTransport::new(http)))
+        .build()
+        .map_err(|_| ())
+});
+
+impl Remote {
+    pub fn valid(&self) -> bool {
+        let key = self.key.expose();
+        let endpoint = match &self.base {
+            None => self.api != Api::OpenaiCompatible,
+            Some(base) => Url::parse(base).is_ok_and(|url| {
+                url.username().is_empty()
+                    && url.password().is_none()
+                    && url.query().is_none()
+                    && url.fragment().is_none()
+                    && match url.scheme() {
+                        "https" => url.host_str().is_some(),
+                        "http" => url.host_str() == Some("127.0.0.1"),
+                        _ => false,
+                    }
+            }),
+        };
+        endpoint && !key.trim().is_empty() && !key.chars().any(char::is_control)
+    }
+
+    fn model(&self, provider: &str, id: &str) -> Model {
+        macro_rules! build {
+            ($handle:expr) => {{
+                let handle = $handle.api_key(self.key.clone());
+                match &self.base {
+                    Some(base) => handle.base_url(base.clone()),
+                    None => handle,
+                }
+                .model(id)
+            }};
+        }
+        match self.api {
+            Api::Openai => build!(OpenAi::from_env()),
+            Api::Anthropic => build!(Anthropic::from_env()),
+            Api::Google => build!(Google::from_env()),
+            Api::OpenaiCompatible => build!(OpenAiCompatible::with_id(
+                provider,
+                self.base.clone().unwrap_or_default()
+            )),
+        }
+    }
+
+    /// One stateless answer without tools or history.
+    pub async fn text(
+        &self,
+        endpoint: &generate::Endpoint,
+        prompt: String,
+    ) -> Result<String, Failure> {
+        let request = Request::prompt(self.model(&endpoint.provider, &endpoint.id), prompt);
+        Ok(self.send(endpoint, request, |_| {}).await?.text())
+    }
+
+    /// One model step of a session.
+    pub async fn step(
+        &self,
+        endpoint: &generate::Endpoint,
+        step: &Step,
+        tools: &Tools,
+        emit: impl FnMut(&str),
+    ) -> Result<AssistantMessage, Failure> {
+        let request = Request::messages(
+            self.model(&endpoint.provider, &endpoint.id),
+            history(step).ok_or_else(|| rejected(endpoint, "invalid_history"))?,
+        )
+        .tools(tools.definitions.iter().map(definition));
+        self.send(endpoint, request, emit).await
+    }
+
+    /// Retries only before the first visible output.
+    async fn send(
+        &self,
+        endpoint: &generate::Endpoint,
+        request: Request,
+        mut emit: impl FnMut(&str),
+    ) -> Result<AssistantMessage, Failure> {
+        let client = CLIENT
+            .as_ref()
+            .map_err(|_| rejected(endpoint, "provider"))?;
+        let mut request = request.http(HttpOptions::default().timeout(TimeoutConfig {
+            total: None,
+            headers: Some(Timeout::Duration(Duration::from_secs(120))),
+            chunk: Some(Timeout::Duration(Duration::from_secs(300))),
+        }));
+        if let Some(limits) = &endpoint.catalog {
+            request = request.max_tokens(limits.output.get().into());
+        }
+        let mut attempt = 0;
+        loop {
+            let mut visible = false;
+            let error = match attempt_step(client, request.clone(), &mut |piece| {
+                visible = true;
+                emit(piece);
+            })
+            .await
+            {
+                Ok(message) => return Ok(message),
+                Err(Stop::Rejected(reason)) => return Err(rejected(endpoint, reason)),
+                Err(Stop::Provider(error)) => error,
+            };
+            let delay = error
+                .retry_after()
+                .unwrap_or(Duration::from_secs(1 << attempt));
+            if visible
+                || attempt == RETRIES
+                || !error.is_retryable()
+                || delay > Duration::from_secs(60)
+            {
+                return Err(rejected(endpoint, reason(&error)));
+            }
+            attempt += 1;
+            tokio::time::sleep(delay).await;
+        }
+    }
+}
+
+enum Stop {
+    Provider(Box<AiError>),
+    Rejected(&'static str),
+}
+
+async fn attempt_step(
+    client: &Client,
+    request: Request,
+    emit: &mut impl FnMut(&str),
+) -> Result<AssistantMessage, Stop> {
+    let failed = |error| Stop::Provider(Box::new(error));
+    let mut stream = client.stream(request).await.map_err(failed)?;
+    let mut size = 0;
+    let mut end = None;
+    while let Some(event) = stream.next().await {
+        match event.map_err(failed)? {
+            StreamEvent::TextDelta(delta) if !delta.text.is_empty() => {
+                size += delta.text.len();
+                if size > LIMIT {
+                    return Err(Stop::Rejected("output_limit"));
+                }
+                emit(&delta.text);
+            }
+            // A malformed call must never reach a tool with guessed arguments.
+            StreamEvent::ToolInputError(_) => return Err(Stop::Rejected("invalid_tool_call")),
+            StreamEvent::Finish(finish) => end = Some(finish),
+            _ => {}
+        }
+    }
+    let finish = end.ok_or(Stop::Rejected("incomplete"))?;
+    let message = finish.message.ok_or(Stop::Rejected("incomplete"))?;
+    match finish.finish.reason {
+        FinishReason::Stop | FinishReason::ToolCalls => Ok(message),
+        FinishReason::ContentFilter => Err(Stop::Rejected("content_filter")),
+        FinishReason::Length => Err(Stop::Rejected("output_limit")),
+        _ => Err(Stop::Rejected("incomplete")),
+    }
+}
+
+fn definition(tool: &Value) -> ToolDefinition {
+    let function = &tool["function"];
+    ToolDefinition::new(
+        function["name"].as_str().unwrap_or_default(),
+        function["description"].as_str().unwrap_or_default(),
+        function["parameters"].clone(),
+    )
+}
+
+/// Rebuild history, replaying the provider's own message where one was stored.
+fn history(step: &Step) -> Option<Vec<Message>> {
+    let mut names = std::collections::BTreeMap::new();
+    let mut messages = Vec::with_capacity(step.messages.len());
+    for (index, message) in step.messages.iter().enumerate() {
+        match message["role"].as_str()? {
+            "user" => messages.push(Message::user(message["content"].as_str()?)),
+            "assistant" => {
+                let assistant = match step.replay.get(&index) {
+                    Some(stored) => serde_json::from_value(stored.clone()).ok()?,
+                    None => assistant(message)?,
+                };
+                for call in assistant.tool_calls() {
+                    names.insert(call.id.clone(), call.name.clone());
+                }
+                messages.push(Message::Assistant(assistant));
+            }
+            "tool" => {
+                let id = message["tool_call_id"].as_str()?;
+                messages.push(Message::tool(ToolResultPart::new(
+                    id,
+                    names.get(id)?,
+                    ToolResultValue::text(message["content"].as_str()?),
+                )));
+            }
+            _ => return None,
+        }
+    }
+    Some(messages)
+}
+
+fn assistant(message: &Value) -> Option<AssistantMessage> {
+    use opencode_ai::AssistantContentPart::{Text, ToolCall};
+    let mut content = Vec::new();
+    if let Some(text) = message["content"].as_str().filter(|text| !text.is_empty()) {
+        content.push(Text(TextPart::new(text)));
+    }
+    for call in message["tool_calls"].as_array().into_iter().flatten() {
+        content.push(ToolCall(ToolCallPart::new(
+            call["id"].as_str()?,
+            call["function"]["name"].as_str()?,
+            serde_json::from_str(call["function"]["arguments"].as_str()?).ok()?,
+        )));
+    }
+    Some(AssistantMessage::new(content))
+}
+
+fn reason(error: &AiError) -> &'static str {
+    match error.reason() {
+        AiErrorReason::Authentication | AiErrorReason::ProviderConfiguration { .. } => {
+            "authentication"
+        }
+        AiErrorReason::RateLimit { .. } => "rate_limit",
+        AiErrorReason::QuotaExceeded { .. } => "quota_exceeded",
+        AiErrorReason::ContextOverflow | AiErrorReason::PayloadTooLarge => "context_overflow",
+        AiErrorReason::ContentFilter => "content_filter",
+        AiErrorReason::InvalidRequest { .. } | AiErrorReason::Unsupported { .. } => {
+            "invalid_request"
+        }
+        AiErrorReason::Timeout { .. } => "timeout",
+        AiErrorReason::Network { .. } => "network",
+        _ => "provider",
+    }
+}
+
+// Provider messages can quote the prompt or the key. Only the category leaves this module.
+fn rejected(endpoint: &generate::Endpoint, reason: &str) -> Failure {
+    Failure(
+        StatusCode::BAD_GATEWAY,
+        json!({"_tag":"ProviderRequestError","providerID":endpoint.provider,"reason":reason,"message":format!("Provider request failed: {reason}")}),
+    )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn remote(api: &str, base: Option<&str>, key: &str) -> bool {
+        serde_json::from_value::<Remote>(json!({"api":api,"baseURL":base,"apiKey":key}))
+            .unwrap()
+            .valid()
+    }
+
+    #[test]
+    fn keys_only_travel_to_encrypted_or_loopback_endpoints() {
+        assert!(remote("anthropic", None, "key"));
+        assert!(remote("openai", Some("https://gateway.example/v1"), "key"));
+        assert!(remote("google", Some("http://127.0.0.1:9000/v1"), "key"));
+        assert!(!remote("openai-compatible", None, "key"));
+        assert!(!remote("openai", None, " "));
+        assert!(!remote("openai", None, "a\nb"));
+        for base in [
+            "http://gateway.example/v1",
+            "http://localhost:9000",
+            "https://user:pass@gateway.example",
+            "https://gateway.example/v1?key=a",
+            "file:///tmp",
+        ] {
+            assert!(!remote("openai", Some(base), "key"), "{base}");
+        }
+    }
+}

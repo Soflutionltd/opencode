@@ -1,6 +1,6 @@
 [package]
 name = "arccode-host"
-version = "0.0.55"
+version = "0.0.56"
 edition = "2024"
 publish = false
 license = "MIT"
@@ -11,6 +11,8 @@ path = "src/main.rs"
 
 [dependencies]
 regex = "1"
+opencode-ai = { path = "../../../../ai-rs/crates/opencode-ai", default-features = false, features = ["native-tls", "openai", "anthropic", "google", "openai-compatible"] }
+reqwest = { version = "0.13.5", default-features = false, features = ["native-tls", "system-proxy"] }
 arccode-agent-engine = { path = "../engine" }
 arccode-agent-runtime = { path = "../runtime" }
 arccode-server = { path = "../server" }

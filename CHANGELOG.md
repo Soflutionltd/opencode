@@ -2,6 +2,12 @@
 
 Release notes for OpenCode V2, newest first.
 
+## Soflution Desktop 0.0.56 (2026-12-25)
+
+- Connect the isolated Rust service directly to OpenAI, Anthropic, Gemini and OpenAI-compatible providers with an API key. Stream replies, run several approved tool calls per reply and keep reasoning signatures across restarts.
+- Retry throttled provider requests before any text is shown. Report failures by category without exposing provider messages or keys.
+- Keep the standard desktop service for existing profiles.
+
 ## Soflution Desktop 0.0.55 (2026-12-25)
 
 - Queue messages sent while the agent works in a compact tray above the composer. They are sent in order once the agent finishes.

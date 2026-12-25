@@ -73,6 +73,8 @@ pub struct Step {
     pub delivery: Option<(Recorded, String, Recorded)>,
     pub model: Value,
     pub messages: Vec<Value>,
+    /// Provider-native assistant messages by index in `messages`.
+    pub replay: std::collections::BTreeMap<usize, Value>,
 }
 
 pub struct Admission {
@@ -434,57 +436,95 @@ impl Store {
             .ok_or(rusqlite::Error::QueryReturnedNoRows)?["model"]
             .take();
         let mut messages = Vec::new();
+        let mut replay = std::collections::BTreeMap::new();
         let mut history=self.0.prepare_cached("SELECT type,data FROM session_message WHERE session_id=? AND type IN ('user','assistant') ORDER BY seq")?;
         let mut rows = history.query([sid])?;
         while let Some(row) = rows.next()? {
             let kind: String = row.get(0)?;
-            let value: Value = serde_json::from_str(&row.get::<_, String>(1)?)
+            let mut value: Value = serde_json::from_str(&row.get::<_, String>(1)?)
                 .map_err(|_| rusqlite::Error::InvalidQuery)?;
-            let part = &value["content"][0];
             if kind == "user" {
                 messages.push(json!({"role":"user","content":value["text"]}));
-            } else if part["type"] == "tool" {
-                messages.push(json!({"role":"assistant","content":null,"tool_calls":[{"id":part["id"],"type":"function","function":{"name":part["name"],"arguments":part["state"]["input"].to_string()}}]}));
-                messages.push(json!({"role":"tool","tool_call_id":part["id"],"content":part["state"]["content"][0]["text"]}));
-            } else {
-                messages.push(json!({"role":"assistant","content":part["text"]}));
+                continue;
             }
+            if let Some(native) = value.get_mut("replay") {
+                replay.insert(messages.len(), native.take());
+            }
+            let parts = value["content"].as_array().map_or(&[][..], Vec::as_slice);
+            let text = parts.iter().find(|part| part["type"] == "text");
+            let tools = parts
+                .iter()
+                .filter(|part| part["type"] == "tool")
+                .collect::<Vec<_>>();
+            let mut turn = json!({"role":"assistant","content":text.map(|part| &part["text"])});
+            if !tools.is_empty() {
+                turn["tool_calls"] = tools.iter().map(|part| json!({"id":part["id"],"type":"function","function":{"name":part["name"],"arguments":part["state"]["input"].to_string()}})).collect();
+            }
+            messages.push(turn);
+            messages.extend(tools.iter().map(|part| json!({"role":"tool","tool_call_id":part["id"],"content":part["state"]["content"][0]["text"]})));
         }
         Ok(Step {
             delivery: None,
             model,
             messages,
+            replay,
         })
     }
 
-    pub fn native_tool(&mut self, sid: &str, mut part: Value) -> Result<Step> {
+    /// Commit one settled tool step: optional text, then every call with its result.
+    pub fn native_tools(
+        &mut self,
+        sid: &str,
+        mid: &str,
+        text: Option<&str>,
+        mut parts: Vec<Value>,
+        replay: Option<Value>,
+    ) -> Result<(Step, Option<(Recorded, Value)>)> {
         let tx = self.0.transaction()?;
         let at = now();
-        let mid = id("msg")?;
+        let ended = match text {
+            None => None,
+            Some(text) => {
+                let body =
+                    json!({"sessionID":sid,"assistantMessageID":mid,"ordinal":0,"text":text});
+                Some((event(&tx, sid, "session.text.ended", at, &body)?, body))
+            }
+        };
         let model = tx.query_row("SELECT model FROM session_v2 WHERE id=?", [sid], |r| {
             r.get::<_, String>(0)
         })?;
         let model: Value =
             serde_json::from_str(&model).map_err(|_| rusqlite::Error::InvalidQuery)?;
-        let recorded = event(
-            &tx,
-            sid,
-            "session.tool.completed",
-            at,
-            &json!({"id":mid,"part":part}),
-        )?;
-        part["time"] = json!({"created":at,"completed":at});
+        let mut seq = None;
+        for part in &mut parts {
+            let recorded = event(
+                &tx,
+                sid,
+                "session.tool.completed",
+                at,
+                &json!({"id":mid,"part":part}),
+            )?;
+            part["time"] = json!({"created":at,"completed":at});
+            seq = Some(recorded.seq);
+        }
+        if let Some(text) = text {
+            parts.insert(0, json!({"type":"text","text":text}));
+        }
+        let mut body = json!({"agent":"build","model":model,"time":{"created":at,"completed":at},"content":parts,"finish":"tool-calls"});
+        if let Some(native) = replay {
+            body["replay"] = native;
+        }
         message(
             &tx,
             sid,
-            &mid,
+            mid,
             "assistant",
-            recorded.seq,
+            seq.ok_or(rusqlite::Error::InvalidQuery)?,
             at,
-            json!({"agent":"build","model":model,"time":{"created":at,"completed":at},"content":[part],"finish":"tool-calls"}),
+            body,
         )?;
         tx.commit()?;
-        self.native_history(sid)
+        Ok((self.native_history(sid)?, ended))
     }
 
     pub fn finish_native(

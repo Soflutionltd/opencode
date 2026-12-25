@@ -130,7 +130,7 @@ This process handles info, JSON pairing, project listing, session and message
 pages and lookups, pending inbox entries, media, blob metadata and byte ranges, and space sync.
 Without an effective per-location media flag, session messages use inline
 media. No request is forwarded to the live service. Session mutations, active
-streams, tools, approvals, plugin execution and remote model connections
+streams, tools, approvals and plugin execution
 remain on the existing host. Do not select this server as the desktop backend.
 
 ### Local text generation
@@ -141,7 +141,7 @@ With this list, the launch credential can call
 `POST /api/experimental/generate/text` with `{ prompt, model?: { providerID, id } }`.
 Pairing tokens do not grant generation access. The handler independently
 submits a non-streaming chat completion to the selected loopback port,
-without forwarding client credentials. No tool calls, remote endpoints,
+without forwarding client credentials. No tool calls,
 variants or history writes are supported. A maximum of four requests can
 run concurrently. Without the list, generation is unavailable.
 
@@ -187,7 +187,7 @@ initially be empty. Refresh on `plugin.updated`. Each tool call needs
 a fresh decision. Read `GET /api/session/{session}/permission`, then send
 `{ decision: "once" }` or `{ decision: "reject" }` to
 `POST /api/session/{session}/permission/{request}/reply`. Persistent grants
-are unsupported. The limit is eight tool calls per prompt.
+are unsupported. The limit is eight tool steps per prompt.
 
 For macOS text-only sessions the supervisor can instead supply entries
 `{ providerID, id: "default", client: { kind, executable } }`. Both providerID
@@ -200,7 +200,30 @@ requests. Each request sends the session text history to that client in a
 temporary working directory. Client-local chat persistence is disabled.
 These clients and streaming models do not receive extension tools, even
 when a non-streaming loopback model uses them in the same profile. The stateless generation endpoint
-only supports loopback ports.
+supports loopback ports and direct provider connections.
+
+### Direct provider connections
+
+Replace `port` with `remote: { api, baseURL?, apiKey }` to call a provider
+directly from Rust. `api` is `openai`, `anthropic`, `google` or
+`openai-compatible`. The last one requires `baseURL`. Only HTTPS and
+`http://127.0.0.1` are accepted. The key arrives over the private launch pipe
+and stays in memory. It is never stored, returned or logged, and redirects
+are not followed. The desktop refuses `remote` entries in `native.json`
+because that file would hold the key in clear text.
+
+Replies always stream. Do not set `stream`. These models receive extension
+tools and may request several calls in one reply. Each call still needs its
+own decision and runs in order. If one fails or is rejected, the remaining
+calls are recorded as not run and the execution stops. Provider reasoning
+signatures are stored with the assistant message for the next request and
+omitted from the message API. `catalog.output` caps the reply length.
+
+Throttling and temporary failures are retried up to three times, only
+before the first visible text. Failures carry `ProviderRequestError` with
+a category such as `authentication`, `rate_limit` or `context_overflow`.
+Provider messages are not exposed. Subscription sign-in, attachments,
+variants and usage reporting are not supported on this path yet.
 
 ### Live events and terminals
 

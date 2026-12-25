@@ -129,6 +129,12 @@ fn launch(inspect: bool) -> Result<Service, String> {
     {
         return Err("Expected interactive and localModels only".into());
     }
+    if launch["localModels"]
+        .as_array()
+        .is_some_and(|models| models.iter().any(|model| !model["remote"].is_null()))
+    {
+        return Err("Provider keys are not accepted in the native profile".into());
+    }
     let storage = host::data_dir()
         .ok_or("Missing desktop storage")?
         .join("native");

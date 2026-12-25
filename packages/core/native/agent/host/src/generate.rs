@@ -21,6 +21,7 @@ pub struct Endpoint {
     pub(super) stream: bool,
     pub(super) port: Option<std::num::NonZeroU16>,
     pub(super) client: Option<super::clients::Client>,
+    pub(super) remote: Option<super::remote::Remote>,
 }
 pub struct Models {
     pub(super) entries: Vec<Endpoint>,
@@ -50,13 +51,20 @@ impl Models {
             }
         }
         for entry in &entries {
-            match (&entry.port, &entry.client) {
-                (Some(_), None)
-                    if !matches!(entry.provider.as_str(), "codex" | "claude")
+            let direct = entry.port.is_some()
+                || (!entry.stream
+                    && entry
+                        .remote
+                        .as_ref()
+                        .is_some_and(super::remote::Remote::valid));
+            match (&entry.port, &entry.client, &entry.remote) {
+                (Some(_), None, None) | (None, None, Some(_))
+                    if direct
+                        && !matches!(entry.provider.as_str(), "codex" | "claude")
                         && !external.contains(&entry.provider)
                         && !entry.provider.starts_with("claude.")
                         && !entry.provider.starts_with("codex.") => {}
-                (None, Some(client))
+                (None, Some(client), None)
                     if !entry.stream && client.valid(&entry.provider, &entry.id) => {}
                 _ => return Err("invalid model transport"),
             }
@@ -139,6 +147,10 @@ pub async fn text(State(host): State<Shared>, input: Result<Json<Input>, JsonRej
     let models = &host.models;
     let entry = select(models, input.model)?;
     let _slot = models.slots.try_acquire().map_err(|_| unavailable())?;
+    if let Some(remote) = &entry.remote {
+        let text = remote.text(entry, input.prompt).await?;
+        return Ok(Json(json!({"data":{"text":text}})));
+    }
     let text = local::generate(
         entry.port.ok_or_else(unavailable)?.get(),
         &entry.id,

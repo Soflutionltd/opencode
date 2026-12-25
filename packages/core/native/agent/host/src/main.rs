@@ -15,6 +15,7 @@ mod message;
 mod permissions;
 mod projects;
 mod read;
+mod remote;
 mod terminal;
 mod workspace;
 
@@ -408,7 +409,7 @@ async fn run() -> Result<(), &'static str> {
         && models
             .entries
             .iter()
-            .any(|entry| entry.client.is_some() || entry.stream)
+            .any(|entry| entry.client.is_some() || entry.remote.is_some() || entry.stream)
     {
         return Err("interactive profile required");
     }

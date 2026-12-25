@@ -10,7 +10,7 @@ use axum::{
     http::StatusCode,
 };
 use serde::Deserialize;
-use serde_json::json;
+use serde_json::{Value, json};
 use std::{collections::BTreeMap, path::PathBuf, sync::Arc};
 use tokio::sync::{Mutex, oneshot, watch};
 
@@ -243,19 +243,24 @@ async fn drain(host: &Shared, sid: &str, mut stop: watch::Receiver<bool>) -> Res
             }
             step
         };
-        let mid = id("msg").map_err(|_| unavailable())?;
         let answer = tokio::select! {
             biased;
             _=stop.wait_for(|signal|*signal)=>None,
-            reply=run(host,sid,step,&mid)=>Some(reply)
+            reply=run(host,sid,step)=>Some(reply)
         };
         let mut state = host.live()?.lock().await;
         state.permissions.cancel(sid);
         let blocked = matches!(&answer, Some(Err(Failure(StatusCode::UNAUTHORIZED, _))));
+        let provider = match &answer {
+            Some(Err(Failure(_, body))) if body["_tag"] == "ProviderRequestError" => {
+                Some(json!({"type":"ProviderRequestError","message":body["message"]}))
+            }
+            _ => None,
+        };
         let (outcome, text) = match answer {
             _ if *stop.borrow() => ("interrupted", None),
             None => ("interrupted", None),
-            Some(Ok(text)) => ("succeeded", Some((mid, text))),
+            Some(Ok(answer)) => ("succeeded", Some(answer)),
             Some(Err(_)) => ("failed", None),
         };
         let owner = sid.to_owned();
@@ -275,6 +280,7 @@ async fn drain(host: &Shared, sid: &str, mut stop: watch::Receiver<bool>) -> Res
             "failed" if blocked => {
                 json!({"sessionID":sid,"error":{"type":"AccountVerificationError","message":"Account not verified for this session"}})
             }
+            "failed" if provider.is_some() => json!({"sessionID":sid,"error":provider}),
             "failed" => {
                 json!({"sessionID":sid,"error":{"type":"ExecutionError","message":"Session execution failed"}})
             }
@@ -287,7 +293,51 @@ async fn drain(host: &Shared, sid: &str, mut stop: watch::Receiver<bool>) -> Res
     }
 }
 
-async fn run(host: &Shared, sid: &str, mut step: Step, mid: &str) -> Result<String, Failure> {
+/// Publish provisional text for one assistant message.
+fn preview<'a>(host: &'a Shared, sid: &'a str, mid: &'a str) -> impl FnMut(&str) + 'a {
+    let mut started = false;
+    move |piece| {
+        if !started {
+            started = true;
+            host.feed.send(
+                "session.text.started",
+                &json!({"sessionID":sid,"assistantMessageID":mid,"ordinal":0}),
+            );
+        }
+        host.feed.send(
+            "session.text.delta",
+            &json!({"sessionID":sid,"assistantMessageID":mid,"ordinal":0,"delta":piece}),
+        );
+    }
+}
+
+struct Call {
+    id: String,
+    name: String,
+    input: Value,
+}
+
+struct Turn {
+    text: String,
+    calls: Vec<Call>,
+    replay: Option<Value>,
+}
+
+impl From<Answer> for Turn {
+    fn from(answer: Answer) -> Self {
+        let (text, calls) = match answer {
+            Answer::Text(text) => (text, vec![]),
+            Answer::Call { id, name, input } => (String::new(), vec![Call { id, name, input }]),
+        };
+        Self {
+            text,
+            calls,
+            replay: None,
+        }
+    }
+}
+
+async fn run(host: &Shared, sid: &str, mut step: Step) -> Result<(String, String), Failure> {
     let selected = generate::select(
         &host.models,
         Some(serde_json::from_value(step.model.clone()).map_err(|_| invalid())?),
@@ -314,130 +364,168 @@ async fn run(host: &Shared, sid: &str, mut step: Step, mid: &str) -> Result<Stri
         return Err(unavailable());
     }
     for number in 0..=8 {
-        let model = serde_json::from_value(step.model).map_err(|_| invalid())?;
-        let endpoint = generate::select(&host.models, Some(model))?;
-        let answer = {
+        let mid = id("msg").map_err(|_| unavailable())?;
+        let turn = {
             let _slot = host
                 .models
                 .slots
                 .acquire()
                 .await
                 .map_err(|_| unavailable())?;
-            match &endpoint.client {
-                Some(client) => {
-                    let check = client.identity().await.map_err(|_| super::denied())?;
-                    let signature = check.signature;
-                    let owner = sid.to_owned();
-                    let provider = endpoint.provider.clone();
-                    host.persist(move |db| {
-                        if !db
-                            .check_identity(&owner, &provider, &signature)
-                            .map_err(|_| unavailable())?
-                        {
-                            return Err(super::denied());
-                        }
-                        Ok(())
-                    })
-                    .await?;
-                    Answer::Text(
-                        client
-                            .answer(&step.messages, &check)
-                            .await
-                            .map_err(|_| unavailable())?,
-                    )
-                }
-                None if endpoint.stream => {
-                    let mut started = false;
-                    let emit = |piece: &str| {
-                        if !started {
-                            started = true;
-                            host.feed.send(
-                                "session.text.started",
-                                &json!({"sessionID":sid,"assistantMessageID":mid,"ordinal":0}),
-                            );
-                        }
-                        host.feed.send(
-                            "session.text.delta",
-                            &json!({"sessionID":sid,"assistantMessageID":mid,"ordinal":0,"delta":piece}),
-                        );
-                    };
-                    let reply = local::stream_text(
-                        endpoint.port.ok_or_else(unavailable)?.get(),
-                        &endpoint.id,
-                        &step.messages,
-                        emit,
-                    )
-                    .await
-                    .map_err(|_| unavailable())?;
-                    Answer::Text(reply)
-                }
-                None => local::complete(
-                    endpoint.port.ok_or_else(unavailable)?.get(),
-                    &endpoint.id,
-                    &step.messages,
-                    &tools.definitions,
-                )
-                .await
-                .map_err(|_| unavailable())?,
-            }
+            infer(host, sid, &mid, selected, &step, &tools).await?
         };
-        match answer {
-            Answer::Text(text) => {
-                tools.close().await.map_err(|_| unavailable())?;
-                return Ok(text);
-            }
-            Answer::Call {
-                id: call_id,
-                name,
-                input,
-            } => {
-                if number == 8 {
-                    return Err(unavailable());
-                }
-                let key = id("per").map_err(|_| unavailable())?;
-                let (send, receive) = oneshot::channel();
-                let request = json!({"id":key,"sessionID":sid,"action":format!("extension.{name}"),"resources":[input.to_string()],"metadata":{"tool":name,"input":input}});
-                {
-                    let mut state = host.live()?.lock().await;
-                    if super::edits::effect(
-                        host,
-                        sid,
-                        &format!("extension.{name}"),
-                        &[input.to_string()],
-                    )
-                    .await?
-                        == "deny"
-                    {
-                        return Err(super::failure(
-                            StatusCode::FORBIDDEN,
-                            "PermissionDenied",
-                            "Tool blocked by session rule",
-                        ));
-                    }
-                    state.permissions.ask(sid, request.clone(), Some(send))?;
-                    host.feed.send("permission.asked", &request);
-                }
-                if !receive.await.map_err(|_| unavailable())? {
-                    return Err(super::failure(
-                        StatusCode::FORBIDDEN,
-                        "PermissionDenied",
-                        "Tool not approved",
-                    ));
-                }
-                let context = json!({"sessionID":sid,"messageID":mid,"id":call_id,"agent":"build"});
-                let text = tools
-                    .call(&name, &input, context)
-                    .await
-                    .map_err(|_| unavailable())?;
-                let part = json!({"type":"tool","id":call_id,"name":name,"state":{"status":"completed","input":input,"content":[{"type":"text","text":text}]}});
-                let owner = sid.to_owned();
-                step = host
-                    .persist(move |db| db.native_tool(&owner, part).map_err(|_| unavailable()))
-                    .await?;
-            }
+        if turn.calls.is_empty() {
+            tools.close().await.map_err(|_| unavailable())?;
+            return Ok((mid, turn.text));
         }
+        if number == 8 {
+            return Err(unavailable());
+        }
+        let mut parts = Vec::with_capacity(turn.calls.len());
+        let mut stopped = None;
+        for call in &turn.calls {
+            // Every call needs a result, or the provider rejects the stored history.
+            let state = match &stopped {
+                Some(_) => skipped(&call.input, "Not run because an earlier call stopped"),
+                None => match execute(host, sid, &mid, &tools, call).await {
+                    Ok(text) => {
+                        json!({"status":"completed","input":call.input,"content":[{"type":"text","text":text}]})
+                    }
+                    Err(error) => {
+                        let state = skipped(&call.input, "Tool call failed or was not approved");
+                        stopped = Some(error);
+                        state
+                    }
+                },
+            };
+            parts.push(json!({"type":"tool","id":call.id,"name":call.name,"state":state}));
+        }
+        let owner = sid.to_owned();
+        let text = (!turn.text.is_empty()).then_some(turn.text);
+        let (next, ended) = host
+            .persist(move |db| {
+                db.native_tools(&owner, &mid, text.as_deref(), parts, turn.replay)
+                    .map_err(|_| unavailable())
+            })
+            .await?;
+        if let Some((record, body)) = ended {
+            host.feed.committed(sid, record, body);
+        }
+        if let Some(error) = stopped {
+            return Err(error);
+        }
+        step = next;
     }
     Err(unavailable())
+}
+
+fn skipped(input: &Value, reason: &str) -> Value {
+    json!({"status":"error","input":input,"error":{"type":"unknown","message":reason},"content":[{"type":"text","text":reason}]})
+}
+
+async fn infer(
+    host: &Shared,
+    sid: &str,
+    mid: &str,
+    endpoint: &generate::Endpoint,
+    step: &Step,
+    tools: &Tools,
+) -> Result<Turn, Failure> {
+    if let Some(client) = &endpoint.client {
+        let check = client.identity().await.map_err(|_| super::denied())?;
+        let signature = check.signature;
+        let owner = sid.to_owned();
+        let provider = endpoint.provider.clone();
+        host.persist(move |db| {
+            if !db
+                .check_identity(&owner, &provider, &signature)
+                .map_err(|_| unavailable())?
+            {
+                return Err(super::denied());
+            }
+            Ok(())
+        })
+        .await?;
+        let text = client
+            .answer(&step.messages, &check)
+            .await
+            .map_err(|_| unavailable())?;
+        return Ok(Answer::Text(text).into());
+    }
+    if let Some(remote) = &endpoint.remote {
+        let message = remote
+            .step(endpoint, step, tools, preview(host, sid, mid))
+            .await?;
+        return Ok(Turn {
+            text: message.text(),
+            calls: message
+                .tool_calls()
+                .into_iter()
+                .filter(|call| call.provider_executed != Some(true))
+                .map(|call| Call {
+                    id: call.id.clone(),
+                    name: call.name.clone(),
+                    input: call.input.clone(),
+                })
+                .collect(),
+            replay: Some(serde_json::to_value(&message).map_err(|_| unavailable())?),
+        });
+    }
+    let port = endpoint.port.ok_or_else(unavailable)?.get();
+    if endpoint.stream {
+        return local::stream_text(port, &endpoint.id, &step.messages, preview(host, sid, mid))
+            .await
+            .map(|text| Answer::Text(text).into())
+            .map_err(|_| unavailable());
+    }
+    local::complete(port, &endpoint.id, &step.messages, &tools.definitions)
+        .await
+        .map(Turn::from)
+        .map_err(|_| unavailable())
+}
+
+/// Ask for one decision, then run one call. Denials end the execution.
+async fn execute(
+    host: &Shared,
+    sid: &str,
+    mid: &str,
+    tools: &Tools,
+    call: &Call,
+) -> Result<String, Failure> {
+    let Call {
+        id: call_id,
+        name,
+        input,
+    } = call;
+    let key = id("per").map_err(|_| unavailable())?;
+    let (send, receive) = oneshot::channel();
+    let action = format!("extension.{name}");
+    let resources = [input.to_string()];
+    let request = json!({"id":key,"sessionID":sid,"action":action,"resources":resources,"metadata":{"tool":name,"input":input}});
+    {
+        let mut state = host.live()?.lock().await;
+        if super::edits::effect(host, sid, &action, &resources).await? == "deny" {
+            return Err(super::failure(
+                StatusCode::FORBIDDEN,
+                "PermissionDenied",
+                "Tool blocked by session rule",
+            ));
+        }
+        state.permissions.ask(sid, request.clone(), Some(send))?;
+        host.feed.send("permission.asked", &request);
+    }
+    if !receive.await.map_err(|_| unavailable())? {
+        return Err(super::failure(
+            StatusCode::FORBIDDEN,
+            "PermissionDenied",
+            "Tool not approved",
+        ));
+    }
+    let context = json!({"sessionID":sid,"messageID":mid,"id":call_id,"agent":"build"});
+    tools
+        .call(name, input, context)
+        .await
+        .map_err(|_| unavailable())
 }
 
 pub async fn wait(
