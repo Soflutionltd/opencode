@@ -2,6 +2,10 @@
 
 Release notes for OpenCode V2, newest first.
 
+## Soflution Desktop 0.0.60 (2026-12-26)
+
+- Remove the Build/Plan picker from the composer. Agents always work normally; ask for a plan in the message. Settings can bring the picker back.
+
 ## Soflution Desktop 0.0.59 (2026-12-25)
 
 - Ask an agent to message another of your projects. You approve the first message to each project, it arrives in that project's own Messages conversation, and the agent there can answer once. The answer returns to the conversation that asked.

@@ -196,7 +196,7 @@ impl Default for Settings {
         Settings {
             // Desktop shows the composer's agent picker by default (`settings/model.tsx:308`,
             // `showCustomAgents: true`).
-            show_agent: true,
+            show_agent: !opencode_i18n::ARCCODE,
             scheme: Scheme::default(),
             fold_user: false,
             terminal_placement: DockPlacement::Side,
@@ -299,6 +299,9 @@ impl Settings {
     fn to_json_base(&self) -> Value {
         let mut m = Map::with_capacity(44);
         m.insert("showAgentPicker".into(), json!(self.show_agent));
+        if opencode_i18n::ARCCODE {
+            m.insert("agentPickerOptIn".into(), json!(true));
+        }
         m.insert("appearance".into(), json!(self.scheme.name()));
         m.insert("foldUserMessages".into(), json!(self.fold_user));
         m.insert("terminalPlacement".into(), json!(self.terminal_placement.name()));
@@ -348,7 +351,12 @@ impl Settings {
         let code_font = v["codeFont"].as_str().filter(|&s| s != "IBM Plex Mono");
         let strings = |val: &Value| -> Vec<String> { val.as_array().map(|a| a.iter().filter_map(|m| m.as_str().map(str::to_owned)).collect()).unwrap_or_default() };
         Settings {
-            show_agent: v["showAgentPicker"].as_bool().unwrap_or(true),
+            // ArcCode hides the Build/Plan picker. Older versions saved it as shown without anyone
+            // choosing it, so only a value saved since then counts.
+            show_agent: v["showAgentPicker"]
+                .as_bool()
+                .filter(|_| !opencode_i18n::ARCCODE || v["agentPickerOptIn"] == true)
+                .unwrap_or(d.show_agent),
             scheme: Scheme::ALL.into_iter().find(|s| Some(s.name()) == v["appearance"].as_str()).unwrap_or_default(),
             fold_user: v["foldUserMessages"].as_bool().unwrap_or(d.fold_user),
             terminal_placement: DockPlacement::parse(v["terminalPlacement"].as_str()),
