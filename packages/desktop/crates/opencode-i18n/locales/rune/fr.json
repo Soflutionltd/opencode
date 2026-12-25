@@ -487,6 +487,7 @@
   "rune.permission.requested": "Commandes demandées",
   "rune.permission.savedScope": "Toujours autoriser les commandes suivantes dans ce projet",
   "rune.permission.script": "Script",
+  "rune.permission.projectMessage": "Envoyer ce message à un autre projet ?",
   "rune.permission.search": "Autoriser la recherche sur le Web ?",
   "rune.permission.skill": "Charger ce skill ?",
   "rune.permission.stillAsk": "Votre accord reste nécessaire pour {{patterns}}",

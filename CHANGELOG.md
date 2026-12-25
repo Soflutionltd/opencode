@@ -2,6 +2,11 @@
 
 Release notes for OpenCode V2, newest first.
 
+## Soflution Desktop 0.0.59 (2026-12-25)
+
+- Ask an agent to message another of your projects. You approve the first message to each project, it arrives in that project's own Messages conversation, and the agent there can answer once. The answer returns to the conversation that asked.
+- Label messages with the project that wrote them, and treat them as requests rather than your authorization.
+
 ## Soflution Desktop 0.0.58 (2026-12-25)
 
 - Keep the access chosen for each conversation, including Full access, when the app restarts or updates. Agents that resume before their conversation is opened use it too.

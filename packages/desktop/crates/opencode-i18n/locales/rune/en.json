@@ -803,6 +803,7 @@
   "rune.permission.requested": "Requested commands",
   "rune.permission.savedScope": "Always allow these patterns in this project",
   "rune.permission.script": "Script",
+  "rune.permission.projectMessage": "Send this message to another project?",
   "rune.permission.search": "Search the web?",
   "rune.permission.skill": "Load this skill?",
   "rune.permission.stillAsk": "Still requires approval: {{patterns}}",

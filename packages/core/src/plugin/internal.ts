@@ -57,6 +57,7 @@ import { ModelsDev } from "../models-dev.js"
 import { Mcp } from "../mcp/index.js"
 import { Npm } from "@opencode/util/npm"
 import { Permission } from "../permission.js"
+import { Project } from "../project.js"
 import { Reference } from "../reference.js"
 import { WebSearch } from "../websearch.js"
 import { Ripgrep } from "../ripgrep.js"
@@ -94,6 +95,7 @@ import { ReadTool } from "../tool/plugin/read.js"
 import { ArtifactTools } from "../tool/plugin/artifact.js"
 import { AutomationTools } from "../tool/plugin/automation.js"
 import { CrossSessionTools } from "../tool/plugin/cross-session.js"
+import { ProjectMessageTools } from "../tool/plugin/project-message.js"
 import { SessionInterruptTool } from "../tool/plugin/session-interrupt.js"
 import { CancelTool } from "../tool/plugin/cancel.js"
 import { SessionSearchTools } from "../tool/plugin/session-search.js"
@@ -181,6 +183,7 @@ const nodes = [
   Mcp.node,
   Npm.node,
   Permission.node,
+  Project.node,
   Form.node,
   ProviderRefresh.node,
   Reference.node,
@@ -257,6 +260,7 @@ const pre = [
   CdTool.Plugin,
   MachineTools.Plugin,
   CrossSessionTools.Plugin,
+  ProjectMessageTools.Plugin,
   SessionInterruptTool.Plugin,
   SessionSearchTools.Plugin,
   ShellTool.Plugin,

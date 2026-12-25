@@ -57,6 +57,7 @@ export const Info = Schema.Struct({
             { action: "read", resource: "*.env", effect: "ask" },
             { action: "read", resource: "*.env.*", effect: "ask" },
             { action: "read", resource: "*.env.example", effect: "allow" },
+            { action: "project_message", resource: "*", effect: "ask" },
           ],
         }) satisfies Info,
     })),
