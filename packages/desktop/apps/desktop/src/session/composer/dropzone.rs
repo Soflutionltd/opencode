@@ -148,6 +148,52 @@ pub(crate) fn page(el: El) -> El {
         .on_drop_hover(hover)
 }
 
+/// The sidebar conversation a file drag is over, by row uid.
+#[cfg(not(target_arch = "wasm32"))]
+#[derive(Default, PartialEq)]
+pub(crate) enum RowDrop {
+    #[default]
+    Idle,
+    Over { uid: String },
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) static ROW_DROP: opencode_kernel::Slot<RowDrop> = opencode_kernel::Slot::new();
+
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) fn over_row(s: &App, uid: &str) -> bool {
+    matches!(s.kernel.slots.get(&ROW_DROP), RowDrop::Over { uid: over } if over == uid)
+}
+
+/// Files dropped on a sidebar conversation open it and join its prompt, unsent.
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) fn session_row(el: El, uid: &str, server: &opencode_kit::servers::ServerKey, id: &str) -> El {
+    let (uid, server, id) = (uid.to_owned(), server.clone(), id.to_owned());
+    el.on_drop_files(move |s: &mut App, paths, tx| {
+        use crate::session_menu::SessionMenuHost as _;
+        *s.kernel.slots.get_mut(&ROW_DROP) = RowDrop::Idle;
+        // Opening swaps in the conversation's own draft before anything attaches to it.
+        s.open_session(&server, &id, tx);
+        let opened = matches!(&*s.route, Route::Session { id: shown, .. } if *shown == id);
+        if opened && accepts_attachments(s) {
+            self::drop(s, paths, tx);
+        }
+    })
+    .accepts_drag(|s: &App, paths| {
+        !tree_drag(s, paths)
+            && !crate::diag_viewer::is_single_external_runecap_for(s, paths)
+            && !crate::plugin_host::services::ui::any_dialog_open(s)
+    })
+    .on_drop_hover(move |s: &mut App, over, tx| {
+        let next = if over { RowDrop::Over { uid: uid.clone() } } else { RowDrop::Idle };
+        // Moving between rows can report the new row before the old one leaves.
+        if over || over_row(s, &uid) {
+            *s.kernel.slots.get_mut(&ROW_DROP) = next;
+            tx.instant();
+        }
+    })
+}
+
 #[cfg(not(target_arch = "wasm32"))]
 fn mention(s: &mut App, paths: &[PathBuf], tx: &mut Tx) {
     if let Some(rel) = s.kernel.slots.get(&crate::open_in::OPEN_IN).take_dragged_rel(&paths[0]) {

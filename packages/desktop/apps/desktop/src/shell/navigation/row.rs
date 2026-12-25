@@ -278,6 +278,8 @@ fn render_session_row(
     } else {
         (0.0, false)
     };
+    #[cfg(not(target_arch = "wasm32"))]
+    let marked = marked || crate::dropzone::over_row(s, sr.uid());
     let heard = s.session_browser_heard(&info.server, &info.id);
     let row_ver = {
         use std::hash::{Hash, Hasher};
@@ -472,6 +474,13 @@ fn render_session_row(
                 .child(stack)
                 .children(heard.map(|tab| crate::view::sidebar::pins::speaker_mark(p, tab)))
                 .children(sr.subagents.map(|view| subagent_toggle(p, sr, view)));
+            // Archived conversations and subagents have no prompt to attach to.
+            #[cfg(not(target_arch = "wasm32"))]
+            let row_el = if sr.archived || sr.depth > 0 {
+                row_el
+            } else {
+                crate::dropzone::session_row(row_el, sr.uid(), &info.server, &info.id)
+            };
             let row_el = if draggable { pinned_drag(row_el, sr.uid(), drag_offset, drag_lifted) } else { row_el };
             if muted || has_draft {
                 let tab_status = match sr.status {

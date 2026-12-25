@@ -312,6 +312,8 @@ fn vertical_session(s: &App, p: &Pal, r: &PinRef, nav_order: &[&str], ctx: Verti
     let multi_selected = with_stack_key_parts(&["pinned:", r.server.as_str(), "\0", r.session_id.as_str()], |k| {
         super::super::selection::is_selected(s, k)
     });
+    #[cfg(not(target_arch = "wasm32"))]
+    let multi_selected = multi_selected || crate::dropzone::over_row(s, &r.uid());
     let has_draft = super::super::pins::session_has_draft(s, &r.server, &r.session_id, d.active);
     let editing_field = crate::session_menu_view::field(s, p, &target, UI_MED);
     let (drag_offset, drag_lifted) = if editing_field.is_none() { ctx.drag.state_for(&r.server, &r.session_id) } else { (0.0, false) };
@@ -382,6 +384,8 @@ fn vertical_session(s: &App, p: &Pal, r: &PinRef, nav_order: &[&str], ctx: Verti
             server: &r.server, id: &r.session_id, uid, unread: d.status == Some(TabItemStatus::Unread), actions: ctx.actions, always_show: marked || ctx.hover_none, hover_none: ctx.hover_none,
         });
         let item = details.lay_out(p, item, title, draft, mark, highlighted, pin_actions.as_ref());
+        #[cfg(not(target_arch = "wasm32"))]
+        let item = crate::dropzone::session_row(item, &r.uid(), &r.server, &r.session_id);
         match drag_uid {
             Some(uid) => pin_drag::attach_area(item, uid, drag_offset, drag_lifted),
             None => item,

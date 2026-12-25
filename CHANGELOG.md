@@ -2,6 +2,11 @@
 
 Release notes for OpenCode V2, newest first.
 
+## Soflution Desktop 0.0.57 (2026-12-25)
+
+- Drop files on a conversation in the sidebar to open it with the files attached to its prompt. The conversation is highlighted while the files are over it.
+- Tell agents to ask for choices with the question form, with selectable options and a text field, instead of listing options in a reply.
+
 ## Soflution Desktop 0.0.56 (2026-12-25)
 
 - Connect the isolated Rust service directly to OpenAI, Anthropic, Gemini and OpenAI-compatible providers with an API key. Stream replies, run several approved tool calls per reply and keep reasoning signatures across restarts.

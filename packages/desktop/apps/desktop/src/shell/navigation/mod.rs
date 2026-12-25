@@ -440,6 +440,8 @@ impl Feature<App> for NewNavigationFeature {
     fn register(&self, builder: &mut KernelBuilder<App>) {
         builder.register_slot(&NEW_NAV);
         builder.register_slot(&pin_drag::PIN_DRAG);
+        #[cfg(not(target_arch = "wasm32"))]
+        builder.register_slot(&crate::dropzone::ROW_DROP);
         builder.register_slot(&pin_drag::PIN_LIVE);
         list::group_drag::register(builder);
         builder.register_overlay(
