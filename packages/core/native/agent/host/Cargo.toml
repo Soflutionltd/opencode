@@ -1,6 +1,6 @@
 [package]
 name = "arccode-host"
-version = "0.0.57"
+version = "0.0.58"
 edition = "2024"
 publish = false
 license = "MIT"

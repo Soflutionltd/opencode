@@ -2,6 +2,10 @@
 
 Release notes for OpenCode V2, newest first.
 
+## Soflution Desktop 0.0.58 (2026-12-25)
+
+- Keep the access chosen for each conversation, including Full access, when the app restarts or updates. Agents that resume before their conversation is opened use it too.
+
 ## Soflution Desktop 0.0.57 (2026-12-25)
 
 - Drop files on a conversation in the sidebar to open it with the files attached to its prompt. The conversation is highlighted while the files are over it.

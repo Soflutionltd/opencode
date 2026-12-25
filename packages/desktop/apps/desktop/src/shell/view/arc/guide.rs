@@ -98,8 +98,8 @@ fn articles() -> [Vec<&'static str>; 10] {
             ),
             tr("Safeguards", "Protections"),
             tr(
-                "Mandatory restrictions remain in effect. Switching models does not increase permissions. Reopening the app requires new approval for grants.",
-                "Les restrictions obligatoires restent prioritaires. Changer de modèle ne donne aucun droit supplémentaire. Après redémarrage, il faut renouveler les autorisations accordées.",
+                "Mandatory restrictions remain in effect. Switching models does not increase permissions. The access chosen for a conversation is kept when the app restarts.",
+                "Les restrictions obligatoires restent prioritaires. Changer de modèle ne donne aucun droit supplémentaire. L’accès choisi pour une conversation est conservé après un redémarrage.",
             ),
             tr(
                 "Return to manual approval",

@@ -1,4 +1,5 @@
-//! Per-window grants. The service can enforce restrictions, but never approve from disk.
+//! Conversation grants, kept until the user changes them. The service can enforce restrictions,
+//! but never approve from disk: a window that loaded the choice replies.
 use super::*;
 use opencode_kernel::{AppOverlays, KernelBuilder, OverlayRegistration, Slot};
 use opencode_kit::model::Pending;
@@ -143,43 +144,39 @@ fn persist(id: &str, policy: Policy) -> std::io::Result<()> {
     fs::rename(staging, path)
 }
 
-// A restored session keeps its restrictions. Positive grants require a fresh selection.
+/// The open conversation shows the access it had before a restart.
 pub(crate) fn restore(s: &mut App) -> bool {
-    if !enabled() || !s.persists() || !projects::local(s) {
+    if !enabled() || !projects::local(s) {
         return false;
     }
     let Route::Session { id, .. } = &*s.route else {
         return false;
     };
-    if s.kernel.slots.untracked(&MODES).contains_key(id) {
+    let id = id.clone();
+    load(s, &id)
+}
+
+/// Reads a conversation's saved access once. An unreadable choice asks for every action.
+fn load(s: &mut App, id: &str) -> bool {
+    if !s.persists() || s.kernel.slots.untracked(&MODES).contains_key(id) {
         return false;
     }
-    let id = id.clone();
-    let saved = file(&id).and_then(std::fs::read);
-    let mut policy = match saved {
-        Ok(bytes) => serde_json::from_slice::<Policy>(&bytes).ok(),
-        Err(err) if err.kind() == std::io::ErrorKind::NotFound => Some(Policy::default()),
-        Err(_) => None,
-    };
-    if policy.is_none() {
-        failure(s);
-    }
-    let mut restored = policy.take().unwrap_or_default();
-    let reset =
-        matches!(restored.mode, Mode::Full | Mode::Review) || restored.rules.contains(&Rule::Allow);
-    if restored.mode != Mode::Custom {
-        restored.mode = Mode::Ask;
-    }
-    for rule in &mut restored.rules {
-        if *rule == Rule::Allow {
-            *rule = Rule::Ask;
+    let saved = file(id)
+        .and_then(std::fs::read)
+        .and_then(|bytes| Ok(serde_json::from_slice::<Policy>(&bytes)?));
+    let policy = match saved {
+        Ok(policy) => policy,
+        Err(err) => {
+            if err.kind() != std::io::ErrorKind::NotFound {
+                failure(s);
+            }
+            Policy::default()
         }
-    }
-    restored.revision = 0;
-    if reset && persist(&id, restored).is_err() {
-        failure(s);
-    }
-    s.kernel.slots.get_mut(&MODES).insert(id, restored);
+    };
+    s.kernel
+        .slots
+        .get_mut(&MODES)
+        .insert(id.to_owned(), policy);
     true
 }
 
@@ -214,6 +211,12 @@ pub(crate) fn promote(s: &mut App, session: &str) -> bool {
 }
 
 pub(crate) fn answer(s: &mut App, id: &str) {
+    // Agents can resume after a restart before anyone opens their conversation.
+    if let Some(session) = s.pending.iter().find(|p| p.id() == id).map(|p| p.session().to_owned()) {
+        let root = s.root_of(&session).to_owned();
+        load(s, &root);
+        load(s, &session);
+    }
     let Some(Pending::Permission {
         session,
         required: false,
@@ -230,7 +233,8 @@ pub(crate) fn answer(s: &mut App, id: &str) {
     };
     // A subagent's request falls under the full access of the chat that started it.
     let modes = s.kernel.slots.untracked(&MODES);
-    let Some(policy) = modes.get(session).or_else(|| {
+    let own = modes.get(session).filter(|policy| policy.revision != 0);
+    let Some(policy) = own.or_else(|| {
         modes.get(s.root_of(session)).filter(|policy| policy.mode == Mode::Full)
     }) else {
         return;
