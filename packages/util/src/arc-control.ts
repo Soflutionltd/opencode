@@ -2,7 +2,7 @@ export * as ArcControl from "./arc-control.js"
 
 import { createHash, randomUUID } from "node:crypto"
 import { mkdir, writeFile, readFile, rename, realpath, appendFile, stat } from "node:fs/promises"
-import { homedir } from "node:os"
+import os from "node:os"
 import path from "node:path"
 import { Schema } from "effect"
 
@@ -31,7 +31,7 @@ export function enabled(channel: string) {
 }
 
 export async function paths(directory: string, internal: boolean) {
-  const root = path.join(homedir(), "Library/Application Support/ArcCode", internal ? "internal" : "assistant")
+  const root = path.join(os.homedir(), "Library/Application Support/ArcCode", internal ? "internal" : "assistant")
   const canonical =
     directory &&
     (await realpath(directory).catch((error: NodeJS.ErrnoException) => {
@@ -151,7 +151,7 @@ export async function browserCommand(bin: string) {
     const cli = await stat(path.join(bundle, "dist/cli.js")).catch(() => undefined)
     if (!node?.isFile() || !(node.mode & 0o111) || !cli?.isFile()) return
   }
-  const dirs = bundled ? [bundle] : ["/opt/homebrew/bin", "/usr/local/bin", path.join(homedir(), ".local/bin")]
+  const dirs = bundled ? [bundle] : ["/opt/homebrew/bin", "/usr/local/bin", path.join(os.homedir(), ".local/bin")]
   for (const dir of dirs) {
     const command = path.join(dir, "rocketwright")
     const file = await stat(command).catch(() => undefined)
@@ -160,7 +160,7 @@ export async function browserCommand(bin: string) {
       command,
       args: [],
       env: {
-        HOME: homedir(),
+        HOME: os.homedir(),
         PATH: [dir, "/opt/homebrew/bin", "/usr/local/bin", "/usr/bin", "/bin"].join(":"),
         SOFLUTION_AUTO_UPDATE: "0",
       },
