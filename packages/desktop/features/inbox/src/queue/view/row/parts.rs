@@ -57,7 +57,7 @@ pub(super) fn words_body(p: &Pal, r: &QueueRow, dim: bool, counts: &str, mut con
         return container.child(
             text(r.text.clone())
                 .key("label")
-                .font(bubble_font(p.dark))
+                .font(label_font(p))
                 .color(color)
                 .truncate_fade(),
         );
@@ -206,7 +206,7 @@ pub(super) fn prepare_queue_row(
     let counts = counts_label(r);
     let label = row_a11y_label(r, &counts);
     let shown = match (
-        st.parked || st.editing || opencode_ui::style::hover_none(),
+        opencode_i18n::ARCCODE || st.parked || st.editing || opencode_ui::style::hover_none(),
         st.lifted,
     ) {
         (true, _) => Shown::Always,
@@ -550,6 +550,14 @@ pub(super) fn finish_row_offset(row_el: El, lifted: bool, offset: f32) -> El {
 
 fn counts_ref_font(p: &Pal, r: &QueueRow) -> rune::TextStyle {
     if r.text.is_empty() {
+        UI
+    } else {
+        label_font(p)
+    }
+}
+
+fn label_font(p: &Pal) -> rune::TextStyle {
+    if opencode_i18n::ARCCODE {
         UI
     } else {
         bubble_font(p.dark)

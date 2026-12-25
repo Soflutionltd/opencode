@@ -2,6 +2,11 @@
 
 Release notes for OpenCode V2, newest first.
 
+## Soflution Desktop 0.0.55 (2026-12-25)
+
+- Queue messages sent while the agent works in a compact tray above the composer. They are sent in order once the agent finishes.
+- Keep the steer, edit and remove actions visible on every queued message. The follow-up behavior setting can still steer by default.
+
 ## Soflution Desktop 0.0.54 (2026-12-25)
 
 - Answer every approval request automatically under Full access, including sensitive commands and requests from subagents. Denied actions stay blocked and questions with several options still wait for an answer.

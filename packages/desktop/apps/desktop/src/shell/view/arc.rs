@@ -66,6 +66,11 @@ pub(crate) fn enabled() -> bool {
 pub(crate) fn initialize(s: &mut App) {
     use opencode_feature_settings::new_navigation::{GroupBy, NavMode, SidebarSort};
     projects::load(s);
+    // Once: a message sent while the agent works waits in the queue tray. A later choice stays.
+    if enabled() && crate::storage::text("arc.live", "follow-up.v1").is_none() {
+        s.change_settings(|settings| settings.follow_up = crate::settings::FollowUp::Queue);
+        crate::storage::set_json("arc.live", "follow-up.v1", &serde_json::Value::Bool(true));
+    }
     if !enabled() || crate::storage::text("arc.live", "navigation.v4").is_some() {
         return;
     }
