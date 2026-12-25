@@ -112,7 +112,7 @@ fn next_title_and_body(next: &GoNext) -> (String, Option<String>) {
     }
 }
 
-fn small_button(p: &Pal, key: String, label: String, contrast: bool) -> El {
+pub(crate) fn small_button(p: &Pal, key: String, label: String, contrast: bool) -> El {
     let base = row()
         .key(key)
         .role("button")

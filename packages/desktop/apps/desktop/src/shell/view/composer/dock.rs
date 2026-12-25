@@ -357,6 +357,7 @@ pub(in crate::shell::view) struct ComposerDockStamp {
     missing: bool,
     free_limited: bool,
     has_go_limit: bool,
+    has_resume: bool,
     has_queue: bool,
     active_dock_region: Option<u64>,
     body_hash: Option<u64>,
@@ -552,15 +553,17 @@ pub(in crate::shell::view) fn composer_dock_hash(
     let dock_w_bits = session_view::style::dock_w().to_bits();
     let go_stamp = (!is_child && !missing).then(|| crate::go_limit::dock_stamp(s)).flatten();
     let has_go_limit = go_stamp.is_some();
+    let resume_stamp = session_id.filter(|_| !is_child && !missing).and_then(|id| crate::view::arc::resume::dock_stamp(s, id));
+    let has_resume = resume_stamp.is_some();
     let has_queue = queue_key.is_some();
     let queue_stamp = if !is_child && !missing {
         let mut qh = DefaultHasher::new();
         (pal_key, locale_id, dock_w_bits, queue_key, crate::keymap::overrides::version()).hash(&mut qh);
         qh.finish()
     } else { 0 };
-    let above_hash = if has_go_limit || free_limited {
+    let above_hash = if has_go_limit || free_limited || has_resume {
         let mut ah = DefaultHasher::new();
-        (pal_key, locale_id, dock_w_bits, route_server, checkout_server, go_stamp, free_limited).hash(&mut ah);
+        (pal_key, locale_id, dock_w_bits, route_server, checkout_server, go_stamp, free_limited, resume_stamp).hash(&mut ah);
         ah.finish()
     } else { 0 };
     let before_slots_ver = if !is_child && !missing {
@@ -579,7 +582,7 @@ pub(in crate::shell::view) fn composer_dock_hash(
         dock_w_bits,
         composer_surfaces_ver,
         (route_server, checkout_server, session_id, is_child, missing, free_limited, session_chrome, queue_key, body_hash),
-        (go_stamp, pending_stamp, active_dock.map(|d| d.state), selected_badge, before_hash),
+        ((go_stamp, resume_stamp), pending_stamp, active_dock.map(|d| d.state), selected_badge, before_hash),
     );
     let mut h = DefaultHasher::new();
     inputs.hash(&mut h);
@@ -593,6 +596,7 @@ pub(in crate::shell::view) fn composer_dock_hash(
         missing,
         free_limited,
         has_go_limit,
+        has_resume,
         has_queue,
         active_dock_region: active_dock.map(|d| d.region),
         body_hash,
@@ -632,6 +636,7 @@ pub(in crate::shell::view) fn composer_dock_with(
         missing,
         free_limited,
         has_go_limit,
+        has_resume,
         has_queue,
         active_dock_region,
         body_hash,
@@ -689,11 +694,15 @@ pub(in crate::shell::view) fn composer_dock_with(
         })),
         _ => None,
     };
-    let above = (has_go_limit || free_limited).then(|| {
+    let above = (has_go_limit || free_limited || has_resume).then(|| {
         with_prefixed_key("composer-above-", target, |above_key| {
             rune::region_with(above_key, above_hash, || {
                 let go_tray = match rune::Tracked::untracked(&s.route) {
                     Route::Session { id, .. } if has_go_limit => crate::go_limit::tray(s, p, id),
+                    _ => None,
+                };
+                let resume_tray = match rune::Tracked::untracked(&s.route) {
+                    Route::Session { id, .. } if has_resume => crate::view::arc::resume::tray(s, p, id),
                     _ => None,
                 };
                 col()
@@ -701,6 +710,7 @@ pub(in crate::shell::view) fn composer_dock_with(
                     .w_full()
                     .center()
                     .children(go_tray)
+                    .children(resume_tray)
                     .children(free_limited.then(|| crate::free_limit::panel(p).mb(8.0)))
             })
         })

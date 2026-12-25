@@ -434,6 +434,7 @@ impl App {
         }
         changed |=
             crate::go_limit::on_event(self, ty, sid, data, &done.deleted, done.selected.is_some());
+        changed |= crate::view::arc::resume::on_event(self, ty, sid, data, &done.deleted);
         if !sid.is_empty() {
             match ty {
                 "session.execution.started"

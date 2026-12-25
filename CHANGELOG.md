@@ -2,6 +2,10 @@
 
 Release notes for OpenCode V2, newest first.
 
+## Soflution Desktop 0.0.62 (2026-12-26)
+
+- Resume a conversation automatically once the usage limit that stopped it resets. A bar over the composer shows when, with Cancel and Resume. The wait survives an app restart, ends if the conversation continues another way, and stops after five resumes in a row that hit a limit.
+
 ## Soflution Desktop 0.0.61 (2026-12-26)
 
 - Name the actions on queued messages: steer, edit and remove now each show an icon with a label. Edit replaces the unlabeled undo arrow and keeps the message's place in the queue.

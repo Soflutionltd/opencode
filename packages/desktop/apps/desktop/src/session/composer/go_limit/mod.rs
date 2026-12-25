@@ -13,6 +13,8 @@
 mod scenes;
 mod view;
 
+pub(crate) use view::small_button;
+
 use std::cell::Cell;
 use std::collections::HashSet;
 

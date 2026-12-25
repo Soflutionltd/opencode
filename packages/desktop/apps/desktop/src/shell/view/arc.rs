@@ -11,6 +11,7 @@ pub(crate) mod panel;
 pub(crate) mod projects;
 pub(crate) mod chat;
 pub(crate) mod access;
+pub(crate) mod resume;
 pub(crate) mod guide;
 
 fn tr(en: &'static str, fr: &'static str) -> &'static str {
