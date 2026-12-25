@@ -96,7 +96,7 @@ pub(super) fn session_info(mut row: Value) -> Value {
     }))
 }
 
-fn missing(id: &str) -> Failure {
+pub(super) fn missing(id: &str) -> Failure {
     Failure(
         StatusCode::NOT_FOUND,
         json!({"_tag":"SessionNotFoundError","sessionID":id,"message":format!("Session not found: {id}")}),
@@ -283,6 +283,7 @@ pub async fn update_project(
     Path(key): Path<String>,
     Json(patch): Json<ProjectPatch>,
 ) -> Reply {
+    let host = host.by_id(&key)?;
     if patch
         .canonical
         .as_ref()

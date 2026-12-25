@@ -124,6 +124,18 @@ impl Store {
             .query_map([archived], row_value)?
             .collect()
     }
+    pub fn session_permissions(&self, sid: &str) -> Result<Option<Value>> {
+        self.0
+            .prepare_cached("SELECT permission FROM session_v2 WHERE id=?")?
+            .query_row([sid], |row| match row.get::<_, Option<String>>(0)? {
+                None => Ok(Value::Null),
+                Some(value) => serde_json::from_str(&value).map_err(|_| Error::InvalidQuery),
+            })
+            .optional()
+    }
+    pub fn session_project(&self, id: &str) -> Result<Option<String>> {
+        self.0.prepare_cached("SELECT s.project_id FROM session_v2 s JOIN project p ON s.project_id=p.id AND s.directory=p.worktree WHERE s.id=?")?.query_row([id],|row|row.get(0)).optional()
+    }
     pub fn session_exists(&self, id: &str) -> Result<bool> {
         self.0
             .prepare_cached("SELECT 1 FROM session_v2 WHERE id=?")?
@@ -259,10 +271,18 @@ fn title_pattern(search: &str) -> String {
 }
 impl Store {
     pub fn bind_accounts(&mut self, bindings: &[(&str, Vec<u8>)]) -> Result<()> {
+        let tx = self.0.transaction()?;
+        Self::verify_accounts(&tx, bindings)?;
+        tx.commit()
+    }
+
+    pub(super) fn verify_accounts(
+        tx: &rusqlite::Transaction<'_>,
+        bindings: &[(&str, Vec<u8>)],
+    ) -> Result<()> {
         if bindings.is_empty() {
             return Ok(());
         }
-        let tx = self.0.transaction()?;
         tx.execute_batch("CREATE TABLE IF NOT EXISTS native_account (provider TEXT PRIMARY KEY, profile BLOB NOT NULL UNIQUE)")?;
         for (provider, profile) in bindings {
             tx.execute("INSERT INTO native_account(provider,profile) VALUES(?,?) ON CONFLICT(provider) DO NOTHING",rusqlite::params![provider,profile])?;
@@ -273,7 +293,7 @@ impl Store {
                 return Err(Error::InvalidQuery);
             }
         }
-        tx.commit()
+        Ok(())
     }
 
     pub fn update_native_project(&mut self, id: &str, patch: &Value) -> Result<Option<Value>> {
@@ -286,13 +306,17 @@ impl Store {
             icon_url_override=coalesce(json_extract(?1,'$.icon.override'),icon_url_override),
             commands=coalesce(json_extract(?1,'$.commands'),commands),
             time_updated=max(time_updated+1,cast(unixepoch('subsec')*1000 as integer))
-            WHERE id=?2 AND id='global'",
+            WHERE id=?2",
             rusqlite::params![patch.to_string(), id],
         )?;
         if updated == 0 {
             return Ok(None);
         }
-        let row = tx.query_row(PROJECTS, [true], row_value)?;
+        let row = tx.query_row(
+            &format!("SELECT * FROM ({PROJECTS}) WHERE id=?2"),
+            rusqlite::params![true, id],
+            row_value,
+        )?;
         tx.commit()?;
         Ok(Some(row))
     }

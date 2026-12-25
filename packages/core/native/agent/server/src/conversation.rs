@@ -8,6 +8,8 @@ use std::{
 };
 
 const PROFILE: i32 = 0x41524331;
+// A legacy single-folder executable must never resume another folder's work.
+const GROUP_PROFILE: i32 = 0x41524332;
 
 fn now() -> i64 {
     SystemTime::now()
@@ -111,7 +113,19 @@ fn idle(db: &Connection, sid: &str, outcome: &str, at: i64) -> Result<Recorded> 
 
 impl Store {
     pub fn interactive(path: &Path, dir: &Path, project: &Path) -> Result<Self> {
+        Self::interactive_projects(path, dir, project, &Default::default(), &[])
+    }
+
+    pub fn interactive_projects(
+        path: &Path,
+        dir: &Path,
+        project: &Path,
+        projects: &std::collections::BTreeMap<String, std::path::PathBuf>,
+        bindings: &[(&str, Vec<u8>)],
+    ) -> Result<Self> {
         let invalid = || rusqlite::Error::InvalidQuery;
+        let compatible =
+            |kind: i32| kind == PROFILE || (kind == GROUP_PROFILE && !projects.is_empty());
         if !project.is_absolute()
             || !project.is_dir()
             || !dir.is_dir()
@@ -143,8 +157,9 @@ impl Store {
         };
         if !fresh {
             let check = Connection::open_with_flags(path, OpenFlags::SQLITE_OPEN_READ_ONLY)?;
-            if check.pragma_query_value(None, "application_id", |r| r.get::<_, i32>(0))? != PROFILE
-            {
+            if !compatible(
+                check.pragma_query_value(None, "application_id", |r| r.get::<_, i32>(0))?,
+            ) {
                 return Err(invalid());
             }
         }
@@ -164,14 +179,43 @@ impl Store {
             tx.pragma_update(None, "application_id", PROFILE)?;
             tx.execute("INSERT INTO project(id,worktree,time_created,time_updated,sandboxes) VALUES('global',?1,?2,?2,'[]')",params![directory.to_str().ok_or_else(invalid)?,now()])?;
         }
-        if tx.pragma_query_value(None, "application_id", |r| r.get::<_, i32>(0))? != PROFILE
+        if !compatible(tx.pragma_query_value(None, "application_id", |r| r.get::<_, i32>(0))?)
             || tx.query_row("SELECT worktree FROM project WHERE id='global'", [], |r| {
                 r.get::<_, String>(0)
             })? != directory.to_str().ok_or_else(invalid)?
         {
             return Err(invalid());
         }
+        if !projects.is_empty() {
+            let mut used = std::collections::BTreeSet::from([directory.as_path()]);
+            for (key, root) in projects {
+                if !key.starts_with("prj_")
+                    || !used.insert(root.as_path())
+                    || !root.is_dir()
+                    || root.canonicalize().ok().as_ref() != Some(root)
+                {
+                    return Err(invalid());
+                }
+                let folder = root.to_str().ok_or_else(invalid)?;
+                tx.execute("INSERT INTO project(id,worktree,time_created,time_updated,sandboxes) VALUES(?1,?2,?3,?3,'[]') ON CONFLICT(id) DO NOTHING", params![key,folder,now()])?;
+                if !tx
+                    .prepare_cached("SELECT 1 FROM project WHERE id=? AND worktree=?")?
+                    .exists(params![key, folder])?
+                {
+                    return Err(invalid());
+                }
+            }
+            // Never drop or silently reassign a missing project's pending inbox.
+            if tx.query_row("SELECT count(*) FROM project", [], |row| {
+                row.get::<_, i64>(0)
+            })? != used.len() as i64
+            {
+                return Err(invalid());
+            }
+            tx.pragma_update(None, "application_id", GROUP_PROFILE)?;
+        }
         tx.execute_batch("CREATE TABLE IF NOT EXISTS native_session_identity (session_id TEXT PRIMARY KEY REFERENCES session_v2(id) ON DELETE CASCADE, provider TEXT NOT NULL, signature BLOB NOT NULL)")?;
+        Self::verify_accounts(&tx, bindings)?;
         tx.commit()?;
         Ok(Self(db, Some(dir.join("blobs"))))
     }
@@ -200,19 +244,40 @@ impl Store {
         title: &str,
         model: &Value,
     ) -> Result<(Value, Option<Recorded>)> {
+        self.create_in_project("global", sid, title, model, &json!({}))
+    }
+
+    pub fn create_in_project(
+        &mut self,
+        project: &str,
+        sid: &str,
+        title: &str,
+        model: &Value,
+        attributes: &Value,
+    ) -> Result<(Value, Option<Recorded>)> {
         if let Some(record) = self.session(sid)? {
             return Ok((record, None));
         }
         let tx = self.0.transaction()?;
         let at = now();
-        let recorded = event(
-            &tx,
-            sid,
-            "session.created",
-            at,
-            &json!({"title":title,"model":model}),
-        )?;
-        tx.execute("INSERT INTO session_v2(id,project_id,slug,directory,title,model,agent,version,time_created,time_updated) SELECT ?1,id,?1,worktree,?2,?3,'build',?4,?5,?5 FROM project WHERE id='global'",params![sid,title,model.to_string(),env!("CARGO_PKG_VERSION"),at])?;
+        let mut body = attributes.clone();
+        body["title"] = json!(title);
+        body["model"] = model.clone();
+        body["projectID"] = json!(project);
+        let recorded = event(&tx, sid, "session.created", at, &body)?;
+        if tx.execute("INSERT INTO session_v2(id,project_id,slug,directory,title,model,agent,version,time_created,time_updated) SELECT ?1,id,?1,worktree,?2,?3,'build',?4,?5,?5 FROM project WHERE id=?6",params![sid,title,model.to_string(),env!("CARGO_PKG_VERSION"),at,project])? != 1 {
+            return Err(rusqlite::Error::InvalidQuery);
+        }
+        if attributes.get("metadata").is_some() || attributes.get("permissions").is_some() {
+            tx.execute(
+                "UPDATE session_v2 SET metadata=?1,permission=?2 WHERE id=?3",
+                params![
+                    attributes.get("metadata").map(Value::to_string),
+                    attributes.get("permissions").map(Value::to_string),
+                    sid
+                ],
+            )?;
+        }
         // Only a new session may acquire an identity. Never adopt unbound history from an older host.
         if let Some(provider) = model["providerID"].as_str()
             && matches!(provider.split('.').next(), Some("codex" | "claude"))
@@ -223,6 +288,78 @@ impl Store {
         self.session(sid)?
             .map(|row| (row, Some(recorded)))
             .ok_or(rusqlite::Error::QueryReturnedNoRows)
+    }
+
+    pub fn edit_native(&mut self, sid: &str, patch: &Value) -> Result<Vec<(Recorded, Value)>> {
+        let tx = self.0.transaction()?;
+        let (archived, idle, viewed) = tx.query_row(
+            "SELECT time_archived IS NOT NULL,time_idle,time_viewed FROM session_v2 WHERE id=?",
+            [sid],
+            |row| {
+                Ok((
+                    row.get::<_, bool>(0)?,
+                    row.get::<_, Option<i64>>(1)?,
+                    row.get::<_, Option<i64>>(2)?,
+                ))
+            },
+        )?;
+        let mut records = Vec::new();
+        let at = now();
+        for (field, kind) in [
+            ("title", "session.renamed"),
+            ("metadata", "session.metadata.updated"),
+            ("permissions", "session.permissions"),
+        ] {
+            if let Some(value) = patch.get(field) {
+                match field {
+                    "title" => tx.execute(
+                        "UPDATE session_v2 SET title=?1,time_updated=?2 WHERE id=?3",
+                        params![
+                            value.as_str().ok_or(rusqlite::Error::InvalidQuery)?,
+                            at,
+                            sid
+                        ],
+                    )?,
+                    "metadata" => tx.execute(
+                        "UPDATE session_v2 SET metadata=?1,time_updated=?2 WHERE id=?3",
+                        params![value.to_string(), at, sid],
+                    )?,
+                    _ => tx.execute(
+                        "UPDATE session_v2 SET permission=?1,time_updated=?2 WHERE id=?3",
+                        params![value.to_string(), at, sid],
+                    )?,
+                };
+                let body = json!({(field):value});
+                records.push((event(&tx, sid, kind, at, &body)?, body));
+            }
+        }
+        if let Some(want) = patch["archived"].as_bool()
+            && want != archived
+        {
+            tx.execute(
+                "UPDATE session_v2 SET time_archived=?1,time_updated=?2 WHERE id=?3",
+                params![want.then_some(at), at, sid],
+            )?;
+            let kind = if want {
+                "session.archived"
+            } else {
+                "session.unarchived"
+            };
+            records.push((event(&tx, sid, kind, at, &json!({}))?, json!({})));
+        }
+        if let Some(observed) = patch["idle"].as_i64()
+            && idle.is_some_and(|last| last >= observed)
+            && viewed.is_none_or(|last| last < observed)
+        {
+            tx.execute(
+                "UPDATE session_v2 SET time_viewed=?1 WHERE id=?2",
+                params![observed, sid],
+            )?;
+            let body = json!({"idle":observed});
+            records.push((event(&tx, sid, "session.viewed", at, &body)?, body));
+        }
+        tx.commit()?;
+        Ok(records)
     }
 
     pub fn admit_native(

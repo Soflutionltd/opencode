@@ -33,6 +33,13 @@ impl Feed {
         }
     }
 
+    pub fn scoped(&self, directory: PathBuf) -> Self {
+        Self {
+            directory,
+            ..self.clone()
+        }
+    }
+
     pub fn send(&self, kind: &'static str, body: &Value) {
         if self.tx.receiver_count() == 0 {
             return;

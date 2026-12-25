@@ -2,6 +2,14 @@
 
 Release notes for OpenCode V2, newest first.
 
+## Soflution Desktop 0.0.52 (2026-12-25)
+
+- Route sessions, terminal access, plugin discovery and events by project in the isolated Rust desktop service. Verify project bindings on restart and prevent single-folder clients from reopening a multi-project database.
+- Support local tool lookup, updates, removal, namespaced IDs and zero-argument tools in the separate extension worker. Reject duplicate IDs before publication.
+- Validate account bindings and project changes atomically. Respect file path case conventions when matching permission rules and reject reused pending request IDs.
+- Persist desktop session edits, archive state, read watermarks and permission rules. Keep one-shot approval for extension tools and reject conflicting updates while a decision is pending.
+- Allow text-only client profiles and tool-capable loopback models to share a catalog without exposing extension tools to the text-only models. Keep existing desktop profiles on the standard service.
+
 ## Soflution Desktop 0.0.51 (2026-12-24)
 
 - Connect an isolated macOS desktop profile to its own Rust server. Check the process ID and version before publishing its authenticated loopback endpoint. Add a private native-only packaging path and a disposable catalog diagnostic.

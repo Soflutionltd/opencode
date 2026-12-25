@@ -198,6 +198,34 @@ fn account_bindings_reject_reassignment_across_restarts() {
     db().bind_accounts(&[("codex.dev", vec![1; 32])]).unwrap();
 }
 #[test]
+fn rejected_account_change_rolls_back_project_upgrade() {
+    let store = tempfile::tempdir().unwrap();
+    let primary = tempfile::tempdir().unwrap();
+    let second = tempfile::tempdir().unwrap();
+    let profile = store.path().join("interactive.sqlite");
+    let single =
+        || arccode_server::Store::interactive(&profile, store.path(), primary.path()).unwrap();
+    let original = [("codex.dev", vec![1; 32])];
+    single().bind_accounts(&original).unwrap();
+    let roots = std::collections::BTreeMap::from([(
+        "prj_second".to_owned(),
+        second.path().canonicalize().unwrap(),
+    )]);
+    let group = |bindings: &[(&str, Vec<u8>)]| {
+        arccode_server::Store::interactive_projects(
+            &profile,
+            store.path(),
+            primary.path(),
+            &roots,
+            bindings,
+        )
+    };
+    assert!(group(&[("codex.dev", vec![2; 32])]).is_err());
+    single().bind_accounts(&original).unwrap();
+    assert!(group(&original).is_ok());
+}
+
+#[test]
 fn existing_sessions_reject_a_switched_identity() {
     let home = tempfile::tempdir().unwrap();
     let profile = home.path().join("interactive.sqlite");

@@ -157,7 +157,8 @@ impl Workspace {
                 let start: Start =
                     serde_json::from_value(launch.clone()).map_err(|_| "configuration")?;
                 let profile = start.interactive.ok_or("interactive project required")?;
-                if profile.terminal || !self.unique(&start.password) {
+                if profile.terminal || !profile.projects.is_empty() || !self.unique(&start.password)
+                {
                     return Err("separate credentials required");
                 }
                 let directory = profile.directory.canonicalize().map_err(|_| "directory")?;
@@ -298,10 +299,12 @@ pub async fn terminals(input: String) -> Result<()> {
     let mut terminals = terminal::Terminals::default();
     terminals.enabled = true;
     let host = Arc::new(Host {
-        auth: Auth::new(&config.password),
+        auth: Arc::new(Auth::new(&config.password)),
+        project: "global".into(),
+        projects: Default::default(),
         feed: events::Feed::new(config.directory),
         terminals,
-        models: generate::Models::new(vec![])?,
+        models: Arc::new(generate::Models::new(vec![])?),
         sources: vec![],
         plugins: Default::default(),
         interactive: None,

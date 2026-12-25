@@ -65,9 +65,14 @@ memory quota. Only install trusted packages.
 
 The default export has a string `id` and `setup(context)`. Setup receives
 JSON options and can register up to 64 tools through
-`context.tool.transform(editor => editor.add(tool))`. Each tool supplies
-a name, description, object input schema and an execute function returning
-`{ content: string }`. Setup may return a cleanup function. Hook and transform registrations return promises that
+`context.tool.transform(editor => editor.add(tool))`. The editor also
+supports `list()`, `get(id)`, synchronous `update(id, callback)` and
+`remove(id)` within the current worker. Set `options.namespace` on a tool
+to prefix its ID, with dots mapped to underscores. An update preserves the
+name, namespace and ID. Duplicate effective IDs fail activation. Each tool
+supplies a name, description and an execute function returning
+`{ content: string }`. Supply an object input schema for tools with arguments.
+Setup may return a cleanup function. Hook and transform registrations return promises that
 resolve to handles with an idempotent dispose method. The worker applies transforms still registered
 at the end of setup in order, then fixes the catalog for that generation.
 Late registrations cannot replace an approved definition. Promises must
@@ -142,13 +147,28 @@ run concurrently. Without the list, generation is unavailable.
 
 ### Interactive mode (isolated profiles only)
 
-Set `interactive` in the private launch object to `{ directory, extensions?, terminal? }`.
+Set `interactive` in the private launch object to `{ directory, extensions?, terminal?, projects? }`.
 Supply an absolute existing project directory, an existing private `dataDir`,
-and `database` equal to `<dataDir>/interactive.sqlite`. This opens a single-owner,
-single-project database and returns `readOnly: false`. Use a new directory
+and `database` equal to `<dataDir>/interactive.sqlite`. This opens a single-owner
+database and returns `readOnly: false`. Use a new directory
 outside any synced profile. Existing files must match the interactive format
 and the project's canonical path. Pairing is unavailable. Use the launch
 credential for every request. Never import this database into desktop history.
+
+Optional `projects` adds up to 15 entries of the form
+`{ id, directory, extensions?, terminal? }`. Assign stable IDs starting with
+`prj_`. Supply canonical, non-overlapping roots separate from storage.
+The primary project keeps ID `global`. Adding projects upgrades the native
+database marker. Older single-project executables cannot reopen it. Keep
+all existing IDs and paths on restart. The profile shares credentials,
+model catalog, storage and event stream. Use separate profiles for separate
+trust domains. Extension inventories and terminals belong to each root.
+
+Use `PATCH /api/session/{session}` to save a nonempty title, metadata,
+archive state (`archived`) or ordered `permissions` rules. The last matching
+action and resource rule applies per resource. Denial takes priority over
+confirmation and approval across resources. Resolve pending approvals before
+changing rules. Post an idle watermark to `/api/session/{session}/view`.
 
 At least one `localModels` entry is required. Create a session with
 `POST /api/session` and an optional `model` selected from the allowlist.
@@ -178,7 +198,8 @@ for Codex). No shell wrappers, command-line credentials or HTTP-supplied paths.
 The selected external client handles authentication, model defaults and network
 requests. Each request sends the session text history to that client in a
 temporary working directory. Client-local chat persistence is disabled.
-These profiles cannot load extensions. The stateless generation endpoint
+These clients and streaming models do not receive extension tools, even
+when a non-streaming loopback model uses them in the same profile. The stateless generation endpoint
 only supports loopback ports.
 
 ### Live events and terminals
@@ -281,9 +302,9 @@ The desktop flag `--native-server-status` reports catalog counts without a
 window. It launches a disposable server with temporary storage, no extension
 activation and no terminals. It does not open the profile's database.
 
-Desktop integration still needs the existing service for shared project
-routing, persistent terminal handoff and snapshots, full permissions,
-account sign-in and renewal, provider streaming and the full plugin lifecycle.
+Desktop integration still needs the existing service for legacy profiles,
+persistent terminal handoff and snapshots, full permissions, account sign-in
+and renewal, provider streaming and the full plugin lifecycle.
 Keep live profiles on the existing service until compatibility is verified.
 
 ### Measurement

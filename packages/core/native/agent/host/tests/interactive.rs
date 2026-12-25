@@ -45,6 +45,21 @@ impl Server {
         stream: bool,
         args: &[&str],
     ) -> Self {
+        Self::profile(
+            home,
+            port,
+            stream,
+            args,
+            json!({"directory":home,"terminal":terminal}),
+        )
+    }
+    fn profile(
+        home: &std::path::Path,
+        port: u16,
+        stream: bool,
+        args: &[&str],
+        profile: Value,
+    ) -> Self {
         let mut process = Command::new(env!("CARGO_BIN_EXE_arccode-server"))
             .args(args)
             .env_clear()
@@ -59,7 +74,7 @@ impl Server {
         getrandom::fill(&mut bytes).unwrap();
         let secret = URL_SAFE_NO_PAD.encode(bytes);
         let config = json!({"database":home.join("interactive.sqlite"),"dataDir":home,"password":secret,
-          "localModels":[{"providerID":"local","id":"chat","port":port,"stream":stream,"catalog":{"context":8192,"output":2048,"released":1700000000000u64}}],"interactive":{"directory":home,"terminal":terminal}});
+          "localModels":[{"providerID":"local","id":"chat","port":port,"stream":stream,"catalog":{"context":8192,"output":2048,"released":1700000000000u64}}],"interactive":profile});
         writeln!(process.stdin.as_mut().unwrap(), "{config}").unwrap();
         let mut line = String::new();
         BufReader::new(process.stdout.take().unwrap())
@@ -653,6 +668,26 @@ async fn desktop_boot_and_first_text_prompt_respect_the_selected_project() {
         service.get("session/ses_desktop/message").await[0]["outcome"],
         "succeeded"
     );
+    let info = service.get("session/ses_desktop").await;
+    let idle = info["time"]["idle"].as_i64().unwrap();
+    for stamp in [idle + 1, idle, idle - 1] {
+        assert_eq!(
+            service
+                .post("session/ses_desktop/view", json!({"idle":stamp}))
+                .send()
+                .await
+                .unwrap()
+                .status(),
+            StatusCode::NO_CONTENT
+        );
+        let current = service.get("session/ses_desktop").await;
+        if stamp > idle {
+            assert!(current["time"]["viewed"].is_null())
+        } else {
+            assert_eq!(current["time"]["viewed"], idle)
+        }
+        assert_eq!(current["time"]["updated"], info["time"]["updated"]);
+    }
     task.abort();
 }
 
@@ -694,4 +729,222 @@ async fn inspection_does_not_read_or_resume_the_profile_inbox() {
     let mut store = open();
     assert_eq!(store.inbox(sid).unwrap(), inbox);
     assert_eq!(store.recover_native().unwrap(), [sid]);
+}
+
+#[tokio::test]
+async fn project_routes_survive_restart_and_isolate_tools_terminals_and_history() {
+    let home = tempfile::tempdir().unwrap();
+    let dir = home.path().canonicalize().unwrap();
+    let primary = dir.join("first");
+    let other = dir.join("second");
+    let data = dir.join("data");
+    for folder in [&primary, &other, &data] {
+        std::fs::create_dir(folder).unwrap();
+    }
+    let profile = json!({"directory":primary,"projects":[{"id":"prj_second","directory":other,"terminal":true,"extensions":[dir.join("absent.arc.js")]}]});
+    let launch = || Server::profile(&data, 11434, false, &[], profile.clone());
+    let server = launch();
+    for (sid, project, work) in [
+        ("ses_first", "global", &primary),
+        ("ses_next", "prj_second", &other),
+    ] {
+        let session = server
+            .submit("session", json!({"id":sid,"location":{"directory":work}}))
+            .await;
+        assert_eq!(session["data"]["projectID"], project);
+        assert_eq!(session["data"]["location"]["directory"], json!(work));
+        assert_eq!(
+            server.get(&format!("session?project={project}")).await[0]["id"],
+            sid
+        );
+    }
+    let conflict = server
+        .post(
+            "session",
+            json!({"id":"ses_next","location":{"directory":primary}}),
+        )
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(conflict.status(), StatusCode::CONFLICT);
+    let query = format!("location[directory]={}", other.display());
+    assert_eq!(server.get(&format!("pty?{query}")).await, json!([]));
+    let denied = server.post("pty", json!({})).send().await.unwrap();
+    assert_eq!(denied.status(), StatusCode::UNAUTHORIZED);
+    let outside = server
+        .post(&format!("pty?{query}"), json!({"cwd":primary}))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(outside.status(), StatusCode::BAD_REQUEST);
+    assert_eq!(server.get("plugin").await, json!([]));
+    tokio::time::timeout(Duration::from_secs(3), async {
+        loop {
+            if server.get(&format!("plugin?{query}")).await[0]["state"]["status"] == "failed" {
+                break;
+            }
+            tokio::task::yield_now().await;
+        }
+    })
+    .await
+    .unwrap();
+    let patch = server
+        .client
+        .patch(format!("{}/project/prj_second", server.base))
+        .basic_auth("opencode", Some(&server.secret))
+        .json(&json!({"name":"Second","canonical":other}))
+        .send()
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap()
+        .json::<Value>()
+        .await
+        .unwrap();
+    assert_eq!(patch["id"], "prj_second");
+    drop(server);
+    let db = data.join("interactive.sqlite");
+    assert!(arccode_server::Store::interactive(&db, &data, &primary).is_err());
+    let wrong = std::collections::BTreeMap::from([("prj_second".to_string(), dir.clone())]);
+    assert!(
+        arccode_server::Store::interactive_projects(&db, &data, &primary, &wrong, &[]).is_err()
+    );
+    let server = launch();
+    assert_eq!(
+        server
+            .get("session?project=prj_second")
+            .await
+            .as_array()
+            .unwrap()
+            .len(),
+        1
+    );
+    assert_eq!(
+        server.get("session?project=global").await[0]["id"],
+        "ses_first"
+    );
+}
+
+#[tokio::test]
+async fn session_edits_keep_approval_boundaries_and_archives_across_restarts() {
+    let home = tempfile::tempdir().unwrap();
+    let server = Server::new(home.path(), 11434);
+    let route = "session/ses_edit";
+    let created = server
+        .submit(
+            "session",
+            json!({
+                "id":"ses_edit","metadata":{"label":"initial"},"permissions":[
+                    {"action":"*","resource":"*","effect":"allow"},
+                    {"action":"read","resource":"private/*","effect":"deny"},
+                    {"action":"edit","resource":"wrk_test:/private/*","effect":"deny"},
+                    {"action":"external_directory","resource":"local:C:/private/*","effect":"deny"}
+                ]
+            }),
+        )
+        .await;
+    assert_eq!(created["data"]["metadata"]["label"], "initial");
+    let patch = |body: Value| {
+        server
+            .client
+            .patch(format!("{}/{route}", server.base))
+            .basic_auth("opencode", Some(&server.secret))
+            .json(&body)
+    };
+    let ask = "session/ses_edit/permission";
+    for (action, paths, decision) in [
+        ("read", json!(["public/a"]), "allow"),
+        ("read", json!(["public/a", "private/b"]), "deny"),
+        (
+            "read",
+            json!(["Private/b"]),
+            if cfg!(any(target_os = "macos", windows)) {
+                "deny"
+            } else {
+                "allow"
+            },
+        ),
+        ("edit", json!(["wrk_test:/Private/b"]), "allow"),
+        ("external_directory", json!([r"local:c:\Private\b"]), "deny"),
+        ("extension.echo", json!(["ok"]), "ask"),
+        ("artifact_publish", json!(["doc"]), "ask"),
+    ] {
+        let item = server
+            .submit(ask, json!({"action":action,"resources":paths}))
+            .await;
+        assert_eq!(item["data"]["effect"], decision);
+        if decision == "ask" {
+            assert_eq!(
+                patch(json!({"permissions":[]}))
+                    .send()
+                    .await
+                    .unwrap()
+                    .status(),
+                StatusCode::CONFLICT
+            );
+            let id = item["data"]["id"].as_str().unwrap();
+            assert_eq!(
+                server
+                    .post(
+                        ask,
+                        json!({"id":id,"action":"read","resources":["public/a"]})
+                    )
+                    .send()
+                    .await
+                    .unwrap()
+                    .status(),
+                StatusCode::CONFLICT
+            );
+            assert_eq!(
+                server
+                    .post(&format!("{ask}/{id}/reply"), json!({"decision":"reject"}))
+                    .send()
+                    .await
+                    .unwrap()
+                    .status(),
+                StatusCode::NO_CONTENT
+            );
+        }
+    }
+    assert_eq!(
+        patch(
+            json!({"title":"Saved","archived":true,"permissions":[],"metadata":{"label":"final"}})
+        )
+        .send()
+        .await
+        .unwrap()
+        .status(),
+        StatusCode::NO_CONTENT
+    );
+    let archived = server.get(route).await;
+    assert!(archived["time"]["archived"].is_number());
+    assert_eq!(server.get("session?archived=false").await, json!([]));
+    assert_eq!(
+        patch(json!({"archived":true}))
+            .send()
+            .await
+            .unwrap()
+            .status(),
+        StatusCode::NO_CONTENT
+    );
+    assert_eq!(server.get(route).await, archived);
+    drop(server);
+    let server = Server::new(home.path(), 11434);
+    let stored = server.get("session?archived=true").await;
+    assert_eq!(stored[0]["title"], "Saved");
+    assert_eq!(stored[0]["metadata"]["label"], "final");
+    assert_eq!(stored[0]["permissions"], json!([]));
+    assert_eq!(
+        server
+            .client
+            .patch(format!("{}/{route}", server.base))
+            .basic_auth("opencode", Some(&server.secret))
+            .json(&json!({"archived":false}))
+            .send()
+            .await
+            .unwrap()
+            .status(),
+        StatusCode::NO_CONTENT
+    );
+    assert_eq!(server.get("session?archived=true").await, json!([]));
 }

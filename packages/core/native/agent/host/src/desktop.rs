@@ -46,9 +46,7 @@ fn model(host: &Shared, entry: &super::generate::Endpoint) -> Result<Value, supe
 }
 
 pub async fn models(State(host): State<Shared>, Query(filter): Query<Filter>) -> Reply {
-    if filter.directory.is_some_and(|p| p != host.feed.directory) {
-        return Err(super::invalid());
-    }
+    let host = host.at(filter.directory.as_deref())?;
     let entries = host
         .models
         .entries
@@ -67,7 +65,7 @@ pub async fn models(State(host): State<Shared>, Query(filter): Query<Filter>) ->
 }
 
 pub async fn preferred(State(host): State<Shared>, Query(scope): Query<Scope>) -> Reply {
-    scope.check(&host)?;
+    let host = scope.select(&host)?;
     let entry = host.models.entries.first().ok_or_else(super::unavailable)?;
     Ok(Json(
         json!({"location":{"directory":host.feed.directory},"data":model(&host,entry)?}),
@@ -80,7 +78,7 @@ fn build() -> Value {
 }
 
 pub async fn agents(State(host): State<Shared>, Query(scope): Query<Scope>) -> Reply {
-    scope.check(&host)?;
+    let host = scope.select(&host)?;
     Ok(Json(
         json!({"location":{"directory":host.feed.directory},"data":[build()]}),
     ))
@@ -90,7 +88,7 @@ pub async fn agent(
     Path(id): Path<String>,
     Query(scope): Query<Scope>,
 ) -> Reply {
-    scope.check(&host)?;
+    let host = scope.select(&host)?;
     if id != "build" {
         return Err(super::failure(
             axum::http::StatusCode::NOT_FOUND,
@@ -104,7 +102,7 @@ pub async fn agent(
 }
 
 pub async fn config(State(host): State<Shared>, Query(scope): Query<Scope>) -> Reply {
-    scope.check(&host)?;
+    let host = scope.select(&host)?;
     // The launcher provides endpoints over stdin. There are no editable config documents.
     Ok(Json(
         json!({"location":{"directory":host.feed.directory},"data":[]}),

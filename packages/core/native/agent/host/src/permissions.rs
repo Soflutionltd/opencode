@@ -22,6 +22,11 @@ pub struct Approvals {
     entries: BTreeMap<String, Pending>,
 }
 impl Approvals {
+    pub fn pending(&self, sid: &str) -> bool {
+        self.entries
+            .values()
+            .any(|entry| entry.request["sessionID"] == sid)
+    }
     pub fn ask(
         &mut self,
         sid: &str,
@@ -86,11 +91,21 @@ pub async fn create(
     {
         return Err(invalid());
     }
+    let host = host.owner(&sid).await?;
     let key = key(ask.id, "per")?;
-    let owner = sid.clone();
-    host.read(move |db| require_session(db, &owner)).await?;
-    let request = json!({"id":key,"sessionID":sid,"action":ask.action,"resources":ask.resources});
     let mut state = host.live()?.lock().await;
+    if state.permissions.entries.contains_key(&key) {
+        return Err(failure(
+            StatusCode::CONFLICT,
+            "ConflictError",
+            "Request already exists",
+        ));
+    }
+    let effect = super::edits::effect(&host, &sid, &ask.action, &ask.resources).await?;
+    if effect != "ask" {
+        return Ok(Json(json!({"data":{"id":key,"effect":effect}})));
+    }
+    let request = json!({"id":key,"sessionID":sid,"action":ask.action,"resources":ask.resources});
     state.permissions.ask(&sid, request.clone(), None)?;
     host.feed.send("permission.asked", &request);
     Ok(Json(json!({"data":{"id":key,"effect":"ask"}})))
@@ -124,6 +139,7 @@ pub async fn reply(
     Path((sid, key)): Path<(String, String)>,
     Json(answer): Json<Decision>,
 ) -> Result<StatusCode, Failure> {
+    let host = host.owner(&sid).await?;
     let allow = match answer.decision.as_str() {
         "once" => true,
         "reject" => false,

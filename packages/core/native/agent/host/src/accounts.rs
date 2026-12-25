@@ -1,5 +1,5 @@
 //! Account identities are opaque aliases. Only the trusted launcher supplies paths.
-use super::{Reply, Shared, Store, failure, generate::Models, terminal::Scope};
+use super::{Reply, Shared, failure, generate::Models, terminal::Scope};
 use axum::{
     Json,
     extract::{Path, Query, State},
@@ -9,8 +9,8 @@ use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use std::collections::BTreeMap;
 
-pub fn bind(store: &mut Store, models: &Models) -> Result<(), &'static str> {
-    let bindings = models
+pub fn bindings(models: &Models) -> Vec<(&str, Vec<u8>)> {
+    models
         .entries
         .iter()
         .filter_map(|entry| {
@@ -18,10 +18,7 @@ pub fn bind(store: &mut Store, models: &Models) -> Result<(), &'static str> {
             let hash = Sha256::digest(account.directory.as_os_str().as_encoded_bytes());
             Some((entry.provider.as_str(), hash.to_vec()))
         })
-        .collect::<Vec<_>>();
-    store
-        .bind_accounts(&bindings)
-        .map_err(|_| "account profile changed")
+        .collect()
 }
 fn catalog(host: &Shared) -> BTreeMap<&str, Value> {
     let mut providers = BTreeMap::new();
@@ -48,7 +45,7 @@ fn catalog(host: &Shared) -> BTreeMap<&str, Value> {
     providers
 }
 pub async fn list(State(host): State<Shared>, Query(scope): Query<Scope>) -> Reply {
-    scope.check(&host)?;
+    let host = scope.select(&host)?;
     Ok(Json(
         json!({"location":{"directory":host.feed.directory},"data":catalog(&host).into_values().collect::<Vec<_>>()}),
     ))
@@ -58,7 +55,7 @@ pub async fn one(
     Path(provider): Path<String>,
     Query(scope): Query<Scope>,
 ) -> Reply {
-    scope.check(&host)?;
+    let host = scope.select(&host)?;
     let info = catalog(&host).remove(provider.as_str()).ok_or_else(|| {
         failure(
             StatusCode::NOT_FOUND,

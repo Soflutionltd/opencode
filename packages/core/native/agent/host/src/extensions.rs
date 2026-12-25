@@ -143,7 +143,7 @@ pub async fn list(
     axum::extract::State(host): axum::extract::State<super::Shared>,
     axum::extract::Query(scope): axum::extract::Query<super::terminal::Scope>,
 ) -> super::Reply {
-    scope.check(&host)?;
+    let host = scope.select(&host)?;
     let items = host.plugins.get().map(Vec::as_slice).unwrap_or_default();
     Ok(axum::Json(
         json!({"location":{"directory":host.feed.directory},"data":items}),

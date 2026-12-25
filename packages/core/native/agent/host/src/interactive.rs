@@ -22,6 +22,8 @@ pub struct Profile {
     pub extensions: Vec<PathBuf>,
     #[serde(default)]
     pub terminal: bool,
+    #[serde(default)]
+    pub projects: Vec<super::projects::Project>,
 }
 
 #[derive(Default)]
@@ -33,7 +35,7 @@ pub struct StateMap {
 
 impl Host {
     pub fn live(&self) -> Result<&Mutex<StateMap>, Failure> {
-        self.interactive.as_ref().ok_or_else(unavailable)
+        self.interactive.as_deref().ok_or_else(unavailable)
     }
 }
 
@@ -51,6 +53,8 @@ pub struct Session {
     id: Option<String>,
     model: Option<generate::Model>,
     title: Option<String>,
+    metadata: Option<serde_json::Value>,
+    permissions: Option<serde_json::Value>,
 }
 
 pub(super) fn key(candidate: Option<String>, prefix: &str) -> Result<String, Failure> {
@@ -71,24 +75,29 @@ pub(super) fn key(candidate: Option<String>, prefix: &str) -> Result<String, Fai
 
 pub async fn create(State(host): State<Shared>, Json(input): Json<Session>) -> Reply {
     host.live()?;
-    if input
+    let host = host.at(input
         .location
-        .is_some_and(|location| location.directory != host.feed.directory)
-        || input.agent.is_some_and(|agent| agent != "build")
-    {
+        .as_ref()
+        .map(|location| location.directory.as_path()))?;
+    if input.agent.is_some_and(|agent| agent != "build") {
         return Err(invalid());
     }
     let sid = key(input.id, "ses")?;
     let endpoint = generate::select(&host.models, input.model)?;
     let model = json!({"providerID":endpoint.provider,"id":endpoint.id,"variant":"default"});
     let title = input.title.unwrap_or_default();
+    let attributes = super::edits::attributes(input.metadata, input.permissions)?;
     let feed = host.feed.clone();
+    let project = host.project.clone();
     host.read(move |db| {
         let (row,created) = db
-            .create_native(&sid, &title, &model)
+            .create_in_project(&project,&sid, &title, &model,&attributes)
             .map_err(|_| unavailable())?;
+        if row["project_id"]!=project {return Err(super::failure(StatusCode::CONFLICT,"ConflictError","Session belongs to another project"))}
         if let Some(record)=created{
-            feed.committed(&sid,record,json!({"sessionID":sid,"projectID":"global","location":{"directory":feed.directory},"slug":sid,"title":title,"model":model,"agent":"build","version":env!("CARGO_PKG_VERSION")}));
+            let mut body=json!({"sessionID":sid,"projectID":project,"location":{"directory":feed.directory},"slug":sid,"title":title,"model":model,"agent":"build","version":env!("CARGO_PKG_VERSION")});
+            if let Some(fields)=attributes.as_object(){for (name,value) in fields{body[name]=value.clone();}}
+            feed.committed(&sid,record,body);
         }
         Ok(Json(json!({"data":read::session_info(row)})))
     })
@@ -136,6 +145,7 @@ pub async fn prompt(
     Json(input): Json<Prompt>,
 ) -> Reply {
     host.live()?;
+    let host = host.owner(&sid).await?;
     let mid = key(input.id, "msg")?;
     let delivery = input.delivery.unwrap_or_else(|| "steer".into());
     if !matches!(delivery.as_str(), "steer" | "queue")
@@ -278,7 +288,17 @@ async fn drain(host: &Shared, sid: &str, mut stop: watch::Receiver<bool>) -> Res
 }
 
 async fn run(host: &Shared, sid: &str, mut step: Step, mid: &str) -> Result<String, Failure> {
-    let _workers = if host.sources.is_empty() {
+    let selected = generate::select(
+        &host.models,
+        Some(serde_json::from_value(step.model.clone()).map_err(|_| invalid())?),
+    )?;
+    // Clients with their own tool protocol must never receive local plugin definitions.
+    let sources = if selected.client.is_some() || selected.stream {
+        &[][..]
+    } else {
+        host.sources.as_slice()
+    };
+    let _workers = if sources.is_empty() {
         None
     } else {
         Some(
@@ -289,10 +309,8 @@ async fn run(host: &Shared, sid: &str, mut step: Step, mid: &str) -> Result<Stri
                 .map_err(|_| unavailable())?,
         )
     };
-    let tools = Tools::load(&host.sources)
-        .await
-        .map_err(|_| unavailable())?;
-    if !host.sources.is_empty() && !tools.has_active() {
+    let tools = Tools::load(sources).await.map_err(|_| unavailable())?;
+    if !sources.is_empty() && !tools.has_active() {
         return Err(unavailable());
     }
     for number in 0..=8 {
@@ -381,6 +399,21 @@ async fn run(host: &Shared, sid: &str, mut step: Step, mid: &str) -> Result<Stri
                 let request = json!({"id":key,"sessionID":sid,"action":format!("extension.{name}"),"resources":[input.to_string()],"metadata":{"tool":name,"input":input}});
                 {
                     let mut state = host.live()?.lock().await;
+                    if super::edits::effect(
+                        host,
+                        sid,
+                        &format!("extension.{name}"),
+                        &[input.to_string()],
+                    )
+                    .await?
+                        == "deny"
+                    {
+                        return Err(super::failure(
+                            StatusCode::FORBIDDEN,
+                            "PermissionDenied",
+                            "Tool blocked by session rule",
+                        ));
+                    }
                     state.permissions.ask(sid, request.clone(), Some(send))?;
                     host.feed.send("permission.asked", &request);
                 }
@@ -472,8 +505,10 @@ mod tests {
     async fn completed_work_waits_for_storage_capacity() {
         let (jobs, mut queue) = tokio::sync::mpsc::channel::<Task>(1);
         let host = Host {
-            auth: Auth::new(&"a".repeat(32)),
-            models: generate::Models::new(vec![]).unwrap(),
+            auth: Arc::new(Auth::new(&"a".repeat(32))),
+            project: "global".into(),
+            projects: Default::default(),
+            models: Arc::new(generate::Models::new(vec![]).unwrap()),
             interactive: Some(Default::default()),
             feed: crate::events::Feed::new(Default::default()),
             terminals: Default::default(),

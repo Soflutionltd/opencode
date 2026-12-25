@@ -5,6 +5,7 @@ mod auth;
 mod blobs;
 mod clients;
 mod desktop;
+mod edits;
 mod events;
 mod extensions;
 mod generate;
@@ -12,6 +13,7 @@ mod interactive;
 mod media;
 mod message;
 mod permissions;
+mod projects;
 mod read;
 mod terminal;
 mod workspace;
@@ -42,11 +44,13 @@ use tokio::{
 type Reply = Result<Json<Value>, Failure>;
 type Task = Box<dyn FnOnce(&mut Store) + Send>;
 struct Host {
-    auth: Auth,
+    auth: Arc<Auth>,
+    project: String,
+    projects: std::collections::BTreeMap<String, Shared>,
     feed: events::Feed,
     terminals: terminal::Terminals,
-    models: generate::Models,
-    interactive: Option<tokio::sync::Mutex<interactive::StateMap>>,
+    models: Arc<generate::Models>,
+    interactive: Option<Arc<tokio::sync::Mutex<interactive::StateMap>>>,
     sources: Vec<extensions::Source>,
     plugins: tokio::sync::OnceCell<Vec<Value>>,
     epoch: String,
@@ -243,11 +247,12 @@ fn terminal_routes() -> Router<Shared> {
 }
 
 fn router(host: Shared) -> Router {
-    let router = if host.terminals.enabled {
-        terminal_routes()
-    } else {
-        Router::new()
-    };
+    let router =
+        if host.terminals.enabled || host.projects.values().any(|item| item.terminals.enabled) {
+            terminal_routes()
+        } else {
+            Router::new()
+        };
     let router = if host.interactive.is_some() {
         router
             .route("/api/event", get(events::subscribe))
@@ -268,6 +273,11 @@ fn router(host: Shared) -> Router {
                 get(read::sessions).post(interactive::create),
             )
             .route("/api/session/active", get(interactive::active))
+            .route(
+                "/api/session/{session}",
+                axum::routing::patch(edits::update),
+            )
+            .route("/api/session/{session}/view", post(edits::view))
             .route("/api/session/{session}/prompt", post(interactive::prompt))
             .route(
                 "/api/session/{session}/interrupt",
@@ -394,22 +404,15 @@ async fn run() -> Result<(), &'static str> {
     let auth = Auth::new(&start.password);
     let models = generate::Models::new(start.local_models)?;
     let live = start.interactive.is_some();
-    if models.entries.iter().any(|entry| entry.client.is_some())
-        && !start
-            .interactive
-            .as_ref()
-            .is_some_and(|profile| profile.extensions.is_empty())
+    if !live
+        && models
+            .entries
+            .iter()
+            .any(|entry| entry.client.is_some() || entry.stream)
     {
-        return Err("official clients require an isolated text-only profile");
+        return Err("interactive profile required");
     }
-    if models.entries.iter().any(|entry| entry.stream)
-        && !start
-            .interactive
-            .as_ref()
-            .is_some_and(|profile| profile.extensions.is_empty())
-    {
-        return Err("streaming requires an interactive text-only profile");
-    }
+    let mut group = std::collections::BTreeMap::new();
     let mut sources = Vec::new();
     let mut directory = PathBuf::new();
     let mut terminals = terminal::Terminals::default();
@@ -422,18 +425,30 @@ async fn run() -> Result<(), &'static str> {
         if !inspect {
             sources = extensions::sources(&profile.extensions)?;
         }
-        Store::interactive(&start.database, &start.data_dir, &profile.directory)
-    } else {
-        Store::reader(&start.database, &start.data_dir)
-    }
-    .map_err(|error| {
-        if let Some(code) = error.sqlite_error_code() {
-            eprintln!("Storage status: {code:?}");
+        if (!profile.extensions.is_empty()
+            || profile
+                .projects
+                .iter()
+                .any(|project| !project.extensions.is_empty()))
+            && !models
+                .entries
+                .iter()
+                .any(|endpoint| endpoint.client.is_none() && !endpoint.stream)
+        {
+            return Err("plugins require a tool-capable local model");
         }
-        "database"
-    })?;
+        group = projects::prepare(profile.projects, &directory, &start.data_dir, inspect)?;
+        projects::open(
+            &group,
+            &start.database,
+            &start.data_dir,
+            &profile.directory,
+            &accounts::bindings(&models),
+        )?
+    } else {
+        Store::reader(&start.database, &start.data_dir).map_err(|_| "database")?
+    };
     let waiting = if live {
-        accounts::bind(&mut store, &models)?;
         store.recover_native().map_err(|_| "session recovery")?
     } else {
         vec![]
@@ -455,26 +470,41 @@ async fn run() -> Result<(), &'static str> {
     let shutdown = supervisor_shutdown()?;
     let mut epoch = [0; 16];
     getrandom::fill(&mut epoch).map_err(|_| "space epoch")?;
-    let host = Arc::new(Host {
+    let mut host = Host {
+        project: "global".into(),
+        projects: Default::default(),
         interactive: live.then(Default::default),
         terminals,
         feed: events::Feed::new(directory),
         sources,
         plugins: Default::default(),
-        auth,
-        models,
+        auth: Arc::new(auth),
+        models: Arc::new(models),
         epoch: format!("{:032x}", u128::from_be_bytes(epoch)),
         address: address.clone(),
         jobs,
-    });
+    };
+    host.attach(group);
+    let host = Arc::new(host);
     if let Some(lock) = &host.interactive {
-        let mut state = lock.lock().await;
+        let mut recovery = Vec::with_capacity(waiting.len());
         for sid in waiting {
-            interactive::wake(&mut state, &host, sid);
+            let owner = host
+                .owner(&sid)
+                .await
+                .map_err(|_| "session project unavailable")?;
+            recovery.push((sid, owner));
+        }
+        let mut state = lock.lock().await;
+        for (sid, owner) in recovery {
+            interactive::wake(&mut state, &owner, sid);
         }
     }
-    let inventory =
-        (!host.sources.is_empty()).then(|| tokio::spawn(extensions::inventory(Arc::clone(&host))));
+    let inventory = std::iter::once(&host)
+        .chain(host.projects.values())
+        .filter(|item| !item.sources.is_empty())
+        .map(|item| tokio::spawn(extensions::inventory(item.clone())))
+        .collect::<Vec<_>>();
     let app = router(host.clone());
     writeln!(
         io::stdout(),
@@ -491,6 +521,9 @@ async fn run() -> Result<(), &'static str> {
                 let _ = shutdown.await;
                 stopping.feed.stop.send_replace(true);
                 stopping.terminals.stop();
+                for child in stopping.projects.values() {
+                    child.terminals.stop();
+                }
                 interactive::stop(&stopping).await;
                 let _ = draining.send(());
             }),
@@ -504,7 +537,7 @@ async fn run() -> Result<(), &'static str> {
     if let Some(lock) = &host.interactive {
         interactive::drained(lock).await;
     }
-    if let Some(task) = inventory {
+    for task in inventory {
         task.await.map_err(|_| "plugin inventory")?;
     }
     drop(host);
