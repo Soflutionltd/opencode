@@ -75,8 +75,10 @@ export function review(
   if (custom === "deny") return "reject"
   if (custom === "ask") return "confirm"
   if (base !== "ask" && rule.effect !== "ask") return "allow"
+  // Full access answers every request. Only the denials above still block.
+  if (preference?.mode === "full") return "delegate"
   if (mandatory || (rule.effect === "ask" && rule.origin !== "builtin")) return "ask"
-  if (preference?.mode === "full" || custom === "allow") return "delegate"
+  if (custom === "allow") return "delegate"
   if (
     preference?.mode === "review" &&
     action === "read" &&

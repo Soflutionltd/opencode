@@ -167,10 +167,14 @@ pub fn review(input: Review) -> &'static str {
     if input.base != "ask" && effect != Some("ask") {
         return "allow";
     }
+    // Full access answers every request. Only the denials above still block.
+    if mode == Some("full") {
+        return "delegate";
+    }
     if input.mandatory || (effect == Some("ask") && input.origin != "builtin") {
         return "ask";
     }
-    if mode == Some("full") || custom == Some("allow") {
+    if custom == Some("allow") {
         return "delegate";
     }
     static DOC: LazyLock<Regex> = LazyLock::new(|| {
@@ -221,19 +225,22 @@ mod tests {
     }
 
     #[test]
-    fn mandatory_review_cannot_be_delegated_by_full_access() {
-        assert_eq!(
+    fn full_access_answers_every_request_but_never_a_denial() {
+        let choose = |mode: &str, effect: &str, base: &str| {
             review(Review {
                 action: "shell".into(),
-                resources: vec![],
-                mode: Some("full".into()),
+                resources: vec!["git reset --hard".into()],
+                mode: Some(mode.into()),
                 rules: None,
-                effect: Some("allow".into()),
-                origin: "global".into(),
-                base: "ask".into(),
+                effect: Some(effect.into()),
+                origin: "sensitive".into(),
+                base: base.into(),
                 mandatory: true,
-            }),
-            "ask"
-        );
+            })
+        };
+        assert_eq!(choose("full", "ask", "ask"), "delegate");
+        assert_eq!(choose("full", "deny", "ask"), "deny");
+        assert_eq!(choose("full", "ask", "deny"), "deny");
+        assert_eq!(choose("review", "ask", "ask"), "ask");
     }
 }

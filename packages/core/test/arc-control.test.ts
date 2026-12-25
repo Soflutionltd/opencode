@@ -123,7 +123,7 @@ test("conversation choices are scoped, validated and never grant access by thems
   await expect(ArcControl.conversation(dir.path, "ses_one")).rejects.toThrow()
 })
 
-test("manual and reviewed approvals fail closed and full access respects stronger policies", () => {
+test("manual and reviewed approvals fail closed and full access answers everything but denials", () => {
   const check = (mode: "review" | "full" | "ask", action: string, value: string, mandatory = false) =>
     ArcControl.review(
       { mode, rules: ["allow", "allow", "allow", "allow"] },
@@ -137,12 +137,13 @@ test("manual and reviewed approvals fail closed and full access respects stronge
   expect(check("review", "read", "README.md")).toBe("delegate")
   expect(check("review", "read", "../README.md")).toBe("ask")
   expect(check("review", "shell", "pwd > file")).toBe("ask")
-  expect(check("full", "shell", "rm file")).toBe("ask")
-  expect(check("full", "edit", "file", true)).toBe("ask")
+  expect(check("full", "shell", "rm file")).toBe("delegate")
+  expect(check("full", "edit", "file", true)).toBe("delegate")
+  expect(check("review", "edit", "file", true)).toBe("ask")
   expect(check("full", "edit", "file")).toBe("delegate")
   expect(check("full", "edit", "/settings/config")).toBe("deny")
   const full = { mode: "full", rules: ["ask", "ask", "ask", "ask"] } as const
   const guarded = ArcControl.decision("/settings", empty, rule("edit", "ask"), "edit", ["file"])
-  expect(ArcControl.review(full, "edit", ["file"], guarded, "allow", false)).toBe("ask")
+  expect(ArcControl.review(full, "edit", ["file"], guarded, "allow", false)).toBe("delegate")
   expect(ArcControl.review(full, "edit", ["file"], guarded, "deny", false)).toBe("deny")
 })

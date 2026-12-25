@@ -228,7 +228,11 @@ pub(crate) fn answer(s: &mut App, id: &str) {
     let Some((revision, action)) = review.split_once(':') else {
         return;
     };
-    let Some(policy) = s.kernel.slots.untracked(&MODES).get(session) else {
+    // A subagent's request falls under the full access of the chat that started it.
+    let modes = s.kernel.slots.untracked(&MODES);
+    let Some(policy) = modes.get(session).or_else(|| {
+        modes.get(s.root_of(session)).filter(|policy| policy.mode == Mode::Full)
+    }) else {
         return;
     };
     if policy.revision == 0 || revision.parse::<u64>().ok() != Some(policy.revision) {
@@ -398,8 +402,8 @@ fn dialog(s: &App, cx: &mut Cx<App>) -> Vec<El> {
         let full = panel.page == Some(Mode::Full);
         let description = if full {
             tr(
-                "The agent can run commands, access the internet and change files outside this project without asking again. Only use this for trusted work. Mandatory protections remain active.",
-                "L’agent pourra exécuter des commandes, accéder à Internet et modifier des fichiers hors du projet sans redemander votre accord. Réservez ce mode à une tâche de confiance. Les protections obligatoires restent actives.",
+                "The agent can run commands, access the internet and change files outside this project without ever asking for approval, even to delete files or push code. Only use this for trusted work. Blocked actions stay blocked, and questions with several options still come to you.",
+                "L’agent pourra exécuter des commandes, accéder à Internet et modifier des fichiers hors du projet sans jamais demander votre accord, même pour supprimer des fichiers ou pousser du code. Réservez ce mode à une tâche de confiance. Les actions interdites restent bloquées et les questions à choix vous sont toujours posées.",
             )
         } else {
             tr(

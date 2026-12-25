@@ -345,7 +345,7 @@ const layer = Layer.effect(
         readonly review?: string
       },
     ): Request {
-      const base = input.metadata && withoutUndefined(input.metadata)
+      const base = input.metadata
       // Only a permission service decision may ask the desktop for automatic review.
       const clean =
         arc && base && "arcReview" in base
@@ -354,7 +354,7 @@ const layer = Layer.effect(
       const metadata = result.required
         ? { ...clean, required: true }
         : result.review
-          ? { ...clean, arcReview: result.review }
+          ? { ...clean, required: undefined, arcReview: result.review }
           : clean
       return {
         id: input.id ?? ID.create(),
@@ -362,7 +362,7 @@ const layer = Layer.effect(
         action: input.action,
         resources: input.resources,
         save: result.save,
-        metadata,
+        metadata: metadata && withoutUndefined(metadata),
         source: row(input.source),
         message: result.message,
       }
@@ -394,6 +394,20 @@ const layer = Layer.effect(
         }),
       )
 
+    // A subagent has no choice of its own. It works under the full access given to the chat that started it.
+    const conversation = Effect.fnUntraced(function* (root: string, sessionID: SessionSchema.ID) {
+      const own = yield* Effect.promise(() => ArcControl.conversation(root, sessionID))
+      if (own) return own
+      let parent = (yield* sessions.get(sessionID))?.parentID
+      while (parent) {
+        const id = parent
+        const choice = yield* Effect.promise(() => ArcControl.conversation(root, id))
+        if (choice) return choice.mode === "full" ? choice : undefined
+        parent = (yield* sessions.get(id))?.parentID
+      }
+      return undefined
+    })
+
     const evaluateInput = Effect.fnUntraced(function* (input: AssertInput) {
       const base = yield* baseDecision(input)
       if (!arc) return base
@@ -403,7 +417,7 @@ const layer = Layer.effect(
       const action = ArcControl.target(input.action, input.metadata)
       const rule = ArcControl.decision(ctx.root, ctx.global, ctx.local, action, input.resources, ctx.internal)
       const unattended = yield* Unattended
-      const choice = yield* Effect.promise(() => ArcControl.conversation(ctx.root, input.sessionID))
+      const choice = yield* conversation(ctx.root, input.sessionID)
       const review = ArcControl.review(
         choice,
         action,
@@ -433,7 +447,7 @@ const layer = Layer.effect(
       )
       if (base.effect === "deny" || (effect === "allow" && base.effect === "allow")) return base
       if (review === "delegate" && choice?.revision) {
-        // Never expose a save pattern or suppress a mandatory confirmation.
+        // Never expose a save pattern. The window holding the choice answers.
         return {
           policy: base.policy,
           effect,
