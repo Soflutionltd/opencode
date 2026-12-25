@@ -2,6 +2,14 @@
 
 Release notes for OpenCode V2, newest first.
 
+## Soflution Desktop 0.0.54 (2026-12-25)
+
+- Answer every approval request automatically under Full access, including sensitive commands and requests from subagents. Denied actions stay blocked and questions with several options still wait for an answer.
+- Show plan limits in a popover that closes on any press outside. List every weekly and per-model limit with the share used and its reset time, and link to the provider's usage page.
+- Refresh limits automatically: every 30 seconds while the popover is open, every minute while a chat runs and once it ends. Remove the manual refresh button.
+- Show an available ChatGPT limit reset with its expiry date.
+- Use letters for project tiles unless an image was chosen in the project settings.
+
 ## Soflution Desktop 0.0.53 (2026-12-25)
 
 - Show a single MCP Hub label and mark in activity summaries, keeping tool identifiers intact for execution.

@@ -1,4 +1,5 @@
-//! Only the local CLI's usage output crosses this boundary. Never ask for credits or credentials.
+//! Only the local CLI's usage output crosses this boundary. Never ask for paid credits or credentials.
+use opencode_kit::model;
 use serde_json::Value;
 use std::time::{Duration, Instant};
 
@@ -18,17 +19,26 @@ pub(super) struct Target {
 pub(super) struct Snapshot {
     pub profile: String,
     pub target: Option<Target>,
+    pub usage: Option<Usage>,
+}
+pub(super) struct Usage {
+    pub plan: Option<String>,
     pub windows: Vec<Window>,
+    pub free_reset: Option<FreeReset>,
+}
+/// A limit reset the provider granted and the account has not used yet.
+pub(super) struct FreeReset {
+    pub expires: Option<u64>,
 }
 pub(super) struct Window {
     pub weekly: bool,
-    pub remaining: f32,
+    pub used: f32,
     pub reset: Option<u64>,
     pub scope: Option<String>,
 }
 const MAX_AGE: Duration = Duration::from_secs(360);
 
-fn cli(provider: &str) -> Option<Vec<u8>> {
+fn cli(provider: &str, mode: &str) -> Option<Vec<u8>> {
     use std::os::unix::process::CommandExt;
     use std::{
         io::Read,
@@ -41,7 +51,7 @@ fn cli(provider: &str) -> Option<Vec<u8>> {
             "--provider",
             provider,
             "--source",
-            "cli",
+            mode,
             "--no-credits",
             "--json",
         ])
@@ -177,25 +187,47 @@ fn window(raw: &Value, scope: Option<String>, now: u64) -> Option<Window> {
             .and_then(|description| described_reset(description, now))
     };
     Some(Window {
-        remaining: (100.0 - used) as f32,
+        used: used as f32,
         weekly: minutes == 10080,
         reset,
         scope,
     })
 }
 
-fn verified_windows(target: &Target, server: &opencode_kit::client::Server) -> Option<Vec<Window>> {
-    let (provider, source, rpc, credential) = match &target.account {
-        Account::ChatGpt(id) => ("codex", "codex-cli", "arccode.chatgpt", id),
-        Account::Claude { id, .. } => ("claude", "claude", "arccode.claude", id),
-    };
-    let records = serde_json::from_slice::<Vec<Value>>(&cli(provider)?).ok()?;
-    let now = u64::try_from(crate::wall_ms() / 1000).ok()?;
-    let mut entries = records.iter().filter(|entry| entry["provider"] == provider);
+/// The provider's one usage record, or None when it is missing, ambiguous or failed.
+fn record(provider: &str, mode: &str, source: &str) -> Option<Value> {
+    let records = serde_json::from_slice::<Vec<Value>>(&cli(provider, mode)?).ok()?;
+    let mut entries = records.into_iter().filter(|entry| entry["provider"] == provider);
     let entry = entries.next()?;
     if entries.next().is_some() || entry["source"] != source || !entry["error"].is_null() {
         return None;
     }
+    Some(entry)
+}
+
+fn free_reset(usage: &Value, now: u64) -> Option<FreeReset> {
+    usage["codexResetCredits"]["credits"]
+        .as_array()?
+        .iter()
+        .filter(|credit| credit["status"] == "available")
+        .filter_map(|credit| match credit["expires_at"].as_str() {
+            Some(iso) => epoch_seconds(iso)
+                .filter(|at| *at > now)
+                .map(|at| FreeReset { expires: Some(at) }),
+            None => Some(FreeReset { expires: None }),
+        })
+        .min_by_key(|reset| reset.expires.unwrap_or(u64::MAX))
+}
+
+/// The local account's limits, with the email the provider reports for it.
+pub(super) fn local_usage(account: &Account) -> Option<(Usage, String)> {
+    let entry = match account {
+        // Only the signed-in source reports free resets.
+        Account::ChatGpt(_) => record("codex", "oauth", "oauth")
+            .or_else(|| record("codex", "cli", "codex-cli"))?,
+        Account::Claude { .. } => record("claude", "cli", "claude")?,
+    };
+    let now = u64::try_from(crate::wall_ms() / 1000).ok()?;
     let usage = &entry["usage"];
     let updated = epoch_seconds(usage["updatedAt"].as_str()?)?;
     if updated > now + 60 || now.saturating_sub(updated) > MAX_AGE.as_secs() {
@@ -225,7 +257,7 @@ fn verified_windows(target: &Target, server: &opencode_kit::client::Server) -> O
                 continue;
             };
             if (3..=30).contains(&name.len())
-                && let Some(scoped) = window(&item["window"], Some(name.to_ascii_lowercase()), now)
+                && let Some(scoped) = window(&item["window"], Some(name.to_owned()), now)
             {
                 windows.push(scoped);
             }
@@ -234,7 +266,25 @@ fn verified_windows(target: &Target, server: &opencode_kit::client::Server) -> O
     if windows.is_empty() {
         return None;
     }
+    let plan = usage["loginMethod"]
+        .as_str()
+        .map(str::trim)
+        .filter(|name| (1..=30).contains(&name.len()))
+        .map(model::capitalize);
+    let reading = Usage {
+        plan,
+        windows,
+        free_reset: free_reset(usage, now),
+    };
+    Some((reading, email.to_owned()))
+}
 
+fn verified_usage(target: &Target, server: &opencode_kit::client::Server) -> Option<Usage> {
+    let (rpc, credential) = match &target.account {
+        Account::ChatGpt(id) => ("arccode.chatgpt", id),
+        Account::Claude { id, .. } => ("arccode.claude", id),
+    };
+    let (reading, email) = local_usage(&target.account)?;
     // Only the local provider checks the identity. Never cache the returned email.
     let mut path = format!("/api/rpc/{rpc}/matches");
     if !target.directory.is_empty() {
@@ -259,7 +309,7 @@ fn verified_windows(target: &Target, server: &opencode_kit::client::Server) -> O
             &path,
             Some(body.clone()),
         )) {
-            Ok(reply) => return (reply["output"] == true).then_some(windows),
+            Ok(reply) => return (reply["output"] == true).then_some(reading),
             Err(error)
                 if error.status() == Some(400) && error.message() == Some(unavailable.as_str()) =>
             {
@@ -282,13 +332,13 @@ pub(super) fn read(
         .filter(|out| out.status.success())
         .and_then(|out| String::from_utf8(out.stdout).ok())
         .unwrap_or_default();
-    let windows = target
+    let usage = target
         .as_ref()
         .zip(server.as_ref())
-        .and_then(|(selected, local)| verified_windows(selected, local));
+        .and_then(|(selected, local)| verified_usage(selected, local));
     Snapshot {
         profile: profile.trim().chars().take(80).collect(),
         target,
-        windows: windows.unwrap_or_default(),
+        usage,
     }
 }

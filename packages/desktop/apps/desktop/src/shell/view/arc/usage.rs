@@ -1,12 +1,19 @@
 //! The inspector follows the selected account. Nothing is persisted in the workspace.
 use super::*;
 use opencode_kernel::Slot;
+use opencode_ui::{popover, widgets};
+use rune_kit::ButtonVariant;
 use std::sync::mpsc::{self, Receiver, TryRecvError};
 use std::time::{Duration, Instant};
 mod reader;
-use reader::{Account, Snapshot, Target, Window};
+#[cfg(feature = "stories")]
+mod stories;
+use reader::{Account, FreeReset, Snapshot, Target, Usage, Window};
 
-const INTERVAL: Duration = Duration::from_secs(300);
+/// How often limits are read again: while the details show, while a chat runs, and at rest.
+const OPEN: Duration = Duration::from_secs(30);
+const WORKING: Duration = Duration::from_secs(60);
+const IDLE: Duration = Duration::from_secs(300);
 const RETRY: Duration = Duration::from_secs(45);
 static CACHE: Slot<Cache> = Slot::new();
 static DETAILS: Slot<Details> = Slot::new();
@@ -21,8 +28,27 @@ enum Details {
 enum Cache {
     #[default]
     Empty,
-    Fetching(Receiver<(Instant, Snapshot)>),
-    Ready(Instant, Box<Snapshot>),
+    /// The last reading stays on screen while the next one loads.
+    Fetching {
+        reply: Receiver<Reading>,
+        shown: Option<Box<Snapshot>>,
+    },
+    Ready(Box<Reading>),
+}
+struct Reading {
+    at: Instant,
+    /// A chat was running when the read began, so its end calls for one more.
+    working: bool,
+    snapshot: Snapshot,
+}
+impl Cache {
+    fn snapshot(&self) -> Option<&Snapshot> {
+        match self {
+            Cache::Empty => None,
+            Cache::Fetching { shown, .. } => shown.as_deref(),
+            Cache::Ready(reading) => Some(&reading.snapshot),
+        }
+    }
 }
 pub(crate) fn register(builder: &mut opencode_kernel::KernelBuilder<App>) {
     builder.register_slot(&CACHE);
@@ -31,7 +57,11 @@ pub(crate) fn register(builder: &mut opencode_kernel::KernelBuilder<App>) {
 
 enum Event {
     Refresh,
-    Complete(Instant, Box<Snapshot>),
+    Complete(Box<Reading>),
+}
+
+fn working(s: &App) -> bool {
+    !rune::Tracked::untracked(&s.running).is_empty()
 }
 
 fn target(s: &App) -> Option<Target> {
@@ -72,25 +102,37 @@ fn target(s: &App) -> Option<Target> {
     Some(Target { directory, account })
 }
 
-fn interval(snapshot: &Snapshot) -> Duration {
-    if snapshot.target.is_some() && snapshot.windows.is_empty() {
-        return RETRY;
-    }
-    INTERVAL
+/// How long `reading` stands before the next one.
+fn remaining(s: &App, reading: &Reading) -> Duration {
+    let running = working(s);
+    let interval = if reading.snapshot.target.is_some() && reading.snapshot.usage.is_none() {
+        RETRY
+    } else if reading.working && !running {
+        Duration::ZERO
+    } else if matches!(s.kernel.slots.untracked(&DETAILS), Details::Open) {
+        OPEN
+    } else if running {
+        WORKING
+    } else {
+        IDLE
+    };
+    interval.saturating_sub(reading.at.elapsed())
 }
 
 fn step(s: &mut App, event: Event, tx: &mut Tx) {
     let state = match event {
         Event::Refresh => {
-            let (send, recv) = mpsc::sync_channel(1);
+            let (send, reply) = mpsc::sync_channel(1);
             let wake = rune::Tracked::untracked(&s.waker).clone();
             let selected = target(s);
+            let working = working(s);
             let server = crate::servers::runtime::own_server().filter(|server| server.is_local());
             let worker = std::thread::Builder::new()
                 .name("arc-usage".into())
                 .spawn(move || {
                     let snapshot = reader::read(selected, server);
-                    if send.send((Instant::now(), snapshot)).is_ok()
+                    let reading = Reading { at: Instant::now(), working, snapshot };
+                    if send.send(reading).is_ok()
                         && let Some(wake) = wake
                     {
                         wake();
@@ -102,11 +144,16 @@ fn step(s: &mut App, event: Event, tx: &mut Tx) {
                 // A failed spawn drops the sender. Handle it like a disconnected worker.
                 tx.instant();
             }
-            Cache::Fetching(recv)
+            let shown = match std::mem::take(s.kernel.slots.get_mut(&CACHE)) {
+                Cache::Empty => None,
+                Cache::Fetching { shown, .. } => shown,
+                Cache::Ready(reading) => Some(Box::new(reading.snapshot)),
+            };
+            Cache::Fetching { reply, shown }
         }
-        Event::Complete(read_at, snapshot) => {
-            tx.wake_after(interval(&snapshot).saturating_sub(read_at.elapsed()));
-            Cache::Ready(read_at, snapshot)
+        Event::Complete(reading) => {
+            tx.wake_after(remaining(s, &reading));
+            Cache::Ready(reading)
         }
     };
     *s.kernel.slots.get_mut(&CACHE) = state;
@@ -117,29 +164,31 @@ pub(crate) fn poll(s: &mut App, tx: &mut Tx) -> bool {
         return false;
     }
     let event = match s.kernel.slots.untracked(&CACHE) {
-        Cache::Ready(at, snapshot)
-            if at.elapsed() < interval(snapshot) && snapshot.target == target(s) =>
-        {
-            return false;
+        Cache::Ready(reading) => {
+            let left = remaining(s, reading);
+            if !left.is_zero() && reading.snapshot.target == target(s) {
+                tx.wake_after(left);
+                return false;
+            }
+            Event::Refresh
         }
-        Cache::Fetching(rx) => match rx.try_recv() {
+        Cache::Fetching { reply, .. } => match reply.try_recv() {
             // The sidebar may have been collapsed while the worker was reading.
-            Ok((read_at, snapshot))
-                if read_at.elapsed() >= interval(&snapshot) || snapshot.target != target(s) =>
-            {
+            Ok(reading) if reading.at.elapsed() >= IDLE || reading.snapshot.target != target(s) => {
                 Event::Refresh
             }
-            Ok((read_at, snapshot)) => Event::Complete(read_at, Box::new(snapshot)),
-            Err(TryRecvError::Disconnected) => Event::Complete(
-                Instant::now(),
-                Box::new(Snapshot {
+            Ok(reading) => Event::Complete(Box::new(reading)),
+            Err(TryRecvError::Disconnected) => Event::Complete(Box::new(Reading {
+                at: Instant::now(),
+                working: false,
+                snapshot: Snapshot {
                     target: target(s),
                     ..Snapshot::default()
-                }),
-            ),
+                },
+            })),
             Err(TryRecvError::Empty) => return false,
         },
-        _ => Event::Refresh,
+        Cache::Empty => Event::Refresh,
     };
     step(s, event, tx);
     true
@@ -163,8 +212,11 @@ pub(in crate::shell::view) fn stamp(s: &App) -> u64 {
 
 struct Quota<'a> {
     provider: &'static str,
-    windows: Vec<&'a Window>,
-    identity: &'static str,
+    /// The provider's own page: every limit, its offers and its resets.
+    page: &'static str,
+    usage: &'a Usage,
+    /// The window that stops the selected model first.
+    limit: &'a Window,
 }
 
 fn matched<'a>(
@@ -179,25 +231,30 @@ fn matched<'a>(
     if target(s).as_ref() != Some(selected) {
         return Err(t!("rune.arc.missing"));
     }
-    let name = match (&selected.account, provider) {
-        (Account::ChatGpt(_), "openai" | "openai-plan" | "chatgpt") => "ChatGPT",
-        (Account::Claude { model, .. }, "claude-agent") if model == id => "Claude",
+    let (name, page) = match (&selected.account, provider) {
+        (Account::ChatGpt(_), "openai" | "openai-plan" | "chatgpt") => {
+            ("ChatGPT", "https://chatgpt.com/codex/settings/usage")
+        }
+        (Account::Claude { model, .. }, "claude-agent") if model == id => {
+            ("Claude", "https://claude.ai/settings/usage")
+        }
         _ => return Err(t!("rune.arc.missing")),
     };
+    let Some(usage) = &snapshot.usage else {
+        return Err(t!("rune.arc.unknown"));
+    };
     let model = id.to_ascii_lowercase();
-    let mut visible: Vec<_> = snapshot
+    let limit = usage
         .windows
         .iter()
-        .filter(|w| w.scope.as_ref().is_none_or(|tag| model.contains(tag)))
-        .collect();
-    visible.sort_by(|a, b| a.remaining.total_cmp(&b.remaining));
-    if visible.is_empty() {
-        return Err(t!("rune.arc.unknown"));
-    }
+        .filter(|w| w.scope.as_ref().is_none_or(|tag| model.contains(&tag.to_ascii_lowercase())))
+        .max_by(|a, b| a.used.total_cmp(&b.used))
+        .ok_or(t!("rune.arc.unknown"))?;
     Ok(Quota {
         provider: name,
-        windows: visible,
-        identity: t!("rune.arc.local"),
+        page,
+        usage,
+        limit,
     })
 }
 
@@ -210,17 +267,23 @@ fn toggle(s: &mut App, tx: &mut Tx) {
     tx.instant();
 }
 
+fn close(s: &mut App, tx: &mut Tx) {
+    if matches!(s.kernel.slots.untracked(&DETAILS), Details::Open) {
+        toggle(s, tx);
+    }
+}
+
 fn tint(p: &Pal) -> Color {
     rune::color::hex(if p.dark { "#a99cff" } else { "#6152d7" }).unwrap_or(p.accent)
 }
 
-fn ring(p: &Pal, remaining: f32) -> El {
+fn ring(p: &Pal, used: f32) -> El {
     let mut meter = el()
         .size(18.0, 18.0)
         .radius(9.0)
         .border(2.0, p.border)
         .a11y_hidden();
-    for index in 0..(remaining * 0.48).round() as u32 {
+    for index in 0..(used * 0.48).round() as u32 {
         let angle = index as f32 * std::f32::consts::TAU / 48.0;
         meter = meter.child(
             el().absolute(8.0 + 8.0 * angle.sin(), 8.0 - 8.0 * angle.cos())
@@ -231,6 +294,9 @@ fn ring(p: &Pal, remaining: f32) -> El {
     }
     meter
 }
+fn percent(used: f32) -> String {
+    opencode_i18n::percent(f64::from(used) / 100.0)
+}
 fn period(window: &Window) -> &'static str {
     if window.weekly {
         t!("rune.arc.week")
@@ -238,59 +304,151 @@ fn period(window: &Window) -> &'static str {
         t!("rune.arc.current")
     }
 }
-fn detail(p: &Pal, window: &Window) -> El {
+fn moment(seconds: u64) -> opencode_i18n::date::Moment {
+    opencode_ui::style::moment(rune::LocalTime::at((seconds * 1000) as i64))
+}
+/// A reset within the week reads as its weekday and time, a later one as its date.
+fn reset_label(seconds: u64) -> String {
+    use opencode_i18n::date;
+    let at = moment(seconds);
+    let now = opencode_ui::style::moment(rune::LocalTime::at(crate::wall_ms()));
+    let day = |m: &date::Moment| date::days_from_civil(m.year, m.month, m.day);
+    let days = day(&at) - day(&now);
+    if days == 0 {
+        return t!("rune.arc.resetAt", time = date::format(date::Style::Time, at));
+    }
+    if days >= 7 {
+        return t!("rune.arc.resetOn", time = date::format(date::Style::MonthDayTime, at));
+    }
+    // 1970-01-01 was a Thursday.
+    let weekday = date::weekday_name((day(&at) + 4).rem_euclid(7) as u32, date::Width::Short);
+    let time = format!("{weekday} {}", date::format(date::Style::Time, at));
+    t!("rune.arc.resetOn", time = time)
+}
+fn limit_row(p: &Pal, window: &Window, scoped: bool) -> El {
     let title = match &window.scope {
-        Some(scope) => format!("{} · {}", period(window), model::capitalize(scope)),
+        Some(scope) => format!("{} · {scope}", period(window)),
+        None if scoped && window.weekly => format!("{} · {}", period(window), t!("rune.arc.allModels")),
         None => period(window).to_owned(),
     };
-    let remaining = window.remaining;
     col()
         .w_full()
-        .gap(5.0)
-        .mt(5.0)
+        .gap(6.0)
+        .child(text(title).font(UI_MED).color(p.text).truncate_fade())
         .child(
             row()
                 .w_full()
+                .gap(8.0)
                 .center_y()
-                .child(text(title).font(UI_SMALL).color(p.text).truncate_fade())
+                .children(window.reset.map(|at| {
+                    text(reset_label(at)).font(UI_SMALL).color(p.muted).shrink().min_w(0.0).truncate_fade()
+                }))
                 .child(spacer())
-                .child(
-                    text(opencode_i18n::percent(f64::from(remaining) / 100.0))
-                        .font(UI_MED)
-                        .color(p.text),
-                ),
+                .child(text(percent(window.used)).font(UI_SMALL).color(p.muted)),
         )
         .child(
-            row().w_full().h(5.0).fill(p.border).radius(2.5).child(
-                el().w_frac(remaining / 100.0)
-                    .h(5.0)
-                    .radius(2.5)
+            row().w_full().h(4.0).fill(p.border).radius(2.0).child(
+                el().w_frac(window.used / 100.0)
+                    .h(4.0)
+                    .radius(2.0)
                     .fill(tint(p)),
             ),
         )
-        .children(window.reset.map(|seconds| {
-            let at = rune::LocalTime::at((seconds * 1000) as i64);
-            let reset = opencode_i18n::date::format(
-                opencode_i18n::date::Style::MonthDayTime,
-                opencode_ui::style::moment(at),
-            );
-            text(format!("{} · {reset}", t!("rune.arc.reset")))
-                .font(UI_SMALL)
-                .color(p.muted)
-                .truncate_fade()
+}
+fn open_page(url: &'static str) -> impl Fn(&mut App, &mut Tx) + 'static {
+    move |s, tx| {
+        close(s, tx);
+        crate::open_in::open_external(tx, url);
+    }
+}
+fn offer(p: &Pal, reset: &FreeReset, page: &'static str) -> El {
+    use opencode_i18n::date;
+    col()
+        .key("arc-offer")
+        .w_full()
+        .padding(12.0)
+        .gap(6.0)
+        .radius(10.0)
+        .fill(p.layer2)
+        .child(text(t!("rune.arc.freeReset")).font(UI_MED).color(p.text))
+        .children(reset.expires.map(|at| {
+            let time = date::format(date::Style::MonthDayTime, moment(at));
+            text(t!("rune.arc.freeResetUntil", time = time)).font(UI_SMALL).color(p.muted).w_full().wrap()
         }))
+        .child(
+            widgets::button(t!("rune.arc.freeResetUse"), ButtonVariant::Contrast)
+                .on_press(open_page(page))
+                .build(&opencode_ui::palette::kit(p))
+                .key("arc-offer-open")
+                .w_full()
+                .mt(4.0),
+        )
+}
+
+fn details(s: &App, p: &Pal, quota: Result<Quota<'_>, &'static str>) -> El {
+    let title = match &quota {
+        Ok(info) => format!("{} · {}", t!("rune.arc.limits"), info.usage.plan.as_deref().unwrap_or(info.provider)),
+        Err(_) => t!("rune.arc.limits").to_owned(),
+    };
+    let page = quota.as_ref().ok().map(|info| info.page);
+    let heading = row()
+        .w_full()
+        .gap(8.0)
+        .center_y()
+        .child(text(title.clone()).font(UI_SMALL).color(p.muted).shrink().min_w(0.0).truncate_fade())
+        .child(spacer())
+        .children(page.map(|url| {
+            button(p, "arc-usage-page", t!("rune.arc.viewAll"))
+                .h(24.0)
+                .px(6.0)
+                .child(text(format!("{} →", t!("rune.arc.viewAll"))).font(UI_SMALL).color(p.text))
+                .on_press(open_page(url))
+        }));
+    let mut panel = popover::surface::<App>(p, popover::MENU, "arc-details", title)
+        .w(340.0)
+        .padding(14.0)
+        .gap(14.0)
+        .child(heading);
+    match quota {
+        Ok(info) => {
+            let scoped = info.usage.windows.iter().any(|w| w.scope.is_some());
+            panel = panel
+                .children(info.usage.free_reset.as_ref().map(|reset| offer(p, reset, info.page)))
+                .children(info.usage.windows.iter().map(|window| limit_row(p, window, scoped)));
+        }
+        Err(reason) => panel = panel.child(text(reason).font(UI_SMALL).color(p.muted)),
+    }
+    let panel = panel
+        .escape_band(rune::EscapeBand::POPOVER)
+        .on_escape(|s: &mut App, tx: &mut Tx| {
+            close(s, tx);
+            tx.focus("arc-quota", true);
+        });
+    popover::place(&s.diag.knobs, panel, "arc-quota", rune::Side::Top, Align::End, 8.0)
+}
+
+/// `panel` over the window: a press anywhere outside closes it.
+fn overlay(s: &App, trigger: El, panel: El) -> El {
+    let scrim = popover::scrim(&s.diag.knobs, "arc-details-dismiss", close);
+    trigger
+        .portal(opencode_ui::portal::POPOVERS, scrim)
+        .portal(opencode_ui::portal::POPOVERS, panel)
 }
 
 pub(in crate::shell::view) fn footer(s: &App, p: &Pal) -> El {
     let cache = s.kernel.slots.get(&CACHE);
     let selected = s.selection().model;
     let name = s.composer_ext.pickers.model_name(&selected);
-    let (profile, quota) = match cache {
-        Cache::Ready(_, snapshot) => (
+    let (profile, quota) = match cache.snapshot() {
+        Some(snapshot) => (
             snapshot.profile.as_str(),
-            matched(s, &selected.provider, &selected.id, snapshot),
+            // A new selection keeps the profile and waits for its own reading.
+            matched(s, &selected.provider, &selected.id, snapshot).map_err(|reason| match cache {
+                Cache::Fetching { .. } => t!("rune.arc.loading"),
+                _ => reason,
+            }),
         ),
-        _ => ("", Err(t!("rune.arc.loading"))),
+        None => ("", Err(t!("rune.arc.loading"))),
     };
     let profile_label = match opencode_i18n::locale().id() {
         "en" | "fr" => t!("rune.arc.profile"),
@@ -306,18 +464,17 @@ pub(in crate::shell::view) fn footer(s: &App, p: &Pal) -> El {
     let title = t!("rune.arc.quota");
     let summary = match &quota {
         Ok(info) => {
-            let limit = info.windows[0];
             format!(
                 "{} · {name} · {title} · {} · {}",
                 info.provider,
-                period(limit),
-                opencode_i18n::percent(f64::from(limit.remaining) / 100.0)
+                period(info.limit),
+                percent(info.limit.used)
             )
         }
         Err(reason) => format!("{name} · {reason}"),
     };
     let quota_status = |reason: &'static str| {
-        if matches!(cache, Cache::Ready(..)) {
+        if matches!(cache, Cache::Ready(_)) {
             return icon(&ic::CIRCLE_BAN_SIGN, 21.0)
                 .color(p.icon_muted)
                 .label(reason);
@@ -332,12 +489,10 @@ pub(in crate::shell::view) fn footer(s: &App, p: &Pal) -> El {
         .on_press(toggle);
     trigger = match &quota {
         Ok(info) => {
-            let remaining = info.windows[0].remaining;
-            trigger.child(ring(p, remaining)).child(
-                text(opencode_i18n::percent(f64::from(remaining) / 100.0))
-                    .font(UI)
-                    .color(p.text),
-            )
+            let used = info.limit.used;
+            trigger
+                .child(ring(p, used))
+                .child(text(percent(used)).font(UI).color(p.text))
         }
         Err(reason) => trigger
             .help(title)
@@ -366,9 +521,7 @@ pub(in crate::shell::view) fn footer(s: &App, p: &Pal) -> El {
         )
         .child(icon(&ic::CHEVRON_DOWN, 11.0).color(p.icon_muted))
         .menu_button("arc-profile", move |s: &mut App, tx: &mut Tx| {
-            if matches!(s.kernel.slots.untracked(&DETAILS), Details::Open) {
-                toggle(s, tx);
-            }
+            close(s, tx);
             let menu = Menu::new(profile_label)
                 .item(Item::new("settings", t!("sidebar.settings")).icon(&ic::SETTINGS_GEAR))
                 .item(Item::new("connect", t!("session.freeLimit.connect")).icon(&ic::PLUS));
@@ -380,71 +533,15 @@ pub(in crate::shell::view) fn footer(s: &App, p: &Pal) -> El {
                 }
             });
         });
-    let details = open.then(|| {
-        let close = button(p, "arc-close", t!("rune.arc.quotaClose"))
-            .size(22.0, 22.0)
-            .center()
-            .child(icon(&ic::CLOSE, 14.0).color(p.icon))
-            .on_press(toggle);
-        let mut panel = col()
-            .key("arc-details")
-            .w_full()
-            .padding(12.0)
-            .gap(7.0)
-            .radius(13.0)
-            .border(1.0, p.border)
-            .fill(p.bg_base)
-            .child(
-                row()
-                    .w_full()
-                    .center_y()
-                    .child(text(title).font(UI_SMALL).color(p.muted))
-                    .child(spacer())
-                    .child(close),
-            )
-            .child(text(name).font(UI_MED).color(p.text).truncate_fade());
-        match quota {
-            Ok(info) => {
-                panel = panel
-                    .child(
-                        text(format!("{} · {}", info.provider, t!("rune.arc.plan")))
-                            .font(UI_SMALL)
-                            .color(p.muted),
-                    )
-                    .children(info.windows.into_iter().map(|window| detail(p, window)))
-                    .child(text(info.identity).font(UI_SMALL).color(p.muted));
-            }
-            Err(reason) => {
-                panel = panel.child(quota_status(reason));
-            }
-        }
-        if !matches!(cache, Cache::Fetching(_)) {
-            panel = panel.child(
-                button(p, "arc-refresh", t!("rune.arc.refresh"))
-                    .h(24.0)
-                    .px(4.0)
-                    .child(text(t!("rune.arc.refresh")).font(UI_SMALL).color(tint(p)))
-                    .on_press(|s: &mut App, tx: &mut Tx| {
-                        if !matches!(s.kernel.slots.untracked(&CACHE), Cache::Fetching(_)) {
-                            step(s, Event::Refresh, tx);
-                        }
-                    }),
-            );
-        }
-        panel
-    });
-    col()
+    if open {
+        trigger = overlay(s, trigger, details(s, p, quota));
+    }
+    row()
         .key("arc-footer")
         .w_full()
         .pr(7.0)
-        .gap(8.0)
-        .children(details)
-        .child(
-            row()
-                .w_full()
-                .center_y()
-                .child(profile)
-                .child(spacer())
-                .child(trigger),
-        )
+        .center_y()
+        .child(profile)
+        .child(spacer())
+        .child(trigger)
 }
