@@ -21,7 +21,7 @@ use serde_json::{Value, json};
 use std::{
     collections::{BTreeMap, BTreeSet},
     future::Future,
-    sync::{Mutex, MutexGuard, PoisonError},
+    sync::{Arc, Mutex, MutexGuard, PoisonError},
     time::Duration,
 };
 use tokio::{
@@ -109,25 +109,34 @@ impl Accounts {
     }
 }
 
-fn name(integration: &str) -> &str {
-    match integration {
-        "openai" => "OpenAI",
-        "anthropic" => "Anthropic",
-        "google" => "Google",
-        other => other,
+impl Host {
+    pub(super) fn integration_name(&self, integration: &str) -> String {
+        let listed = self.models.catalog.current();
+        match integration {
+            "openai" => "OpenAI",
+            "anthropic" => "Anthropic",
+            "google" => "Google",
+            other => listed.providers.get(other).map_or(other, |own| &own.name),
+        }
+        .into()
     }
-}
 
-fn variables(integration: &str) -> &'static [&'static str] {
-    match integration {
-        "openai" => &["OPENAI_API_KEY"],
-        "anthropic" => &["ANTHROPIC_API_KEY"],
-        "google" => &[
-            "GOOGLE_API_KEY",
-            "GOOGLE_GENERATIVE_AI_API_KEY",
-            "GEMINI_API_KEY",
-        ],
-        _ => &[],
+    fn variables(&self, integration: &str) -> Vec<String> {
+        let known: &[&str] = match integration {
+            "openai" => &["OPENAI_API_KEY"],
+            "anthropic" => &["ANTHROPIC_API_KEY"],
+            "google" => &[
+                "GOOGLE_API_KEY",
+                "GOOGLE_GENERATIVE_AI_API_KEY",
+                "GEMINI_API_KEY",
+            ],
+            other => {
+                let listed = self.models.catalog.current();
+                let own = listed.providers.get(other);
+                return own.map(|own| own.env.clone()).unwrap_or_default();
+            }
+        };
+        known.iter().map(|name| (*name).to_owned()).collect()
     }
 }
 
@@ -150,11 +159,13 @@ fn usable(value: &Value) -> bool {
 }
 
 /// Integrations the configured models connect through. The value tells if ChatGPT can sign in.
-fn offered(host: &Host) -> BTreeMap<&str, bool> {
-    let mut found = BTreeMap::new();
+fn offered(host: &Host) -> BTreeMap<String, bool> {
+    let listed = host.models.catalog.current();
+    let listed = listed.providers.keys();
+    let mut found: BTreeMap<_, _> = listed.map(|id| (id.clone(), id == "openai")).collect();
     for remote in host.models.entries.iter().filter_map(|e| e.remote.as_ref()) {
         if let Some(id) = remote.integration.as_deref() {
-            *found.entry(id).or_default() |= id == "openai" && remote.responses();
+            *found.entry(id.to_owned()).or_default() |= id == "openai" && remote.responses();
         }
     }
     found
@@ -181,9 +192,9 @@ async fn saved(host: &Host) -> Result<Vec<Credential>, Failure> {
         .await
 }
 
-fn describe(integration: &str, chatgpt: bool, saved: &[Credential]) -> Value {
+fn describe(host: &Host, integration: &str, chatgpt: bool, saved: &[Credential]) -> Value {
     let mut methods = vec![json!({"type":"key"})];
-    let names = variables(integration);
+    let names = host.variables(integration);
     if !names.is_empty() {
         methods.push(json!({"type":"env","names":names}));
     }
@@ -204,7 +215,7 @@ fn describe(integration: &str, chatgpt: bool, saved: &[Credential]) -> Value {
         .collect::<Vec<_>>();
     let present = names.iter().filter(|name| set(name).is_some());
     connections.extend(present.map(|name| json!({"type":"env","name":name})));
-    json!({"id":integration,"name":name(integration),"methods":methods,"connections":connections})
+    json!({"id":integration,"name":host.integration_name(integration),"methods":methods,"connections":connections})
 }
 
 pub async fn list(State(host): State<Shared>, Query(scope): Query<Scope>) -> Reply {
@@ -212,7 +223,7 @@ pub async fn list(State(host): State<Shared>, Query(scope): Query<Scope>) -> Rep
     let saved = saved(&host).await?;
     let mut data = offered(&host)
         .into_iter()
-        .map(|(id, chatgpt)| describe(id, chatgpt, &saved))
+        .map(|(id, chatgpt)| describe(&host, &id, chatgpt, &saved))
         .collect::<Vec<_>>();
     data.sort_by_key(|item| item["name"].as_str().unwrap_or_default().to_lowercase());
     Ok(Json(
@@ -227,7 +238,7 @@ pub async fn one(
 ) -> Reply {
     let host = scope.select(&host)?;
     let chatgpt = known(&host, &integration)?;
-    let data = describe(&integration, chatgpt, &saved(&host).await?);
+    let data = describe(&host, &integration, chatgpt, &saved(&host).await?);
     Ok(Json(
         json!({"location":{"directory":host.feed.directory},"data":data}),
     ))
@@ -265,6 +276,7 @@ impl Host {
         value: Value,
         replace: bool,
     ) -> Result<(), Failure> {
+        let base = self.integration_name(&integration);
         let (added, removed) = self
             .persist(move |db| {
                 let own = db.credentials().map_err(|_| unavailable())?;
@@ -277,11 +289,10 @@ impl Host {
                 let label = label
                     .or_else(|| expired.first().map(|item| item.label.clone()))
                     .unwrap_or_else(|| {
-                        let base = name(&integration);
                         (1..)
                             .map(|n| {
                                 if n == 1 {
-                                    base.into()
+                                    base.clone()
                                 } else {
                                     format!("{base} {n}")
                                 }
@@ -721,11 +732,17 @@ pub async fn access(
         .into_iter()
         .rfind(|item| item.integration == *integration)
     else {
-        return variables(integration)
+        return host
+            .variables(integration)
             .iter()
             .find_map(|name| set(name))
             .map(|key| ready(&key, None))
-            .ok_or_else(|| fail(&format!("Connect {} first", name(integration))));
+            .ok_or_else(|| {
+                fail(&format!(
+                    "Connect {} first",
+                    host.integration_name(integration)
+                ))
+            });
     };
     let value = &account.value;
     let method = Method::of(value).filter(|_| remote.responses());
@@ -821,40 +838,72 @@ async fn renew(host: Shared, key: String) -> Result<Result<Value, String>, Failu
 }
 
 /// Models that can answer now: those without an account of their own, and those connected.
-pub async fn ready(host: &Host) -> Result<Vec<&Endpoint>, Failure> {
-    let entries = host.models.entries.iter();
+pub async fn ready(host: &Host) -> Result<Vec<Arc<Endpoint>>, Failure> {
+    let mut entries = host.models.all();
     let offered = offered(host);
     if offered.is_empty() {
-        return Ok(entries.collect());
+        return Ok(entries);
     }
     let saved = saved(host).await?;
+    let active = |id: &str| saved.iter().rfind(|item| item.integration == id);
     let connected = offered
         .into_keys()
         .filter(|id| {
-            let active = saved.iter().rfind(|item| item.integration == *id);
-            active.map_or_else(
-                || variables(id).iter().any(|name| set(name).is_some()),
+            active(id).map_or_else(
+                || host.variables(id).iter().any(|name| set(name).is_some()),
                 |item| usable(&item.value),
             )
         })
         .collect::<BTreeSet<_>>();
-    Ok(entries
-        .filter(|entry| {
-            let remote = entry.remote.as_ref();
-            remote
-                .and_then(|remote| remote.integration.as_deref())
-                .is_none_or(|id| connected.contains(id))
-        })
-        .collect())
+    // A ChatGPT account opens some of OpenAI's models. An empty list is a mistake, not a refusal.
+    let listed = host.models.catalog.current();
+    let plan = active("openai").and_then(|item| Method::of(&item.value));
+    let plan = plan.and_then(|method| {
+        let list = match method {
+            Method::Sharing => "openai-chatgpt",
+            _ => "openai-codex",
+        };
+        listed.plans.get(list).filter(|models| !models.is_empty())
+    });
+    let configured = host.models.entries.len();
+    let mut position = 0;
+    entries.retain(|entry| {
+        position += 1;
+        let remote = entry.remote.as_ref();
+        let account = remote.and_then(|remote| remote.integration.as_deref());
+        let allowed = position <= configured
+            || account != Some("openai")
+            || plan.is_none_or(|models| models.contains(&entry.id));
+        allowed && account.is_none_or(|id| connected.contains(id))
+    });
+    Ok(entries)
 }
 
 /// The model of a new conversation when none is chosen.
-pub async fn preferred(host: &Host) -> Result<&Endpoint, Failure> {
-    ready(host).await?.into_iter().next().ok_or_else(|| {
+pub async fn preferred(host: &Host) -> Result<Arc<Endpoint>, Failure> {
+    usual(host).await?.ok_or_else(|| {
         failure(
             StatusCode::SERVICE_UNAVAILABLE,
             "ServiceUnavailableError",
             "Connect a provider first",
         )
     })
+}
+
+/// The last model used when it still works, or the first that does.
+pub async fn usual(host: &Host) -> Result<Option<Arc<Endpoint>>, Failure> {
+    let ready = ready(host).await?;
+    let recent = if host.models.catalog.enabled() {
+        host.read(|db| db.recent_model().map_err(|_| unavailable()))
+            .await?
+    } else {
+        None
+    };
+    let recent = recent.and_then(|model| {
+        let same = |entry: &&Arc<Endpoint>| {
+            model["providerID"] == entry.provider.as_str() && model["id"] == entry.id.as_str()
+        };
+        ready.iter().find(same)
+    });
+    Ok(recent.or(ready.first()).cloned())
 }

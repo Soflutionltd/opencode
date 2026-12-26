@@ -305,7 +305,7 @@ pub async fn terminals(input: String) -> Result<()> {
         projects: Default::default(),
         feed: events::Feed::new(config.directory),
         terminals,
-        models: Arc::new(generate::Models::new(vec![])?),
+        models: Arc::new(generate::Models::new(vec![], Default::default())?),
         sources: vec![],
         tools: None,
         shells: Default::default(),

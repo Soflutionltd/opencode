@@ -1,0 +1,175 @@
+//! The model catalog against a local stand-in for models.dev.
+use axum::{Json, Router, http::header, routing::get};
+use serde_json::{Value, json};
+use std::{
+    io::{BufRead, BufReader, Write},
+    path::Path,
+    process::{Child, Command, Stdio},
+    time::Duration,
+};
+
+const PASSWORD: &str = "fixture-launch-password-0123456789abcdef";
+
+fn model(id: &str, day: &str, sdk: &str) -> Value {
+    json!({"id":id,"type":"chat","family":"example","name":format!("Model {id}"),"release_date":day,
+        "modalities":{"input":["text"],"output":["text"]},"capabilities":{"tools":{"supported":id!="chatty"}},
+        "limit":{"context":200000,"output":32000},"cost":{"text":{"input":{"price":3},"output":{"price":15}}},
+        "api":{"main":{"base_url":"https://api.openai.com/v1","sdk":{"opencodeai":format!("@opencode/ai/providers/{sdk}")}}}})
+}
+
+fn source() -> Value {
+    let sdk = "openai/responses";
+    json!({
+        "openai":{"id":"openai","name":"OpenAI","env":["OPENAI_API_KEY"],"models":{
+            "old":model("old","2026-01-01",sdk),"new":model("new","2026-09-01",sdk)}},
+        "example":{"id":"example","name":"Example AI","env":["EXAMPLE_KEY"],"models":{
+            "chatty":model("chatty","2026-05-01","openai-compatible")}},
+        "openai-codex":{"id":"openai-codex","name":"Codex","env":[],"models":{"old":{}}}
+    })
+}
+
+struct Server {
+    process: Child,
+    base: String,
+    http: reqwest::Client,
+}
+
+impl Server {
+    fn open(home: &Path, port: u16, variable: Option<&str>) -> Self {
+        let config = json!({"database":home.join("interactive.sqlite"),"dataDir":home,"password":PASSWORD,
+            "catalog":{"port":port},"interactive":{"directory":home,"tools":true}});
+        let mut command = Command::new(env!("CARGO_BIN_EXE_arccode-server"));
+        command.env_clear().env("HOME", home).current_dir(home);
+        if let Some(name) = variable {
+            command.env(name, "key");
+        }
+        let mut process = command
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null())
+            .spawn()
+            .unwrap();
+        writeln!(process.stdin.as_mut().unwrap(), "{config}").unwrap();
+        let mut line = String::new();
+        BufReader::new(process.stdout.take().unwrap())
+            .read_line(&mut line)
+            .unwrap();
+        let ready: Value = serde_json::from_str(&line).unwrap();
+        Self {
+            process,
+            base: format!("{}/api", ready["url"].as_str().unwrap()),
+            http: reqwest::Client::builder().no_proxy().build().unwrap(),
+        }
+    }
+
+    async fn get(&self, path: &str) -> Value {
+        let request = self.http.get(format!("{}/{path}", self.base));
+        let reply = request.basic_auth("opencode", Some(PASSWORD)).send();
+        reply.await.unwrap().json::<Value>().await.unwrap()["data"].take()
+    }
+
+    async fn post(&self, path: &str, body: Value) -> Value {
+        let request = self.http.post(format!("{}/{path}", self.base)).json(&body);
+        let reply = request.basic_auth("opencode", Some(PASSWORD)).send();
+        let reply = reply.await.unwrap();
+        assert!(reply.status().is_success(), "{path}: {}", reply.status());
+        serde_json::from_str(&reply.text().await.unwrap()).unwrap_or_default()
+    }
+
+    async fn models(&self) -> Vec<String> {
+        let models = self.get("model").await;
+        let models = models.as_array().unwrap().iter();
+        let id = |model: &Value| model["id"].as_str().unwrap().to_owned();
+        models.map(id).collect()
+    }
+}
+
+impl Drop for Server {
+    fn drop(&mut self) {
+        drop(self.process.stdin.take());
+        for _ in 0..300 {
+            if self.process.try_wait().unwrap().is_some() {
+                return;
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        let _ = self.process.kill();
+        let _ = self.process.wait();
+        assert!(std::thread::panicking(), "the server did not stop");
+    }
+}
+
+#[tokio::test]
+async fn models_follow_the_catalog_and_the_accounts() {
+    let answer = || async { ([(header::ETAG, "\"one\"")], Json(source())) };
+    let app = Router::new().route("/experimental/v2.0/api.json", get(answer));
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let task = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+    let home = tempfile::tempdir().unwrap();
+    let home = home.path().canonicalize().unwrap();
+
+    // The first start answers at once and fills in when the download ends.
+    let server = Server::open(&home, port, None);
+    let integrations = async || server.get("integration").await.as_array().unwrap().clone();
+    while integrations().await.is_empty() {
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    let found = integrations().await;
+    assert_eq!(found.len(), 2);
+    assert_eq!(found[0]["name"], "Example AI");
+    assert!(found[0]["methods"].to_string().contains("EXAMPLE_KEY"));
+    assert!(server.models().await.is_empty());
+    assert_eq!(server.get("provider").await, json!([]));
+
+    // A key opens every model of its provider, newest first.
+    let key = json!({"key":"sk-one"});
+    server
+        .post("integration/openai/connect/key", key.clone())
+        .await;
+    assert_eq!(server.models().await, ["new", "old"]);
+    assert_eq!(server.get("provider").await[0]["name"], "OpenAI");
+    let first = server.get("model").await[0].take();
+    assert_eq!(first["name"], "Model new");
+    assert_eq!(first["family"], "example");
+    assert_eq!(first["type"], "chat");
+    assert_eq!(server.get("model?types=chat,image").await[0]["id"], "new");
+    assert_eq!(first["cost"][0]["output"], 15.0);
+    assert_eq!(first["capabilities"]["tools"], true);
+
+    // Without a choice, a conversation follows the last one.
+    assert_eq!(server.get("model/default").await["id"], "new");
+    let chosen = json!({"model":{"providerID":"openai","id":"old"}});
+    server.post("session", chosen).await;
+    assert_eq!(server.get("model/default").await["id"], "old");
+
+    // A ChatGPT account opens fewer models than a key.
+    let account =
+        json!({"type":"oauth","methodID":"chatgpt-browser","access":"a","refresh":"b","expires":0});
+    let account = json!({"integrationID":"openai","value":account});
+    server.post("credential", account).await;
+    assert_eq!(server.models().await, ["old"]);
+    server.post("integration/example/connect/key", key).await;
+    let models = server.get("model").await;
+    assert_eq!(models[0]["id"], "chatty");
+    assert_eq!(models[0]["capabilities"]["tools"], false);
+    drop(server);
+    task.abort();
+    let _ = task.await;
+
+    // The next start needs no network.
+    let server = Server::open(&home, port, None);
+    assert_eq!(server.models().await, ["chatty", "old"]);
+    drop(server);
+
+    // A key in the environment is enough, and a damaged copy is ignored.
+    let other = tempfile::tempdir().unwrap();
+    let other = other.path().canonicalize().unwrap();
+    std::fs::copy(home.join("models.json"), other.join("models.json")).unwrap();
+    let server = Server::open(&other, port, Some("EXAMPLE_KEY"));
+    assert_eq!(server.models().await, ["chatty"]);
+    drop(server);
+    std::fs::write(other.join("models.json"), "{").unwrap();
+    let server = Server::open(&other, port, Some("EXAMPLE_KEY"));
+    assert!(server.models().await.is_empty());
+}

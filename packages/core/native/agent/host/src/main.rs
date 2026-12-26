@@ -4,6 +4,7 @@ mod accounts;
 mod auth;
 mod blobs;
 mod builtin;
+mod catalog;
 mod chatgpt;
 mod clients;
 mod connect;
@@ -380,6 +381,8 @@ struct Start {
     password: String,
     #[serde(default, rename = "localModels")]
     local_models: Vec<generate::Endpoint>,
+    /// Adds the models of models.dev, used through the accounts the user connects.
+    catalog: Option<catalog::Launch>,
     interactive: Option<interactive::Profile>,
     /// A port of this computer that stands in for OpenAI's sign-in, for fixtures.
     #[serde(rename = "signInPort")]
@@ -445,8 +448,12 @@ async fn run() -> Result<(), &'static str> {
         return Err("configuration");
     }
     let auth = Auth::new(&start.password);
-    let models = generate::Models::new(start.local_models)?;
     let live = start.interactive.is_some();
+    let listed = start
+        .catalog
+        .filter(|_| live)
+        .map(|launch| catalog::Catalog::open(&launch, &start.data_dir));
+    let models = generate::Models::new(start.local_models, listed.unwrap_or_default())?;
     if !live
         && models
             .entries
@@ -462,7 +469,7 @@ async fn run() -> Result<(), &'static str> {
     let mut directory = PathBuf::new();
     let mut terminals = terminal::Terminals::default();
     let mut store = if let Some(profile) = start.interactive {
-        if models.entries.is_empty() {
+        if models.entries.is_empty() && !models.catalog.enabled() {
             return Err("no configured models");
         }
         terminals.enabled = profile.terminal;
@@ -479,6 +486,7 @@ async fn run() -> Result<(), &'static str> {
                 .projects
                 .iter()
                 .any(|project| !project.extensions.is_empty()))
+            && !models.catalog.enabled()
             && !models
                 .entries
                 .iter()
@@ -557,6 +565,8 @@ async fn run() -> Result<(), &'static str> {
         .filter(|item| !item.sources.is_empty())
         .map(|item| tokio::spawn(extensions::inventory(item.clone())))
         .collect::<Vec<_>>();
+    let following = (host.models.catalog.enabled() && !inspect)
+        .then(|| tokio::spawn(catalog::follow(host.clone())));
     let app = router(host.clone());
     writeln!(
         io::stdout(),
@@ -588,6 +598,10 @@ async fn run() -> Result<(), &'static str> {
     }
     if let Some(lock) = &host.interactive {
         interactive::drained(lock).await;
+    }
+    if let Some(task) = following {
+        task.abort();
+        let _ = task.await;
     }
     host.accounts.stop().await;
     for item in std::iter::once(&host).chain(host.projects.values()) {

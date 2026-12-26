@@ -1,4 +1,4 @@
-use super::{Failure, Reply, Shared, failure, invalid};
+use super::{Failure, Reply, Shared, catalog::Catalog, failure, invalid};
 use arccode_agent_runtime::local;
 use axum::{
     Json,
@@ -7,7 +7,7 @@ use axum::{
 };
 use serde::Deserialize;
 use serde_json::json;
-use std::collections::HashSet;
+use std::{collections::HashSet, sync::Arc};
 use tokio::sync::Semaphore;
 
 #[derive(Deserialize)]
@@ -23,13 +23,40 @@ pub struct Endpoint {
     pub(super) client: Option<super::clients::Client>,
     pub(super) remote: Option<super::remote::Remote>,
 }
+impl Endpoint {
+    /// A model of the catalog, used through the account of its provider.
+    pub(super) fn listed(provider: &str, model: super::catalog::Model) -> Self {
+        Self {
+            provider: provider.into(),
+            id: model.id.clone(),
+            stream: false,
+            port: None,
+            client: None,
+            remote: Some(super::remote::Remote::connected(
+                model.api,
+                model.base.clone(),
+                provider,
+            )),
+            catalog: Some(model.into()),
+        }
+    }
+
+    /// Whether tools can be offered. Clients with their own tool protocol never receive ours.
+    pub(super) fn callable(&self) -> bool {
+        self.client.is_none()
+            && !self.stream
+            && self.catalog.as_ref().is_none_or(|catalog| catalog.tools)
+    }
+}
 pub struct Models {
-    pub(super) entries: Vec<Endpoint>,
+    /// Those of the launch configuration.
+    pub(super) entries: Vec<Arc<Endpoint>>,
+    pub(super) catalog: Catalog,
     pub(super) slots: Semaphore,
     pub(super) workers: Semaphore,
 }
 impl Models {
-    pub fn new(entries: Vec<Endpoint>) -> Result<Self, &'static str> {
+    pub fn new(entries: Vec<Endpoint>, catalog: Catalog) -> Result<Self, &'static str> {
         let mut keys = HashSet::new();
         let mut profiles = HashSet::new();
         let mut external = HashSet::new();
@@ -37,7 +64,7 @@ impl Models {
             if entry
                 .catalog
                 .as_ref()
-                .is_some_and(|limits| limits.output > limits.context)
+                .is_some_and(|limits| limits.output == 0 || limits.output > limits.context.get())
             {
                 return Err("invalid model limits");
             }
@@ -77,10 +104,22 @@ impl Models {
             }
         }
         Ok(Self {
-            entries,
+            entries: entries.into_iter().map(Arc::new).collect(),
+            catalog,
             slots: Semaphore::new(4),
             workers: Semaphore::new(4),
         })
+    }
+
+    /// Every known model. A configured one hides its catalog entry.
+    pub fn all(&self) -> Vec<Arc<Endpoint>> {
+        let listed = self.catalog.current();
+        let own = |entry: &&Arc<Endpoint>| {
+            let same = |own: &Arc<Endpoint>| own.provider == entry.provider && own.id == entry.id;
+            !self.entries.iter().any(same)
+        };
+        let listed = listed.models.iter().filter(own);
+        self.entries.iter().chain(listed).cloned().collect()
     }
 }
 #[derive(Deserialize)]
@@ -105,8 +144,9 @@ fn unavailable() -> Failure {
         "Local generation unavailable",
     )
 }
-pub(super) fn select(models: &Models, requested: Option<Model>) -> Result<&Endpoint, Failure> {
-    let default = models.entries.first().ok_or_else(unavailable)?;
+pub(super) fn select(models: &Models, requested: Option<Model>) -> Result<Arc<Endpoint>, Failure> {
+    let known = models.all();
+    let default = known.first().ok_or_else(unavailable)?;
     let entry = if let Some(model) = requested {
         let error = |tag: &str, status: StatusCode| {
             Failure(
@@ -114,15 +154,10 @@ pub(super) fn select(models: &Models, requested: Option<Model>) -> Result<&Endpo
                 json!({"_tag":tag,"providerID":model.provider,"modelID":model.id,"message":"Local model unavailable"}),
             )
         };
-        if !models
-            .entries
-            .iter()
-            .any(|entry| entry.provider == model.provider)
-        {
+        if !known.iter().any(|entry| entry.provider == model.provider) {
             return Err(error("ProviderNotFoundError", StatusCode::NOT_FOUND));
         }
-        let entry = models
-            .entries
+        let entry = known
             .iter()
             .find(|entry| entry.provider == model.provider && entry.id == model.id)
             .ok_or_else(|| error("ModelNotFoundError", StatusCode::NOT_FOUND))?;
@@ -140,7 +175,7 @@ pub(super) fn select(models: &Models, requested: Option<Model>) -> Result<&Endpo
     } else {
         default
     };
-    Ok(entry)
+    Ok(entry.clone())
 }
 pub async fn text(State(host): State<Shared>, input: Result<Json<Input>, JsonRejection>) -> Reply {
     let Json(input) = input.map_err(|_| invalid())?;
@@ -151,8 +186,8 @@ pub async fn text(State(host): State<Shared>, input: Result<Json<Input>, JsonRej
     };
     let _slot = models.slots.try_acquire().map_err(|_| unavailable())?;
     if let Some(remote) = &entry.remote {
-        let access = super::connect::access(&host, entry, remote, None).await?;
-        let text = remote.text(entry, &access, input.prompt).await?;
+        let access = super::connect::access(&host, &entry, remote, None).await?;
+        let text = remote.text(&entry, &access, input.prompt).await?;
         return Ok(Json(json!({"data":{"text":text}})));
     }
     let text = local::generate(
@@ -192,7 +227,7 @@ mod tests {
                 serde_json::json!({"id":"default","providerID":id,"port":9001}),
             )
             .unwrap();
-            assert!(super::Models::new(vec![model]).is_err());
+            assert!(super::Models::new(vec![model], Default::default()).is_err());
         }
     }
 }

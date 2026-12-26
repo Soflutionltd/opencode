@@ -18,7 +18,7 @@ use opencode_ai::{
     },
 };
 use reqwest::Url;
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::{
     sync::{Arc, LazyLock},
@@ -28,9 +28,9 @@ use std::{
 const RETRIES: u32 = 3;
 const LIMIT: usize = 4 * 1024 * 1024;
 
-#[derive(Deserialize, Clone, Copy, PartialEq)]
+#[derive(Deserialize, Serialize, Clone, Copy, PartialEq)]
 #[serde(rename_all = "kebab-case")]
-enum Api {
+pub enum Api {
     Openai,
     Anthropic,
     Google,
@@ -118,6 +118,15 @@ impl Remote {
         endpoint && !source.trim().is_empty() && !source.chars().any(char::is_control)
     }
 
+    pub fn connected(api: Api, base: String, integration: &str) -> Self {
+        Self {
+            api,
+            base: Some(base),
+            key: None,
+            integration: Some(integration.into()),
+        }
+    }
+
     /// Speaks OpenAI's own API, the only one a ChatGPT account opens.
     pub fn responses(&self) -> bool {
         self.api == Api::Openai
@@ -125,7 +134,10 @@ impl Remote {
 
     fn model(&self, access: &Access, provider: &str, id: &str) -> Model {
         let codex = matches!(access.plan, Some(Plan::Codex(_))).then_some(CODEX);
-        let base = self.base.as_deref().or(codex);
+        // The catalog names the address OpenAI keys use, which a Codex account does not.
+        let own = self.base.as_deref();
+        let own = own.filter(|base| codex.is_none() || *base != "https://api.openai.com/v1");
+        let base = own.or(codex);
         macro_rules! build {
             ($handle:expr) => {{
                 let handle = $handle.api_key(access.key.clone());
@@ -220,10 +232,12 @@ impl Remote {
                 options = options.header(*name, sid);
             }
         }
+        // Measured before the request is built: the limit is part of it.
+        let size = serde_json::to_vec(&request.messages).map_or(0, |body| body.len());
         let mut request = request.http(options);
         // OpenAI counts a requested limit against rate limits, and ChatGPT refuses one.
         if let Some(limits) = endpoint.catalog.as_ref().filter(|_| !self.responses()) {
-            request = request.max_tokens(limits.output.get().into());
+            request = request.max_tokens(room(limits, size).into());
         }
         let mut attempt = 0;
         loop {
@@ -264,6 +278,17 @@ impl Remote {
             tokio::time::sleep(delay).await;
         }
     }
+}
+
+/// The reply a model may write: many share one window between the prompt and the reply.
+fn room(limits: &super::desktop::Catalog, prompt: usize) -> u32 {
+    let wanted = match limits.output {
+        0 => 32_000,
+        known => known,
+    };
+    // Three bytes a token overestimates most prompts, so the total stays within the window.
+    let prompt = u32::try_from(prompt / 3).unwrap_or(u32::MAX);
+    wanted.min(limits.context.get().saturating_sub(prompt).max(1024))
 }
 
 enum Stop {

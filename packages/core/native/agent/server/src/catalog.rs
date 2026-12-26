@@ -136,6 +136,14 @@ impl Store {
     pub fn session_project(&self, id: &str) -> Result<Option<String>> {
         self.0.prepare_cached("SELECT s.project_id FROM session_v2 s JOIN project p ON s.project_id=p.id AND s.directory=p.worktree WHERE s.id=?")?.query_row([id],|row|row.get(0)).optional()
     }
+    /// The model of the last conversation used, leaving out subagents and archived ones.
+    pub fn recent_model(&self) -> Result<Option<Value>> {
+        self.0
+            .prepare_cached("SELECT model FROM session_v2 WHERE parent_id IS NULL AND time_archived IS NULL AND model IS NOT NULL ORDER BY time_updated DESC LIMIT 1")?
+            .query_row([], |row| row.get::<_, String>(0))
+            .optional()
+            .map(|text| text.and_then(|text| serde_json::from_str(&text).ok()))
+    }
     pub fn session_exists(&self, id: &str) -> Result<bool> {
         self.0
             .prepare_cached("SELECT 1 FROM session_v2 WHERE id=?")?

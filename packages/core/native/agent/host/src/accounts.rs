@@ -1,5 +1,5 @@
 //! Account identities are opaque aliases. Only the trusted launcher supplies paths.
-use super::{Reply, Shared, failure, generate::Models, terminal::Scope};
+use super::{Failure, Reply, Shared, failure, generate::Models, terminal::Scope};
 use axum::{
     Json,
     extract::{Path, Query, State},
@@ -20,13 +20,19 @@ pub fn bindings(models: &Models) -> Vec<(&str, Vec<u8>)> {
         })
         .collect()
 }
-fn catalog(host: &Shared) -> BTreeMap<&str, Value> {
+/// Configured providers, and those of the catalog that can answer now.
+async fn catalog(host: &Shared) -> Result<BTreeMap<String, Value>, Failure> {
     let mut providers = BTreeMap::new();
-    for entry in &host.models.entries {
+    let ready = super::connect::ready(host).await?;
+    for entry in host.models.entries.iter().chain(&ready) {
         let id = entry.provider.as_str();
+        if providers.contains_key(id) {
+            continue;
+        }
         let mut info = json!({"id":id,"name":id,"activation":"enabled","package":"arccode:local"});
         if let Some(integration) = entry.remote.as_ref().and_then(|r| r.integration.as_ref()) {
             info["integrationID"] = json!(integration);
+            info["name"] = json!(host.integration_name(integration));
         }
         if let Some(client) = &entry.client {
             let canonical = client.provider();
@@ -43,14 +49,14 @@ fn catalog(host: &Shared) -> BTreeMap<&str, Value> {
                 info["experimental"] = json!({"identity":account.id});
             }
         }
-        providers.insert(id, info);
+        providers.insert(id.to_owned(), info);
     }
-    providers
+    Ok(providers)
 }
 pub async fn list(State(host): State<Shared>, Query(scope): Query<Scope>) -> Reply {
     let host = scope.select(&host)?;
     Ok(Json(
-        json!({"location":{"directory":host.feed.directory},"data":catalog(&host).into_values().collect::<Vec<_>>()}),
+        json!({"location":{"directory":host.feed.directory},"data":catalog(&host).await?.into_values().collect::<Vec<_>>()}),
     ))
 }
 pub async fn one(
@@ -59,13 +65,16 @@ pub async fn one(
     Query(scope): Query<Scope>,
 ) -> Reply {
     let host = scope.select(&host)?;
-    let info = catalog(&host).remove(provider.as_str()).ok_or_else(|| {
-        failure(
-            StatusCode::NOT_FOUND,
-            "ProviderNotFoundError",
-            "Unknown provider",
-        )
-    })?;
+    let info = catalog(&host)
+        .await?
+        .remove(provider.as_str())
+        .ok_or_else(|| {
+            failure(
+                StatusCode::NOT_FOUND,
+                "ProviderNotFoundError",
+                "Unknown provider",
+            )
+        })?;
     Ok(Json(
         json!({"location":{"directory":host.feed.directory},"data":info}),
     ))

@@ -170,7 +170,7 @@ action and resource rule applies per resource. Denial takes priority over
 confirmation and approval across resources. Resolve pending approvals before
 changing rules. Post an idle watermark to `/api/session/{session}/view`.
 
-At least one `localModels` entry is required. Create a session with
+At least one `localModels` entry or `catalog` is required. Create a session with
 `POST /api/session` and an optional `model` selected from the allowlist.
 Submit `{ text, id?, delivery? }` to `POST /api/session/{session}/prompt`.
 Admission is durable and duplicate user message IDs preserve the first input.
@@ -298,12 +298,33 @@ OpenAI stays selected and asks to connect again, so another account never
 takes over unnoticed. Removing a "Sign in with ChatGPT" account signs it out at
 OpenAI first. A Codex account is only forgotten here, as on the main server.
 
-Compared with the main server, Google and Claude subscriptions, other providers' own sign-ins, keys that need a form, command
-and external methods and the managed connection policy are missing. Models come
-from the launch configuration instead of the catalog, so a model outside the
-ChatGPT plan is listed and fails when used.
+Compared with the main server, Google and Claude subscriptions, other
+providers' own sign-ins, keys that need a form, command and external methods
+and the managed connection policy are missing.
 `signInPort` in the launch object replaces OpenAI's sign-in with a loopback
 port, for fixtures.
+
+### Model catalog
+
+Add `catalog: {}` to the launch object to use the models of models.dev, in
+addition to `localModels` or instead of them. Each provider becomes an
+integration, and its models are listed newest first once it has an account or
+its environment variable. A ChatGPT account lists only the models of its plan.
+A `localModels` entry hides the catalog entry with the same provider and ID.
+Without an explicit choice, a new conversation uses the model of the last one.
+
+The catalog is checked every five minutes and downloaded only when it changed.
+A reduced copy in `models.json` in the data directory serves the next start,
+offline too. The very first start lists nothing until the download ends: the
+main server ships a snapshot for that case, this one does not yet.
+
+Only models reached through OpenAI Responses, Anthropic, Google or OpenAI
+compatible APIs at a complete HTTPS address are kept. Providers with their own
+request code (OpenRouter, Amazon Bedrock, Azure, Vertex, Mistral and others),
+GitHub Copilot, free models without an account, speeds and modes such as
+`-fast`, promotions, reasoning variants, image input and the list ChatGPT
+returns for one account are not supported yet. `catalog.port` replaces
+models.dev with a loopback port, for fixtures.
 
 ### Live events and terminals
 
@@ -389,7 +410,8 @@ CLI download and Node-API bridge in build-app.sh. A standard internal build
 can select the same path at launch with `ARCCODE_NATIVE_SERVER=1`.
 The server and worker must be executable siblings of the desktop binary.
 This path requires a dedicated absolute `RUNE_DIRS_ROOT`. Supply a trusted
-`native.json` in that directory with just `interactive` and `localModels`.
+`native.json` in that directory with just `interactive`, `localModels` and
+`catalog`.
 The desktop creates its own data directory and generates a new password
 in memory. The startup pipe remains open until shutdown. A missing server,
 version mismatch or invalid launch configuration fails without switching
@@ -406,8 +428,8 @@ window. It launches a disposable server with temporary storage, no extension
 activation and no terminals. It does not open the profile's database.
 
 Desktop integration still needs the existing service for legacy profiles,
-persistent terminal handoff and snapshots, full permissions, the model catalog
-and remaining sign-ins, provider streaming and the full plugin lifecycle.
+persistent terminal handoff and snapshots, full permissions, the remaining
+providers and sign-ins, provider streaming and the full plugin lifecycle.
 Keep live profiles on the existing service until compatibility is verified.
 
 ### Measurement

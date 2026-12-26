@@ -10,9 +10,42 @@ use serde_json::{Value, json};
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Catalog {
-    released: std::num::NonZeroU64,
+    released: u64,
     pub(super) context: std::num::NonZeroU32,
-    pub(super) output: std::num::NonZeroU32,
+    /// Zero when the models.dev catalog does not know it.
+    pub(super) output: u32,
+    #[serde(skip)]
+    name: Option<String>,
+    #[serde(skip)]
+    family: Option<String>,
+    #[serde(skip)]
+    status: Option<String>,
+    #[serde(skip)]
+    cost: Vec<Value>,
+    #[serde(skip, default = "yes")]
+    pub(super) tools: bool,
+}
+
+fn yes() -> bool {
+    true
+}
+
+impl From<super::catalog::Model> for Catalog {
+    fn from(model: super::catalog::Model) -> Self {
+        Self {
+            released: model.released.max(0) as u64,
+            context: model
+                .context
+                .try_into()
+                .unwrap_or(std::num::NonZeroU32::MIN),
+            output: model.output,
+            name: Some(model.name),
+            family: model.family,
+            status: Some(model.status),
+            cost: model.cost,
+            tools: model.tools,
+        }
+    }
 }
 
 #[derive(Deserialize)]
@@ -34,15 +67,17 @@ fn model(host: &Shared, entry: &super::generate::Endpoint) -> Result<Value, supe
     let name = match &entry.client {
         Some(client) if client.provider() == "codex" => "ChatGPT",
         Some(_) => "Claude",
-        None => &entry.id,
+        None => catalog.name.as_ref().unwrap_or(&entry.id),
     };
-    Ok(
-        json!({"id":entry.id,"modelID":entry.id,"providerID":entry.provider,
-        "time":{"released":catalog.released},"limit":{"context":catalog.context,"output":catalog.output},"cost":[],
-        "type":"language","name":name,"enabled":true,"status":"active",
+    let mut info = json!({"id":entry.id,"modelID":entry.id,"providerID":entry.provider,
+        "time":{"released":catalog.released},"limit":{"context":catalog.context,"output":catalog.output},"cost":catalog.cost,
+        "type":"chat","name":name,"enabled":true,"status":catalog.status.as_deref().unwrap_or("active"),
         "variants":[{"id":"default"}],
-        "capabilities":{"tools":(!host.sources.is_empty() || host.tools.is_some()) && entry.client.is_none() && !entry.stream,"input":["text"],"output":["text"]}}),
-    )
+        "capabilities":{"tools":(!host.sources.is_empty() || host.tools.is_some()) && entry.callable(),"input":["text"],"output":["text"]}});
+    if let Some(family) = &catalog.family {
+        info["family"] = json!(family);
+    }
+    Ok(info)
 }
 
 pub async fn models(State(host): State<Shared>, Query(filter): Query<Filter>) -> Reply {
@@ -54,9 +89,9 @@ pub async fn models(State(host): State<Shared>, Query(filter): Query<Filter>) ->
             filter
                 .types
                 .as_deref()
-                .is_none_or(|kind| kind == "language")
+                .is_none_or(|kinds| kinds.split(',').any(|kind| kind == "chat"))
         })
-        .map(|entry| model(&host, entry))
+        .map(|entry| model(&host, &entry))
         .collect::<Result<Vec<_>, _>>()?;
     Ok(Json(
         json!({"location":{"directory":host.feed.directory},"data":entries}),
@@ -66,8 +101,8 @@ pub async fn models(State(host): State<Shared>, Query(filter): Query<Filter>) ->
 pub async fn preferred(State(host): State<Shared>, Query(scope): Query<Scope>) -> Reply {
     let host = scope.select(&host)?;
     let mut reply = json!({"location":{"directory":host.feed.directory}});
-    if let Some(entry) = super::connect::ready(&host).await?.first() {
-        reply["data"] = model(&host, entry)?;
+    if let Some(entry) = super::connect::usual(&host).await? {
+        reply["data"] = model(&host, &entry)?;
     }
     Ok(Json(reply))
 }

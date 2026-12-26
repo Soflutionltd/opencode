@@ -393,7 +393,7 @@ async fn run(host: &Shared, sid: &str, mut step: Step) -> Result<(String, String
         Some(serde_json::from_value(step.model.clone()).map_err(|_| invalid())?),
     )?;
     // Clients with their own tool protocol must never receive local plugin definitions.
-    let callable = selected.client.is_none() && !selected.stream;
+    let callable = selected.callable();
     let builtin = host.tools.as_ref().filter(|_| callable);
     let sources = if !callable {
         &[][..]
@@ -438,7 +438,7 @@ async fn run(host: &Shared, sid: &str, mut step: Step) -> Result<(String, String
                 .acquire()
                 .await
                 .map_err(|_| unavailable())?;
-            infer(host, sid, &mid, selected, &step, &tools, prompt.as_deref()).await?
+            infer(host, sid, &mid, &selected, &step, &tools, prompt.as_deref()).await?
         };
         if turn.calls.is_empty() {
             tools.close().await.map_err(|_| unavailable())?;
@@ -720,7 +720,7 @@ mod tests {
             accounts: Default::default(),
             project: "global".into(),
             projects: Default::default(),
-            models: Arc::new(generate::Models::new(vec![]).unwrap()),
+            models: Arc::new(generate::Models::new(vec![], Default::default()).unwrap()),
             interactive: Some(Default::default()),
             feed: crate::events::Feed::new(Default::default()),
             terminals: Default::default(),

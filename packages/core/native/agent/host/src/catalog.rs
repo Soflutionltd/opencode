@@ -1,0 +1,508 @@
+//! Models and prices from models.dev, for the providers whose API this service speaks.
+use super::{Host, Shared, generate::Endpoint, remote::Api};
+use indexmap::IndexMap;
+use serde::{Deserialize, Serialize};
+use serde_json::{Value, json, value::RawValue};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    io::Write,
+    num::NonZeroU16,
+    path::{Path, PathBuf},
+    sync::{Arc, PoisonError, RwLock},
+    time::Duration,
+};
+
+const SOURCE: &str = "https://models.opencode.ai";
+const QUERY: &str = "/experimental/v2.0/api.json?type=chat&include=openai-codex,openai-chatgpt";
+const EVERY: Duration = Duration::from_secs(5 * 60);
+const LIMIT: usize = 64 * 1024 * 1024;
+/// Deprecated names of other providers, and providers that need more than a key.
+const SKIPPED: [&str; 5] = [
+    "azure-cognitive-services",
+    "google-vertex-anthropic",
+    "github-copilot",
+    "codex",
+    "claude",
+];
+
+/// Asks for the catalog at launch.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Launch {
+    /// A port of this computer that stands in for models.dev, for fixtures.
+    port: Option<NonZeroU16>,
+}
+
+/// What is kept on disk: only what this service uses, a fraction of the source.
+#[derive(Serialize, Deserialize, Default)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct Saved {
+    /// The service that wrote it: another one may read the source differently.
+    version: String,
+    etag: Option<String>,
+    providers: Vec<Provider>,
+    /// The OpenAI models each kind of ChatGPT account opens.
+    plans: BTreeMap<String, BTreeSet<String>>,
+}
+
+#[derive(Serialize, Deserialize)]
+pub struct Provider {
+    pub id: String,
+    pub name: String,
+    /// Environment variables that hold its key.
+    pub env: Vec<String>,
+    models: Vec<Model>,
+}
+
+#[derive(Serialize, Deserialize, Clone)]
+pub struct Model {
+    pub id: String,
+    pub name: String,
+    /// Pickers show the newest model of each family first.
+    pub family: Option<String>,
+    pub api: Api,
+    pub base: String,
+    pub released: i64,
+    pub context: u32,
+    /// Zero when unknown.
+    pub output: u32,
+    pub tools: bool,
+    pub status: String,
+    pub cost: Vec<Value>,
+}
+
+#[derive(Default)]
+pub struct Loaded {
+    pub providers: BTreeMap<String, Provider>,
+    /// Newest first.
+    pub models: Vec<Arc<Endpoint>>,
+    pub plans: BTreeMap<String, BTreeSet<String>>,
+}
+
+impl From<Saved> for Loaded {
+    fn from(saved: Saved) -> Self {
+        let mut models = Vec::new();
+        let mut providers = BTreeMap::new();
+        for mut provider in saved.providers {
+            for model in std::mem::take(&mut provider.models) {
+                models.push((model.released, Endpoint::listed(&provider.id, model)));
+            }
+            providers.insert(provider.id.clone(), provider);
+        }
+        models.sort_by_key(|(released, _)| std::cmp::Reverse(*released));
+        Self {
+            providers,
+            models: models
+                .into_iter()
+                .map(|(_, model)| Arc::new(model))
+                .collect(),
+            plans: saved.plans,
+        }
+    }
+}
+
+/// The current catalog, replaced as a whole by each refresh.
+#[derive(Default)]
+pub struct Catalog {
+    source: Option<(String, PathBuf)>,
+    etag: tokio::sync::Mutex<Option<String>>,
+    loaded: RwLock<Arc<Loaded>>,
+}
+
+impl Catalog {
+    /// Starts with what the last refresh left on disk.
+    pub fn open(launch: &Launch, storage: &Path) -> Self {
+        let source = match launch.port {
+            Some(port) => format!("http://127.0.0.1:{port}"),
+            None => SOURCE.into(),
+        };
+        let file = storage.join("models.json");
+        let saved = std::fs::read(&file)
+            .ok()
+            .and_then(|bytes| serde_json::from_slice::<Saved>(&bytes).ok())
+            .filter(|saved| saved.version == env!("CARGO_PKG_VERSION"))
+            .unwrap_or_default();
+        Self {
+            source: Some((source, file)),
+            etag: tokio::sync::Mutex::new(saved.etag.clone()),
+            loaded: RwLock::new(Arc::new(saved.into())),
+        }
+    }
+
+    pub fn enabled(&self) -> bool {
+        self.source.is_some()
+    }
+
+    pub fn current(&self) -> Arc<Loaded> {
+        self.loaded
+            .read()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone()
+    }
+
+    /// True when the catalog changed.
+    async fn refresh(&self, http: &reqwest::Client) -> Result<bool, &'static str> {
+        let Some((source, file)) = &self.source else {
+            return Ok(false);
+        };
+        let mut etag = self.etag.lock().await;
+        let mut request = http.get(format!("{source}{QUERY}"));
+        if let Some(etag) = &*etag {
+            request = request.header("if-none-match", etag);
+        }
+        let mut reply = request.send().await.map_err(|_| "network")?;
+        if reply.status() == reqwest::StatusCode::NOT_MODIFIED {
+            return Ok(false);
+        }
+        if !reply.status().is_success() {
+            return Err("status");
+        }
+        let fresh = reply.headers().get("etag");
+        let fresh = fresh.and_then(|tag| tag.to_str().ok()).map(str::to_owned);
+        let mut body = Vec::new();
+        while let Some(chunk) = reply.chunk().await.map_err(|_| "network")? {
+            if body.len() + chunk.len() > LIMIT {
+                return Err("size");
+            }
+            body.extend_from_slice(&chunk);
+        }
+        let (file, tag) = (file.clone(), fresh.clone());
+        let work = tokio::task::spawn_blocking(move || {
+            let mut saved = reduce(&body)?;
+            drop(body);
+            saved.etag = tag;
+            // Without its copy the next start only has to download it again.
+            if let Err(error) = store(&file, &saved) {
+                eprintln!("ArcCode cannot keep the model catalog: {error}");
+            }
+            Some(Loaded::from(saved))
+        });
+        let loaded = work.await.map_err(|_| "worker")?.ok_or("format")?;
+        *self.loaded.write().unwrap_or_else(PoisonError::into_inner) = Arc::new(loaded);
+        *etag = fresh;
+        Ok(true)
+    }
+}
+
+/// Keeps the catalog current until the service stops.
+pub async fn follow(host: Shared) {
+    let http = reqwest::Client::builder()
+        .user_agent(concat!(
+            "opencode/arccode/",
+            env!("CARGO_PKG_VERSION"),
+            "/arccode"
+        ))
+        .timeout(Duration::from_secs(60))
+        .gzip(true)
+        .build();
+    let Ok(http) = http else {
+        eprintln!("ArcCode cannot refresh the model catalog");
+        return;
+    };
+    loop {
+        match host.models.catalog.refresh(&http).await {
+            Ok(true) => host.listed(),
+            Ok(false) => {}
+            Err(stage) => eprintln!("ArcCode cannot refresh the model catalog: {stage}"),
+        }
+        tokio::time::sleep(EVERY).await;
+    }
+}
+
+impl Host {
+    fn listed(&self) {
+        for feed in std::iter::once(&self.feed).chain(self.projects.values().map(|p| &p.feed)) {
+            for kind in ["integration.updated", "provider.updated", "model.updated"] {
+                feed.send(kind, &json!({}));
+            }
+        }
+    }
+}
+
+/// Replaced in one step, so a crash never leaves half a file.
+fn store(file: &Path, saved: &Saved) -> std::io::Result<()> {
+    let folder = file.parent().unwrap_or(Path::new("."));
+    let mut copy = tempfile::NamedTempFile::new_in(folder)?;
+    copy.write_all(&serde_json::to_vec(saved)?)?;
+    copy.persist(file)?;
+    Ok(())
+}
+
+#[derive(Deserialize)]
+struct SourceProvider<'a> {
+    id: String,
+    name: String,
+    env: Vec<String>,
+    /// In the order of the source, which decides between models of the same day.
+    #[serde(borrow)]
+    models: IndexMap<String, &'a RawValue>,
+}
+
+#[derive(Deserialize)]
+struct SourceModel {
+    id: String,
+    #[serde(rename = "type")]
+    kind: String,
+    name: String,
+    family: Option<String>,
+    release_date: String,
+    status: Option<String>,
+    modalities: Modalities,
+    capabilities: Capabilities,
+    #[serde(default)]
+    limit: Limits,
+    cost: Option<Cost>,
+    /// In the order of preference of the source.
+    api: IndexMap<String, Value>,
+    recommended_api: Option<String>,
+}
+#[derive(Deserialize)]
+struct Modalities {
+    input: Vec<String>,
+    output: Vec<String>,
+}
+#[derive(Deserialize)]
+struct Capabilities {
+    tools: Supported,
+}
+#[derive(Deserialize)]
+struct Supported {
+    supported: bool,
+}
+#[derive(Deserialize, Default)]
+struct Limits {
+    context: Option<f64>,
+    output: Option<f64>,
+}
+
+#[derive(Deserialize)]
+struct Cost {
+    text: Option<Text>,
+}
+#[derive(Deserialize)]
+struct Text {
+    input: Option<Side>,
+    output: Option<Side>,
+}
+#[derive(Deserialize)]
+struct Side {
+    unit: Option<String>,
+    price: f64,
+    #[serde(default)]
+    cache: Cache,
+    #[serde(default)]
+    overrides: Vec<Override>,
+}
+#[derive(Deserialize, Default)]
+struct Cache {
+    read: Option<f64>,
+    write: Option<Fee>,
+    explicit: Option<Explicit>,
+}
+#[derive(Deserialize)]
+struct Explicit {
+    write: Option<Fee>,
+}
+/// One price, or one for each lifetime of the cache.
+#[derive(Deserialize)]
+#[serde(untagged)]
+enum Fee {
+    Single(f64),
+    Each(IndexMap<String, f64>),
+}
+#[derive(Deserialize)]
+struct Override {
+    when: BTreeMap<String, Value>,
+    price: Option<f64>,
+    #[serde(default)]
+    cache: Cache,
+}
+
+impl Cache {
+    /// There is a single write price here: the first one listed.
+    fn write(&self) -> Option<f64> {
+        let explicit = self.explicit.as_ref().and_then(|own| own.write.as_ref());
+        [self.write.as_ref(), explicit]
+            .into_iter()
+            .flatten()
+            .find_map(|write| match write {
+                Fee::Single(price) => Some(*price),
+                Fee::Each(prices) => prices.values().next().copied(),
+            })
+    }
+}
+
+/// Entries this service cannot read are skipped, never fatal. An unusable answer gives nothing.
+fn reduce(body: &[u8]) -> Option<Saved> {
+    let source: BTreeMap<String, &RawValue> = serde_json::from_slice(body).ok()?;
+    let mut saved = Saved {
+        version: env!("CARGO_PKG_VERSION").into(),
+        ..Saved::default()
+    };
+    for raw in source.values() {
+        let Ok(provider) = serde_json::from_str::<SourceProvider>(raw.get()) else {
+            continue;
+        };
+        if matches!(provider.id.as_str(), "openai-codex" | "openai-chatgpt") {
+            let models = provider.models.into_keys().collect();
+            saved.plans.insert(provider.id, models);
+            continue;
+        }
+        if SKIPPED.contains(&provider.id.as_str())
+            || ["codex.", "claude."]
+                .iter()
+                .any(|own| provider.id.starts_with(own))
+        {
+            continue;
+        }
+        let models = provider.models.values();
+        let models = models
+            .filter_map(|raw| model(serde_json::from_str(raw.get()).ok()?))
+            .collect::<Vec<_>>();
+        if !models.is_empty() && !provider.env.is_empty() {
+            saved.providers.push(Provider {
+                id: provider.id,
+                name: provider.name,
+                env: provider.env,
+                models,
+            });
+        }
+    }
+    (!saved.providers.is_empty()).then_some(saved)
+}
+
+fn model(source: SourceModel) -> Option<Model> {
+    let text = |kinds: &[String]| kinds.is_empty() || kinds.iter().any(|k| k.starts_with("text"));
+    if source.kind != "chat"
+        || source.status.as_deref() == Some("deprecated")
+        || !text(&source.modalities.input)
+        || !text(&source.modalities.output)
+    {
+        return None;
+    }
+    let speaks = |entry: &Value| {
+        let api = match entry["sdk"]["opencodeai"].as_str()? {
+            "@opencode/ai/providers/openai/responses" => Api::Openai,
+            "@opencode/ai/providers/anthropic" => Api::Anthropic,
+            "@opencode/ai/providers/google" => Api::Google,
+            "@opencode/ai/providers/openai-compatible" => Api::OpenaiCompatible,
+            _ => return None,
+        };
+        // An address to complete needs settings this service does not ask for yet.
+        let base = entry["base_url"].as_str()?;
+        let plain = base.starts_with("https://") && !base.contains(['$', '{', '?', '#', '@']);
+        plain.then(|| (api, base.to_owned()))
+    };
+    let recommended = source
+        .recommended_api
+        .and_then(|name| source.api.get(&name));
+    let (api, base) = recommended
+        .and_then(speaks)
+        .or_else(|| source.api.values().find_map(speaks))?;
+    let context = source.limit.context.filter(|size| *size >= 1.0)? as u32;
+    let released = chrono::NaiveDate::parse_from_str(&source.release_date, "%Y-%m-%d");
+    let released = released.ok().and_then(|day| day.and_hms_opt(0, 0, 0));
+    Some(Model {
+        id: source.id,
+        name: source.name,
+        family: source.family,
+        api,
+        base,
+        released: released.map_or(0, |at| at.and_utc().timestamp_millis()),
+        context,
+        output: (source.limit.output.unwrap_or_default() as u32).min(context),
+        tools: source.capabilities.tools.supported,
+        status: match source.status.as_deref() {
+            Some(status @ ("alpha" | "beta")) => status.into(),
+            _ => "active".into(),
+        },
+        cost: cost(source.cost.and_then(|cost| cost.text)),
+    })
+}
+
+/// Prices per million text tokens, then the ones that replace them for long prompts.
+fn cost(text: Option<Text>) -> Vec<Value> {
+    let priced = |side: &Side| matches!(side.unit.as_deref(), None | Some("token"));
+    let sides = text.and_then(|text| text.input.zip(text.output));
+    let Some((input, output)) = sides.filter(|(one, two)| priced(one) && priced(two)) else {
+        return vec![json!({"input":0,"output":0,"cache":{"read":0,"write":0}})];
+    };
+    let base = json!({"input":input.price,"output":output.price,
+        "cache":{"read":input.cache.read.unwrap_or_default(),"write":input.cache.write().unwrap_or_default()}});
+    let mut tiers = BTreeMap::new();
+    let changes = input.overrides.iter().map(|change| (change, "input"));
+    let changes = changes.chain(output.overrides.iter().map(|change| (change, "output")));
+    for (change, side) in changes {
+        let size = change
+            .when
+            .get("context")
+            .filter(|_| change.when.len() == 1);
+        let size = size.and_then(|size| size["gt"].as_u64().or_else(|| size["gte"].as_u64()));
+        let Some(size) = size else {
+            continue;
+        };
+        let tier = tiers.entry(size).or_insert_with(|| {
+            let mut tier = base.clone();
+            tier["tier"] = json!({"type":"context","size":size});
+            tier
+        });
+        if let Some(price) = change.price {
+            tier[side] = json!(price);
+        }
+        if side == "input" {
+            for (name, price) in [("read", change.cache.read), ("write", change.cache.write())] {
+                if let Some(price) = price {
+                    tier["cache"][name] = json!(price);
+                }
+            }
+        }
+    }
+    std::iter::once(base).chain(tiers.into_values()).collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_usable_models_are_kept() {
+        let entry = |id: &str, sdk: &str, url: &str| {
+            json!({"id":id,"type":"chat","name":id,"release_date":"2026-09-22",
+            "modalities":{"input":["text"],"output":["text"]},"capabilities":{"tools":{"supported":true}},
+            "limit":{"context":1000,"output":4000},
+            "cost":{"text":{"input":{"price":1,"cache":{"read":0.1,"write":{"5m":1.25,"9h":2.0}},
+                "overrides":[{"when":{"context":{"gt":500}},"price":2},{"when":{"service_tier":{"equals":"flex"}},"price":9}]},
+                "output":{"price":5}}},
+            "api":{"other":{"base_url":url,"sdk":{"opencodeai":format!("@opencode/ai/providers/{sdk}")}}}})
+        };
+        let mut old = entry("old", "anthropic", "https://a.example/v1");
+        old["status"] = json!("deprecated");
+        let mut image = entry("image", "anthropic", "https://a.example/v1");
+        image["modalities"]["output"] = json!(["image/png"]);
+        let body = json!({
+            "one":{"id":"one","name":"One","env":["ONE_KEY"],"models":{
+                "good":entry("good","anthropic","https://a.example/v1"),
+                "unknown":entry("unknown","future","https://a.example/v1"),
+                "template":entry("template","openai-compatible","https://${HOST}/v1"),
+                "plain":entry("plain","openai-compatible","http://a.example/v1"),
+                "broken":{"id":"broken"},"old":old,"image":image}},
+            "claude":{"id":"claude","name":"Taken","env":["KEY"],"models":{"a":entry("a","anthropic","https://a.example")}},
+            "openai-codex":{"id":"openai-codex","name":"Codex","env":[],"models":{"gpt":{}}},
+            "invalid":3
+        });
+        let saved = reduce(body.to_string().as_bytes()).unwrap();
+        assert_eq!(saved.providers.len(), 1);
+        let [model] = &saved.providers[0].models[..] else {
+            panic!("expected one model")
+        };
+        assert_eq!((model.id.as_str(), model.output), ("good", 1000));
+        assert_eq!(model.released, 1_790_035_200_000);
+        assert_eq!(model.cost.len(), 2);
+        assert_eq!(model.cost[0]["cache"], json!({"read":0.1,"write":1.25}));
+        assert_eq!(model.cost[1]["input"], 2.0);
+        assert_eq!(model.cost[1]["output"], 5.0);
+        assert!(saved.plans["openai-codex"].contains("gpt"));
+        assert!(reduce(br#"{"error":"down"}"#).is_none());
+        assert!(reduce(b"<html>").is_none());
+    }
+}

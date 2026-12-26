@@ -123,11 +123,12 @@ fn launch(inspect: bool) -> Result<Service, String> {
     }
     let mut launch: Value = serde_json::from_slice(&bytes).map_err(|_| "Invalid native profile")?;
     if !launch["interactive"].is_object()
-        || launch
-            .as_object()
-            .is_none_or(|fields| fields.len() != 2 || !fields.contains_key("localModels"))
+        || launch.as_object().is_none_or(|fields| {
+            let known = ["interactive", "localModels", "catalog"];
+            fields.keys().any(|name| !known.contains(&name.as_str()))
+        })
     {
-        return Err("Expected interactive and localModels only".into());
+        return Err("Expected interactive, localModels and catalog only".into());
     }
     if launch["localModels"]
         .as_array()
