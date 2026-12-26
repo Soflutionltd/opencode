@@ -845,7 +845,7 @@ pub async fn remove(
             .persist(move |db| db.credential(&id).map_err(|_| unavailable()))
             .await?;
         let Some(found) = found else {
-            return Ok(());
+            return Ok::<_, Failure>(());
         };
         if Method::of(&found.value) == Some(Method::Sharing) {
             chatgpt::revoke(&owner.accounts.issuer, &found.value).await;

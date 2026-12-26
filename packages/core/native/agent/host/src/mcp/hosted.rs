@@ -13,7 +13,7 @@ use arccode_server::conversation::id;
 use axum::{
     extract::{
         Query, Request, State,
-        ws::{CloseFrame, Message, WebSocket, WebSocketUpgrade},
+        ws::{Message, WebSocket, WebSocketUpgrade},
     },
     http::{HeaderMap, StatusCode},
     response::Response,
@@ -305,10 +305,7 @@ async fn run(servers: Arc<Servers>, name: String, mut socket: WebSocket) {
         _ = stop.wait_for(|stop| *stop) => (1012, "location shut down"),
         _ = closing.wait_for(|closing| *closing) => (1012, "location shut down"),
     };
-    let reason = reason.into();
-    let _ = socket
-        .send(Message::Close(Some(CloseFrame { code, reason })))
-        .await;
+    crate::persistent::goodbye(&mut socket, code, reason).await;
 }
 
 #[derive(Deserialize)]

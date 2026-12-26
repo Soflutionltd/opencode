@@ -34,6 +34,7 @@ mod message;
 mod moves;
 mod operations;
 mod permissions;
+mod persistent;
 mod policies;
 mod projects;
 mod question;
@@ -86,6 +87,8 @@ struct Host {
     feed: events::Feed,
     forms: forms::Forms,
     terminals: Arc<terminal::Terminals>,
+    /// Those that outlast this service. Only the first folder has them.
+    persistent: Option<Arc<persistent::Terminals>>,
     models: Arc<generate::Models>,
     accounts: Arc<connect::Accounts>,
     interactive: Option<Arc<tokio::sync::Mutex<interactive::StateMap>>>,
@@ -204,6 +207,7 @@ async fn guard(State(host): State<Shared>, req: Request, next: Next) -> Response
         .into_response()
     } else if !redeem
         && !terminal::ticket_request(&host, &req)
+            .or_else(|| persistent::admitted(&host, &req))
             .or_else(|| mcp::hosted::admitted(&host, &req))
             .unwrap_or_else(|| {
                 host.auth.authorized(
@@ -294,7 +298,7 @@ async fn info(State(host): State<Shared>) -> Json<Value> {
     Json(
         json!({"version":env!("CARGO_PKG_VERSION"),"pid":std::process::id(),
       "urls":[format!("http://{}",host.address)],"paths":{"tmp":std::env::temp_dir()},
-      "capabilities":{"persistentPty":false,"readOnly":host.interactive.is_none()}}),
+      "capabilities":{"persistentPty":host.persistent.is_some(),"readOnly":host.interactive.is_none()}}),
     )
 }
 
@@ -319,6 +323,44 @@ fn terminal_routes() -> Router<Shared> {
         .route("/api/pty/{key}/connect", get(terminal::connect))
 }
 
+fn persistent_routes() -> Router<Shared> {
+    Router::new()
+        .route(
+            "/api/experimental/session/{session}/terminal",
+            get(persistent::list).post(persistent::create),
+        )
+        .route(
+            "/api/experimental/session/{session}/terminal/read",
+            get(persistent::read),
+        )
+        .route(
+            "/api/experimental/persistent-pty/shutdown",
+            post(persistent::shutdown),
+        )
+        .route(
+            "/api/experimental/persistent-pty/handoff",
+            post(persistent::handoff),
+        )
+        .route(
+            "/api/experimental/persistent-pty/{key}",
+            get(persistent::get)
+                .put(persistent::update)
+                .delete(persistent::remove),
+        )
+        .route(
+            "/api/experimental/persistent-pty/{key}/snapshot",
+            get(persistent::snapshot),
+        )
+        .route(
+            "/api/experimental/persistent-pty/{key}/connect-token",
+            post(persistent::token),
+        )
+        .route(
+            "/api/experimental/persistent-pty/{key}/connect",
+            get(persistent::connect),
+        )
+}
+
 fn router(host: Shared) -> Router {
     let router =
         if host.terminals.enabled || host.others().iter().any(|item| item.terminals.enabled) {
@@ -326,6 +368,11 @@ fn router(host: Shared) -> Router {
         } else {
             Router::new()
         };
+    let router = if host.persistent.is_some() {
+        router.merge(persistent_routes())
+    } else {
+        router
+    };
     let router = if host.interactive.is_some() {
         router
             .route("/api/shell", get(shell::list))
@@ -567,6 +614,8 @@ struct Start {
     catalog: Option<catalog::Launch>,
     /// Adds the models of the Claude Code program the user signed in to.
     claude: Option<claude::Launch>,
+    /// Runs the terminals of the conversations in a program of their own.
+    terminals: Option<persistent::Launch>,
     interactive: Option<interactive::Profile>,
     /// A port of this computer that stands in for OpenAI's sign-in, for fixtures.
     #[serde(rename = "signInPort")]
@@ -788,6 +837,14 @@ async fn run() -> Result<(), &'static str> {
         let saved = saved.map_err(|_| "Claude Code models")?;
         models.claude = Some(Arc::new(claude::Claude::new(launch, saved)));
     }
+    let persistent = match start.terminals {
+        Some(_) if !live => return Err("interactive profile required"),
+        // A diagnostic takes nothing over.
+        Some(launch) if !inspect => Some(Arc::new(
+            persistent::Terminals::open(launch, &start.data_dir).await?,
+        )),
+        _ => None,
+    };
     drop(start.password);
     let listener = TcpListener::bind((std::net::Ipv4Addr::LOCALHOST, 0))
         .await
@@ -834,6 +891,7 @@ async fn run() -> Result<(), &'static str> {
         checkout,
         interactive: live.then(Default::default),
         terminals: Arc::new(terminals),
+        persistent,
         feed,
         forms,
         sources,
@@ -955,6 +1013,14 @@ async fn run() -> Result<(), &'static str> {
     }
     host.dismiss().await?;
     drop(all);
+    // Joining below stops everything else, so what still uses the storage must be over.
+    let until = Instant::now() + Duration::from_secs(5);
+    while Arc::strong_count(&host) > 1 {
+        if Instant::now() > until {
+            return Err("shutdown deadline");
+        }
+        tokio::time::sleep(Duration::from_millis(2)).await;
+    }
     drop(host);
     worker.join().map_err(|_| "catalog shutdown")?;
     Ok(())

@@ -266,6 +266,7 @@ impl Host {
             forms,
             mcp,
             terminals,
+            persistent: None,
             sources: item.sources,
             tools,
             access: item.access,

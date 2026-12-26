@@ -2,6 +2,10 @@
 
 Release notes for OpenCode V2, newest first.
 
+## Soflution Desktop 0.0.96 (2026-12-26)
+
+- The Rust service runs the terminals of conversations, which stay open when it restarts.
+
 ## Soflution Desktop 0.0.95 (2026-12-26)
 
 - The Rust service can use a Claude subscription through the Claude Code program.

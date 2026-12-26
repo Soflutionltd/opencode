@@ -60,6 +60,8 @@ pub struct Setup {
     /// Whether work may start by itself, and the time zone of its times.
     pub automations: bool,
     pub timezone: Option<String>,
+    /// Of new terminals.
+    pub shell: Option<String>,
 }
 
 /// What the launch object says for one project. It comes after the files.
@@ -118,6 +120,7 @@ pub fn load(project: &Path, given: Given) -> Result<Loaded, &'static str> {
     let (mut sources, mut depth, mut default, mut model) = (Vec::new(), None, None, None);
     let mut snapshots = true;
     let (mut automations, mut timezone) = (true, None);
+    let mut shell = None;
     let (mut flags, mut every) = (Flags::default(), false);
     for document in documents {
         permissions.extend(document.permissions);
@@ -144,6 +147,7 @@ pub fn load(project: &Path, given: Given) -> Result<Loaded, &'static str> {
         depth = document.depth.unwrap_or(depth);
         automations = document.automations.unwrap_or(automations);
         timezone = document.timezone.or(timezone);
+        shell = document.shell.or(shell);
         flags = document.flags.unwrap_or(flags);
         every = document.every_flag.unwrap_or(every);
         default = document.agent.or(default);
@@ -178,6 +182,7 @@ pub fn load(project: &Path, given: Given) -> Result<Loaded, &'static str> {
             flags,
             automations,
             timezone,
+            shell,
             skills: Skills::new(skills),
             commands: Commands::new(commands),
             model: model.map(|Selection { provider, model }| (provider, model)),

@@ -442,6 +442,24 @@ On a copy of this repository (18,459 files) the eight trees of a trial were thos
 A step without changes took 91 to 93 ms (88 to 94 ms there), one with two changed files 119 to 123 ms (118 to 123 ms).
 Git does nearly all of this work in both.
 
+### Terminals
+
+`terminals: { executable, directory?, handoff? }` in the launch object adds the terminals of the conversations, with the
+main server's routes under `/api/experimental/session/{id}/terminal` and `/api/experimental/persistent-pty`.
+`executable` is the `opencode-pty` program, a native one that runs them outside this service. It is started with the
+first terminal, writes itself down under `directory` (`pty` of the data folder by default), and ends by itself soon
+after this service is gone. `/api/info` tells `persistentPty`.
+
+- **Restarts.** `POST /api/experimental/persistent-pty/handoff` answers a ticket. Given as `handoff` to the next
+  service, it keeps the terminals and what runs in them. Asking again within two minutes gives the same ticket. When
+  it cannot be used, terminals start afresh and the service starts all the same.
+- **Shell.** The one asked for, else `shell` of the configuration files, else `$SHELL`, else the system's. They get
+  this service's environment and what the client adds.
+- **Connections.** A WebSocket with a ticket good once, for a minute. A client that stops reading only holds up
+  itself. A terminal whose end was seen is forgotten, and so are those of a deleted conversation.
+
+Compared with the main server, commands of the `shell` tool do not run in this program, so they end with the service.
+
 ### Files and Git
 
 `GET /api/location` gives the folder of a project and the root of its repository.

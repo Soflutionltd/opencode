@@ -197,6 +197,9 @@ async fn clear(
         for (recorded, body) in removed.await? {
             let own = body["sessionID"].as_str().unwrap_or_default().to_owned();
             place.feed.committed(&own, recorded, body);
+            if let Some(terminals) = &host.persistent {
+                terminals.leave(host, &own).await;
+            }
         }
         return Ok(());
     }

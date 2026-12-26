@@ -1611,6 +1611,7 @@ mod tests {
             feed: crate::events::Feed::new(Default::default()),
             forms: crate::forms::Forms::new(crate::events::Feed::new(Default::default())),
             terminals: Default::default(),
+            persistent: None,
             sources: vec![],
             setup: Default::default(),
             tools: None,
