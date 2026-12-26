@@ -23,6 +23,7 @@ use futures_util::future::join_all;
 use oauth::Target;
 use serde::Deserialize;
 use serde_json::{Map, Value, json};
+use skills::Served;
 use std::{
     collections::{BTreeMap, BTreeSet, HashMap},
     path::PathBuf,
@@ -41,6 +42,7 @@ mod content;
 pub mod guidance;
 pub mod oauth;
 mod run;
+pub mod skills;
 mod web;
 pub use run::execute;
 
@@ -182,8 +184,31 @@ struct State {
     /// The last list. It outlives a lost connection, which the next call restores.
     tools: Option<Arc<Vec<Tool>>>,
     instructions: Option<String>,
+    /// The last list, kept as the tools are. Nothing until there was one.
+    skills: Option<Vec<Arc<Served>>>,
+    /// Skills the server confirmed without listing them.
+    confirmed: Vec<Arc<Served>>,
     /// Whether it ever connected.
     worked: bool,
+}
+
+impl State {
+    /// What it offered goes together.
+    fn forget(&mut self) {
+        self.tools = None;
+        self.instructions = None;
+        self.skills = None;
+        self.confirmed.clear();
+    }
+
+    /// Whether what a server offers is about to be known, on a first start or one the user asked for.
+    fn unsettled(&self) -> bool {
+        match self.phase {
+            Phase::Starting => self.retry.is_none() && self.tools.is_none(),
+            Phase::Connected(_) => self.skills.is_none(),
+            _ => false,
+        }
+    }
 }
 
 struct Server {
@@ -193,6 +218,8 @@ struct Server {
     target: Option<Result<Arc<Target>, String>>,
     /// Held while the server connects or stops.
     lock: Arc<tokio::sync::Mutex<()>>,
+    /// Held while its skills are listed.
+    listing: tokio::sync::Mutex<()>,
     state: watch::Sender<State>,
 }
 
@@ -226,12 +253,15 @@ impl Server {
             config,
             target,
             lock: Default::default(),
+            listing: Default::default(),
             state: watch::Sender::new(State {
                 phase,
                 started: Instant::now(),
                 retry: None,
                 tools: None,
                 instructions: None,
+                skills: None,
+                confirmed: vec![],
                 worked: false,
             }),
         })
@@ -538,10 +568,14 @@ impl Servers {
                 server.state.send_modify(|state| {
                     state.instructions = client.instructions.clone();
                     state.tools = Some(Arc::new(tools));
+                    if !client.skills {
+                        state.skills = Some(vec![]);
+                    }
                     state.retry = None;
                     state.phase = Phase::Connected(client.clone());
                     state.worked = true;
                 });
+                self.study(server, &client);
                 tokio::spawn(self.clone().follow(server.clone(), client, changes));
                 self.send("mcp.tools.changed", server);
                 self.send("mcp.resources.changed", server);
@@ -574,13 +608,13 @@ impl Servers {
                         at: Instant::now() + Duration::from_secs(wait),
                     });
                     if gone {
-                        lost = state.tools.take().is_some();
-                        state.instructions = None;
+                        lost = state.tools.is_some();
+                        state.forget();
                     }
                     state.phase = phase;
                 });
                 if lost {
-                    self.send("mcp.tools.changed", server);
+                    self.gone(server).await;
                 }
             }
         }
@@ -603,8 +637,7 @@ impl Servers {
                     }
                     server.state.send_modify(|state| {
                         if end.login {
-                            state.tools = None;
-                            state.instructions = None;
+                            state.forget();
                             state.phase = Phase::Login(end.reason);
                         } else {
                             state.retry = Some(Retry { failures: 0, at: Instant::now() });
@@ -612,7 +645,7 @@ impl Servers {
                         }
                     });
                     if end.login {
-                        self.send("mcp.tools.changed", &server);
+                        self.gone(&server).await;
                     }
                     self.send("mcp.status.changed", &server);
                     return;
@@ -627,12 +660,30 @@ impl Servers {
             for kind in kinds {
                 match kind {
                     Kind::Tools => self.relist(&server, &client).await,
-                    Kind::Resources => self.send("mcp.resources.changed", &server),
+                    // A changed list of skills is announced as one of resources.
+                    Kind::Resources => {
+                        self.send("mcp.resources.changed", &server);
+                        self.study(&server, &client);
+                    }
                     // This service has no commands yet, which is what prompts become.
                     Kind::Prompts => {}
                 }
             }
         }
+    }
+
+    /// Lists the skills without holding anyone up.
+    fn study(self: &Arc<Self>, server: &Arc<Server>, client: &Arc<Client>) {
+        if client.skills {
+            let (servers, server, client) = (self.clone(), server.clone(), client.clone());
+            tokio::spawn(async move { servers.learn(&server, &client).await });
+        }
+    }
+
+    /// Says that what a server offered went away.
+    async fn gone(&self, server: &Server) {
+        self.send("mcp.tools.changed", server);
+        self.told().await;
     }
 
     async fn relist(&self, server: &Arc<Server>, client: &Arc<Client>) {
@@ -683,10 +734,9 @@ impl Servers {
                 servers.halt(&server, Phase::Starting).await;
                 server.state.send_modify(|state| {
                     state.started = Instant::now();
-                    state.tools = None;
-                    state.instructions = None;
+                    state.forget();
                 });
-                servers.send("mcp.tools.changed", &server);
+                servers.gone(&server).await;
                 servers.connect(&server).await;
             });
         }
@@ -737,14 +787,12 @@ impl Servers {
         }
         let waiting = servers.iter().map(async |server| {
             let mut state = server.state.subscribe();
-            // Only a first start or one the user asked for holds a call.
             let until = {
                 let state = state.borrow_and_update();
-                let first = matches!(state.phase, Phase::Starting) && state.retry.is_none();
-                (first && state.tools.is_none()).then_some(state.started + PATIENCE)
+                state.unsettled().then_some(state.started + PATIENCE)
             };
             if let Some(until) = until {
-                let settled = state.wait_for(|state| !matches!(state.phase, Phase::Starting));
+                let settled = state.wait_for(|state| !state.unsettled());
                 let _ = timeout_at(until, settled).await;
             }
         });
@@ -954,7 +1002,7 @@ pub async fn add(
         if let Some(previous) = previous {
             let _guard = previous.lock.lock().await;
             servers.halt(&previous, Phase::Disabled).await;
-            servers.send("mcp.tools.changed", &server);
+            servers.gone(&server).await;
         }
         if server.config.disabled() {
             servers.send("mcp.status.changed", &server);
@@ -982,7 +1030,7 @@ pub async fn remove(
             .remove(&name);
         servers.halt(&server, Phase::Disabled).await;
         servers.feed.send("integration.updated", &json!({}));
-        servers.send("mcp.tools.changed", &server);
+        servers.gone(&server).await;
         servers.send("mcp.status.changed", &server);
         Ok(())
     })
@@ -1017,11 +1065,8 @@ pub async fn disconnect(
     whole(async move {
         let (server, _guard) = servers.locked(&name).await.ok_or_else(|| missing(&name))?;
         servers.halt(&server, Phase::Disabled).await;
-        server.state.send_modify(|state| {
-            state.tools = None;
-            state.instructions = None;
-        });
-        servers.send("mcp.tools.changed", &server);
+        server.state.send_modify(State::forget);
+        servers.gone(&server).await;
         servers.send("mcp.status.changed", &server);
         Ok(())
     })

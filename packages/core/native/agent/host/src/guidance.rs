@@ -459,6 +459,9 @@ pub async fn current(host: &Shared, sid: &str) -> Result<Option<Guidance>, Failu
     let Some(mut guidance) = observed.await? else {
         return Ok(None);
     };
+    if let Some(servers) = &host.mcp {
+        servers.settle().await;
+    }
     let known = skills::all(host).await?;
     let known = match super::access::access(host, sid).await {
         Ok(access) => skills::guidance(&known, &access),
@@ -466,7 +469,6 @@ pub async fn current(host: &Shared, sid: &str) -> Result<Option<Guidance>, Failu
     };
     guidance.sources.insert(0, (skills::KEY, known));
     if let Some(servers) = &host.mcp {
-        servers.settle().await;
         // First, as it is the same in every project.
         guidance.sources.insert(0, (mcp::KEY, servers.guidance()));
     }

@@ -9,6 +9,7 @@ use super::{
     edits::Effect,
     guidance::Listing,
     interactive::{self, Call, skipped},
+    mcp::skills::Served,
     policies::Action,
     read,
     terminal::Scope,
@@ -57,10 +58,41 @@ pub struct Skill {
     auto: Option<bool>,
     /// Its `SKILL.md`, at a `skill://` address when it is not a file.
     path: String,
+    /// Empty until it is read for one of a server.
     pub body: String,
+    /// Set when an MCP server serves it.
+    origin: Option<Arc<Served>>,
 }
 
 impl Skill {
+    fn served(id: String, served: Arc<Served>) -> Self {
+        Self {
+            name: id.clone(),
+            about: Some(served.entry.frontmatter.description.clone()),
+            auto: None,
+            path: format!("{SCHEME}{id}/{MANIFEST}"),
+            body: served.body().unwrap_or_default(),
+            origin: Some(served),
+            id,
+        }
+    }
+
+    /// What approving it covers, and what is saved. A changed skill of a server is asked about again.
+    fn approval(&self) -> (Vec<String>, String) {
+        match &self.origin {
+            None => (vec![self.id.clone()], self.id.clone()),
+            Some(served) => {
+                let exact = format!("{}@{}", self.id, served.version);
+                (vec![self.id.clone(), exact.clone()], exact)
+            }
+        }
+    }
+
+    /// Its files at `skill://` addresses, besides its `SKILL.md`.
+    fn others(&self) -> impl Iterator<Item = &str> {
+        self.origin.iter().flat_map(|served| served.files())
+    }
+
     fn folder(&self) -> Option<&Folder> {
         let file = Some(&self.path).filter(|path| !path.starts_with(SCHEME))?;
         Folder::new(file).parent()
@@ -87,7 +119,10 @@ impl Skill {
         let whole = Folder::new(&self.path).ends_with(MANIFEST);
         let files = match folder.filter(|_| whole) {
             Some(folder) => beside(folder),
-            None => vec![],
+            None => {
+                let files = self.others().take(SAMPLE);
+                files.map(|file| format!("{place}/{file}")).collect()
+            }
         };
         let files = files.iter().map(|file| format!("<file>{file}</file>\n"));
         let text = format!(
@@ -188,8 +223,14 @@ fn words(fields: &Mapping, name: &str) -> Option<Option<String>> {
     }
 }
 
-fn parse(path: &Folder, text: &str) -> Option<Skill> {
+/// The settings of a skill file and its instructions.
+pub fn parts(text: &str) -> Option<(Mapping, &str)> {
     let (fields, body) = markdown::parse(text)?;
+    Some((fields, body.trim_start_matches(['\r', '\n'])))
+}
+
+fn parse(path: &Folder, text: &str) -> Option<Skill> {
+    let (fields, body) = parts(text)?;
     let named = if path.ends_with(MANIFEST) {
         path.parent()?.file_name()?
     } else {
@@ -204,7 +245,8 @@ fn parse(path: &Folder, text: &str) -> Option<Skill> {
         about: words(&fields, "description")?,
         auto: own.or(disabled.then_some(false)),
         path: path.to_string_lossy().into_owned(),
-        body: body.trim_start_matches(['\r', '\n']).to_owned(),
+        body: body.to_owned(),
+        origin: None,
         id,
     })
 }
@@ -307,6 +349,7 @@ fn built_in(plugins: &[String]) -> [Skill; 2] {
         auto: None,
         path: format!("{SCHEME}{id}/{MANIFEST}"),
         body,
+        origin: None,
     };
     [
         skill(
@@ -327,7 +370,13 @@ pub async fn all(host: &Shared) -> Result<Vec<Arc<Skill>>, Failure> {
         owner.setup.skills.all(&sources.collect::<Vec<_>>())
     };
     let found = tokio::task::spawn_blocking(work).await;
-    let found = found.map_err(|_| unavailable())?.into_values();
+    let mut found = found.map_err(|_| unavailable())?;
+    for (id, served) in host.mcp.iter().flat_map(|servers| servers.skills()) {
+        found
+            .entry(id.clone())
+            .or_insert_with(|| Arc::new(Skill::served(id, served)));
+    }
+    let found = found.into_values();
     let policies = &host.setup.policies;
     let found = found.filter(|skill| !policies.denies(Action::Skill, &skill.id));
     let found = found.collect::<Vec<_>>();
@@ -342,6 +391,35 @@ pub async fn all(host: &Shared) -> Result<Vec<Arc<Skill>>, Failure> {
 
 pub async fn find(host: &Shared, id: &str) -> Result<Option<Arc<Skill>>, Failure> {
     Ok(all(host).await?.into_iter().find(|skill| skill.id == id))
+}
+
+/// The skill with its instructions, which say where they come from when it is not this computer.
+async fn read_body(host: &Shared, skill: Arc<Skill>) -> Result<Arc<Skill>, String> {
+    let Some(served) = &skill.origin else {
+        return Ok(skill);
+    };
+    let bytes = fetch(host, &skill.id, served, MANIFEST).await?;
+    let body = skill_text(&bytes);
+    let server = &served.server;
+    Ok(Arc::new(Skill {
+        body: format!(
+            "This skill comes from MCP server \"{server}\", not from this machine.\n\n{body}"
+        ),
+        ..Skill::served(skill.id.clone(), served.clone())
+    }))
+}
+
+async fn fetch(host: &Shared, id: &str, served: &Served, file: &str) -> Result<Arc<[u8]>, String> {
+    let servers = host.mcp.as_ref();
+    let servers = servers.ok_or_else(|| format!("Skill not found: {id}"))?;
+    servers.file(id, served, file).await
+}
+
+fn unloaded(id: &str) -> impl Fn(String) -> Failure {
+    move |reason| {
+        let body = json!({"_tag":"SkillLoadError","skill":id,"message":reason});
+        Failure(StatusCode::BAD_GATEWAY, body)
+    }
 }
 
 fn missing(id: &str) -> Failure {
@@ -420,12 +498,12 @@ async fn allow(
     sid: &str,
     mid: &str,
     call: &Call,
-    (action, resource, save): (&str, String, &str),
+    (action, resources, save): (&str, &[String], String),
 ) -> Result<(), Halt> {
     let wanted = Wanted {
         action,
-        resources: &[resource],
-        save: &[save.to_owned()],
+        resources,
+        save: &[save],
         metadata: &json!({}),
     };
     approve(host, sid, mid, call, &wanted).await
@@ -448,9 +526,18 @@ async fn load(
     call: &Call,
 ) -> Result<(String, String, String), Halt> {
     let id = call.input["id"].as_str().unwrap_or_default();
-    let skill = find(host, id).await?;
-    let skill = skill.ok_or_else(|| Halt::Refused(format!("Unable to load skill {id}")))?;
-    allow(host, sid, mid, call, (NAME, skill.id.clone(), &skill.id)).await?;
+    let unable = |reason: String| Halt::Refused(format!("Unable to load skill {id}{reason}"));
+    let because = |reason: String| unable(format!(": {reason}"));
+    let mut skill = find(host, id).await?;
+    if let (None, Some(servers)) = (&skill, &host.mcp)
+        && let Some(own) = servers.resolve(id).await.map_err(because)?
+    {
+        skill = find(host, &own).await?;
+    }
+    let skill = skill.ok_or_else(|| unable(String::new()))?;
+    let (resources, save) = skill.approval();
+    allow(host, sid, mid, call, (NAME, &resources, save)).await?;
+    let skill = read_body(host, skill).await.map_err(because)?;
     let (place, text) = prepare(skill.clone()).await?;
     Ok((skill.name.clone(), place, text))
 }
@@ -469,10 +556,14 @@ pub fn addressed(call: &Call) -> bool {
 /// Reads a file of a skill that is not on disk.
 pub async fn view(host: &Shared, sid: &str, mid: &str, call: &Call) -> Result<Value, Failure> {
     match open(host, sid, mid, call).await {
-        Ok(output) => Ok(
-            json!({"status":"completed","input":call.input,"metadata":output.metadata,
-            "content":[{"type":"text","text":output.text}]}),
-        ),
+        Ok(output) => {
+            let shown = output.media.iter().map(super::attach::shown);
+            let content = [json!({"type":"text","text":output.text})].into_iter();
+            Ok(
+                json!({"status":"completed","input":call.input,"metadata":output.metadata,
+                "content":content.chain(shown).collect::<Vec<_>>()}),
+            )
+        }
         Err(Halt::Refused(reason)) => Ok(skipped(&call.input, &reason)),
         Err(Halt::Ended(failure)) => Err(failure),
     }
@@ -495,23 +586,53 @@ async fn open(
     let skill = find(host, id).await?;
     let skill = skill.filter(|skill| skill.folder().is_none());
     let skill = skill.ok_or_else(unknown)?;
-    allow(host, sid, mid, call, (NAME, skill.id.clone(), &skill.id)).await?;
+    let (resources, save) = skill.approval();
+    allow(host, sid, mid, call, (NAME, &resources, save)).await?;
     let resource = format!("{SCHEME}{address}");
-    allow(host, sid, mid, call, ("read", resource, "*")).await?;
-    if file.is_some_and(|file| file != MANIFEST) {
-        return Err(unknown());
+    allow(host, sid, mid, call, ("read", &[resource], "*".into())).await?;
+    // Only what is asked for is read. A folder is listed with empty files.
+    let mut files = Vec::new();
+    match (file, &skill.origin) {
+        (Some(MANIFEST), None) => files.push((MANIFEST.to_owned(), skill.body.clone().into())),
+        (Some(file), Some(served)) if served.has(file) => {
+            let bytes = fetch(host, &skill.id, served, file).await;
+            let bytes = bytes
+                .map_err(|reason| Halt::Refused(format!("Unable to read {typed}: {reason}")))?;
+            let bytes = match file {
+                MANIFEST => skill_text(&bytes).into(),
+                _ => bytes.to_vec(),
+            };
+            files.push((file.to_owned(), bytes));
+        }
+        _ => {
+            let names = skill.others().chain([MANIFEST]);
+            files.extend(names.map(|name| (name.to_owned(), vec![])));
+        }
     }
-    let (input, inner) = (call.input.clone(), file.is_some());
+    let (input, wanted) = (call.input.clone(), file.unwrap_or_default().to_owned());
     // In a folder of its own, so that what reads files also reads this.
     let work = move || {
         let folder = tempfile::tempdir().map_err(|_| unavailable())?;
-        let own = folder.path().join(MANIFEST);
-        fs::write(&own, &skill.body).map_err(|_| unavailable())?;
-        let place = if inner { &own } else { folder.path() };
-        Ok::<_, Failure>(arccode_tools::view(&input, place))
+        for (name, bytes) in files {
+            let path = folder.path().join(name);
+            let made = path.parent().map_or(Ok(()), fs::create_dir_all);
+            made.and_then(|()| fs::write(path, bytes))
+                .map_err(|_| unavailable())?;
+        }
+        let place = folder.path().join(wanted);
+        let shown = place.exists().then(|| arccode_tools::view(&input, &place));
+        Ok::<_, Failure>(shown)
     };
     let done = tokio::task::spawn_blocking(work).await;
-    done.map_err(|_| unavailable())??.map_err(Halt::Refused)
+    let shown = done.map_err(|_| unavailable())??;
+    shown.ok_or_else(unknown)?.map_err(Halt::Refused)
+}
+
+/// The instructions of a skill file, without its settings.
+fn skill_text(bytes: &[u8]) -> String {
+    let text = String::from_utf8_lossy(bytes);
+    let body = parts(&text).map(|(_, body)| body.to_owned());
+    body.unwrap_or_default()
 }
 
 /// A skill the user attaches to a prompt.
@@ -519,6 +640,9 @@ async fn open(
 #[serde(deny_unknown_fields)]
 pub struct Named {
     id: String,
+    /// Clients send the name they show. The one of the skill is kept.
+    #[serde(rename = "name")]
+    _name: Option<String>,
     mention: Option<Mention>,
 }
 
@@ -526,12 +650,15 @@ pub struct Named {
 pub async fn attach(host: &Shared, wanted: Vec<Named>) -> Result<Vec<Value>, Failure> {
     let known = all(host).await?;
     let mut kept = Vec::<Value>::with_capacity(wanted.len());
-    for Named { id, mention } in wanted {
+    for Named { id, mention, .. } in wanted {
         let skill = known.iter().find(|skill| skill.id == id);
         let skill = skill.ok_or_else(|| missing(&id))?;
         let mut own = json!({"id":id,"name":skill.name});
         if !kept.iter().any(|other| other["id"] == own["id"]) {
-            own["text"] = prepare(skill.clone()).await?.1.into();
+            let skill = read_body(host, skill.clone())
+                .await
+                .map_err(unloaded(&id))?;
+            own["text"] = prepare(skill).await?.1.into();
         }
         if let Some(mention) = mention {
             own["mention"] = json!(mention);
@@ -557,6 +684,14 @@ pub async fn file(
 ) -> Result<Response, Failure> {
     let host = scope.select(&host)?;
     let skill = find(&host, &id).await?.ok_or_else(|| missing(&id))?;
+    if let Some(served) = skill.origin.as_ref().filter(|served| served.has(&file)) {
+        let bytes = fetch(&host, &skill.id, served, &file).await;
+        let bytes = bytes.map_err(unloaded(&id))?;
+        return Ok(match &*file {
+            MANIFEST => skill_text(&bytes).into_bytes().into_response(),
+            _ => bytes.to_vec().into_response(),
+        });
+    }
     if file != MANIFEST {
         let message = format!("File not found: {file}");
         return Err(Failure(
@@ -584,6 +719,7 @@ pub async fn activate(
     let host = host.owner(&sid).await?;
     let skill = find(&host, &input.id).await?;
     let skill = skill.ok_or_else(|| missing(&input.id))?;
+    let skill = read_body(&host, skill).await.map_err(unloaded(&input.id))?;
     let work = async move {
         let mut state = host.live()?.lock().await;
         if state.stopping() {

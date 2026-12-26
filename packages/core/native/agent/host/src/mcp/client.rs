@@ -6,8 +6,8 @@ use rmcp::{
     model::{
         CallToolRequestParams, CallToolResponse, CallToolResult, ClientConfig, ClientRequest,
         ClientResult, CustomRequest, CustomResult, ErrorData, InputRequiredResult, InputResponses,
-        ProtocolVersion, ReadResourceRequestParams, ReadResourceResponse, ServerNotification,
-        ServerRequest, SubscriptionFilter,
+        ProtocolVersion, ReadResourceRequestParams, ReadResourceResponse, SKILLS_EXTENSION_ID,
+        ServerNotification, ServerRequest, SubscriptionFilter,
     },
     service::{
         ClientLifecycleMode, NotificationContext, PeerRequestOptions, QuitReason, RequestContext,
@@ -100,6 +100,8 @@ pub struct Client {
     pub title: Option<String>,
     pub instructions: Option<String>,
     pub resources: bool,
+    /// Whether it serves skills, whose files are resources.
+    pub skills: bool,
     tools: bool,
     desk: Arc<Desk>,
 }
@@ -263,7 +265,7 @@ where
     E: std::error::Error + Send + Sync + 'static,
 {
     let config = serde_json::from_value(json!({"protocolVersion":ProtocolVersion::LATEST_WITH_INITIALIZE,
-        "capabilities":{"roots":{},"elicitation":{"form":{},"url":{}}},"clientInfo":{"name":"opencode","version":env!("CARGO_PKG_VERSION")}}))
+        "capabilities":{"roots":{},"elicitation":{"form":{},"url":{}},"extensions":{SKILLS_EXTENSION_ID:{}}},"clientInfo":{"name":"opencode","version":env!("CARGO_PKG_VERSION")}}))
     .map_err(|_| "Invalid client description")?;
     let (changed, changes) = mpsc::unbounded_channel();
     let handler = Handler {
@@ -303,6 +305,7 @@ pub fn adopt(
         ),
         instructions: trimmed(info.instructions.as_ref()),
         resources: abilities.resources.is_some(),
+        skills: abilities.resources.is_some() && abilities.supports_skills(),
         tools: abilities.tools.is_some(),
         peer: peer.clone(),
         desk: service.service().desk.clone(),
@@ -492,6 +495,19 @@ impl Client {
         }
     }
 
+    async fn request(&self, method: &str, params: Value, limit: Duration) -> Result<Value, String> {
+        let request = ClientRequest::CustomRequest(CustomRequest::new(method, Some(params)));
+        let options = PeerRequestOptions::with_timeout(limit);
+        let reply = match self.peer.send_request_with_option(request, options).await {
+            Ok(handle) => handle.await_response().await,
+            Err(error) => Err(error),
+        };
+        match reply {
+            Ok(reply) => serde_json::to_value(reply).map_err(|error| error.to_string()),
+            Err(error) => Err(self.explain(error).await),
+        }
+    }
+
     /// Every page of a list, as the server sent it.
     async fn pages(
         &self,
@@ -502,16 +518,7 @@ impl Client {
         let (mut items, mut cursor) = (Vec::new(), None);
         for _ in 0..PAGES {
             let params = cursor.map_or(json!({}), |cursor: String| json!({"cursor":cursor}));
-            let request = ClientRequest::CustomRequest(CustomRequest::new(method, Some(params)));
-            let options = PeerRequestOptions::with_timeout(limit);
-            let reply = match self.peer.send_request_with_option(request, options).await {
-                Ok(handle) => handle.await_response().await,
-                Err(error) => Err(error),
-            };
-            let reply = match reply {
-                Ok(reply) => serde_json::to_value(reply).map_err(|error| error.to_string())?,
-                Err(error) => return Err(self.explain(error).await),
-            };
+            let reply = self.request(method, params, limit).await?;
             let page = reply[field].as_array();
             items.extend_from_slice(page.ok_or_else(|| format!("Invalid answer to {method}"))?);
             match reply["nextCursor"].as_str() {
@@ -527,6 +534,24 @@ impl Client {
             return Ok(vec![]);
         }
         self.pages("tools/list", "tools", limit).await
+    }
+
+    /// The skills it lists. It can serve others.
+    pub async fn skills(&self, limit: Duration) -> Result<Vec<Value>, String> {
+        if !self.skills {
+            return Ok(vec![]);
+        }
+        self.pages("skills/list", "skills", limit).await
+    }
+
+    pub async fn skill(&self, uri: &str, limit: Duration) -> Result<Value, String> {
+        if !self.skills {
+            return Err("the server does not offer skills".into());
+        }
+        let mut reply = self
+            .request("skills/get", json!({"uri":uri}), limit)
+            .await?;
+        Ok(reply["skill"].take())
     }
 
     /// The server's resources, then its templates, which some servers with resources do not know about.

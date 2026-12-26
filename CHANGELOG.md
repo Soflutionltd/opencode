@@ -2,6 +2,10 @@
 
 Release notes for OpenCode V2, newest first.
 
+## Soflution Desktop 0.0.83 (2026-12-26)
+
+- The Rust service offers the skills of MCP servers, checked file by file and approved by version, and accepts the skill names clients send with a prompt
+
 ## Soflution Desktop 0.0.82 (2026-12-26)
 
 - Use skills from the isolated Rust service: the model loads them when a task calls for them, and the user can add them to a prompt. Folders of ArcCode, Claude and other agents are read. The standard service is unchanged.

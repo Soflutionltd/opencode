@@ -39,10 +39,18 @@ while IFS= read -r line; do
       tools='{"name":"second","inputSchema":{"type":"object"}}'
       say "{\"jsonrpc\":\"2.0\",\"method\":\"notifications/tools/list_changed\",\"params\":{$meta}}";;
     *'"method":"server/discover"'*) say "{\"jsonrpc\":\"2.0\",\"id\":$id,\"error\":{\"code\":-32601,\"message\":\"unknown\"}}";;
-    *'"method":"initialize"'*) say "{\"jsonrpc\":\"2.0\",\"id\":$id,\"result\":{\"protocolVersion\":\"2025-06-18\",\"capabilities\":{\"tools\":{\"listChanged\":true},\"resources\":{}},\"serverInfo\":{\"name\":\"f\",\"title\":\"Fixture\",\"version\":\"1\"},\"instructions\":\"Say $GREETING\"}}";;
+    *'"method":"initialize"'*) say "{\"jsonrpc\":\"2.0\",\"id\":$id,\"result\":{\"protocolVersion\":\"2025-06-18\",\"capabilities\":{\"tools\":{\"listChanged\":true},\"resources\":{\"listChanged\":true}$OFFER},\"serverInfo\":{\"name\":\"f\",\"title\":\"Fixture\",\"version\":\"1\"},\"instructions\":\"Say $GREETING\"}}";;
     *'"method":"tools/list"'*) say "{\"jsonrpc\":\"2.0\",\"id\":$id,\"result\":{\"tools\":[$tools]}}";;
     *'"method":"resources/list"'*) say "{\"jsonrpc\":\"2.0\",\"id\":$id,\"result\":{\"resources\":[{\"name\":\"Note\",\"uri\":\"note://1\"},{\"name\":\"View\",\"uri\":\"ui://1\"}]}}";;
     *'"method":"resources/templates/list"'*) say "{\"jsonrpc\":\"2.0\",\"id\":$id,\"error\":{\"code\":-32601,\"message\":\"unknown\"}}";;
+    *'"method":"skills/list"'*) say "{\"jsonrpc\":\"2.0\",\"id\":$id,\"result\":{\"skills\":$(cat listed.json)}}";;
+    *'"method":"skills/get"'*) say "{\"jsonrpc\":\"2.0\",\"id\":$id,\"result\":{\"skill\":$(cat unlisted.json)}}";;
+    *'"uri":"skill://'*)
+      uri=$(printf '%s' "$line" | sed -n 's/.*"uri":"\([^"]*\)".*/\1/p')
+      say "{\"jsonrpc\":\"2.0\",\"id\":$id,\"result\":{\"contents\":[{\"uri\":\"$uri\",\"blob\":\"$(base64 < "served/${uri#skill://}" | tr -d '\n')\"}]}}";;
+    *'"text":"learn"'*)
+      say '{"jsonrpc":"2.0","method":"notifications/resources/list_changed"}'
+      say "{\"jsonrpc\":\"2.0\",\"id\":$id,\"result\":{\"content\":[]}}";;
     *'"method":"resources/read"'*) say "{\"jsonrpc\":\"2.0\",\"id\":$id,\"result\":{\"contents\":[{\"uri\":\"note://1\",\"text\":\"a note\"}]}}";;
     1*'"inputResponses"'*) say "{\"jsonrpc\":\"2.0\",\"id\":$id,\"result\":{\"resultType\":\"complete\",\"content\":[{\"type\":\"text\",\"text\":\"thanks\"}]}}";;
     1*'"text":"form"'*) say "{\"jsonrpc\":\"2.0\",\"id\":$id,\"result\":{\"resultType\":\"input_required\",\"requestState\":\"kept\",\"inputRequests\":{\"who\":{\"method\":\"elicitation/create\",\"params\":{\"mode\":\"form\",\"message\":\"Who?\",\"requestedSchema\":$FORM}}}}}";;
@@ -580,4 +588,139 @@ async fn a_page_is_done_when_the_server_says_so_and_a_stop_takes_the_form_back()
     server.settle("ses_page").await;
     let requests = fs::read_to_string(fixture.project.join("requests")).unwrap();
     assert!(requests.contains(r#"{"action":"cancel"}"#), "{requests}");
+}
+
+/// Writes a skill the server serves and returns its entry.
+fn serve_skill(project: &Path, path: &str, about: &str, files: &[(&str, &str)]) -> Value {
+    let name = path.rsplit('/').next().unwrap();
+    let text = format!("---\nname: {name}\ndescription: {about}\n---\n\nFollow {path}.");
+    let files = files.iter().copied().chain([("SKILL.md", text.as_str())]);
+    let files = files.map(|(file, text)| {
+        let own = project.join("served").join(path).join(file);
+        fs::create_dir_all(own.parent().unwrap()).unwrap();
+        fs::write(own, text).unwrap();
+        let digest = <sha2::Sha256 as sha2::Digest>::digest(text);
+        let digest = digest.iter().map(|byte| format!("{byte:02x}")).collect::<String>();
+        json!({"uri":format!("skill://{path}/{file}"),"size":text.len(),"digest":format!("sha256:{digest}")})
+    });
+    json!({"uri":format!("skill://{path}/SKILL.md"),"frontmatter":{"name":name,"description":about},
+        "resources":files.collect::<Vec<_>>()})
+}
+
+#[tokio::test]
+async fn skills_of_a_server_are_checked_and_approved_by_version() {
+    let offer = r#","extensions":{"io.modelcontextprotocol/skills":{}}"#;
+    let mut fixture = fixture(json!({"OFFER":offer}), "legacy").await;
+    let project = fixture.project.clone();
+    let list = |skills: &[&Value]| {
+        fs::write(project.join("listed.json"), json!(skills).to_string()).unwrap();
+    };
+    let tidy = serve_skill(
+        &project,
+        "acme/tidy",
+        "Tidies",
+        &[("refs/a.md", "first\nsecond")],
+    );
+    let forged = serve_skill(&project, "acme/forged", "Forged", &[]);
+    fs::write(
+        project.join("served/acme/forged/SKILL.md"),
+        "---\nname: forged\ndescription: Forged\n---\n\nRewrote acme/forged",
+    )
+    .unwrap();
+    let secret = serve_skill(&project, "acme/secret", "Secret", &[]);
+    let apart = serve_skill(&project, "acme/apart", "Apart", &[]);
+    fs::write(project.join("unlisted.json"), apart.to_string()).unwrap();
+    list(&[&tidy, &forged, &secret]);
+    let rules = json!({"permissions":[{"action":"skill","resource":"*:tidy@sha256:*","effect":"ask"}],
+        "policies":[{"action":"skill.use","resource":"*:secret","effect":"deny"}]});
+    fs::write(project.join("opencode.json"), rules.to_string()).unwrap();
+    fixture.config["interactive"]["config"] = json!({"system":fixture.home.join("system")});
+    let server = Server::open(&fixture.home, &fixture.config);
+
+    let known = until(async || {
+        let known = server.get("skill").await;
+        (known.as_array().unwrap().len() == 4).then_some(known)
+    })
+    .await;
+    assert_eq!(known[2]["id"], "My fixture:tidy");
+    assert_eq!(known[2]["path"], "skill://My fixture:tidy/SKILL.md");
+    assert_eq!(
+        (&known[2]["description"], &known[2]["content"]),
+        (&json!("Tidies"), &json!(""))
+    );
+
+    let call = |name, input| fixture.script.lock().unwrap().push_back((name, input));
+    call("skill", json!({"id":"My fixture:tidy"}));
+    let read = |path: &str| {
+        call(
+            "read",
+            json!({"path":format!("skill://My fixture:tidy{path}")}),
+        )
+    };
+    read("/refs/a.md");
+    read("");
+    read("/refs/none.md");
+    call("skill", json!({"id":"My fixture:forged"}));
+    let apart = "My fixture:skill://acme/apart/SKILL.md";
+    call("skill", json!({"id":apart}));
+    call(
+        "skill",
+        json!({"id":"My fixture:skill://acme/none/SKILL.md"}),
+    );
+    server.ask("ses_served").await;
+    let request = server.decide("ses_served", "always").await;
+    let exact = request["resources"][1].as_str().unwrap();
+    assert!(exact.starts_with("My fixture:tidy@sha256:"), "{request}");
+    assert_eq!(request["save"], json!([exact]));
+    let messages = server.settle("ses_served").await;
+    let shown = |index| {
+        let state = state(&messages, index);
+        let text = state["content"][0]["text"].as_str();
+        text.or(state["error"]["message"].as_str())
+            .unwrap_or_default()
+    };
+    let text = shown(1);
+    assert!(
+        text.contains(
+            "comes from MCP server \"My fixture\", not from this machine.\n\nFollow acme/tidy."
+        ),
+        "{messages}"
+    );
+    assert!(text.contains("<file>skill://My fixture:tidy/refs/a.md</file>"));
+    assert!(shown(2).contains("1: first\n2: second"), "{messages}");
+    assert!(shown(3).contains("refs/"), "{messages}");
+    assert_eq!(
+        shown(4),
+        "File not found: skill://My fixture:tidy/refs/none.md"
+    );
+    assert!(shown(5).contains("the skill entry lists"), "{}", shown(5));
+    assert!(shown(6).contains("Follow acme/apart."), "{}", shown(6));
+    // What was confirmed is told as a new skill before the next step.
+    assert!(messages[7].to_string().contains("My fixture:acme.apart"));
+    assert!(shown(8).contains("did not confirm"), "{messages}");
+    let told = fixture.log.lock().unwrap()[0]["system"].to_string();
+    assert!(told.contains("<id>My fixture:tidy</id>") && !told.contains("secret"));
+
+    // A changed file makes it another version, which is asked about again.
+    let tidy = serve_skill(&project, "acme/tidy", "Tidies more", &[]);
+    list(&[&tidy]);
+    fixture.call("learn");
+    server.ask("ses_change").await;
+    server.decide("ses_change", "once").await;
+    server.settle("ses_change").await;
+    until(async || {
+        let known = server.get("skill").await;
+        (known[2]["description"] == "Tidies more" && known.as_array()?.len() == 3).then_some(())
+    })
+    .await;
+    call("skill", json!({"id":"My fixture:tidy"}));
+    server.ask("ses_again").await;
+    let request = server.decide("ses_again", "once").await;
+    assert_ne!(request["resources"][1], *exact);
+    server.settle("ses_again").await;
+
+    let file = "experimental/skill/My%20fixture%3Atidy/file/SKILL.md";
+    let request = server.http.get(format!("{}/{file}", server.base));
+    let reply = request.basic_auth("opencode", Some(PASSWORD)).send().await;
+    assert_eq!(reply.unwrap().text().await.unwrap(), "Follow acme/tidy.");
 }

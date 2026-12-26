@@ -243,12 +243,20 @@ The folders are checked before every model call, and files that did not change a
 again. The model is told what was added, changed or removed. `autoinvoke: false` hides a skill
 from the model until the user names it, and the policy `skill.use` withholds it from both.
 
-`skills` of a prompt holds `{ id, mention? }`, and the message keeps the text it was given.
+`skills` of a prompt holds `{ id, name?, mention? }`, and the message keeps the text it was given.
 `GET /api/skill` lists them, `/api/experimental/skill/{id}/file/SKILL.md` gives the text of one,
 and `POST /api/experimental/session/{session}/skill` adds one to a conversation and starts a run
 unless `resume` is false.
 
-Compared with the main server, skills at an address and those of MCP servers are missing, and
+An MCP server with the `io.modelcontextprotocol/skills` extension adds its own as
+`<server>:<name>`. Nothing is read until one is used, and each file must have the size and digest
+the server listed. Approving one covers that exact version (`<id>@sha256:…`), so a changed skill is
+asked about again under a rule such as `*@sha256:*`. The model is told which server it comes from,
+reads its files at `skill://<id>/<file>`, and can load one the server does not list by its address,
+`<server>:skill://…/SKILL.md`, once the server confirms it. The first model call of a new connection
+waits for the list as it does for tools, two seconds at most.
+
+Compared with the main server, skills at an address (`skills` entries that are URLs) are missing, and
 `skill.updated` is only sent when something asks for the list.
 
 `shell` runs a command with the user's shell, or zsh or bash when that is fish

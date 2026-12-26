@@ -2086,7 +2086,9 @@ async fn skills_are_listed_loaded_and_given_with_a_prompt() {
     assert_eq!(status, StatusCode::NOT_FOUND);
     assert_eq!(error["_tag"], "SkillNotFoundError");
     assert_eq!(
-        ask(json!([{"id":"fresh"},{"id":"fresh"}])).await.0,
+        ask(json!([{"id":"fresh","name":"fresh"},{"id":"fresh"}]))
+            .await
+            .0,
         StatusCode::OK
     );
     let messages = server.settle("ses_skill").await;
