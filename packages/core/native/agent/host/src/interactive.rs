@@ -101,6 +101,16 @@ impl StateMap {
         }
     }
 
+    /// Stops a session and keeps it from starting again. Whether it is at rest now.
+    pub fn silence(&mut self, sid: &str, quiet: bool) -> bool {
+        self.cut(sid, quiet);
+        self.held.insert(sid.to_owned());
+        if let Some(naming) = self.naming.remove(sid) {
+            naming.abort();
+        }
+        !self.runs(sid)
+    }
+
     /// Keeps a session at rest, unless it is at work.
     pub fn hold(&mut self, sid: &str) -> bool {
         !self.stopping && !self.runs(sid) && self.held.insert(sid.to_owned())
@@ -532,7 +542,7 @@ async fn drain(first: &Shared, sid: &str, mut stop: watch::Receiver<bool>) -> Re
         let step = {
             let mut state = host.live()?.lock().await;
             // A run that has begun is ended below, not forgotten.
-            if state.stopping && going.is_none() {
+            if (state.stopping || state.holds(sid)) && going.is_none() {
                 state.running.remove(sid);
                 host.feed.status(sid, "idle");
                 return Ok(());

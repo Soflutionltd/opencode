@@ -1,7 +1,7 @@
 //! What a client does to a conversation besides writing to it: change what waits, copy it, and
 //! record the commands the user runs in it.
 use super::{
-    Store,
+    Store, attached,
     conversation::{Recorded, event, event_as, id, message, now},
     instructions,
 };
@@ -90,6 +90,25 @@ pub(super) fn abandon_shells(db: &Connection) -> Result<()> {
 }
 
 impl Store {
+    /// Deletes a conversation and those it started, with the files only they use. Gives what to tell
+    /// clients about each.
+    pub fn remove_native(&mut self, sid: &str) -> Result<Vec<(Recorded, Value)>> {
+        let family = self.family(sid)?;
+        let tx = self.0.transaction()?;
+        let (mut removed, mut unused) = (Vec::new(), Vec::new());
+        for kin in family {
+            let body = json!({"sessionID":kin.id});
+            let recorded = event(&tx, &kin.id, "session.deleted", now(), &body)?;
+            removed.push((recorded, body));
+            unused.extend(attached::release(&tx, "session_id=?", [&kin.id])?);
+            tx.execute("DELETE FROM session_v2 WHERE id=?", [&kin.id])?;
+            tx.execute("DELETE FROM event_sequence WHERE aggregate_id=?", [&kin.id])?;
+        }
+        tx.commit()?;
+        attached::discard(self.1.as_deref(), &unused);
+        Ok(removed)
+    }
+
     /// Takes back what was not delivered yet. `None` when it was, or never waited.
     pub fn cancel_native(&mut self, sid: &str, mid: &str) -> Result<Option<(Recorded, Value)>> {
         let tx = self.0.transaction()?;
@@ -100,13 +119,11 @@ impl Store {
         {
             return Ok(None);
         }
-        tx.execute(
-            "DELETE FROM blob_ref_v2 WHERE session_id=? AND message_id=?",
-            [sid, mid],
-        )?;
+        let unused = attached::release(&tx, "session_id=? AND message_id=?", [sid, mid])?;
         let body = json!({"sessionID":sid,"inboxID":mid});
         let recorded = event(&tx, sid, "session.inbox.cancelled", now(), &body)?;
         tx.commit()?;
+        attached::discard(self.1.as_deref(), &unused);
         Ok(Some((recorded, body)))
     }
 

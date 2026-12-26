@@ -2,6 +2,10 @@
 
 Release notes for OpenCode V2, newest first.
 
+## Soflution Desktop 0.0.91 (2026-12-26)
+
+- The Rust service deletes conversations, with their subagents, running work and unused files.
+
 ## Soflution Desktop 0.0.90 (2026-12-26)
 
 - The Rust service lists and stops background work, makes folders for conversations without a project and answers the desktop's startup questions.

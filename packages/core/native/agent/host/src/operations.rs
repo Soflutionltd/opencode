@@ -12,6 +12,7 @@ use axum::{
 };
 use serde::Deserialize;
 use serde_json::json;
+use std::{collections::BTreeSet, time::Duration};
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -119,4 +120,79 @@ pub async fn redeliver(
         Ok(StatusCode::NO_CONTENT)
     };
     tokio::spawn(work).await.map_err(|_| unavailable())?
+}
+
+/// Deletes a conversation and those it started, once their work has stopped.
+pub async fn remove(
+    State(host): State<Shared>,
+    Path(sid): Path<String>,
+) -> Result<StatusCode, Failure> {
+    host.live()?;
+    let place = host.owner(&sid).await?;
+    let owner = sid.clone();
+    host.read(move |db| require_session(db, &owner)).await?;
+    // A conversation must not stay half stopped because a client left.
+    let work = async move {
+        let mut held = BTreeSet::new();
+        let removed = clear(&host, &place, &sid, &mut held).await;
+        let mut state = host.live()?.lock().await;
+        for sid in &held {
+            state.free(sid);
+        }
+        removed.map(|()| StatusCode::NO_CONTENT)
+    };
+    tokio::spawn(work).await.map_err(|_| unavailable())?
+}
+
+async fn clear(
+    host: &Shared,
+    place: &Shared,
+    sid: &str,
+    held: &mut BTreeSet<String>,
+) -> Result<(), Failure> {
+    loop {
+        let mut state = host.live()?.lock().await;
+        if state.stopping() {
+            return Err(unavailable());
+        }
+        let owner = sid.to_owned();
+        // Read each time: what still works may start others.
+        let family = host.read(move |db| {
+            require_session(db, &owner)?;
+            db.family(&owner).map_err(|_| unavailable())
+        });
+        let family = family.await?;
+        let mut hosts = host.others();
+        hosts.push(host.clone());
+        let mut rest = true;
+        for kin in &family {
+            if !held.contains(&kin.id) && state.holds(&kin.id) {
+                // Something else is being done to it.
+                rest = false;
+                continue;
+            }
+            held.insert(kin.id.clone());
+            // The conversation this one worked for goes on, and is told.
+            rest &= state.silence(&kin.id, kin.id != sid);
+            for host in &hosts {
+                rest &= !host.shells.leave(&kin.id);
+            }
+        }
+        if !rest {
+            drop(state);
+            tokio::time::sleep(Duration::from_millis(10)).await;
+            continue;
+        }
+        for kin in &family {
+            state.permissions.leave(&kin.id);
+            host.forms.leave(&kin.id);
+        }
+        let owner = sid.to_owned();
+        let removed = host.persist(move |db| db.remove_native(&owner).map_err(|_| unavailable()));
+        for (recorded, body) in removed.await? {
+            let own = body["sessionID"].as_str().unwrap_or_default().to_owned();
+            place.feed.committed(&own, recorded, body);
+        }
+        return Ok(());
+    }
 }

@@ -64,7 +64,7 @@ impl Feed {
         }
         // The main server's version of each event.
         let version = match record.kind {
-            "session.instructions.updated" | "session.forked" => 2,
+            "session.instructions.updated" | "session.forked" | "session.deleted" => 2,
             _ => 1,
         };
         let frame = json!({"id":record.id,"created":record.created,"type":record.kind,

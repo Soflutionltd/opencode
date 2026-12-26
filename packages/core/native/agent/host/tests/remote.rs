@@ -3178,3 +3178,135 @@ async fn background_work_is_listed_and_can_be_stopped() {
     assert_eq!(status, StatusCode::NOT_FOUND);
     assert_eq!(error["_tag"], "PluginNotFoundError");
 }
+
+#[tokio::test]
+async fn deleting_a_conversation_stops_its_work_and_its_subagents() {
+    let mut fixture = scripted_project().await;
+    fixture.config["interactive"]["permissions"] =
+        json!([{"action":"*","resource":"*","effect":"allow"}]);
+    let server = Server::open(&fixture.home, &fixture.config);
+    let mut events = server
+        .http
+        .get(format!("{}/event?types=session.deleted", server.base))
+        .basic_auth("opencode", Some(PASSWORD))
+        .send()
+        .await
+        .unwrap();
+    let begin = async |sid: &str| {
+        fixture.run(vec![
+            ("shell", json!({"command":"sleep 60","background":true})),
+            delegate("general", "work", ""),
+            ("child:shell", json!({"command":"touch begun; sleep 61"})),
+        ]);
+        server.prompt(sid, "go").await;
+        server.settle(sid).await;
+        let child = server.child(sid).await;
+        for _ in 0..500 {
+            if std::fs::remove_file(fixture.project.join("begun")).is_ok() {
+                return child;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        panic!("the subagent does nothing");
+    };
+    let delete = async |sid: &str| {
+        let path = format!("session/{sid}");
+        server.send("DELETE", &path, json!(null)).await.0
+    };
+
+    // Everything goes, whatever still ran.
+    let child = begin("ses_gone").await;
+    assert_eq!(server.get("experimental/job").await[1]["id"], json!(child));
+    let calls = fixture.log.lock().unwrap().len();
+    // Two clients at once do not get in each other's way.
+    let (first, second) = tokio::join!(delete("ses_gone"), delete("ses_gone"));
+    assert!([first, second].contains(&StatusCode::NO_CONTENT));
+    for sid in ["ses_gone", &child] {
+        let path = format!("session/{sid}");
+        let (status, _) = server.send("GET", &path, json!(null)).await;
+        assert_eq!(status, StatusCode::NOT_FOUND);
+        assert_eq!(delete(sid).await, StatusCode::NOT_FOUND);
+    }
+    assert_eq!(server.get("experimental/job").await, json!([]));
+    let mut heard = String::new();
+    while heard.matches("\"aggregateID\"").count() < 2 {
+        let more = tokio::time::timeout(Duration::from_secs(5), events.chunk());
+        let more = more.await.unwrap().unwrap().unwrap();
+        heard += &String::from_utf8_lossy(&more);
+    }
+    let (parent, below) = (heard.find("ses_gone"), heard.find(child.as_str()));
+    assert!(parent < below, "{heard}");
+    assert_eq!(fixture.log.lock().unwrap().len(), calls);
+
+    // The conversation a deleted one worked for is told, and goes on.
+    let child = begin("ses_stays").await;
+    assert_eq!(delete(&child).await, StatusCode::NO_CONTENT);
+    let messages = server.settle("ses_stays").await.to_string();
+    assert!(messages.contains("Subagent cancelled"), "{messages}");
+
+    // Its name can be used again, and starts from nothing.
+    server.prompt("ses_gone", "again").await;
+    let messages = server.settle("ses_gone").await;
+    assert_eq!(messages[0]["text"], "again");
+}
+
+#[tokio::test]
+async fn files_go_with_the_last_conversation_that_uses_them() {
+    let fixture = scripted_project().await;
+    let server = Server::open(&fixture.home, &fixture.config);
+    let kept = || {
+        let files = std::fs::read_dir(fixture.home.join("blobs")).unwrap();
+        files.count()
+    };
+    let attach = async |sid: &str, mid: &str, text: &str| {
+        let path = format!("session/{sid}/prompt");
+        let file =
+            json!({"uri":format!("data:application/zip;base64,{text}"),"mime":"application/zip"});
+        let prompt = json!({"id":mid,"text":"x","files":[file]});
+        let sent = server.post(&path, prompt).await;
+        assert_eq!(sent.status(), StatusCode::OK);
+        server.settle(sid).await;
+    };
+    let delete = async |sid: &str| {
+        let path = format!("session/{sid}");
+        let (status, _) = server.send("DELETE", &path, json!(null)).await;
+        assert_eq!(status, StatusCode::NO_CONTENT);
+    };
+    server.post("session", json!({"id":"ses_one"})).await;
+    server.post("session", json!({"id":"ses_two"})).await;
+    attach("ses_one", "msg_1", "AAAA").await;
+    attach("ses_one", "msg_2", "BBBB").await;
+    attach("ses_two", "msg_3", "BBBB").await;
+    let (_, fork) = server
+        .send("POST", "session/ses_one/fork", json!({"before":"msg_2"}))
+        .await;
+    let fork = fork["data"]["id"].as_str().unwrap().to_owned();
+    attach("ses_one", "msg_4", "CCCC").await;
+    assert_eq!(kept(), 3);
+    delete("ses_one").await;
+    assert_eq!(kept(), 2);
+    delete("ses_two").await;
+    assert_eq!(kept(), 1);
+    let copied = server.get(&format!("session/{fork}/message")).await;
+    assert!(copied.to_string().contains("AAAA"), "{copied}");
+
+    // Going back leaves a file until the service starts again, as an interruption can.
+    attach(&fork, "msg_5", "DDDD").await;
+    let path = format!("session/{fork}/revert/stage");
+    server
+        .post(&path, json!({"messageID":"msg_5","files":false}))
+        .await;
+    let path = format!("session/{fork}/revert/commit");
+    server.post(&path, json!({})).await;
+    assert_eq!(kept(), 2);
+    std::fs::write(fixture.home.join("blobs/blob_0.part"), "cut off").unwrap();
+    std::fs::write(fixture.home.join("blobs/mine.txt"), "not ours").unwrap();
+    drop(server);
+    let server = Server::open(&fixture.home, &fixture.config);
+    assert_eq!(kept(), 2);
+    let (status, _) = server
+        .send("DELETE", &format!("session/{fork}"), json!(null))
+        .await;
+    assert_eq!(status, StatusCode::NO_CONTENT);
+    assert_eq!(kept(), 1);
+}

@@ -131,6 +131,13 @@ impl Approvals {
             self.entries.remove(&key);
         }
     }
+    /// Forgets everything a session asked.
+    pub fn leave(&mut self, sid: &str) {
+        for key in self.index.session(sid) {
+            self.index.remove(&key);
+            self.entries.remove(&key);
+        }
+    }
     fn owned(&self, sid: &str, key: &str) -> Result<&Pending, Failure> {
         self.entries.get(key).filter(|entry|entry.request["sessionID"]==sid)
             .ok_or_else(||Failure(StatusCode::NOT_FOUND,json!({"_tag":"PermissionNotFoundError","requestID":key,"sessionID":sid,"message":"Unknown permission request"})))

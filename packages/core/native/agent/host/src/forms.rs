@@ -473,6 +473,14 @@ impl Forms {
         }
     }
 
+    /// Takes back what a session asked.
+    pub fn leave(&self, sid: &str) {
+        let mut entries = self.lock();
+        for entry in entries.values_mut().filter(|entry| entry.sid() == sid) {
+            entry.cancel(None);
+        }
+    }
+
     /// Answers for the user, who did what was asked elsewhere.
     pub fn acknowledge(&self, id: &str, key: &str) {
         let mut entries = self.lock();

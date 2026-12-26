@@ -445,7 +445,7 @@ fn router(host: Shared) -> Router {
             .route("/api/session/active", get(interactive::active))
             .route(
                 "/api/session/{session}",
-                axum::routing::patch(edits::update),
+                axum::routing::patch(edits::update).delete(operations::remove),
             )
             .route("/api/session/{session}/view", post(edits::view))
             .route("/api/session/{session}/agent", post(agents::change))

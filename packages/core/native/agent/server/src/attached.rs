@@ -8,6 +8,7 @@ use rusqlite::{Connection, Error, OptionalExtension, Result, params};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use std::{
+    collections::BTreeSet,
     fs::{self, OpenOptions},
     io::Write,
     path::Path,
@@ -210,6 +211,68 @@ pub(super) fn link(db: &Connection, sid: &str, mid: &str, seq: i64, kept: &[Kept
             params![sid, mid, blob, seq],
         )?;
     }
+    Ok(())
+}
+
+/// Forgets which files the messages found by `chosen` use. Gives the names of the files nothing uses
+/// any more, to delete once this is recorded.
+pub(super) fn release(
+    db: &Connection,
+    chosen: &str,
+    args: impl rusqlite::Params,
+) -> Result<Vec<String>> {
+    let query = format!("DELETE FROM blob_ref_v2 WHERE {chosen} RETURNING blob_id");
+    let blobs = db
+        .prepare_cached(&query)?
+        .query_map(args, |row| row.get::<_, String>(0))?
+        .collect::<Result<BTreeSet<_>>>()?;
+    let mut unused = Vec::new();
+    for blob in blobs {
+        let hash = db
+            .prepare_cached("DELETE FROM blob_v2 WHERE id=?1 AND NOT EXISTS(SELECT 1 FROM blob_ref_v2 WHERE blob_id=?1) RETURNING hash")?
+            .query_row([&blob], |row| row.get::<_, String>(0))
+            .optional()?;
+        let Some(hash) = hash else { continue };
+        let shared = db
+            .prepare_cached("SELECT 1 FROM blob_v2 WHERE hash=?")?
+            .exists([&hash])?;
+        if !shared {
+            unused.push(hash);
+        }
+    }
+    Ok(unused)
+}
+
+/// Deletes files nothing uses. One that stays is found again when the service starts.
+pub(super) fn discard(folder: Option<&Path>, unused: &[String]) {
+    for hash in unused {
+        if let Some(folder) = folder {
+            let _ = fs::remove_file(folder.join(hash));
+        }
+    }
+}
+
+/// Deletes what a service that was cut off left in the folder of the files.
+pub(super) fn sweep(db: &Connection, folder: &Path) -> Result<()> {
+    let Ok(entries) = fs::read_dir(folder) else {
+        return Ok(());
+    };
+    let mut unused = Vec::new();
+    for entry in entries.flatten() {
+        let Ok(name) = entry.file_name().into_string() else {
+            continue;
+        };
+        let part = name.starts_with("blob_") && name.ends_with(".part");
+        let hash = name.len() == 64 && name.bytes().all(|byte| byte.is_ascii_hexdigit());
+        let known = || {
+            db.prepare_cached("SELECT 1 FROM blob_v2 WHERE hash=?")?
+                .exists([&name])
+        };
+        if part || hash && !known()? {
+            unused.push(name);
+        }
+    }
+    discard(Some(folder), &unused);
     Ok(())
 }
 

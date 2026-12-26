@@ -1,7 +1,7 @@
 //! Going back to an earlier message. What followed is hidden first, and only forgotten when the user
 //! goes on from there.
 use super::{
-    Store,
+    Store, attached,
     conversation::{Recorded, event, now},
     instructions, moves,
 };
@@ -45,8 +45,9 @@ pub(super) fn commit(db: &Connection, sid: &str) -> Result<Option<(Recorded, Val
     let at = now();
     let body = json!({"sessionID":sid,"to":to});
     let recorded = event(db, sid, "session.revert.committed", at, &body)?;
+    // The files are deleted when the service starts, since this may still be undone.
+    attached::release(db, "session_id=? AND seq>=?", params![sid, boundary])?;
     for query in [
-        "DELETE FROM blob_ref_v2 WHERE session_id=? AND seq>=?",
         "DELETE FROM session_message WHERE session_id=? AND seq>=?",
         "DELETE FROM session_inbox WHERE session_id=? AND enqueued_seq>=?",
     ] {

@@ -375,6 +375,14 @@ gives `no_project` and `sidebar_multi_select` as the `experimental` part of the 
 Extensions have no windows, updates or methods, and `/api/plugin/gui`, `check`, `update` and `/api/rpc` say so as the
 main server does for plugins it does not have. A request that cannot be read answers 400 `InvalidRequestError`.
 
+### Deleting a conversation
+
+`DELETE /api/session/{id}` deletes a conversation and those it started. Their work is stopped first: runs, commands,
+approvals and forms. The conversation a deleted one worked for is told and goes on. `session.deleted` is sent for
+each, then nothing of them is left in the database. A file in `<dataDir>/blobs` goes with the last message that uses
+it, forks included. Going back to an earlier message leaves such files until the service starts, which also removes
+those an interruption left. Saved command outputs and kept file states stay, as in the main server.
+
 ### Changes and going back
 
 With `tools: true`, in a Git repository, the state of the project's files is kept before and after each step,

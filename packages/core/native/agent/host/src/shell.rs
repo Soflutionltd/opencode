@@ -352,6 +352,19 @@ impl Shells {
         true
     }
 
+    /// Stops the commands of a session without telling it. Whether some still ran.
+    pub fn leave(&self, sid: &str) -> bool {
+        let runs = locked(&self.runs);
+        let own = |run: &&Arc<Run>| run.info["metadata"]["sessionID"] == *sid;
+        let mut left = false;
+        for run in runs.values().filter(own).filter(|run| run.done().is_none()) {
+            run.quiet.store(true, Ordering::Relaxed);
+            run.stop(Reason::Killed);
+            left = true;
+        }
+        left
+    }
+
     /// The session, name and script of the commands that run in the background.
     pub fn detached(&self) -> Vec<(String, String, String)> {
         let runs = locked(&self.runs);

@@ -89,7 +89,9 @@ fn profile(
     tx.execute_batch("CREATE TABLE IF NOT EXISTS native_session_identity (session_id TEXT PRIMARY KEY REFERENCES session_v2(id) ON DELETE CASCADE, provider TEXT NOT NULL, signature BLOB NOT NULL)")?;
     Store::verify_accounts(&tx, bindings)?;
     tx.commit()?;
-    Ok(Store(db, Some(dir.join("blobs"))))
+    let blobs = dir.join("blobs");
+    attached::sweep(&db, &blobs)?;
+    Ok(Store(db, Some(blobs)))
 }
 
 pub(super) fn now() -> i64 {
