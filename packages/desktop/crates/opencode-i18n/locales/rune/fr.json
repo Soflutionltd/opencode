@@ -513,5 +513,14 @@
   "rune.permission.stillAsk": "Votre accord reste nécessaire pour {{patterns}}",
   "rune.permission.task": "Démarrer cet agent secondaire ?",
   "rune.permission.todos": "Mettre à jour la liste des tâches ?",
-  "rune.permission.tool": "Autoriser {{action}} ?"
+  "rune.permission.tool": "Autoriser {{action}} ?",
+  "session.activity.images.many": "{{count}} images",
+  "session.activity.images.one": "{{count}} image",
+  "session.activity.images.other": "{{count}} images",
+  "session.activity.jobs.many": "{{count}} tâches",
+  "session.activity.jobs.one": "{{count}} tâche",
+  "session.activity.jobs.other": "{{count}} tâches",
+  "session.activity.videos.many": "{{count}} vidéos",
+  "session.activity.videos.one": "{{count}} vidéo",
+  "session.activity.videos.other": "{{count}} vidéos"
 }
