@@ -10,6 +10,7 @@ fn main() {
             directory: line["root"].as_str().expect("root").into(),
             home: None,
             outputs: None,
+            temporary: None,
         };
         let result = open(&root, line["tool"].as_str().expect("tool"), &line["input"])
             .expect("known tool")

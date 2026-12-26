@@ -1,0 +1,154 @@
+//! What a session's model is told besides the conversation. The first values are the baseline at the
+//! start of every request, which keeps provider caches warm; later changes are messages in the history.
+//! Uses the main server's tables and hashes (`packages/core/src/session/instruction-state.ts`).
+use super::conversation::{Recorded, event, id, message, now};
+use rusqlite::{Connection, OptionalExtension, Result, params};
+use serde_json::{Map, Value, json};
+use sha2::{Digest, Sha256};
+
+pub enum Seen {
+    Value(Value),
+    /// The source exists, but has nothing to say.
+    Nothing,
+    /// Could not be read. What the model was told stands.
+    Unknown,
+}
+
+pub struct Guidance {
+    /// In the order they are shown.
+    pub sources: Vec<(&'static str, Seen)>,
+    /// The text for a source that appears, changes or disappears.
+    pub render: fn(&str, Option<&Value>, Option<&Value>) -> Option<String>,
+}
+
+/// Sorted keys, so equal values have equal hashes.
+fn canonical(value: &Value) -> String {
+    match value {
+        Value::Array(items) => {
+            let items = items.iter().map(canonical).collect::<Vec<_>>();
+            format!("[{}]", items.join(","))
+        }
+        Value::Object(fields) => {
+            let mut fields = fields.iter().collect::<Vec<_>>();
+            fields.sort_by_key(|(key, _)| *key);
+            let fields = fields
+                .iter()
+                .map(|(key, value)| format!("{}:{}", json!(key), canonical(value)))
+                .collect::<Vec<_>>();
+            format!("{{{}}}", fields.join(","))
+        }
+        value => value.to_string(),
+    }
+}
+
+fn hash(value: &Value) -> String {
+    let digest = Sha256::digest(canonical(value));
+    digest.iter().map(|byte| format!("{byte:02x}")).collect()
+}
+
+fn stored(db: &Connection, sid: &str, column: &str) -> Result<Option<Map<String, Value>>> {
+    let query = format!("SELECT {column} FROM instruction_state WHERE session_id=?");
+    let values = db
+        .prepare_cached(&query)?
+        .query_row([sid], |row| row.get::<_, String>(0))
+        .optional()?;
+    values
+        .map(|values| serde_json::from_str(&values).map_err(|_| rusqlite::Error::InvalidQuery))
+        .transpose()
+}
+
+fn blob(db: &Connection, hash: &Value) -> Result<Value> {
+    let hash = hash.as_str().ok_or(rusqlite::Error::InvalidQuery)?;
+    let value = db
+        .prepare_cached("SELECT value FROM instruction_blob WHERE hash=?")?
+        .query_row([hash], |row| row.get::<_, String>(0))?;
+    serde_json::from_str(&value).map_err(|_| rusqlite::Error::InvalidQuery)
+}
+
+/// Records what changed since the model was last told, as a message unless it is the baseline.
+pub(super) fn sync(
+    db: &Connection,
+    sid: &str,
+    guidance: &Guidance,
+) -> Result<Option<(Recorded, Value)>> {
+    let known = stored(db, sid, "current_values")?;
+    let initial = known.is_none();
+    let mut current = known.unwrap_or_default();
+    let (mut delta, mut texts) = (Map::new(), Vec::new());
+    for (key, seen) in &guidance.sources {
+        let value = match seen {
+            Seen::Unknown => continue,
+            Seen::Nothing => None,
+            Seen::Value(value) => Some(value),
+        };
+        let next = value.map(hash);
+        let last = current.get(*key).cloned();
+        if last.as_ref().and_then(Value::as_str) == next.as_deref() {
+            continue;
+        }
+        let before = last.map(|hash| blob(db, &hash)).transpose()?;
+        if !initial {
+            texts.extend((guidance.render)(key, before.as_ref(), value));
+        }
+        match (value, next) {
+            (Some(value), Some(next)) => {
+                db.execute(
+                    "INSERT OR IGNORE INTO instruction_blob(hash,value) VALUES(?,?)",
+                    params![next, value.to_string()],
+                )?;
+                delta.insert((*key).into(), json!(next));
+                current.insert((*key).into(), json!(next));
+            }
+            _ => {
+                delta.insert((*key).into(), json!("removed"));
+                current.remove(*key);
+            }
+        }
+    }
+    if !initial && delta.is_empty() {
+        return Ok(None);
+    }
+    let at = now();
+    let text = texts.join("\n\n");
+    let mut body = json!({"sessionID":sid,"delta":delta});
+    if !text.is_empty() {
+        body["text"] = json!(text);
+    }
+    let recorded = event(db, sid, "session.instructions.updated", at, &body)?;
+    let current = Value::Object(current).to_string();
+    if initial {
+        db.execute("INSERT INTO instruction_state(session_id,epoch_start,through_seq,initial_values,current_values) VALUES(?1,?2,?2,?3,?3)",params![sid,recorded.seq,current])?;
+    } else {
+        db.execute(
+            "UPDATE instruction_state SET through_seq=?,current_values=? WHERE session_id=?",
+            params![recorded.seq, current, sid],
+        )?;
+    }
+    if !text.is_empty() {
+        let sources = delta.keys().cloned().collect::<Vec<_>>();
+        let about = format!("Instructions updated: {}", sources.join(", "));
+        let notice = json!({"text":text,"description":about,"time":{"created":at},
+            "metadata":{"notice":"instructions","instructionSources":sources,"instructionDelta":delta}});
+        message(db, sid, &id("msg")?, "system", recorded.seq, at, notice)?;
+    }
+    Ok(Some((recorded, body)))
+}
+
+/// The baseline this session started with.
+pub(super) fn baseline(db: &Connection, sid: &str, guidance: &Guidance) -> Result<String> {
+    let values = stored(db, sid, "initial_values")?.unwrap_or_default();
+    let mut texts = Vec::new();
+    for (key, _) in &guidance.sources {
+        if let Some(hash) = values.get(*key) {
+            texts.extend((guidance.render)(key, None, Some(&blob(db, hash)?)));
+        }
+    }
+    Ok(texts.join("\n\n"))
+}
+
+/// Paths of the instruction files already added to this session after a read.
+pub(super) fn added(db: &Connection, sid: &str) -> Result<Vec<String>> {
+    db.prepare_cached("SELECT path.value FROM session_message, json_each(session_message.data,'$.metadata.instruction.paths') AS path WHERE session_id=? AND session_message.type='synthetic'")?
+        .query_map([sid], |row| row.get(0))?
+        .collect()
+}

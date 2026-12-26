@@ -1,5 +1,9 @@
 //! Single-owner native sessions. Never open an existing desktop profile for writing.
-use super::{Store, recovery};
+use super::{
+    Store,
+    instructions::{self, Guidance},
+    recovery,
+};
 use rusqlite::{Connection, OpenFlags, OptionalExtension, Result, params};
 use serde_json::{Value, json};
 use std::{
@@ -11,7 +15,7 @@ const PROFILE: i32 = 0x41524331;
 // A legacy single-folder executable must never resume another folder's work.
 const GROUP_PROFILE: i32 = 0x41524332;
 
-fn now() -> i64 {
+pub(super) fn now() -> i64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .unwrap_or_default()
@@ -31,7 +35,7 @@ pub struct Recorded {
     pub kind: &'static str,
 }
 
-fn event(
+pub(super) fn event(
     db: &Connection,
     sid: &str,
     kind: &'static str,
@@ -52,7 +56,7 @@ fn event(
     })
 }
 
-fn message(
+pub(super) fn message(
     db: &Connection,
     sid: &str,
     mid: &str,
@@ -83,10 +87,23 @@ pub struct Step {
     /// Inbox messages this step delivered, and the start of the execution they belong to.
     pub delivered: Vec<(Recorded, String)>,
     pub started: Option<Recorded>,
+    /// Other facts recorded with this step, with their public form.
+    pub noted: Vec<(Recorded, Value)>,
+    /// What the model is told before the conversation.
+    pub guidance: String,
     pub model: Value,
     pub messages: Vec<Value>,
     /// Provider-native assistant messages by index in `messages`.
     pub replay: std::collections::BTreeMap<usize, Value>,
+}
+
+/// What one tool step produced.
+pub struct Settled {
+    pub text: Option<String>,
+    pub parts: Vec<Value>,
+    pub replay: Option<Value>,
+    /// A message about what the calls read.
+    pub notice: Option<Value>,
 }
 
 pub struct Admission {
@@ -435,7 +452,7 @@ impl Store {
         Ok(admission)
     }
 
-    pub fn next_native(&mut self, sid: &str) -> Result<Option<Step>> {
+    pub fn next_native(&mut self, sid: &str, guidance: Option<&Guidance>) -> Result<Option<Step>> {
         let tx = self.0.transaction()?;
         // Notices come with the prompt that follows them, instead of costing a model call each.
         let ordering = "SELECT id,payload,time_created,type FROM session_inbox WHERE session_id=?1 ORDER BY type='synthetic' DESC,delivery='steer' DESC,enqueued_seq";
@@ -453,6 +470,10 @@ impl Store {
         if waiting.is_empty() {
             return Ok(None);
         }
+        let changes = match guidance {
+            Some(guidance) => instructions::sync(&tx, sid, guidance)?,
+            None => None,
+        };
         let at = now();
         let mut delivered = Vec::new();
         for (mid, payload, created, kind) in waiting {
@@ -474,27 +495,33 @@ impl Store {
             params![at, sid],
         )?;
         tx.commit()?;
-        let mut step = self.native_history(sid)?;
+        let mut step = self.native_history(sid, guidance)?;
+        step.noted.extend(changes);
         step.delivered = delivered;
         step.started = Some(started);
         Ok(Some(step))
     }
 
-    fn native_history(&self, sid: &str) -> Result<Step> {
+    pub fn added_instructions(&self, sid: &str) -> Result<Vec<String>> {
+        instructions::added(&self.0, sid)
+    }
+
+    fn native_history(&self, sid: &str, guidance: Option<&Guidance>) -> Result<Step> {
         let model = self
             .session(sid)?
             .ok_or(rusqlite::Error::QueryReturnedNoRows)?["model"]
             .take();
         let mut messages = Vec::new();
         let mut replay = std::collections::BTreeMap::new();
-        let mut history=self.0.prepare_cached("SELECT type,data FROM session_message WHERE session_id=? AND type IN ('user','synthetic','assistant') ORDER BY seq")?;
+        let mut history=self.0.prepare_cached("SELECT type,data FROM session_message WHERE session_id=? AND type IN ('user','synthetic','system','assistant') ORDER BY seq")?;
         let mut rows = history.query([sid])?;
         while let Some(row) = rows.next()? {
             let kind: String = row.get(0)?;
             let mut value: Value = serde_json::from_str(&row.get::<_, String>(1)?)
                 .map_err(|_| rusqlite::Error::InvalidQuery)?;
             if kind != "assistant" {
-                messages.push(json!({"role":"user","content":value["text"]}));
+                let role = if kind == "system" { "system" } else { "user" };
+                messages.push(json!({"role":role,"content":value["text"]}));
                 continue;
             }
             if let Some(native) = value.get_mut("replay") {
@@ -518,31 +545,38 @@ impl Store {
         Ok(Step {
             delivered: vec![],
             started: None,
+            noted: vec![],
             model,
             messages,
             replay,
+            guidance: guidance.map_or(Ok(String::new()), |guidance| {
+                instructions::baseline(&self.0, sid, guidance)
+            })?,
         })
     }
 
-    /// Commit one settled tool step: optional text, then every call with its result.
+    /// Commit one settled tool step: optional text, then every call with its result, then the
+    /// instructions that apply to what the calls read.
     pub fn native_tools(
         &mut self,
         sid: &str,
         mid: &str,
-        text: Option<&str>,
-        mut parts: Vec<Value>,
-        replay: Option<Value>,
-    ) -> Result<(Step, Option<(Recorded, Value)>)> {
+        settled: Settled,
+        guidance: Option<&Guidance>,
+    ) -> Result<Step> {
+        let Settled {
+            text,
+            mut parts,
+            replay,
+            notice,
+        } = settled;
         let tx = self.0.transaction()?;
         let at = now();
-        let ended = match text {
-            None => None,
-            Some(text) => {
-                let body =
-                    json!({"sessionID":sid,"assistantMessageID":mid,"ordinal":0,"text":text});
-                Some((event(&tx, sid, "session.text.ended", at, &body)?, body))
-            }
-        };
+        let mut noted = Vec::new();
+        if let Some(text) = &text {
+            let body = json!({"sessionID":sid,"assistantMessageID":mid,"ordinal":0,"text":text});
+            noted.push((event(&tx, sid, "session.text.ended", at, &body)?, body));
+        }
         let model = tx.query_row("SELECT model FROM session_v2 WHERE id=?", [sid], |r| {
             r.get::<_, String>(0)
         })?;
@@ -576,8 +610,21 @@ impl Store {
             at,
             body,
         )?;
+        if let Some(mut notice) = notice {
+            let mut body = notice.clone();
+            body["sessionID"] = json!(sid);
+            let recorded = event(&tx, sid, "session.synthetic", at, &body)?;
+            notice["time"] = json!({"created":at});
+            message(&tx, sid, &id("msg")?, "synthetic", recorded.seq, at, notice)?;
+            noted.push((recorded, body));
+        }
+        if let Some(guidance) = guidance {
+            noted.extend(instructions::sync(&tx, sid, guidance)?);
+        }
         tx.commit()?;
-        Ok((self.native_history(sid)?, ended))
+        let mut step = self.native_history(sid, guidance)?;
+        step.noted = noted;
+        Ok(step)
     }
 
     pub fn finish_native(
@@ -631,7 +678,7 @@ mod tests {
         store.admit_native(sid, "msg_a", "alpha", "steer").unwrap();
         store.admit_native(sid, "msg_b", "beta", "queue").unwrap();
         store.admit_native(sid, "msg_c", "gamma", "steer").unwrap();
-        let step = store.next_native(sid).unwrap().unwrap();
+        let step = store.next_native(sid, None).unwrap().unwrap();
         assert_eq!(step.messages.len(), 1);
         assert_eq!(step.messages[0]["content"], "alpha");
         drop(store);
@@ -643,13 +690,13 @@ mod tests {
             reopened.session(sid).unwrap().unwrap()["idle_outcome"],
             "interrupted"
         );
-        let step = reopened.next_native(sid).unwrap().unwrap();
+        let step = reopened.next_native(sid, None).unwrap().unwrap();
         assert_eq!(step.messages.len(), 2);
         assert_eq!(step.messages[1]["content"], "gamma");
         reopened
             .finish_native(sid, "succeeded", Some((id("msg").unwrap(), "ok".into())))
             .unwrap();
-        let step = reopened.next_native(sid).unwrap().unwrap();
+        let step = reopened.next_native(sid, None).unwrap().unwrap();
         assert_eq!(step.messages[3]["content"], "beta");
         assert!(reopened.inbox(sid).unwrap().is_empty());
     }

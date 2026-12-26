@@ -62,8 +62,14 @@ impl Feed {
         if self.tx.receiver_count() == 0 {
             return;
         }
+        // The main server's version of each event.
+        let version = if record.kind == "session.instructions.updated" {
+            2
+        } else {
+            1
+        };
         let frame = json!({"id":record.id,"created":record.created,"type":record.kind,
-            "location":{"directory":self.directory},"durable":{"aggregateID":sid,"version":1,"seq":record.seq},"data":body});
+            "location":{"directory":self.directory},"durable":{"aggregateID":sid,"version":version,"seq":record.seq},"data":body});
         let _ = self.tx.send((record.kind, frame.to_string().into()));
     }
 

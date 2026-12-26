@@ -253,7 +253,7 @@ fn older_history_without_identity_is_not_silently_bound() {
     db().create_native("ses_old", "existing", &model).unwrap();
     db().admit_native("ses_old", "msg_old", "private", "steer")
         .unwrap();
-    db().next_native("ses_old").unwrap().unwrap();
+    db().next_native("ses_old", None).unwrap().unwrap();
     rusqlite::Connection::open(&profile)
         .unwrap()
         .execute("DROP TABLE native_session_identity", [])

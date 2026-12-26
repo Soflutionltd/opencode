@@ -10,6 +10,7 @@ mod edits;
 mod events;
 mod extensions;
 mod generate;
+mod guidance;
 mod interactive;
 mod media;
 mod message;
@@ -436,7 +437,7 @@ async fn run() -> Result<(), &'static str> {
         outputs = start.data_dir.join("shell");
         tools = profile
             .tools
-            .then(|| builtin::root(&directory, outputs.join("global")));
+            .then(|| builtin::root(&directory, &start.data_dir, outputs.join("global")));
         if !inspect {
             sources = extensions::sources(&profile.extensions)?;
         }
@@ -501,7 +502,7 @@ async fn run() -> Result<(), &'static str> {
         address: address.clone(),
         jobs,
     };
-    host.attach(group, &outputs);
+    host.attach(group, &start.data_dir, &outputs);
     let host = Arc::new(host);
     if let Some(lock) = &host.interactive {
         let mut recovery = Vec::with_capacity(waiting.len());

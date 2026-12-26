@@ -3,7 +3,7 @@ use super::{
     read, unavailable,
 };
 use arccode_agent_runtime::local::{self, Answer};
-use arccode_server::conversation::{Step, id};
+use arccode_server::conversation::{Settled, Step, id};
 use axum::{
     Json,
     extract::{Path, State},
@@ -249,6 +249,7 @@ pub fn wake(state: &mut StateMap, host: &Shared, sid: String) {
 
 async fn drain(host: &Shared, sid: &str, mut stop: watch::Receiver<bool>) -> Result<(), Failure> {
     loop {
+        let guidance = super::guidance::current(host).await?;
         let step = {
             let mut state = host.live()?.lock().await;
             if state.stopping {
@@ -258,13 +259,17 @@ async fn drain(host: &Shared, sid: &str, mut stop: watch::Receiver<bool>) -> Res
             }
             let owner = sid.to_owned();
             let Some(mut step) = host
-                .persist(move |db| db.next_native(&owner).map_err(|_| unavailable()))
+                .persist(move |db| {
+                    db.next_native(&owner, guidance.as_ref())
+                        .map_err(|_| unavailable())
+                })
                 .await?
             else {
                 state.running.remove(sid);
                 host.feed.status(sid, "idle");
                 return Ok(());
             };
+            publish(host, sid, &mut step);
             for (delivery, mid) in step.delivered.drain(..) {
                 host.feed
                     .committed(sid, delivery, json!({"sessionID":sid,"inboxID":mid}));
@@ -321,6 +326,13 @@ async fn drain(host: &Shared, sid: &str, mut stop: watch::Receiver<bool>) -> Res
         if let Some(sender) = state.running.get(sid) {
             sender.send_replace(false);
         }
+    }
+}
+
+/// Tells clients what was recorded with a step.
+fn publish(host: &Shared, sid: &str, step: &mut Step) {
+    for (record, body) in step.noted.drain(..) {
+        host.feed.committed(sid, record, body);
     }
 }
 
@@ -404,6 +416,11 @@ async fn run(host: &Shared, sid: &str, mut step: Step) -> Result<(String, String
         tools.definitions.extend(arccode_tools::definitions());
         tools.definitions.push(arccode_tools::shell::definition());
     }
+    let prompt = builtin.map(|_| {
+        let names = tools.definitions.iter();
+        let names = names.filter_map(|tool| tool["function"]["name"].as_str());
+        super::guidance::prompt(&selected.id, &names.collect::<Vec<_>>())
+    });
     let limit = if builtin.is_some() {
         STEPS
     } else {
@@ -418,7 +435,7 @@ async fn run(host: &Shared, sid: &str, mut step: Step) -> Result<(String, String
                 .acquire()
                 .await
                 .map_err(|_| unavailable())?;
-            infer(host, sid, &mid, selected, &step, &tools).await?
+            infer(host, sid, &mid, selected, &step, &tools, prompt.as_deref()).await?
         };
         if turn.calls.is_empty() {
             tools.close().await.map_err(|_| unavailable())?;
@@ -444,27 +461,54 @@ async fn run(host: &Shared, sid: &str, mut step: Step) -> Result<(String, String
             };
             parts.push(json!({"type":"tool","id":call.id,"name":call.name,"state":state}));
         }
+        let reads = builtin.map_or(vec![], |root| {
+            super::builtin::reads(root, &turn.calls, &parts)
+        });
+        let notice = super::guidance::after(host, sid, reads).await?;
+        let guidance = super::guidance::current(host).await?;
         let owner = sid.to_owned();
-        let text = (!turn.text.is_empty()).then_some(turn.text);
-        let (next, ended) = host
+        let settled = Settled {
+            text: (!turn.text.is_empty()).then_some(turn.text),
+            parts,
+            replay: turn.replay,
+            notice,
+        };
+        step = host
             .persist(move |db| {
-                db.native_tools(&owner, &mid, text.as_deref(), parts, turn.replay)
+                db.native_tools(&owner, &mid, settled, guidance.as_ref())
                     .map_err(|_| unavailable())
             })
             .await?;
-        if let Some((record, body)) = ended {
-            host.feed.committed(sid, record, body);
-        }
+        publish(host, sid, &mut step);
         if let Some(error) = stopped {
             return Err(error);
         }
-        step = next;
     }
     Err(unavailable())
 }
 
 pub fn skipped(input: &Value, reason: &str) -> Value {
     json!({"status":"error","input":input,"error":{"type":"unknown","message":reason},"content":[{"type":"text","text":reason}]})
+}
+
+/// The conversation for models that only take system text at its start.
+fn plain(step: &Step, prompt: Option<&str>) -> Vec<Value> {
+    let start = prompt.map(|prompt| {
+        let text = format!("{prompt}\n\n{}", step.guidance);
+        json!({"role":"system","content":text.trim_end()})
+    });
+    let rest = step.messages.iter().map(|message| {
+        if message["role"] != "system" {
+            return message.clone();
+        }
+        let text = message["content"].as_str().unwrap_or_default();
+        let text = text
+            .replace('&', "&amp;")
+            .replace('<', "&lt;")
+            .replace('>', "&gt;");
+        json!({"role":"user","content":format!("<system-update>\n{text}\n</system-update>")})
+    });
+    start.into_iter().chain(rest).collect()
 }
 
 async fn infer(
@@ -474,6 +518,7 @@ async fn infer(
     endpoint: &generate::Endpoint,
     step: &Step,
     tools: &Tools,
+    prompt: Option<&str>,
 ) -> Result<Turn, Failure> {
     if let Some(client) = &endpoint.client {
         let check = client.identity().await.map_err(|_| super::denied())?;
@@ -491,14 +536,14 @@ async fn infer(
         })
         .await?;
         let text = client
-            .answer(&step.messages, &check)
+            .answer(&plain(step, None), &check)
             .await
             .map_err(|_| unavailable())?;
         return Ok(Answer::Text(text).into());
     }
     if let Some(remote) = &endpoint.remote {
         let message = remote
-            .step(endpoint, step, tools, preview(host, sid, mid))
+            .step(endpoint, step, tools, prompt, preview(host, sid, mid))
             .await?;
         return Ok(Turn {
             text: message.text(),
@@ -517,12 +562,17 @@ async fn infer(
     }
     let port = endpoint.port.ok_or_else(unavailable)?.get();
     if endpoint.stream {
-        return local::stream_text(port, &endpoint.id, &step.messages, preview(host, sid, mid))
-            .await
-            .map(|text| Answer::Text(text).into())
-            .map_err(|_| unavailable());
+        return local::stream_text(
+            port,
+            &endpoint.id,
+            &plain(step, prompt),
+            preview(host, sid, mid),
+        )
+        .await
+        .map(|text| Answer::Text(text).into())
+        .map_err(|_| unavailable());
     }
-    local::complete(port, &endpoint.id, &step.messages, &tools.definitions)
+    local::complete(port, &endpoint.id, &plain(step, prompt), &tools.definitions)
         .await
         .map(Turn::from)
         .map_err(|_| unavailable())

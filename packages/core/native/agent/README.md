@@ -200,9 +200,17 @@ a denial by a rule is told to the model. A refusal by the user ends the
 execution. A file that changed between the diff and the approval is left alone.
 The limit becomes 200 steps per prompt. Extensions cannot take these names.
 
-Compared with the main server, formatters do not run after a change, nearby
-`AGENTS.md` files are not added after a read, images and PDFs are refused,
-and `machine:` and `skill://` paths are unknown.
+These sessions also start with the main server's prompt for the model, followed
+by the user's `AGENTS.md`, the project's from its folder up to the home folder
+or repository, the date, the environment and a private temporary folder.
+`CLAUDE.md` stands in where a folder has no `AGENTS.md`. The files are checked
+before every model call. A change is added to the conversation, so the start of
+the request stays the same and cached. Reading a file adds the instruction
+files between it and the project's folder, once per session.
+
+Compared with the main server, formatters do not run after a change, images and
+PDFs are refused, `machine:` and `skill://` paths are unknown, and `instructions`
+entries of the configuration are not read.
 
 `shell` runs a command with the user's shell, or zsh or bash when that is fish
 or nu, in its own process group and without a terminal. The script is split into

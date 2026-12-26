@@ -11,6 +11,8 @@ pub struct Root {
     pub home: Option<PathBuf>,
     /// Where commands save their output, which the model may read without asking.
     pub outputs: Option<PathBuf>,
+    /// A private folder for scratch files, which needs no approval for being outside the project.
+    pub temporary: Option<PathBuf>,
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -54,6 +56,12 @@ pub(crate) fn normalize(path: &Path) -> PathBuf {
 }
 
 impl Root {
+    /// The absolute path, for one inside the project.
+    pub fn resolve_inside(&self, typed: &str) -> Option<PathBuf> {
+        let absolute = self.resolve(typed, Kind::File).absolute;
+        absolute.starts_with(&self.directory).then_some(absolute)
+    }
+
     pub fn resolve(&self, typed: &str, kind: Kind) -> Target {
         let home = self.home.as_deref().and_then(|home| {
             if typed == "~" {
@@ -73,10 +81,10 @@ impl Root {
                 external: None,
             };
         }
-        if self
-            .outputs
-            .as_ref()
-            .is_some_and(|outputs| absolute.starts_with(outputs))
+        if [&self.outputs, &self.temporary]
+            .into_iter()
+            .flatten()
+            .any(|own| absolute.starts_with(own))
         {
             return Target {
                 resource: show(&absolute),

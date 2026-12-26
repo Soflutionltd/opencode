@@ -807,3 +807,93 @@ async fn shell_commands_ask_report_and_continue_in_the_background() {
     drop(server);
     task.abort();
 }
+
+#[tokio::test]
+async fn the_model_is_told_the_instructions_that_apply_and_how_they_change() {
+    let (script, log) = (Script::default(), Log::default());
+    let app = Router::new()
+        .route("/v1/messages", post(scripted))
+        .with_state((script.clone(), log.clone()));
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let task = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+    let home = tempfile::tempdir().unwrap();
+    let project = tempfile::tempdir().unwrap();
+    let [home, project] = [&home, &project].map(|dir| dir.path().canonicalize().unwrap());
+    let write = |path: &Path, text: &str| {
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(path, text).unwrap();
+    };
+    write(&home.join(".claude/CLAUDE.md"), "Answer in verse.");
+    write(&project.join(".git/HEAD"), "");
+    let rules = (1..40)
+        .map(|line| format!("Rule {line}\n"))
+        .collect::<String>();
+    write(&project.join("AGENTS.md"), &rules);
+    write(&project.join("CLAUDE.md"), "Hidden by AGENTS.md");
+    write(&project.join("web/ui/page.ts"), "page");
+    write(&project.join("web/CLAUDE.md"), "Web rules");
+    write(&project.join("web/ui/AGENTS.md"), "UI rules");
+    let config = json!({"database":home.join("interactive.sqlite"),"dataDir":home,"password":PASSWORD,
+        "localModels":[{"providerID":"anthropic","id":"claude-test","remote":{"api":"anthropic","baseURL":format!("http://127.0.0.1:{port}/v1"),"apiKey":KEY}}],
+        "interactive":{"directory":project,"tools":true}});
+    let server = Server::open(&home, &config);
+    let read = |path: &str| {
+        let call = ("read", json!({"path":path}));
+        script.lock().unwrap().push_back(call);
+    };
+    let last = || log.lock().unwrap().last().unwrap().clone();
+
+    read("web/ui/page.ts");
+    server.prompt("ses_told", "go").await;
+    let messages = server.settle("ses_told").await;
+    let system = last()["system"].to_string();
+    let place = |text: &str| {
+        system
+            .find(text)
+            .unwrap_or_else(|| panic!("{text}: {system}"))
+    };
+    assert!(place("You are an AI agent") < place("Answer in verse."));
+    assert!(place("Answer in verse.") < place("Rule 1\\n"));
+    assert!(place("Rule 1\\n") < place("Today's date: "));
+    place("Is directory a git repo: yes");
+    assert!(!system.contains("Hidden by"));
+    // Reading a file adds the instructions beside it, nearest first and once.
+    let told = |messages: &Value, kind: &str| {
+        let messages = messages.as_array().unwrap().iter();
+        messages
+            .filter(|item| item["type"] == kind)
+            .cloned()
+            .collect::<Vec<_>>()
+    };
+    let notices = told(&messages, "synthetic");
+    assert_eq!(notices.len(), 1);
+    assert_eq!(
+        notices[0]["description"],
+        "Loaded web/ui/AGENTS.md, web/CLAUDE.md"
+    );
+    assert!(last()["messages"].to_string().contains("UI rules"));
+    read("web/ui/page.ts");
+    server.prompt("ses_told", "again").await;
+    let messages = server.settle("ses_told").await;
+    assert_eq!(told(&messages, "synthetic").len(), 1);
+    assert!(told(&messages, "system").is_empty());
+
+    // A change is a message. The start of the request stays as it was, even after a restart.
+    drop(server);
+    write(
+        &project.join("AGENTS.md"),
+        &rules.replace("Rule 20\n", "Rule twenty\n"),
+    );
+    let server = Server::open(&home, &config);
+    server.prompt("ses_told", "more").await;
+    let messages = server.settle("ses_told").await;
+    let changes = told(&messages, "system");
+    assert_eq!(changes.len(), 1);
+    let text = changes[0]["text"].as_str().unwrap();
+    assert!(text.contains("-Rule 20\n+Rule twenty\n"), "{text}");
+    assert_eq!(last()["system"].to_string(), system);
+    assert!(last()["messages"].to_string().contains("+Rule twenty"));
+    drop(server);
+    task.abort();
+}

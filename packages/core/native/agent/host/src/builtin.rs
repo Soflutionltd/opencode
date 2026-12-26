@@ -18,12 +18,21 @@ use std::{
 };
 use tokio::sync::oneshot;
 
-pub fn root(directory: &Path, outputs: PathBuf) -> Root {
+pub fn root(directory: &Path, data: &Path, outputs: PathBuf) -> Root {
     Root {
         directory: directory.to_owned(),
         home: std::env::home_dir().filter(|home| home.is_absolute()),
         outputs: Some(outputs),
+        temporary: temporary(data),
     }
+}
+
+fn temporary(data: &Path) -> Option<PathBuf> {
+    let folder = data.join("tmp");
+    let mut builder = std::fs::DirBuilder::new();
+    std::os::unix::fs::DirBuilderExt::mode(&mut builder, 0o700);
+    builder.recursive(true).create(&folder).ok()?;
+    folder.canonicalize().ok()
 }
 
 /// Reading and searching the project needs no approval, except for files that usually hold
@@ -89,6 +98,14 @@ pub async fn execute(
         Err(Halt::Refused(reason)) => Ok(skipped(&call.input, &reason)),
         Err(Halt::Ended(failure)) => Err(failure),
     }
+}
+
+/// The paths the calls of a step read inside the project.
+pub fn reads(root: &Root, calls: &[Call], parts: &[Value]) -> Vec<PathBuf> {
+    let done = calls.iter().zip(parts);
+    done.filter(|(call, part)| call.name == "read" && part["state"]["status"] == "completed")
+        .filter_map(|(call, _)| root.resolve_inside(call.input["path"].as_str()?))
+        .collect()
 }
 
 /// A shell command with every approval it needs.

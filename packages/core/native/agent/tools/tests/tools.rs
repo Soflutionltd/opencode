@@ -8,6 +8,7 @@ fn prepare(root: &Path, tool: &str, input: Value) -> Result<Prepared, String> {
         directory: root.to_owned(),
         home: None,
         outputs: None,
+        temporary: None,
     };
     open(&root, tool, &input)
         .unwrap()?
@@ -140,6 +141,7 @@ fn paths_outside_the_project_name_the_folder_to_approve() {
         directory: dir.path().join("p"),
         home: Some(far.path().to_owned()),
         outputs: None,
+        temporary: None,
     };
     let asks = |tool: &str, input: Value| {
         let call = open(&root, tool, &input).unwrap().ok().unwrap();
@@ -210,6 +212,7 @@ fn searches_follow_ignore_files_and_stop_when_asked() {
         directory: dir.path().to_owned(),
         home: None,
         outputs: None,
+        temporary: None,
     };
     let call = open(&root, "grep", &json!({"pattern":"hit"}))
         .unwrap()
@@ -228,6 +231,7 @@ fn a_command_asks_for_each_part_and_for_directories_outside() {
         directory: dir.path().into(),
         home: None,
         outputs: Some("/saved".into()),
+        temporary: None,
     };
     let asks = |input| {
         let request = arccode_tools::shell::open(&root, &input).unwrap();

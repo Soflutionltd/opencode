@@ -4,8 +4,8 @@ use arccode_server::conversation::Step;
 use axum::http::StatusCode;
 use opencode_ai::{
     AiError, AiErrorReason, AssistantMessage, Client, FinishReason, HttpOptions, Message, Model,
-    Request, ReqwestTransport, Secret, StreamEvent, TextPart, Timeout, TimeoutConfig, ToolCallPart,
-    ToolDefinition, ToolResultPart, ToolResultValue,
+    Request, ReqwestTransport, Secret, StreamEvent, SystemPart, TextPart, Timeout, TimeoutConfig,
+    ToolCallPart, ToolDefinition, ToolResultPart, ToolResultValue,
     providers::{
         anthropic::Anthropic, google::Google, openai::OpenAi, openai_compatible::OpenAiCompatible,
     },
@@ -112,12 +112,18 @@ impl Remote {
         endpoint: &generate::Endpoint,
         step: &Step,
         tools: &Tools,
+        prompt: Option<&str>,
         emit: impl FnMut(&str),
     ) -> Result<AssistantMessage, Failure> {
+        let system = prompt
+            .into_iter()
+            .chain(prompt.map(|_| step.guidance.as_str()));
+        let system = system.filter(|text| !text.is_empty()).map(SystemPart::new);
         let request = Request::messages(
             self.model(&endpoint.provider, &endpoint.id),
             history(step).ok_or_else(|| rejected(endpoint, "invalid_history"))?,
         )
+        .system_parts(system)
         .tools(tools.definitions.iter().map(definition));
         self.send(endpoint, request, emit).await
     }
@@ -224,6 +230,7 @@ fn history(step: &Step) -> Option<Vec<Message>> {
     for (index, message) in step.messages.iter().enumerate() {
         match message["role"].as_str()? {
             "user" => messages.push(Message::user(message["content"].as_str()?)),
+            "system" => messages.push(Message::system(message["content"].as_str()?)),
             "assistant" => {
                 let assistant = match step.replay.get(&index) {
                     Some(stored) => serde_json::from_value(stored.clone()).ok()?,

@@ -2,6 +2,10 @@
 
 Release notes for OpenCode V2, newest first.
 
+## Soflution Desktop 0.0.68 (2026-12-26)
+
+- Give the isolated Rust service the same starting instructions as the standard one, without Bun: the prompt for each model family, the user's and the project's `AGENTS.md` or `CLAUDE.md`, the date and the environment. A file that changes during a conversation is announced to the model, and instructions beside a file apply once it is read. The standard service is unchanged.
+
 ## Soflution Desktop 0.0.67 (2026-12-26)
 
 - Name running work plainly: "1 command running" instead of "1 shell", "1 commande en cours" in French, and the counts of background tasks, images and videos are translated.

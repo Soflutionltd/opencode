@@ -4,6 +4,7 @@
 pub mod blobs;
 pub mod catalog;
 pub mod conversation;
+pub mod instructions;
 mod kv;
 pub mod media;
 pub mod messages;
