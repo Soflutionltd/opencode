@@ -233,16 +233,7 @@ pub async fn prompt(
     {
         return Err(invalid());
     }
-    let mut payload = json!({"text":input.text});
-    if !input.files.is_empty() {
-        payload["files"] = super::attach::prepare(&host, input.files).await?.into();
-    }
-    if !input.agents.is_empty() {
-        payload["agents"] = json!(input.agents);
-    }
-    if !input.skills.is_empty() {
-        payload["skills"] = super::skills::attach(&host, input.skills).await?.into();
-    }
+    let payload = compose(&host, input.text, input.files, input.agents, input.skills).await?;
     // Once an admission starts, losing the HTTP client must not lose the wake.
     tokio::spawn(async move {
         let mut state = host.live()?.lock().await;
@@ -260,6 +251,27 @@ pub async fn prompt(
     })
     .await
     .map_err(|_| unavailable())?
+}
+
+/// A prompt with what goes with it, as the message keeps them.
+pub async fn compose(
+    host: &Shared,
+    text: String,
+    files: Vec<super::attach::File>,
+    agents: Vec<super::attach::Named>,
+    skills: Vec<super::skills::Named>,
+) -> Result<Value, Failure> {
+    let mut payload = json!({"text":text});
+    if !files.is_empty() {
+        payload["files"] = super::attach::prepare(host, files).await?.into();
+    }
+    if !agents.is_empty() {
+        payload["agents"] = json!(agents);
+    }
+    if !skills.is_empty() {
+        payload["skills"] = super::skills::attach(host, skills).await?.into();
+    }
+    Ok(payload)
 }
 
 /// Records a prompt and starts the session unless it is at work.

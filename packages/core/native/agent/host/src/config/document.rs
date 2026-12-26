@@ -1,6 +1,7 @@
 //! One configuration file. A setting that cannot be read is left out and the others still count,
 //! and the names of the first version are translated, as `packages/core/src/config/normalize.ts` does.
 use crate::{
+    commands::{Source, legacy},
     compaction::{self, Buffer},
     edits::{Effect, Rule},
     mcp::{Config, Settings, Timeouts},
@@ -25,6 +26,7 @@ pub struct Document {
     pub mcp: Settings,
     pub compaction: compaction::Settings,
     pub agents: Vec<(String, Entry)>,
+    pub commands: Vec<Source>,
     pub instructions: Vec<String>,
     /// Folders of skills, and addresses.
     pub skills: Vec<String>,
@@ -85,6 +87,13 @@ impl Mode {
 pub struct Selection {
     pub provider: String,
     pub model: String,
+}
+
+impl Selection {
+    /// One written as `provider/model`.
+    pub fn named(text: &str) -> Option<Self> {
+        Written::Short(text.to_owned()).try_into().ok()
+    }
 }
 
 #[derive(Deserialize)]
@@ -274,9 +283,7 @@ pub fn legacy_agent(text: &str) -> Option<Entry> {
         }
     });
     Some(Entry {
-        model: agent
-            .model
-            .and_then(|model| Written::Short(model).try_into().ok()),
+        model: agent.model.and_then(|model| Selection::named(&model)),
         request: (!body.is_empty()).then(|| Request {
             body,
             ..Request::default()
@@ -590,6 +597,25 @@ impl Reader<'_> {
         found
     }
 
+    fn commands(&mut self, fields: &Fields) -> Vec<Source> {
+        let mut found = IndexMap::new();
+        for (path, name, raw) in self.map(fields, "command") {
+            match legacy(raw.get()) {
+                Some(command) => drop(found.insert(name, command)),
+                None => self.skipped.push(path),
+            }
+        }
+        for (path, name, raw) in self.map(fields, "commands") {
+            if let Some(command) = self.value(&path, &raw) {
+                found.insert(name, command);
+            }
+        }
+        let found = found.into_iter();
+        found
+            .map(|(name, command)| Source::Listed(name, Box::new(command)))
+            .collect()
+    }
+
     fn agents(&mut self, fields: &Fields) -> Vec<(String, Entry)> {
         let mut found = IndexMap::new();
         for (part, primary) in [("agent", false), ("mode", true)] {
@@ -665,6 +691,7 @@ impl Document {
             mcp: reader.mcp(&fields, &experimental),
             compaction: reader.compaction(&fields),
             agents: reader.agents(&fields),
+            commands: reader.commands(&fields),
             instructions: reader.list(&fields, "instructions"),
             skills: reader.skills(&fields),
             agent: reader.field(&fields, "default_agent"),

@@ -23,6 +23,8 @@ use std::{num::NonZeroU32, sync::Arc};
 
 pub const NAME: &str = "subagent";
 const BUILD: &str = "build";
+/// How a subagent is told what it is.
+pub const SPAWNED: &str = "You are a subagent spawned by another session.";
 const NO_TEXT: &str = "Subagent completed without a text response.";
 
 /// Agents of the main server that sum up conversations for a list. This service does not.
@@ -84,6 +86,11 @@ impl Agent {
     /// Whether the user can choose it for a conversation.
     fn selectable(&self) -> bool {
         self.mode != Mode::Subagent && !self.hidden
+    }
+
+    /// Whether it only works for another.
+    pub fn subordinate(&self) -> bool {
+        self.mode == Mode::Subagent
     }
 
     fn describe(&self) -> Value {
@@ -361,38 +368,69 @@ async fn start(host: &Shared, sid: &str, mid: &str, call: &Call) -> Result<Strin
             key
         }
         (None, _) => {
-            text = format!("You are a subagent spawned by another session.\n{text}");
-            let mut attributes = json!({"parentID":sid,"agent":agent.id});
-            // The family is treated the same way by whoever reads these.
-            for (name, column) in [("metadata", "metadata"), ("permissions", "permission")] {
-                if !parent[column].is_null() {
-                    attributes[name] = parent[column].clone();
-                }
-            }
+            text = format!("{SPAWNED}\n{text}");
             let model = choose(host, named, agent.model.as_ref()).await?;
-            let model = model.unwrap_or_else(|| parent["model"].clone());
-            let key = id("ses").map_err(|_| unavailable())?;
-            interactive::open(host, key.clone(), title, model, attributes).await?;
-            key
+            spawn(host, &parent, &agent, title, model).await?
         }
     };
-    let mut state = host.live()?.lock().await;
-    let mid = id("msg").map_err(|_| unavailable())?;
-    interactive::admit(
-        &mut state,
-        host,
-        child.clone(),
-        mid,
-        json!({"text":text}),
-        "steer".into(),
-        None,
-    )
-    .await?;
+    begin(host, child.clone(), json!({"text":text})).await?;
     Ok(child)
 }
 
+/// A session that works for this one.
+async fn spawn(
+    host: &Shared,
+    parent: &Value,
+    agent: &Agent,
+    title: String,
+    model: Option<Value>,
+) -> Result<String, Failure> {
+    let mut attributes = json!({"parentID":parent["id"],"agent":agent.id});
+    // The family is treated the same way by whoever reads these.
+    for (name, column) in [("metadata", "metadata"), ("permissions", "permission")] {
+        if !parent[column].is_null() {
+            attributes[name] = parent[column].clone();
+        }
+    }
+    let model = model.unwrap_or_else(|| parent["model"].clone());
+    let key = id("ses").map_err(|_| unavailable())?;
+    interactive::open(host, key.clone(), title, model, attributes).await?;
+    Ok(key)
+}
+
+async fn begin(host: &Shared, child: String, payload: Value) -> Result<(), Failure> {
+    let mut state = host.live()?.lock().await;
+    let mid = id("msg").map_err(|_| unavailable())?;
+    interactive::admit(&mut state, host, child, mid, payload, "steer".into(), None).await?;
+    Ok(())
+}
+
+/// Starts a subagent for a command of the user, which needs no approval. Without a name it is the
+/// agent of the conversation.
+pub async fn delegate(
+    host: &Shared,
+    sid: &str,
+    agent: Option<Arc<Agent>>,
+    title: String,
+    model: Option<Selection>,
+    payload: Value,
+) -> Result<(), Halt> {
+    let owner = sid.to_owned();
+    let parent = host.read(move |db| db.session(&owner).map_err(|_| unavailable()));
+    let parent = parent.await?.ok_or_else(unavailable)?;
+    let agents = &host.setup.agents;
+    let same = || parent["agent"].as_str().and_then(|id| agents.find(id));
+    let agent = agent.or_else(same).or_else(|| agents.usual());
+    let agent = agent.ok_or_else(|| Halt::Refused("Agent not found".into()))?;
+    let model = model.as_ref().or(agent.model.as_ref());
+    let model = choose(host, None, model).await?;
+    let title = title.chars().take(200).collect();
+    let child = spawn(host, &parent, &agent, title, model).await?;
+    Ok(begin(host, child, payload).await?)
+}
+
 /// The model the caller named, or the one of the agent.
-async fn choose(
+pub async fn choose(
     host: &Shared,
     named: Option<String>,
     own: Option<&Selection>,
@@ -405,7 +443,7 @@ async fn choose(
 }
 
 /// Continues a session as another agent or with another model.
-async fn switch(
+pub async fn switch(
     host: &Shared,
     sid: &str,
     agent: Option<String>,

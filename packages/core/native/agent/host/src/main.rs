@@ -10,6 +10,7 @@ mod builtin;
 mod catalog;
 mod chatgpt;
 mod clients;
+mod commands;
 mod compaction;
 mod config;
 mod connect;
@@ -299,6 +300,7 @@ fn router(host: Shared) -> Router {
             .route("/api/config", get(desktop::config))
             .route("/api/agent", get(agents::list))
             .route("/api/agent/{id}", get(agents::one))
+            .route("/api/command", get(commands::list))
             .route("/api/skill", get(skills::list))
             .route(
                 "/api/experimental/skill/{skill}/file/{*file}",
@@ -382,6 +384,10 @@ fn router(host: Shared) -> Router {
             .route(
                 "/api/session/{session}/prompt",
                 post(interactive::prompt).layer(DefaultBodyLimit::max(attach::BODY)),
+            )
+            .route(
+                "/api/session/{session}/command",
+                post(commands::run).layer(DefaultBodyLimit::max(attach::BODY)),
             )
             .route("/api/session/{session}/compact", post(interactive::compact))
             .route(

@@ -5,9 +5,10 @@ use rmcp::{
     ClientServiceExt, Peer, RoleClient, Service,
     model::{
         CallToolRequestParams, CallToolResponse, CallToolResult, ClientConfig, ClientRequest,
-        ClientResult, CustomRequest, CustomResult, ErrorData, InputRequiredResult, InputResponses,
-        ProtocolVersion, ReadResourceRequestParams, ReadResourceResponse, SKILLS_EXTENSION_ID,
-        ServerNotification, ServerRequest, SubscriptionFilter,
+        ClientResult, CustomRequest, CustomResult, ErrorData, GetPromptRequestParams,
+        GetPromptResponse, InputRequiredResult, InputResponses, ProtocolVersion,
+        ReadResourceRequestParams, ReadResourceResponse, SKILLS_EXTENSION_ID, ServerNotification,
+        ServerRequest, SubscriptionFilter,
     },
     service::{
         ClientLifecycleMode, NotificationContext, PeerRequestOptions, QuitReason, RequestContext,
@@ -17,7 +18,7 @@ use rmcp::{
 };
 use rustix::process::{Pid, Signal, kill_process_group, test_kill_process_group};
 use serde::Deserialize;
-use serde_json::{Value, json};
+use serde_json::{Map, Value, json};
 use std::{
     collections::BTreeMap,
     io::ErrorKind,
@@ -102,6 +103,7 @@ pub struct Client {
     pub resources: bool,
     /// Whether it serves skills, whose files are resources.
     pub skills: bool,
+    pub prompts: bool,
     tools: bool,
     desk: Arc<Desk>,
 }
@@ -306,6 +308,7 @@ pub fn adopt(
         instructions: trimmed(info.instructions.as_ref()),
         resources: abilities.resources.is_some(),
         skills: abilities.resources.is_some() && abilities.supports_skills(),
+        prompts: abilities.prompts.is_some(),
         tools: abilities.tools.is_some(),
         peer: peer.clone(),
         desk: service.service().desk.clone(),
@@ -534,6 +537,38 @@ impl Client {
             return Ok(vec![]);
         }
         self.pages("tools/list", "tools", limit).await
+    }
+
+    pub async fn prompts(&self, limit: Duration) -> Result<Vec<Value>, String> {
+        self.pages("prompts/list", "prompts", limit).await
+    }
+
+    pub async fn prompt(
+        &self,
+        name: &str,
+        given: Map<String, Value>,
+        limit: Duration,
+    ) -> Result<Value, String> {
+        let mut request = GetPromptRequestParams::new(name);
+        request.arguments = Some(given);
+        let work = async {
+            for round in 0..ROUNDS {
+                let reply = self.peer.get_prompt_once(request.clone()).await;
+                let needed = match reply {
+                    Ok(GetPromptResponse::Complete(result)) => {
+                        return serde_json::to_value(result).map_err(|error| error.to_string());
+                    }
+                    Ok(GetPromptResponse::InputRequired(needed)) => needed,
+                    Ok(_) => return Err("Unexpected answer".into()),
+                    Err(error) => return Err(self.explain(error).await),
+                };
+                (request.input_responses, request.request_state) =
+                    self.supply(needed, round).await?;
+            }
+            Err(TOO_MANY.into())
+        };
+        let late = || Err(format!("Timed out after {} ms", limit.as_millis()));
+        timeout(limit, work).await.unwrap_or_else(|_| late())
     }
 
     /// The skills it lists. It can serve others.

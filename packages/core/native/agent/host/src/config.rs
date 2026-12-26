@@ -3,6 +3,7 @@
 use super::{
     access::{Control, expand},
     agents::Agents,
+    commands::{Commands, Source as CommandSource},
     compaction,
     edits::Rule,
     mcp,
@@ -25,6 +26,7 @@ pub mod markdown;
 mod scan;
 pub use document::{Entry, Mode, Request, Selection};
 pub use instructions::{Instructions, Source};
+pub use scan::files;
 
 const NAMES: [&str; 2] = ["opencode.json", "opencode.jsonc"];
 const LIMIT: u64 = 4 * 1024 * 1024;
@@ -48,6 +50,7 @@ pub struct Setup {
     pub agents: Agents,
     pub instructions: Arc<Instructions>,
     pub skills: Skills,
+    pub commands: Commands,
     /// The provider and the model of new conversations.
     pub model: Option<(String, String)>,
     pub compaction: compaction::Settings,
@@ -105,13 +108,14 @@ pub fn load(project: &Path, given: Given) -> Result<Loaded, &'static str> {
     let mut permissions = Vec::new();
     let mut settings = mcp::Settings::default();
     let mut compaction = compaction::Settings::default();
-    let mut entries = Vec::new();
+    let (mut entries, mut commands) = (Vec::new(), Vec::new());
     let (mut sources, mut depth, mut default, mut model) = (Vec::new(), None, None, None);
     for document in documents {
         permissions.extend(document.permissions);
         settings = document.mcp.over(settings);
         compaction = document.compaction.over(compaction);
         entries.extend(document.agents);
+        commands.extend(document.commands);
         for source in document.instructions {
             if !sources.contains(&source) {
                 sources.push(source);
@@ -153,6 +157,7 @@ pub fn load(project: &Path, given: Given) -> Result<Loaded, &'static str> {
             instructions: Arc::new(Instructions::new(own, sources, control)),
             compaction,
             skills: Skills::new(skills),
+            commands: Commands::new(commands),
             model: model.map(|Selection { provider, model }| (provider, model)),
         },
         permissions,
@@ -195,12 +200,17 @@ impl Reader<'_> {
         document
     }
 
-    /// The files of a configuration folder, then the agents it describes.
+    /// The files of a configuration folder, then the agents and commands it describes.
     fn folder(&self, folder: &Path) -> Vec<Document> {
         let files = NAMES
             .iter()
             .filter_map(|name| self.file(&folder.join(name)));
-        files.chain(markdown::agents(folder)).collect()
+        let commands = Document {
+            commands: vec![CommandSource::Folder(folder.to_owned())],
+            ..Document::default()
+        };
+        let agents = markdown::agents(folder);
+        files.chain(agents).chain([commands]).collect()
     }
 }
 

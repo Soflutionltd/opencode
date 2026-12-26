@@ -1,7 +1,7 @@
 //! Skills served by MCP servers, as `packages/core/src/plugin/mcp-skill.ts` offers them. Nothing is
 //! read until a skill is used, and every file is checked against the size and digest it was listed with.
 use super::{Client, Server, Servers};
-use crate::skills;
+use crate::{commands, skills};
 use base64::{Engine, prelude::BASE64_STANDARD};
 use rmcp::model::{SKILL_MD, Skill, SkillResource, SkillResources};
 use serde_json::Value;
@@ -261,10 +261,11 @@ impl Servers {
         }
     }
 
-    /// Lets clients know when the skills are no longer the ones they were given.
+    /// Lets clients know when the skills or commands are no longer the ones they were given.
     pub(super) async fn told(&self) {
         if let Some(host) = self.host.get().and_then(std::sync::Weak::upgrade) {
             let _ = skills::all(&host).await;
+            let _ = commands::all(&host).await;
         }
     }
 

@@ -43,6 +43,8 @@ while IFS= read -r line; do
     *'"method":"tools/list"'*) say "{\"jsonrpc\":\"2.0\",\"id\":$id,\"result\":{\"tools\":[$tools]}}";;
     *'"method":"resources/list"'*) say "{\"jsonrpc\":\"2.0\",\"id\":$id,\"result\":{\"resources\":[{\"name\":\"Note\",\"uri\":\"note://1\"},{\"name\":\"View\",\"uri\":\"ui://1\"}]}}";;
     *'"method":"resources/templates/list"'*) say "{\"jsonrpc\":\"2.0\",\"id\":$id,\"error\":{\"code\":-32601,\"message\":\"unknown\"}}";;
+    *'"method":"prompts/list"'*) say "{\"jsonrpc\":\"2.0\",\"id\":$id,\"result\":{\"prompts\":[{\"name\":\"a.plan\",\"description\":\"Plans\",\"arguments\":[{\"name\":\"goal\",\"required\":true},{\"name\":\"tone\"}]}]}}";;
+    *'"method":"prompts/get"'*) say "{\"jsonrpc\":\"2.0\",\"id\":$id,\"result\":{\"messages\":[{\"role\":\"user\",\"content\":{\"type\":\"text\",\"text\":\"Plan it\"}},{\"role\":\"user\",\"content\":{\"type\":\"image\",\"data\":\"aGk=\",\"mimeType\":\"image/png\"}},{\"role\":\"user\",\"content\":{\"type\":\"resource\",\"resource\":{\"uri\":\"note://1\",\"text\":\"A note\"}}}]}}";;
     *'"method":"skills/list"'*) say "{\"jsonrpc\":\"2.0\",\"id\":$id,\"result\":{\"skills\":$(cat listed.json)}}";;
     *'"method":"skills/get"'*) say "{\"jsonrpc\":\"2.0\",\"id\":$id,\"result\":{\"skill\":$(cat unlisted.json)}}";;
     *'"uri":"skill://'*)
@@ -723,4 +725,43 @@ async fn skills_of_a_server_are_checked_and_approved_by_version() {
     let request = server.http.get(format!("{}/{file}", server.base));
     let reply = request.basic_auth("opencode", Some(PASSWORD)).send().await;
     assert_eq!(reply.unwrap().text().await.unwrap(), "Follow acme/tidy.");
+}
+
+#[tokio::test]
+async fn prompts_of_a_server_are_commands() {
+    let offer = r#","prompts":{}"#;
+    let fixture = fixture(json!({"OFFER":offer}), "legacy").await;
+    let server = Server::open(&fixture.home, &fixture.config);
+    let known = until(async || {
+        let known = server.get("command").await;
+        (known.as_array().unwrap().len() == 3).then_some(known)
+    })
+    .await;
+    assert_eq!(
+        known[2],
+        json!({"name":"My_fixture:a_plan","description":"Plans"})
+    );
+    server
+        .send("POST", "session", json!({"id":"ses_prompt"}))
+        .await;
+    let run = async |text: &str| {
+        let body = json!({"name":"My_fixture:a_plan","text":text});
+        let path = "session/ses_prompt/command";
+        let request = server.http.post(format!("{}/{path}", server.base));
+        let request = request.basic_auth("opencode", Some(PASSWORD)).json(&body);
+        let reply = request.send().await.unwrap();
+        (reply.status(), reply.text().await.unwrap())
+    };
+    let (status, error) = run("").await;
+    assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR);
+    let usage = "/My_fixture:a_plan needs goal. Usage: /My_fixture:a_plan <goal> [tone]";
+    assert!(error.contains(usage), "{error}");
+    assert_eq!(run("\"go far\"").await.0, StatusCode::NO_CONTENT);
+    let messages = server.settle("ses_prompt").await;
+    assert_eq!(messages[0]["text"], "Plan it\n\nA note");
+    let asked = fs::read_to_string(fixture.project.join("requests")).unwrap();
+    assert!(
+        asked.contains(r#""arguments":{"goal":"go far"}"#),
+        "{asked}"
+    );
 }

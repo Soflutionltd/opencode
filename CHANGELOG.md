@@ -2,6 +2,10 @@
 
 Release notes for OpenCode V2, newest first.
 
+## Soflution Desktop 0.0.84 (2026-12-26)
+
+- The Rust service runs commands: the built-in ones, those of the configuration and the prompts of MCP servers, with arguments, scripts, agents, models and subagents
+
 ## Soflution Desktop 0.0.83 (2026-12-26)
 
 - The Rust service offers the skills of MCP servers, checked file by file and approved by version, and accepts the skill names clients send with a prompt

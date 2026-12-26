@@ -259,6 +259,30 @@ waits for the list as it does for tools, two seconds at most.
 Compared with the main server, skills at an address (`skills` entries that are URLs) are missing, and
 `skill.updated` is only sent when something asks for the list.
 
+#### Commands
+
+`GET /api/command` lists what the user can start by its name, and
+`POST /api/session/{session}/command` with `{ name, text, files?, agents?, skills?, delivery? }`
+starts it, `text` holding the arguments. It answers 204 once the prompt is recorded, 404
+`CommandNotFoundError`, or 500 `CommandExecutionError` with the reason.
+
+`init` and `review` come with the service. Each prompt of an MCP server is `server:prompt`, with its
+arguments in the order the server gives them. The configuration adds its own under `commands`
+(`command` in older files) and in `command/` and `commands/` of every configuration folder, where
+`deep/look.md` is `deep/look`. These win over the others, the last of a name over those before it,
+and files are read again each time.
+
+`$1` stands for an argument, the last such place for all that are left, and `$ARGUMENTS` for the text
+as typed. Without any, the text follows the template. `` !`script` `` is replaced with what the
+script writes, run in the project folder without asking, as in the main server: a command is code
+of the project that the user chose to start. `agent` and `model` switch the conversation. With `subagent: true`,
+or an agent that only works for others, a subagent does the work and reports back.
+
+Compared with the main server, the `shell` setting and model variants are not used, a command
+that fills in to more than 1 MiB or to nothing is refused, and one whose model is not available
+says so instead of failing later. `command.updated` is sent when servers change their prompts, and
+otherwise when something asks for the list.
+
 `shell` runs a command with the user's shell, or zsh or bash when that is fish
 or nu, in its own process group and without a terminal. The script is split into
 its commands with a port of the main server's scanner, and one request lists
@@ -382,7 +406,7 @@ folder down to the project, and last what the administrator manages (`system` st
 for the system's folder in tests). What the launch object gives comes after them.
 Without `config`, no configuration file is read.
 
-`permissions`, `policies`, `mcp`, `agents`, `default_agent`, `model`, `instructions`, `skills`,
+`permissions`, `policies`, `mcp`, `agents`, `default_agent`, `model`, `instructions`, `skills`, `commands`,
 `experimental.subagent_depth` and `experimental.mcp_timeout` apply, also under their
 first-version names, with `{env:}` and `{file:}`. Agents can be Markdown files in
 `agents/` or `modes/`. For policies the order is reversed, so a project cannot lift what

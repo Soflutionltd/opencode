@@ -186,6 +186,8 @@ struct State {
     instructions: Option<String>,
     /// The last list, kept as the tools are. Nothing until there was one.
     skills: Option<Vec<Arc<Served>>>,
+    /// Prompts, which are commands for the user.
+    prompts: Vec<Value>,
     /// Skills the server confirmed without listing them.
     confirmed: Vec<Arc<Served>>,
     /// Whether it ever connected.
@@ -199,6 +201,7 @@ impl State {
         self.instructions = None;
         self.skills = None;
         self.confirmed.clear();
+        self.prompts.clear();
     }
 
     /// Whether what a server offers is about to be known, on a first start or one the user asked for.
@@ -220,6 +223,8 @@ struct Server {
     lock: Arc<tokio::sync::Mutex<()>>,
     /// Held while its skills are listed.
     listing: tokio::sync::Mutex<()>,
+    /// Held while its prompts are.
+    asking: tokio::sync::Mutex<()>,
     state: watch::Sender<State>,
 }
 
@@ -254,6 +259,7 @@ impl Server {
             target,
             lock: Default::default(),
             listing: Default::default(),
+            asking: Default::default(),
             state: watch::Sender::new(State {
                 phase,
                 started: Instant::now(),
@@ -262,6 +268,7 @@ impl Server {
                 instructions: None,
                 skills: None,
                 confirmed: vec![],
+                prompts: vec![],
                 worked: false,
             }),
         })
@@ -576,6 +583,7 @@ impl Servers {
                     state.worked = true;
                 });
                 self.study(server, &client);
+                self.inquire(server, &client);
                 tokio::spawn(self.clone().follow(server.clone(), client, changes));
                 self.send("mcp.tools.changed", server);
                 self.send("mcp.resources.changed", server);
@@ -665,8 +673,7 @@ impl Servers {
                         self.send("mcp.resources.changed", &server);
                         self.study(&server, &client);
                     }
-                    // This service has no commands yet, which is what prompts become.
-                    Kind::Prompts => {}
+                    Kind::Prompts => self.inquire(&server, &client),
                 }
             }
         }
@@ -678,6 +685,50 @@ impl Servers {
             let (servers, server, client) = (self.clone(), server.clone(), client.clone());
             tokio::spawn(async move { servers.learn(&server, &client).await });
         }
+    }
+
+    /// Lists the prompts, again when they change.
+    fn inquire(self: &Arc<Self>, server: &Arc<Server>, client: &Arc<Client>) {
+        if !client.prompts {
+            return;
+        }
+        let (servers, server, client) = (self.clone(), server.clone(), client.clone());
+        tokio::spawn(async move {
+            let _turn = server.asking.lock().await;
+            let listed = client.prompts(servers.limits(&server).catalog()).await;
+            // A failed refresh keeps the last list.
+            let Ok(mut listed) = listed else {
+                return;
+            };
+            listed.retain(|prompt| prompt["name"].is_string());
+            listed.sort_by_cached_key(|prompt| prompt["name"].as_str().map(str::to_owned));
+            if server.holds(&client) {
+                server.state.send_modify(|state| state.prompts = listed);
+                servers.told().await;
+            }
+        });
+    }
+
+    /// The prompts of every server, with the server's name.
+    pub fn prompts(&self) -> Vec<(String, Value)> {
+        let mut found = Vec::new();
+        for server in self.all() {
+            let state = server.state.borrow();
+            let own = state.prompts.iter();
+            found.extend(own.map(|prompt| (server.name.clone(), prompt.clone())));
+        }
+        found
+    }
+
+    pub async fn prompt(
+        self: &Arc<Self>,
+        server: &str,
+        name: &str,
+        given: Map<String, Value>,
+    ) -> Result<Value, String> {
+        let (server, client) = self.ready(server).await?;
+        let limit = self.limits(&server).execution();
+        client.prompt(name, given, limit).await
     }
 
     /// Says that what a server offered went away.

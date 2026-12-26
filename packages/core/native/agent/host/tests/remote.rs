@@ -2124,3 +2124,125 @@ async fn skills_are_listed_loaded_and_given_with_a_prompt() {
     let sent = fixture.log.lock().unwrap().last().unwrap()["messages"].to_string();
     assert!(sent.contains("Fresh.") && sent.contains("Old."));
 }
+
+#[tokio::test]
+async fn commands_send_what_was_written_in_advance() {
+    let mut fixture = scripted_project().await;
+    let (home, project) = (fixture.home.clone(), fixture.project.clone());
+    let write = |path: &str, text: &str| {
+        let path = project.join(path);
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(path, text).unwrap();
+    };
+    write(
+        "opencode.json",
+        &json!({"command":{"old":{"template":"Old $1.","model":"wrong","subtask":false}},
+            "commands":{"greet":{"template":"Replaced"},"lost":{"template":"x","agent":"nobody"},
+                "far":{"template":"x","model":"anthropic/other"},"void":{"template":""}},
+            "agents":{"poet":{"system":"Rhyme."}}})
+        .to_string(),
+    );
+    write(
+        ".opencode/commands/greet.md",
+        "---\ndescription: Greets\nagent: poet\n---\nGreet $1 and $2 from !`pwd; echo loud >&2`.",
+    );
+    write(
+        ".opencode/command/deep/look.md",
+        "---\nagent: explore\n---\nLook at $ARGUMENTS",
+    );
+    write(".git/HEAD", "");
+    fixture.config["interactive"]["config"] = json!({"system":home.join("system")});
+    let server = Server::open(&home, &fixture.config);
+    let known = server.get("command").await;
+    let names = known.as_array().unwrap().iter();
+    let names = names.map(|command| command["name"].as_str().unwrap());
+    assert_eq!(
+        names.collect::<Vec<_>>(),
+        [
+            "init",
+            "review",
+            "old",
+            "greet",
+            "lost",
+            "far",
+            "void",
+            "deep/look"
+        ]
+    );
+    assert_eq!(known[3]["description"], "Greets");
+
+    server.post("session", json!({"id":"ses_command"})).await;
+    let run = async |name: &str, text: &str| {
+        let body = json!({"name":name,"text":text,"delivery":"steer"});
+        server
+            .send("POST", "session/ses_command/command", body)
+            .await
+    };
+    let last = async || {
+        let messages = server.settle("ses_command").await;
+        let messages = messages.as_array().unwrap();
+        let sent = messages.iter().rfind(|item| item["type"] == "user");
+        sent.unwrap()["text"].as_str().unwrap().to_owned()
+    };
+    assert_eq!(run("old", "\"a b\" c").await.0, StatusCode::NO_CONTENT);
+    assert_eq!(last().await, "Old a b c.");
+    assert_eq!(run("review", " main ").await.0, StatusCode::NO_CONTENT);
+    assert!(last().await.contains("Input: main\n"));
+    assert_eq!(run("init", "").await.0, StatusCode::NO_CONTENT);
+    let place = format!("already exists at `{}`", project.display());
+    assert!(last().await.contains(&place));
+    assert_eq!(run("greet", "Ann Bob Cy").await.0, StatusCode::NO_CONTENT);
+    let text = format!("Greet Ann and Bob Cy from {}\nloud\n.", project.display());
+    assert_eq!(last().await, text);
+    let (_, session) = server.send("GET", "session/ses_command", json!({})).await;
+    assert_eq!(session["data"]["agent"], "poet");
+
+    for (name, status, tag, reason) in [
+        (
+            "none",
+            404,
+            "CommandNotFoundError",
+            "Command not found: none",
+        ),
+        (
+            "lost",
+            500,
+            "CommandExecutionError",
+            "Agent not found: nobody",
+        ),
+        (
+            "far",
+            500,
+            "CommandExecutionError",
+            "Model \"anthropic/other\" is not available.",
+        ),
+        (
+            "void",
+            500,
+            "CommandExecutionError",
+            "The command has nothing to say",
+        ),
+    ] {
+        let (code, error) = run(name, "").await;
+        assert_eq!(code.as_u16(), status, "{error}");
+        assert_eq!(
+            (&error["_tag"], &error["message"]),
+            (&json!(tag), &json!(reason))
+        );
+        assert_eq!(error["command"], name);
+    }
+
+    // An agent that only works for others gets a session of its own, and reports.
+    assert_eq!(run("deep/look", "it all").await.0, StatusCode::NO_CONTENT);
+    let told = server.reports("ses_command", 1).await;
+    let child = server.child("ses_command").await;
+    assert!(told[0]["text"].as_str().unwrap().contains(&child));
+    let messages = server.settle(&child).await;
+    assert_eq!(messages[0]["text"], format!("{SPAWNED}\nLook at it all"));
+    assert_eq!(messages[1]["agent"], "explore");
+
+    // Files are read again.
+    write(".opencode/commands/fresh.md", "Fresh");
+    assert_eq!(run("fresh", "").await.0, StatusCode::NO_CONTENT);
+    assert_eq!(last().await, "Fresh");
+}
