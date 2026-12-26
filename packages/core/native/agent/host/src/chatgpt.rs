@@ -205,7 +205,7 @@ impl SignIn {
         let mut query = url::form_urlencoded::Serializer::new(String::new());
         query.append_pair("client_id", client.as_deref().unwrap_or(REGISTRATION));
         if client.is_none() {
-            query.append_pair("agent_name_hint", "OpenCode");
+            query.append_pair("agent_name_hint", "ArcCode");
         }
         query.append_pair("ext_agent_host_id", computer);
         if let Some(email) = field("email") {

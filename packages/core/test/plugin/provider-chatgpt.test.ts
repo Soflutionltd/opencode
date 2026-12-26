@@ -468,6 +468,17 @@ describe("ChatGPTPlugin", () => {
     }),
   )
 
+  it.effect("suggests ArcCode's own name in its builds", () =>
+    Effect.gen(function* () {
+      const plugin = yield* Plugin.Service
+      const host = yield* PluginHost.make(plugin, ChatGPTPlugin.id)
+      yield* ChatGPTPlugin.effect({ ...host, app: App.make({ channel: "arccode-internal" }) }).pipe(
+        Effect.provideService(HttpClient.HttpClient, unavailableModels),
+      )
+      expect((yield* authorize()).searchParams.get("agent_name_hint")).toBe("ArcCode")
+    }),
+  )
+
   it.effect("registers a new ChatGPT agent on first sign-in with a loopback callback", () =>
     Effect.gen(function* () {
       yield* addPlugin()

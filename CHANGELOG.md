@@ -2,6 +2,10 @@
 
 Release notes for OpenCode V2, newest first.
 
+## Soflution Desktop 0.0.70 (2026-12-26)
+
+- Suggest the name ArcCode instead of OpenCode when a new ChatGPT connection is created.
+
 ## Soflution Desktop 0.0.69 (2026-12-26)
 
 - Connect accounts to the isolated Rust service without Bun: provider keys, and "Sign in with ChatGPT" in the browser with its identity check, automatic renewal, reconnection and sign-out. Several accounts can be kept, renamed and switched, and models appear once their provider is connected. The standard service is unchanged.

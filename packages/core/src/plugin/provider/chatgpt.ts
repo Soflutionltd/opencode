@@ -23,7 +23,9 @@ import { ProviderRefresh } from "./refresh.js"
 
 // First-time sign-in registers a user-owned client; OpenAI returns its issued client ID on the callback.
 const registrationClientID = "dynamic_agent_client"
-const agentName = "OpenCode"
+// The name OpenAI suggests for the new connection.
+const agentName = (app: App.Info) =>
+  app.channel === "arccode-internal" || app.channel === "arccode" ? "ArcCode" : "OpenCode"
 const issuer = "https://auth.openai.com"
 const tokenURL = `${issuer}/api/accounts/oauth/token`
 const revokeURL = `${issuer}/api/accounts/oauth/revoke`
@@ -191,7 +193,7 @@ const signIn = (app: App.Info, active: () => Credential.OAuth | undefined, stora
         const redirect = `http://127.0.0.1:${port}/auth/callback`
         return {
           mode: "auto" as const,
-          url: authorizeURL(redirect, pkce, state, nonce, savedID, hostID, reconnect),
+          url: authorizeURL(agentName(app), redirect, pkce, state, nonce, savedID, hostID, reconnect),
           instructions: "Complete authorization in your browser. This window will close automatically.",
           callback: Effect.gen(function* () {
             const result = yield* Deferred.await(received)
@@ -520,6 +522,7 @@ function credential(tokens: TokenResponse, metadata: typeof Metadata.Type) {
 }
 
 function authorizeURL(
+  agentNameHint: string,
   redirect: string,
   pkce: OauthLoopback.Pkce,
   state: string,
@@ -530,7 +533,7 @@ function authorizeURL(
 ) {
   return `${issuer}/api/accounts/authorize?${new URLSearchParams({
     client_id: savedID ?? registrationClientID,
-    ...(savedID ? {} : { agent_name_hint: agentName }),
+    ...(savedID ? {} : { agent_name_hint: agentNameHint }),
     ext_agent_host_id: hostID,
     // Preselect the account being reconnected.
     ...(account?.email ? { login_hint: account.email } : {}),

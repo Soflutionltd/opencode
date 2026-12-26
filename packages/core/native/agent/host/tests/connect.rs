@@ -309,6 +309,7 @@ async fn accounts_connect_renew_expire_and_leave() {
     *openai.forge.lock().unwrap() = true;
     let (attempt, query, back) = server.sign_in(&openai).await;
     assert_eq!(query["client_id"], "dynamic_agent_client");
+    assert_eq!(query["agent_name_hint"], "ArcCode");
     let stranger = format!("{}?state=other&code=a", query["redirect_uri"]);
     let page = server.http.get(stranger).send().await.unwrap();
     assert_eq!(page.status(), StatusCode::BAD_REQUEST);
