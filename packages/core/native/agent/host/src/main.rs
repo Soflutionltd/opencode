@@ -28,6 +28,7 @@ mod loopback;
 mod mcp;
 mod media;
 mod message;
+mod moves;
 mod operations;
 mod permissions;
 mod policies;
@@ -44,6 +45,7 @@ mod titles;
 mod usage;
 mod vcs;
 mod workspace;
+mod worktrees;
 
 use arccode_server::Store;
 use auth::Auth;
@@ -80,7 +82,7 @@ struct Host {
     places: projects::Places,
     feed: events::Feed,
     forms: forms::Forms,
-    terminals: terminal::Terminals,
+    terminals: Arc<terminal::Terminals>,
     models: Arc<generate::Models>,
     accounts: Arc<connect::Accounts>,
     interactive: Option<Arc<tokio::sync::Mutex<interactive::StateMap>>>,
@@ -92,10 +94,10 @@ struct Host {
     setup: config::Setup,
     /// Set with the tools.
     mcp: Option<Arc<mcp::Servers>>,
-    shells: shell::Shells,
-    snapshots: snapshots::Snapshots,
+    shells: Arc<shell::Shells>,
+    snapshots: Arc<snapshots::Snapshots>,
     /// Of its files, for searches.
-    names: files::Index,
+    names: Arc<files::Index>,
     plugins: tokio::sync::OnceCell<Vec<Value>>,
     epoch: String,
     address: String,
@@ -324,6 +326,14 @@ fn router(host: Shared) -> Router {
                 post(skills::activate),
             )
             .route("/api/location", get(files::location))
+            .route("/api/location/reload", post(projects::reload))
+            .route(
+                "/api/worktree",
+                get(worktrees::list)
+                    .post(worktrees::create)
+                    .delete(worktrees::remove),
+            )
+            .route("/api/worktree/refresh", post(worktrees::refresh))
             .route("/api/fs/list", get(files::list))
             .route("/api/fs/find", get(files::find))
             .route("/api/fs/read/{*path}", get(files::read))
@@ -418,6 +428,7 @@ fn router(host: Shared) -> Router {
             )
             .route("/api/session/{session}/compact", post(interactive::compact))
             .route("/api/session/{session}/fork", post(operations::fork))
+            .route("/api/session/{session}/move", post(moves::ask))
             .route("/api/session/{session}/diff", get(revert::diff))
             .route(
                 "/api/session/{session}/revert",
@@ -609,7 +620,8 @@ async fn run() -> Result<(), &'static str> {
         let (permissions, servers) = (profile.permissions.clone(), profile.mcp.clone());
         let loaded = shared.load(&directory, permissions, servers)?;
         setup = loaded.setup;
-        if !inspect {
+        // Any folder is opened as the others, this one too.
+        if !inspect && !profile.open {
             settings = loaded.mcp;
             sources = extensions::sources(&profile.extensions, &setup.policies)?;
         }
@@ -706,7 +718,7 @@ async fn run() -> Result<(), &'static str> {
         places: projects::Places::new(opener),
         checkout,
         interactive: live.then(Default::default),
-        terminals,
+        terminals: Arc::new(terminals),
         feed,
         forms,
         sources,
@@ -714,9 +726,9 @@ async fn run() -> Result<(), &'static str> {
         access,
         setup,
         mcp,
-        shells: shell::Shells::new(outputs.join(&project)),
+        shells: Arc::new(shell::Shells::new(outputs.join(&project))),
         project,
-        snapshots,
+        snapshots: Arc::new(snapshots),
         names: Default::default(),
         plugins: Default::default(),
         auth: Arc::new(auth),
@@ -728,9 +740,17 @@ async fn run() -> Result<(), &'static str> {
     };
     host.attach(group, &start.data_dir, &outputs);
     let host = Arc::new(host);
-    host.active().await;
-    host.begin(&host);
-    for item in host.others() {
+    if let Some(lock) = &host.interactive {
+        lock.lock().await.main = Arc::downgrade(&host);
+    }
+    if open {
+        let first = host.at(None).await;
+        first.map_err(|_| "project")?;
+    } else {
+        host.active().await;
+        host.begin(&host);
+    }
+    for item in host.others().into_iter().filter(|_| !open) {
         item.begin(&host);
     }
     let mut following = Vec::new();
@@ -792,6 +812,7 @@ async fn run() -> Result<(), &'static str> {
     if let Some(lock) = &host.interactive {
         interactive::drained(lock).await;
     }
+    host.left().await;
     for task in following {
         task.abort();
         let _ = task.await;

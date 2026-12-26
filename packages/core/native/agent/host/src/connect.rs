@@ -405,7 +405,7 @@ pub async fn key(
     if let Kind::Mcp(_) = known(&*scope.select(&host).await?, &integration)? {
         return Err(refused("This server does not take a key"));
     }
-    host.setup.policies.connect(&integration)?;
+    host.first().setup.policies.connect(&integration)?;
     if !input.answer.is_empty() {
         return Err(refused("Key method does not accept a form answer"));
     }
@@ -724,7 +724,7 @@ pub async fn create(State(host): State<Shared>, Json(input): Json<Create>) -> Re
     if input.integration.trim().is_empty() || !well_formed(&input.value) {
         return Err(invalid());
     }
-    host.setup.policies.connect(&input.integration)?;
+    host.first().setup.policies.connect(&input.integration)?;
     let key = super::interactive::key(input.id, "cred")?;
     let activate = input.activate.unwrap_or(true);
     let added = host

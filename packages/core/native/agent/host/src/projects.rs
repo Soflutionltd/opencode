@@ -9,7 +9,7 @@ use super::{
     terminal, unavailable,
 };
 use arccode_server::places::{Found, Known};
-use axum::http::StatusCode;
+use axum::{extract::State, http::StatusCode};
 use serde::Deserialize;
 use serde_json::{Value, json};
 use std::{
@@ -18,7 +18,10 @@ use std::{
     sync::{Arc, Mutex},
     time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
-use tokio::{sync::OnceCell, task::JoinHandle};
+use tokio::{
+    sync::OnceCell,
+    task::{JoinHandle, JoinSet},
+};
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -121,6 +124,10 @@ pub struct Places {
     /// Without it, the folders are those of the launch object.
     pub open: Option<Arc<Opener>>,
     inventories: Mutex<Vec<JoinHandle<()>>>,
+    /// One reload at a time.
+    renewing: tokio::sync::Mutex<()>,
+    /// What stops behind folders that were closed or opened again.
+    leaving: Mutex<JoinSet<()>>,
 }
 
 impl Places {
@@ -215,12 +222,13 @@ impl Host {
         key: &str,
         checkout: Option<Checkout>,
         item: Prepared,
-        data: &Path,
-        outputs: &Path,
+        (data, outputs): (&Path, &Path),
+        before: Option<&Host>,
     ) -> Shared {
-        let mut terminals = terminal::Terminals::default();
-        terminals.enabled = item.terminal;
-        let outputs = outputs.join(key);
+        let outputs = match before {
+            Some(before) => before.shells.directory().to_owned(),
+            None => outputs.join(key),
+        };
         let tools = item
             .tools
             .then(|| super::builtin::root(&item.directory, data, outputs.clone()));
@@ -237,6 +245,14 @@ impl Host {
             )
         });
         let kept = tools.is_some() && item.setup.snapshots;
+        // What runs in a folder goes on when the folder is read again.
+        let terminals = before.map(|before| before.terminals.clone());
+        let terminals =
+            terminals.unwrap_or_else(|| Arc::new(terminal::Terminals::new(item.terminal)));
+        let shells = before.map(|before| before.shells.clone());
+        let same = before.filter(|before| before.project == key);
+        let snapshots = same.map(|before| before.snapshots.clone());
+        let snapshots = snapshots.filter(|snapshots| snapshots.enabled() == kept);
         Arc::new(Self {
             project: key.to_owned(),
             places: Default::default(),
@@ -251,9 +267,12 @@ impl Host {
             tools,
             access: item.access,
             setup: item.setup,
-            shells: super::shell::Shells::new(outputs),
-            snapshots: super::snapshots::Snapshots::new(kept, data.to_owned(), key),
-            names: Default::default(),
+            shells: shells.unwrap_or_else(|| Arc::new(super::shell::Shells::new(outputs))),
+            snapshots: snapshots.unwrap_or_else(|| {
+                let data = data.to_owned();
+                Arc::new(super::snapshots::Snapshots::new(kept, data, key))
+            }),
+            names: before.map_or_else(Default::default, |before| before.names.clone()),
             plugins: Default::default(),
             models: self.models.clone(),
             interactive: self.interactive.clone(),
@@ -266,7 +285,7 @@ impl Host {
     pub fn attach(&mut self, group: BTreeMap<String, Prepared>, data: &Path, outputs: &Path) {
         for (key, item) in group {
             let directory = item.directory.clone();
-            let child = self.child(&key, None, item, data, outputs);
+            let child = self.child(&key, None, item, (data, outputs), None);
             let cell = Arc::new(OnceCell::new_with(Some(child)));
             locked(&self.places.known).insert(directory, cell);
         }
@@ -307,17 +326,21 @@ impl Host {
     /// A folder already in use.
     pub fn opened(self: &Arc<Self>, directory: Option<&Path>) -> Option<Shared> {
         let directory = directory.map(clean);
-        let Some(directory) = directory.filter(|wanted| *wanted != self.feed.directory) else {
-            return Some(self.clone());
-        };
-        locked(&self.places.known).get(&directory)?.get().cloned()
+        let first = &self.feed.directory;
+        let directory = directory.as_ref().unwrap_or(first);
+        let known = locked(&self.places.known);
+        if let Some(cell) = known.get(directory) {
+            return cell.get().cloned();
+        }
+        // With folders opened on demand this one only answers for the service.
+        (directory == first && self.places.open.is_none()).then(|| self.clone())
     }
 
     pub async fn at(self: &Arc<Self>, directory: Option<&Path>) -> Result<Shared, Failure> {
         if let Some(host) = self.opened(directory) {
             return Ok(host);
         }
-        let directory = directory.map(clean).unwrap_or_default();
+        let directory = directory.map_or_else(|| self.feed.directory.clone(), clean);
         let opener = self.places.open.clone();
         let opener = opener.filter(|_| directory.is_absolute());
         let opener = opener.ok_or_else(invalid)?;
@@ -332,7 +355,7 @@ impl Host {
             .or_default()
             .clone();
         let host = cell
-            .get_or_try_init(|| self.open(opener, directory))
+            .get_or_try_init(|| self.open(opener, directory, None))
             .await?;
         Ok(host.clone())
     }
@@ -341,6 +364,7 @@ impl Host {
         self: &Arc<Self>,
         opener: Arc<Opener>,
         directory: PathBuf,
+        before: Option<&Host>,
     ) -> Result<Shared, Failure> {
         if *self.feed.stop.borrow() {
             return Err(unavailable());
@@ -368,11 +392,86 @@ impl Host {
                 &text,
             )
         })?;
-        let child = self.child(&key, Some(checkout), item, &opener.data, &opener.outputs);
+        let files = (opener.data.as_path(), opener.outputs.as_path());
+        let child = self.child(&key, Some(checkout), item, files, before);
         child.announce(known);
         child.active().await;
         child.begin(self);
         Ok(child)
+    }
+
+    /// Reads a folder again. Conversations at work go on with it from their next step.
+    async fn renew(self: &Arc<Self>, opener: Arc<Opener>, old: &Shared) -> Result<(), Failure> {
+        let directory = old.feed.directory.clone();
+        if !directory.is_dir() {
+            self.leave(&directory);
+            return Ok(());
+        }
+        let new = self.open(opener, directory.clone(), Some(old)).await?;
+        {
+            let mut known = locked(&self.places.known);
+            let cell = known.get_mut(&directory);
+            let cell = cell.filter(|cell| cell.get().is_some_and(|now| Arc::ptr_eq(now, old)));
+            let Some(cell) = cell else {
+                // It was closed meanwhile.
+                drop(known);
+                self.retire(&new);
+                return Ok(());
+            };
+            *cell = Arc::new(OnceCell::new_with(Some(new)));
+        }
+        self.retire(old);
+        Ok(())
+    }
+
+    /// Reads every open folder again, or those within `top`.
+    pub async fn renew_all(self: &Arc<Self>, top: Option<&Path>) -> Result<(), Failure> {
+        let Some(opener) = self.places.open.clone() else {
+            return Ok(());
+        };
+        let _turn = self.places.renewing.lock().await;
+        let mut others = self.others();
+        others.retain(|old| top.is_none_or(|top| old.feed.directory.starts_with(top)));
+        let renewed = others.iter().map(|old| self.renew(opener.clone(), old));
+        // One that fails must not keep the others from being read.
+        let renewed = futures_util::future::join_all(renewed).await;
+        renewed.into_iter().collect()
+    }
+
+    /// Stops what a folder had for itself.
+    fn retire(&self, old: &Host) {
+        old.feed.send("location.shutdown", &json!({}));
+        if let Some(servers) = old.mcp.clone() {
+            let mut leaving = locked(&self.places.leaving);
+            while leaving.try_join_next().is_some() {}
+            leaving.spawn(servers.retire());
+        }
+    }
+
+    /// Closes a folder that is gone, and those within it.
+    pub fn leave(&self, directory: &Path) {
+        let gone = {
+            let mut known = locked(&self.places.known);
+            let within = known.extract_if(.., |folder, _| folder.starts_with(directory));
+            within.collect::<Vec<_>>()
+        };
+        for old in gone.iter().filter_map(|(_, cell)| cell.get()) {
+            self.retire(old);
+            old.terminals.stop();
+            let shells = old.shells.clone();
+            locked(&self.places.leaving).spawn(async move { shells.stop().await });
+        }
+    }
+
+    /// Waits for what stops, a few seconds at most.
+    pub async fn left(&self) {
+        let leaving = std::mem::take(&mut *locked(&self.places.leaving));
+        let _ = tokio::time::timeout(Duration::from_secs(5), leaving.join_all()).await;
+    }
+
+    /// What new conversations and accounts follow when no folder is named.
+    pub fn first(self: &Arc<Self>) -> Shared {
+        self.opened(None).unwrap_or_else(|| self.clone())
     }
 
     fn announce(&self, known: Known) {
@@ -454,6 +553,17 @@ impl Host {
             .await?;
         self.at(Some(&directory)).await
     }
+}
+
+/// Reads every open folder again, with its configuration.
+pub async fn reload(State(host): State<Shared>) -> Result<StatusCode, Failure> {
+    if host.places.open.is_none() {
+        return Err(invalid());
+    }
+    // Folders must not be left half read because a client left.
+    let work = async move { host.renew_all(None).await };
+    tokio::spawn(work).await.map_err(|_| unavailable())??;
+    Ok(StatusCode::NO_CONTENT)
 }
 
 /// Puts away projects whose folders are gone, now and every hour.

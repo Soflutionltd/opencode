@@ -3,11 +3,11 @@
 use super::{
     Store,
     conversation::{Recorded, event, now},
-    instructions,
+    instructions, moves,
 };
 use rusqlite::{Connection, OptionalExtension, Result, params};
 use serde_json::{Value, json};
-use std::collections::BTreeMap;
+use std::{collections::BTreeMap, path::PathBuf};
 
 fn place(db: &Connection, sid: &str, mid: &str) -> Result<Option<i64>> {
     db.prepare_cached("SELECT seq FROM session_message WHERE session_id=? AND id=?")?
@@ -67,6 +67,8 @@ pub enum Range {
         to: Option<String>,
         /// Whether nothing ended it yet.
         open: bool,
+        /// Where these steps were made, when the conversation has moved since or before.
+        directory: Option<PathBuf>,
     },
     Missing(String),
     /// The name of the end that is wrong, and why.
@@ -90,12 +92,12 @@ impl Store {
     }
 
     /// The files changed after a message, each with the tree it had before. `None` without that
-    /// message.
+    /// message. Those of a folder the conversation has left stay as they are.
     pub fn changed_since(&self, sid: &str, mid: &str) -> Result<Option<BTreeMap<String, String>>> {
         let Some(boundary) = place(&self.0, sid, mid)? else {
             return Ok(None);
         };
-        let mut query = self.0.prepare_cached("SELECT file.value,json_extract(message.data,'$.snapshot.start') FROM session_message message, json_each(message.data,'$.snapshot.files') file WHERE message.session_id=? AND message.type='assistant' AND message.seq>? AND json_extract(message.data,'$.snapshot.start') IS NOT NULL ORDER BY message.seq")?;
+        let mut query = self.0.prepare_cached("SELECT file.value,json_extract(message.data,'$.snapshot.start') FROM session_message message, json_each(message.data,'$.snapshot.files') file WHERE message.session_id=? AND message.type='assistant' AND message.seq>max(?,(SELECT coalesce(max(seq),0) FROM session_message WHERE session_id=message.session_id AND type='location-switched')) AND json_extract(message.data,'$.snapshot.start') IS NOT NULL ORDER BY message.seq")?;
         let mut files = BTreeMap::new();
         for row in query.query_map(params![sid, boundary], |row| {
             Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
@@ -170,6 +172,7 @@ impl Store {
                 from: None,
                 to: None,
                 open: false,
+                directory: None,
             });
         };
         let last = ends[1].unwrap_or(first);
@@ -186,6 +189,22 @@ impl Store {
         let before = one(IDLE, first)?.unwrap_or(-1);
         let start = one(PROMPT, before)?.unwrap_or(first);
         let end = one(END, last)?;
+        let last = end.unwrap_or(i64::MAX);
+        let steps = db
+            .prepare_cached("SELECT min(seq),max(seq) FROM session_message WHERE session_id=? AND type='assistant' AND seq>? AND seq<?")?
+            .query_row(params![sid, start, last], |row| {
+                Ok((row.get::<_, Option<i64>>(0)?, row.get::<_, Option<i64>>(1)?))
+            })?;
+        let directory = match steps {
+            (Some(first), Some(last)) => match moves::place(db, sid, first, last)? {
+                Ok(directory) => directory,
+                Err(()) => {
+                    let text = "Turn range spans a location change";
+                    return Ok(Range::Wrong("to", text.into()));
+                }
+            },
+            _ => None,
+        };
         let tree = |query: &str| {
             db.prepare_cached(query)?
                 .query_row(params![sid, start, end.unwrap_or(i64::MAX)], |row| {
@@ -202,6 +221,7 @@ impl Store {
                 "SELECT json_extract(data,'$.snapshot.end') tree FROM session_message WHERE session_id=? AND type='assistant' AND seq>? AND seq<? AND tree IS NOT NULL ORDER BY seq DESC LIMIT 1",
             )?,
             open: end.is_none(),
+            directory,
         })
     }
 }

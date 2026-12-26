@@ -336,8 +336,30 @@ Locations and project lists were compared with the main server on 17 folders: re
 remotes, worktrees, subfolders, one without a commit, a broken one, a Mercurial one and plain folders. They are the same.
 Opening a folder took 1 to 26 ms, 94 to 475 ms there, in one run with an empty configuration.
 
-A folder turned into a repository gets its new name when the service starts again. Project icons are not looked for,
-and waiting messages of a folder that is not there wait for the next start.
+Project icons are not looked for, and waiting messages of a folder that is not there wait for the next start.
+
+`POST /api/location/reload` reads every open folder again with its configuration files, and `location.shutdown`
+tells clients of each. A conversation at work goes on with the new settings from its next step. The MCP servers it had
+stop once no step uses them. Unlike in the main server, terminals and background commands go on, and so do the
+questions and approvals that wait. A folder that becomes a repository through `/api/vcs/init` is read again too, with
+those within it. Changes of the files are not watched, and a fixed list of `projects` cannot be read again.
+
+### Worktrees and moving
+
+`/api/worktree` lists, makes and removes the checkouts of a project, and `/api/worktree/refresh` looks for those made
+or removed by other means. A new one goes to `<dataDir>/worktree/<start of the project ID>/<name>`, detached at `branch` or
+`HEAD`. The project's `commands.start` runs in it, with `OPENCODE_WORKTREE_BASE` and `OPENCODE_WORKTREE_PATH`, and the
+checkout is taken back when that fails. One with changes answers `forceRequired`, and the main checkout cannot be removed.
+Removing one ends its terminals, commands and MCP servers. Only Git is supported, without the strategies of plugins.
+
+`POST /api/session/{session}/move` with `{ directory, delivery? }` takes a conversation to another folder with the ones
+it started beside it. At rest it moves at once. At work it moves at the next step, or at the end with `queue`, and what
+is said meanwhile is delivered there. Going back to a message then only gives back files of the current folder, a
+staged return is given up by a move, and `diff` refuses work that spans two folders. Background commands stay where
+they run.
+
+28 requests on worktrees, moves and errors were compared with the main server: apart from the model, agent and empty title
+this service puts in a new session, the answers are the same.
 
 ### Changes and going back
 
@@ -495,8 +517,8 @@ An agent has its own prompt, rules, model, request headers and body, and a numbe
 `steps`, the last without tools. `POST /api/session/{session}/agent` and `/model` change
 what a conversation uses from its next prompt on.
 
-Compared with the main server, a change of these files needs a restart, except for the
-instructions. Model variants, organization accounts, `config/project/<id>` and
+Compared with the main server, a change of these files needs a reload or a restart, except for
+the instructions. Model variants, organization accounts, `config/project/<id>` and
 `OPENCODE_CONFIG_CONTENT` are not used. `providers`, `plugins`,
 `references`, `formatter`, `lsp`, `shell`, `tool_output`,
 `websearch`, `warming` and the agent `summary` are accepted

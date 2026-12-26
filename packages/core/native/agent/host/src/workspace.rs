@@ -307,7 +307,7 @@ pub async fn terminals(input: String) -> Result<()> {
         checkout: None,
         forms: super::forms::Forms::new(feed.clone()),
         feed,
-        terminals,
+        terminals: Arc::new(terminals),
         models: Arc::new(generate::Models::new(vec![], Default::default())?),
         sources: vec![],
         setup: Default::default(),

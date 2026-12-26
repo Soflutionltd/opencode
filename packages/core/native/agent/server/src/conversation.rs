@@ -3,7 +3,7 @@ use super::{
     Store, attached,
     compaction::{self, Checkpoint},
     instructions::{self, Guidance},
-    operations, recovery, revert,
+    moves, operations, recovery, revert,
     subagents::{self, Report},
     usage::{self, End},
 };
@@ -212,6 +212,8 @@ pub struct Step {
     pub measured: Option<Measured>,
     /// The compaction to do before going on, when the user asked for one.
     pub compaction: Option<String>,
+    /// Whether the conversation goes to another folder first. Nothing else is set then.
+    pub handoff: bool,
     /// Provider-native assistant messages by index in `messages`.
     pub replay: std::collections::BTreeMap<usize, Value>,
 }
@@ -638,11 +640,14 @@ impl Store {
             return Ok(None);
         }
         // Notices come with the prompt that follows them, instead of costing a model call each.
-        let ordering = "SELECT id,payload,time_created,type FROM session_inbox WHERE session_id=?1 AND type<>'compaction' ORDER BY type='synthetic' DESC,delivery='steer' DESC,enqueued_seq";
+        let before = moves::BEFORE;
+        let ordering = format!(
+            "SELECT id,payload,time_created,type FROM session_inbox WHERE session_id=?1 AND type<>'compaction' AND {before} ORDER BY type='synthetic' DESC,delivery='steer' DESC,enqueued_seq"
+        );
         let asked = compaction::due(&tx, sid, true)?;
         let waiting = match &asked {
             Some(_) => vec![],
-            None => waiting(&tx, ordering, sid)?,
+            None => waiting(&tx, &ordering, sid)?,
         };
         // A skill the user activated is something to act on until a run ends after it.
         let activated = "SELECT 1 FROM session_message WHERE session_id=?1 AND type='skill' AND seq>(SELECT coalesce(max(seq),0) FROM session_message WHERE session_id=?1 AND type='idle')";
@@ -721,7 +726,10 @@ impl Store {
                 } else {
                     "user"
                 };
-                let (text, media) = attached::user(value);
+                let (mut text, media) = attached::user(value);
+                if row.kind == "location-switched" {
+                    text = moves::told(value);
+                }
                 let mut told = json!({"role":role,"content":text});
                 if !media.is_empty() {
                     told["media"] = media.into();
@@ -854,6 +862,14 @@ impl Store {
         open: bool,
     ) -> Result<Step> {
         let tx = self.0.transaction()?;
+        if open && moves::due(&tx, sid, false)?.is_some() {
+            // What follows belongs to the other folder.
+            return Ok(Step {
+                handoff: true,
+                noted,
+                ..Step::default()
+            });
+        }
         let at = now();
         if let Some(guidance) = guidance {
             noted.extend(instructions::sync(&tx, sid, guidance)?);
@@ -866,8 +882,11 @@ impl Store {
         if let Some(mid) = &asked {
             noted.extend(compaction::deliver(&tx, sid, mid, at)?);
         } else if open {
-            let steers = "SELECT id,payload,time_created,type FROM session_inbox WHERE session_id=?1 AND delivery='steer' AND type<>'compaction' ORDER BY enqueued_seq";
-            for item in waiting(&tx, steers, sid)? {
+            let before = moves::BEFORE;
+            let steers = format!(
+                "SELECT id,payload,time_created,type FROM session_inbox WHERE session_id=?1 AND delivery='steer' AND type<>'compaction' AND {before} ORDER BY enqueued_seq"
+            );
+            for item in waiting(&tx, &steers, sid)? {
                 delivered.push(deliver(&tx, sid, item, at)?);
             }
         }

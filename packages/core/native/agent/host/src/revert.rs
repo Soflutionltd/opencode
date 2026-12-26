@@ -45,6 +45,7 @@ pub async fn diff(
     Query(query): Query<Compared>,
 ) -> Reply {
     let live = host.live()?;
+    let main = host.clone();
     let host = host.owner(&sid).await?;
     // Read first: a run that ends meanwhile has recorded everything.
     let running = live.lock().await.runs(&sid);
@@ -59,12 +60,22 @@ pub async fn diff(
                     wrong.1["field"] = json!(field);
                     Err(wrong)
                 }
-                Range::Known { from, to, open } => Ok((from, to, open)),
+                Range::Known {
+                    from,
+                    to,
+                    open,
+                    directory,
+                } => Ok((from, to, open, directory)),
             }
         })
         .await?;
-    let (Some(from), mut to, open) = range else {
+    let (Some(from), mut to, open, directory) = range else {
         return Ok(Json(json!({"data":[]})));
+    };
+    // The states of the files are kept where they were made.
+    let host = match directory {
+        Some(directory) => main.at(Some(&directory)).await?,
+        None => host,
     };
     let folder = &host.feed.directory;
     if running && open {

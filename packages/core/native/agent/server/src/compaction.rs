@@ -4,6 +4,7 @@ use super::{
     Store, attached,
     conversation::{Admission, Recorded, Step, enqueue, event, id, message, now},
     instructions::{self, Guidance},
+    moves::{BEFORE, told},
     usage::Usage,
 };
 use rusqlite::{Connection, OptionalExtension, Result, params};
@@ -72,7 +73,7 @@ pub(super) fn rows(db: &Connection, sid: &str, from: i64, to: i64) -> Result<Vec
             data: serde_json::from_str(&text).map_err(|_| rusqlite::Error::InvalidQuery)?,
         })
     };
-    db.prepare_cached("SELECT seq,id,type,data FROM session_message WHERE session_id=? AND seq>=? AND seq<? AND type IN ('user','synthetic','skill','system','assistant','compaction') ORDER BY seq")?
+    db.prepare_cached("SELECT seq,id,type,data FROM session_message WHERE session_id=? AND seq>=? AND seq<? AND type IN ('user','synthetic','skill','system','assistant','compaction','location-switched') ORDER BY seq")?
         .query_map(params![sid, from, to], read)?
         .collect()
 }
@@ -92,6 +93,7 @@ fn said(row: &Row) -> String {
         }
         "synthetic" => format!("[Synthetic context]: {text}"),
         "skill" => skill(&row.data),
+        "location-switched" => format!("[User]: {}", told(&row.data)),
         "assistant" => {
             let parts = row.data["content"].as_array().into_iter().flatten();
             parts.filter_map(part).collect::<Vec<_>>().join("\n")
@@ -159,11 +161,13 @@ pub(super) fn checkpoint(db: &Connection, sid: &str, row: &Row) -> Result<Checkp
 /// the work, so that their text stays after the summary. A queued one waits its turn between runs.
 pub(super) fn due(db: &Connection, sid: &str, idle: bool) -> Result<Option<String>> {
     let first = if idle {
-        "SELECT id,type FROM session_inbox WHERE session_id=? ORDER BY (type='compaction' AND delivery='steer') DESC,type='synthetic' DESC,delivery='steer' DESC,enqueued_seq LIMIT 1"
+        "ORDER BY (type='compaction' AND delivery='steer') DESC,type='synthetic' DESC,delivery='steer' DESC,enqueued_seq LIMIT 1"
     } else {
-        "SELECT id,type FROM session_inbox WHERE session_id=? AND type='compaction' AND delivery='steer' ORDER BY enqueued_seq LIMIT 1"
+        "AND type='compaction' AND delivery='steer' ORDER BY enqueued_seq LIMIT 1"
     };
-    let found = db.prepare_cached(first)?.query_row([sid], |row| {
+    let first =
+        format!("SELECT id,type FROM session_inbox WHERE session_id=? AND {BEFORE} {first}");
+    let found = db.prepare_cached(&first)?.query_row([sid], |row| {
         Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
     });
     let found = found.optional()?.filter(|(_, kind)| kind == "compaction");

@@ -2864,3 +2864,197 @@ async fn any_folder_can_be_opened_while_the_service_runs() {
         4
     );
 }
+
+#[tokio::test]
+async fn work_goes_on_in_other_checkouts_and_after_a_reload() {
+    let mut fixture = scripted_project().await;
+    fixture.config["interactive"]["open"] = json!(true);
+    let settings = fixture.home.join("settings");
+    fixture.config["interactive"]["config"] = json!({"directory":settings});
+    let main = fixture.project.join("main");
+    std::fs::create_dir_all(main.join("sub")).unwrap();
+    std::fs::write(main.join("sub/file"), "x").unwrap();
+    std::fs::create_dir(&settings).unwrap();
+    git(&main, &["init", "-q"]);
+    git(&main, &["add", "."]);
+    git(&main, &["commit", "-qm", "first"]);
+    let server = Server::open(&fixture.home, &fixture.config);
+    let place = format!("location?location[directory]={}", main.display());
+    let (_, found) = server.send("GET", &place, json!(null)).await;
+    let id = found["project"]["id"].as_str().unwrap().to_owned();
+    let listed = async || {
+        let path = format!("worktree?projectID={id}");
+        server.send("GET", &path, json!(null)).await.1
+    };
+
+    // A checkout is made, prepared as the project asks, and undone when that fails.
+    let start = json!({"commands":{"start":"echo \"$OPENCODE_WORKTREE_BASE\" > base; test ! -e sub/bad || { echo no >&2; exit 3; }"}});
+    server.send("PATCH", &format!("project/{id}"), start).await;
+    let wanted = json!({"projectID":id,"name":"side"});
+    let (status, made) = server.send("POST", "worktree", wanted.clone()).await;
+    assert_eq!(status, StatusCode::OK, "{made}");
+    let side = std::path::PathBuf::from(made["directory"].as_str().unwrap());
+    let folder = fixture.home.join("worktree").join(&id[..6]);
+    assert_eq!(side, folder.join("side"));
+    let base = std::fs::read_to_string(side.join("base")).unwrap();
+    assert_eq!(base.trim(), main.to_str().unwrap());
+    let (_, second) = server.send("POST", "worktree", wanted.clone()).await;
+    assert_eq!(second["directory"], json!(folder.join("side-2")));
+    std::fs::write(main.join("sub/bad"), "").unwrap();
+    git(&main, &["add", "."]);
+    git(&main, &["commit", "-qm", "bad"]);
+    let (status, error) = server.send("POST", "worktree", wanted).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    assert_eq!(
+        error["data"]["message"],
+        "The project's setup script failed with exit code 3: no"
+    );
+    assert!(!folder.join("side-3").exists());
+    assert_eq!(listed().await.as_array().unwrap().len(), 3);
+
+    // Changes are only thrown away by force, and the main checkout never is.
+    let gone = json!({"projectID":id,"directory":folder.join("side-2"),"force":false});
+    let (status, error) = server.send("DELETE", "worktree", gone.clone()).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    assert_eq!(error["data"]["forceRequired"], true, "{error}");
+    let mut gone = gone;
+    gone["force"] = json!(true);
+    let (status, _) = server.send("DELETE", "worktree", gone).await;
+    assert_eq!(status, StatusCode::NO_CONTENT);
+    assert!(!folder.join("side-2").exists());
+    let own = json!({"projectID":id,"directory":main,"force":true});
+    let (status, _) = server.send("DELETE", "worktree", own).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    assert!(main.join("sub/file").exists());
+    let other = fixture.project.join("other");
+    git(&main, &["worktree", "add", "-q", other.to_str().unwrap()]);
+    let again = json!({"projectID":id});
+    let (status, _) = server.send("POST", "worktree/refresh", again).await;
+    assert_eq!(status, StatusCode::NO_CONTENT);
+    let known = listed().await;
+    let known = known.as_array().unwrap();
+    assert!(known.contains(&json!({"directory":other,"strategy":"git"})));
+    assert!(known.contains(&json!({"directory":main})));
+
+    // A move asked for while the model works is made at its next step, before what was said after it.
+    server
+        .post(
+            "session",
+            json!({"id":"ses_a","location":{"directory":main}}),
+        )
+        .await;
+    fixture.run(vec![
+        ("shell", json!({"command":"echo a > one; pwd"})),
+        ("shell", json!({"command":"echo b > two; pwd"})),
+    ]);
+    server.prompt("ses_a", "go").await;
+    server.asked("ses_a").await;
+    let to = json!({"directory":"../../nowhere"});
+    let (status, _) = server.send("POST", "session/ses_a/move", to).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    let to = json!({"directory":side});
+    let (status, error) = server.send("POST", "session/ses_a/move", to).await;
+    assert_eq!(status, StatusCode::NO_CONTENT, "{error}");
+    let inbox = server.get("session/ses_a/inbox").await;
+    assert_eq!(inbox[0]["type"], "move");
+    server
+        .post(
+            "session/ses_a/prompt",
+            json!({"id":"msg_after","text":"after"}),
+        )
+        .await;
+    server.decide("ses_a", "once").await;
+    server.decide("ses_a", "once").await;
+    let messages = server.settle("ses_a").await;
+    let messages = messages.as_array().unwrap();
+    let kinds = messages.iter().map(|item| item["type"].as_str().unwrap());
+    let kinds = kinds.filter(|kind| *kind != "system").collect::<Vec<_>>();
+    assert_eq!(
+        kinds,
+        [
+            "user",
+            "assistant",
+            "location-switched",
+            "user",
+            "assistant",
+            "assistant",
+            "idle"
+        ]
+    );
+    let steps = messages.iter().filter(|item| item["type"] == "assistant");
+    let steps = steps.collect::<Vec<_>>();
+    assert_eq!(result(steps[0]).trim(), main.to_str().unwrap());
+    assert_eq!(result(steps[1]).trim(), side.to_str().unwrap());
+    assert!(main.join("one").exists() && side.join("two").exists());
+    let session = server.get("session/ses_a").await;
+    assert_eq!(session["location"]["directory"], json!(side));
+    let last = fixture.log.lock().unwrap().last().unwrap().to_string();
+    assert!(last.contains(&format!(
+        "The working directory has been changed to {}.",
+        side.display()
+    )));
+    let (status, error) = server.send("GET", "session/ses_a/diff", json!(null)).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{error}");
+
+    // At rest it is made at once, and earlier work is still shown from where it was made.
+    fixture.run(vec![("shell", json!({"command":"echo c > three"}))]);
+    let next = json!({"id":"msg_next","text":"next"});
+    server.post("session/ses_a/prompt", next).await;
+    server.decide("ses_a", "once").await;
+    server.settle("ses_a").await;
+    let to = json!({"directory":main});
+    let (status, _) = server.send("POST", "session/ses_a/move", to).await;
+    assert_eq!(status, StatusCode::NO_CONTENT);
+    let session = server.get("session/ses_a").await;
+    assert_eq!(session["location"]["directory"], json!(main));
+    let diff = server.get("session/ses_a/diff?from=msg_next").await;
+    assert_eq!(diff[0]["file"], "three", "{diff}");
+    assert!(server.get("session/active").await.get("ses_a").is_none());
+
+    // Read again, a folder follows its configuration. What runs in it goes on.
+    let agent = format!("agent?location[directory]={}", main.display());
+    let named = async || {
+        let agents = server.get(&agent).await;
+        let agents = agents.as_array().unwrap().clone();
+        agents.iter().any(|agent| agent["id"] == "helper")
+    };
+    fixture.run(vec![
+        ("shell", json!({"command":"sleep 30","background":true})),
+        ("shell", json!({"command":"echo d"})),
+        ("shell", json!({"command":"echo e"})),
+    ]);
+    server
+        .post("session/ses_a/prompt", json!({"text":"more"}))
+        .await;
+    server.decide("ses_a", "once").await;
+    server.asked("ses_a").await;
+    assert!(!named().await);
+    let agents = json!({"agents":{"helper":{"description":"Helps","mode":"primary"}},"permissions":[{"action":"shell","resource":"echo e","effect":"allow"}]});
+    std::fs::write(settings.join("opencode.json"), agents.to_string()).unwrap();
+    let (status, error) = server.send("POST", "location/reload", json!(null)).await;
+    assert_eq!(status, StatusCode::NO_CONTENT, "{error}");
+    assert!(named().await);
+    // The last call no longer has to be approved.
+    server.decide("ses_a", "once").await;
+    let messages = server.settle("ses_a").await;
+    let done = messages.as_array().unwrap().iter().rev();
+    let done = done.filter(|item| item["type"] == "assistant").nth(1);
+    assert_eq!(result(done.unwrap()).trim(), "e");
+    let shells = format!("shell?location[directory]={}", main.display());
+    assert_eq!(server.get(&shells).await.as_array().unwrap().len(), 1);
+
+    // A folder that becomes a repository is a project of its own at once.
+    let plain = fixture.project.join("plain");
+    let inner = plain.join("in");
+    std::fs::create_dir_all(&inner).unwrap();
+    let place = format!("location[directory]={}", plain.display());
+    let path = format!("location?location[directory]={}", inner.display());
+    let (_, before) = server.send("GET", &path, json!(null)).await;
+    assert_eq!(before["project"]["directory"], json!(inner));
+    let (status, error) = server
+        .send("POST", &format!("vcs/init?{place}"), json!(null))
+        .await;
+    assert_eq!(status, StatusCode::NO_CONTENT, "{error}");
+    let (_, after) = server.send("GET", &path, json!(null)).await;
+    assert_eq!(after["project"]["directory"], json!(plain));
+}

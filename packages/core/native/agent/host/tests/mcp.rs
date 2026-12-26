@@ -765,3 +765,30 @@ async fn prompts_of_a_server_are_commands() {
         "{asked}"
     );
 }
+
+#[tokio::test]
+async fn a_folder_read_again_changes_servers_between_two_steps() {
+    let mut fixture = fixture(json!({}), "legacy").await;
+    fixture.config["interactive"]["open"] = json!(true);
+    let server = Server::open(&fixture.home, &fixture.config);
+    server.status("connected").await;
+    fixture.call("before");
+    fixture.call("after");
+    server.ask("ses_again").await;
+    let path = "session/ses_again/permission";
+    let waiting = async || server.get(path).await[0]["id"].is_string().then_some(());
+    until(waiting).await;
+    let reloaded = server.send("POST", "location/reload", json!(null)).await;
+    assert_eq!(reloaded, StatusCode::NO_CONTENT);
+    until(async || (fixture.running() == 4).then_some(())).await;
+    server.status("connected").await;
+    // The call under way keeps its server, which leaves once the next step has another.
+    server.decide("ses_again", "once").await;
+    until(waiting).await;
+    until(async || (fixture.running() == 2).then_some(())).await;
+    server.decide("ses_again", "once").await;
+    let messages = server.settle("ses_again").await;
+    for index in [1, 2] {
+        assert_eq!(state(&messages, index)["content"][0]["text"], "heard");
+    }
+}

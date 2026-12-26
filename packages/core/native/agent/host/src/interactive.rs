@@ -25,7 +25,7 @@ use serde_json::{Value, json};
 use std::{
     collections::{BTreeMap, BTreeSet},
     path::PathBuf,
-    sync::{Arc, PoisonError},
+    sync::{Arc, PoisonError, Weak},
 };
 use tokio::{
     sync::{Mutex, watch},
@@ -70,6 +70,8 @@ pub struct StateMap {
     /// Sessions that must not start meanwhile.
     held: BTreeSet<String>,
     stopping: bool,
+    /// Where the folders are found.
+    pub main: Weak<Host>,
     /// Conversations being named.
     naming: BTreeMap<String, AbortHandle>,
 }
@@ -86,6 +88,19 @@ impl StateMap {
     /// Keeps a session at rest, unless it is at work.
     pub fn hold(&mut self, sid: &str) -> bool {
         !self.stopping && !self.runs(sid) && self.held.insert(sid.to_owned())
+    }
+
+    pub fn holds(&self, sid: &str) -> bool {
+        self.held.contains(sid)
+    }
+
+    /// Whether the folder was closed or opened again since.
+    fn left(&self, host: &Shared) -> bool {
+        let main = self.main.upgrade();
+        main.is_some_and(|main| {
+            let now = main.opened(Some(&host.feed.directory));
+            now.is_some_and(|now| !Arc::ptr_eq(&now, host))
+        })
     }
 
     pub fn free(&mut self, sid: &str) {
@@ -478,21 +493,52 @@ pub fn wake(state: &mut StateMap, host: &Shared, sid: String) {
     });
 }
 
-async fn drain(host: &Shared, sid: &str, mut stop: watch::Receiver<bool>) -> Result<(), Failure> {
+/// Where a session works now. It stays where it was when that folder cannot be opened.
+async fn placed(host: Shared, sid: &str) -> Result<Shared, Failure> {
+    let main = host.live()?.lock().await.main.upgrade();
+    let Some(main) = main else {
+        return Ok(host);
+    };
+    Ok(main.owner(sid).await.unwrap_or(host))
+}
+
+async fn drain(first: &Shared, sid: &str, mut stop: watch::Receiver<bool>) -> Result<(), Failure> {
+    let mut place = first.clone();
+    // The steps a run has made when it goes on in another folder.
+    let mut going = None;
     loop {
+        place = placed(place, sid).await?;
+        let host = &place;
+        let _servers = host.mcp.as_ref().map(super::mcp::Servers::lease);
         let guidance = super::guidance::current(host, sid).await?;
         let step = {
             let mut state = host.live()?.lock().await;
-            if state.stopping {
+            // A run that has begun is ended below, not forgotten.
+            if state.stopping && going.is_none() {
                 state.running.remove(sid);
                 host.feed.status(sid, "idle");
                 return Ok(());
             }
             let owner = sid.to_owned();
+            let idle = going.is_none();
+            let moved =
+                host.persist(move |db| db.take_move(&owner, idle).map_err(|_| unavailable()));
+            let moved = moved.await?;
+            if !moved.is_empty() {
+                for (recorded, body) in moved {
+                    host.feed.committed(sid, recorded, body);
+                }
+                continue;
+            }
+            let owner = sid.to_owned();
             let Some(mut step) = host
                 .persist(move |db| {
-                    db.next_native(&owner, guidance.as_ref())
-                        .map_err(|_| unavailable())
+                    let next = if idle {
+                        db.next_native(&owner, guidance.as_ref())
+                    } else {
+                        db.resume_native(&owner, guidance.as_ref()).map(Some)
+                    };
+                    next.map_err(|_| unavailable())
                 })
                 .await?
             else {
@@ -514,7 +560,16 @@ async fn drain(host: &Shared, sid: &str, mut stop: watch::Receiver<bool>) -> Res
         let answer = tokio::select! {
             biased;
             _=stop.wait_for(|signal|*signal)=>None,
-            reply=run(host,sid,step,&cut)=>Some(reply)
+            reply=run(host,sid,step,going.take(),&cut)=>Some(reply)
+        };
+        let answer = match answer {
+            Some(Ok(Ran::Elsewhere(steps))) => {
+                going = Some(steps);
+                continue;
+            }
+            Some(Ok(Ran::Done(answer))) => Some(Ok(answer.map(|answer| *answer))),
+            Some(Err(failure)) => Some(Err(failure)),
+            None => None,
         };
         let left = match &answer {
             Some(Ok(_)) => None,
@@ -848,13 +903,24 @@ impl Turn {
     }
 }
 
-/// `None` when the user only asked for a compaction.
+enum Ran {
+    /// Without an answer when the user only asked for a compaction.
+    Done(Option<Box<conversation::Answer>>),
+    /// It goes on after so many steps, in another folder or with this one opened again.
+    Elsewhere(usize),
+}
+
+/// `from` is set for work that goes on.
 async fn run(
     host: &Shared,
     sid: &str,
     mut step: Step,
+    from: Option<usize>,
     cut: &Cut,
-) -> Result<Option<conversation::Answer>, Failure> {
+) -> Result<Ran, Failure> {
+    if step.handoff {
+        return Ok(Ran::Elsewhere(from.unwrap_or_default()));
+    }
     let selected = generate::select(
         host,
         Some(serde_json::from_value(step.model.clone()).map_err(|_| invalid())?),
@@ -906,10 +972,10 @@ async fn run(
     };
     let own = tools.definitions.clone();
     // Whether something waits for an answer, besides a compaction.
-    let mut answering = step.compaction.is_none();
+    let mut answering = step.compaction.is_none() || from.is_some();
     // The files as the last step left them, when nothing came between.
     let mut known = None;
-    for number in 0..=limit {
+    for number in from.unwrap_or_default()..=limit {
         tools.definitions.clone_from(&own);
         let offer = match (&host.mcp, builtin) {
             (Some(servers), Some(_)) => {
@@ -963,9 +1029,13 @@ async fn run(
                 // Nothing waits for an answer.
                 if alone && step.delivered.is_empty() && step.compaction.is_none() {
                     tools.close().await.map_err(|_| unavailable())?;
-                    return Ok(None);
+                    return Ok(Ran::Done(None));
                 }
                 publish(host, sid, &mut step);
+                if step.handoff {
+                    tools.close().await.map_err(|_| unavailable())?;
+                    return Ok(Ran::Elsewhere(number));
+                }
                 continue;
             }
             answering = true;
@@ -1006,6 +1076,10 @@ async fn run(
                     let reason = Reason::Overflow;
                     step = shorten(host, sid, &selected, &step, &plain, reason, None).await?;
                     publish(host, sid, &mut step);
+                    if step.handoff {
+                        tools.close().await.map_err(|_| unavailable())?;
+                        return Ok(Ran::Elsewhere(number));
+                    }
                 }
                 turn => break (mid, turn?),
             }
@@ -1019,11 +1093,11 @@ async fn run(
                 snapshot: seen(host, start.as_deref()).await,
                 error: None,
             };
-            return Ok(Some(conversation::Answer {
+            return Ok(Ran::Done(Some(Box::new(conversation::Answer {
                 mid,
                 text: turn.text,
                 end,
-            }));
+            }))));
         }
         if number == limit {
             return Err(unavailable());
@@ -1106,6 +1180,12 @@ async fn run(
         known = after;
         if let Some(error) = stopped {
             return Err(error);
+        }
+        // A compaction it was given goes first.
+        let left = step.compaction.is_none() && host.live()?.lock().await.left(host);
+        if step.handoff || left {
+            tools.close().await.map_err(|_| unavailable())?;
+            return Ok(Ran::Elsewhere(number + 1));
         }
     }
     Err(unavailable())

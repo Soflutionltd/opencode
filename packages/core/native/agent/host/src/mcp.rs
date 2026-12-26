@@ -332,8 +332,18 @@ pub struct Servers {
     timeout: Timeouts,
     entries: Mutex<BTreeMap<String, Arc<Server>>>,
     closing: watch::Sender<bool>,
+    /// The runs that may call them.
+    uses: watch::Sender<usize>,
     /// Whose accounts remote servers use, once it runs.
     host: OnceLock<Weak<Host>>,
+}
+
+/// Keeps the servers of a folder until a run is done with them.
+pub struct Lease(Arc<Servers>);
+impl Drop for Lease {
+    fn drop(&mut self) {
+        self.0.uses.send_modify(|uses| *uses -= 1);
+    }
 }
 
 fn missing(name: &str) -> Failure {
@@ -398,6 +408,7 @@ impl Servers {
             timeout: settings.timeout,
             entries: Mutex::new(servers.collect()),
             closing: watch::Sender::new(false),
+            uses: watch::Sender::new(0),
             host: OnceLock::new(),
         })
     }
@@ -454,6 +465,18 @@ impl Servers {
     /// Lets go of attempts that are still connecting.
     pub fn close(&self) {
         self.closing.send_replace(true);
+    }
+
+    pub fn lease(self: &Arc<Self>) -> Lease {
+        self.uses.send_modify(|uses| *uses += 1);
+        Lease(self.clone())
+    }
+
+    /// Stops them once the runs that use them have ended or gone on with others.
+    pub async fn retire(self: Arc<Self>) {
+        let mut uses = self.uses.subscribe();
+        let _ = uses.wait_for(|uses| *uses == 0).await;
+        self.stop().await;
     }
 
     pub async fn stop(&self) {

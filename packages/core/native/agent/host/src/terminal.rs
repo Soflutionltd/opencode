@@ -536,6 +536,13 @@ async fn exchange(
 }
 
 impl Terminals {
+    pub fn new(enabled: bool) -> Self {
+        Self {
+            enabled,
+            ..Self::default()
+        }
+    }
+
     pub fn stop(&self) {
         if let Ok(mut sessions) = self.sessions.lock() {
             sessions.clear();

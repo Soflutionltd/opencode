@@ -11,6 +11,7 @@ pub mod instructions;
 mod kv;
 pub mod media;
 pub mod messages;
+pub mod moves;
 pub mod operations;
 pub mod permissions;
 pub mod places;
@@ -24,6 +25,7 @@ mod tests;
 pub mod titles;
 pub mod transfer;
 pub mod usage;
+pub mod worktrees;
 
 use rusqlite::{Connection, OpenFlags, Result};
 use serde::Deserialize;

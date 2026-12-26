@@ -416,7 +416,8 @@ pub async fn init(
     State(host): State<Shared>,
     Query(query): Query<Creation>,
 ) -> Result<StatusCode, Failure> {
-    let host = host.at(query.directory.as_deref()).await?;
+    let main = host;
+    let host = main.at(query.directory.as_deref()).await?;
     let directory = &host.feed.directory;
     let bad = |message, field: &str| {
         let mut bad = failure(StatusCode::BAD_REQUEST, "InvalidRequestError", message);
@@ -449,5 +450,7 @@ pub async fn init(
     }
     let changed = json!({"projectID":host.project});
     host.feed.send("worktree.updated", &changed);
+    // It is a project of its own from now on, with the folders within it.
+    main.renew_all(Some(directory)).await?;
     Ok(StatusCode::NO_CONTENT)
 }

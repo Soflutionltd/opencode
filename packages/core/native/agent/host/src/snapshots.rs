@@ -550,6 +550,10 @@ impl Snapshots {
         }
     }
 
+    pub fn enabled(&self) -> bool {
+        self.enabled
+    }
+
     /// A home folder under Git would be copied at every step, with this very store.
     async fn broad(&self, directory: &Path) -> bool {
         let look = || async {

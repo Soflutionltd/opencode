@@ -288,6 +288,10 @@ impl Shells {
         }
     }
 
+    pub fn directory(&self) -> &std::path::Path {
+        &self.directory
+    }
+
     /// Stops every command, and waits until they have ended or were killed.
     pub async fn stop(&self) {
         let runs = locked(&self.runs).values().cloned().collect::<Vec<_>>();
