@@ -1,13 +1,24 @@
 //! How hard a model of the catalog can be asked to think, as `packages/core/src/variant.ts` tells for
 //! the connections this service has.
 
-use super::remote::Api;
+use super::api::{Api, Vendor, Wire};
 use opencode_ai::{
     ProviderOptions, Request,
     providers::{
+        alibaba::AlibabaChatOptions,
         anthropic::AnthropicOptions,
+        cohere::CohereOptions,
         google::GeminiOptions,
+        groq::GroqOptions,
+        minimax::MiniMaxChatOptions,
+        mistral::MistralOptions,
+        moonshot::MoonshotChatOptions,
         openai::{OpenAiChatOptions, OpenAiResponsesOptions},
+        openrouter::OpenRouterOptions,
+        venice::VeniceOptions,
+        vercel_ai_gateway::VercelAiGatewayOptions,
+        xai::XaiResponsesOptions,
+        zai::ZaiChatOptions,
     },
 };
 use regex::Regex;
@@ -41,6 +52,31 @@ impl Variant {
             body: fields(body),
         }
     }
+
+    fn with(mut self, settings: Value) -> Self {
+        self.settings.extend(fields(settings));
+        self
+    }
+}
+
+fn each(all: &[String], spell: impl Fn(&str) -> Variant) -> Vec<Variant> {
+    all.iter().map(|own| spell(own)).collect()
+}
+
+/// Told by the kind of thinking it asks for.
+fn switched(id: &str, kind: &str) -> Variant {
+    Variant::new(id, json!({"thinking":{"type":kind}}))
+}
+
+fn switch(kind: &str) -> Vec<Variant> {
+    vec![switched("none", "disabled"), switched("thinking", kind)]
+}
+
+fn budget(id: &str, tokens: u64) -> Variant {
+    Variant::new(
+        id,
+        json!({"thinking":{"type":"enabled","budgetTokens":tokens}}),
+    )
 }
 
 fn fields(value: Value) -> Map<String, Value> {
@@ -85,6 +121,7 @@ enum Support<'a> {
 }
 
 const CLAUDE_MOST: u64 = 32_000;
+const ALIBABA_MOST: u64 = 64_000;
 
 impl Reasoning {
     pub fn variants(&self, subject: &Subject) -> Vec<Variant> {
@@ -129,15 +166,202 @@ impl Reasoning {
 
 impl Subject<'_> {
     fn offer(&self, support: Support) -> Vec<Variant> {
-        match self.api {
-            Api::Openai => match support {
+        match (self.api.vendor, self.api.wire) {
+            (Vendor::Alibaba, Wire::Chat) => self.alibaba(support),
+            (Vendor::Alibaba, Wire::Messages) => match support {
+                Support::Effort(all) => each(all, |own| match own {
+                    "none" => switched(own, "disabled"),
+                    own => Variant::new(own, json!({"thinking":{"type":"enabled"},"effort":own})),
+                }),
+                Support::Toggle => switch("enabled"),
+                Support::Budget(own) => self.budgets(own, ALIBABA_MOST, budget),
+            },
+            (Vendor::Baseten, Wire::Chat) => self.baseten(support),
+            (Vendor::Cohere, Wire::Cohere) => match support {
+                Support::Effort(_) => vec![],
+                Support::Toggle => switch("enabled"),
+                Support::Budget(own) => self.budgets(own, self.output, |id, tokens| {
+                    Variant::new(
+                        id,
+                        json!({"thinking":{"type":"enabled","tokenBudget":tokens}}),
+                    )
+                }),
+            },
+            (Vendor::Deepinfra, Wire::Chat) => {
+                let named = |own: &&str| self.id.to_lowercase().contains(own);
+                let fixed = ["k2.7-code", "k2-7-code"].iter().any(named);
+                let set =
+                    |id: &str, on: bool| Variant::body(id, json!({"reasoning":{"enabled":on}}));
+                match support {
+                    _ if fixed && self.id.to_lowercase().contains("kimi") => vec![],
+                    Support::Toggle => vec![set("none", false), set("thinking", true)],
+                    own => chat(own),
+                }
+            }
+            (Vendor::Deepseek, Wire::Chat) => {
+                let set = |id: &str, on: &str| Variant::body(id, json!({"thinking":{"type":on}}));
+                match support {
+                    Support::Effort(all) => each(all, |own| match own {
+                        "none" => set(own, "disabled"),
+                        own => set(own, "enabled").with(json!({"reasoningEffort":own})),
+                    }),
+                    Support::Toggle => vec![set("none", "disabled"), set("thinking", "enabled")],
+                    Support::Budget(_) => vec![],
+                }
+            }
+            (Vendor::Minimax, Wire::Messages) => match support {
+                Support::Toggle if !self.old_minimax() => switch("adaptive"),
+                _ => vec![],
+            },
+            (Vendor::Moonshot, Wire::Chat) => {
+                let id = self.id.to_lowercase();
+                let has = |all: &[&str]| all.iter().any(|own| id.contains(own));
+                let choice = has(&["k2.5", "k2-5", "k2.6", "k2-6"]);
+                match support {
+                    _ if has(&["k2-thinking", "k2.7-code", "k2-7-code"]) => vec![],
+                    Support::Toggle if choice => switch("enabled"),
+                    Support::Effort(_) if !choice => chat(support),
+                    _ => vec![],
+                }
+            }
+            (Vendor::Moonshot, Wire::Messages) => match support {
+                Support::Effort(all) if !self.id.to_lowercase().contains("kimi-k2") => {
+                    each(all, |own| Variant::new(own, json!({"effort":own})))
+                }
+                _ => vec![],
+            },
+            (Vendor::Openrouter, Wire::Chat) => {
+                let set = |id: &str, own: Value| Variant::new(id, json!({"reasoning":own}));
+                match support {
+                    Support::Effort(all) => each(all, |own| set(own, json!({"effort":own}))),
+                    Support::Toggle => vec![
+                        set("none", json!({"enabled":false})),
+                        set("thinking", json!({"enabled":true})),
+                    ],
+                    Support::Budget(own) => self.budgets(own, self.output, |id, tokens| {
+                        set(id, json!({"max_tokens":tokens}))
+                    }),
+                }
+            }
+            (Vendor::Venice, Wire::Chat) => match support {
+                Support::Toggle => vec![
+                    Variant::new("none", json!({"reasoning":{"enabled":false}})),
+                    Variant::new("thinking", json!({"reasoning":{"enabled":true}})),
+                ],
+                own => chat(own),
+            },
+            (Vendor::Vercel, Wire::Messages) if self.id.starts_with("anthropic/") => {
+                self.claude(support)
+            }
+            (Vendor::Vercel, Wire::Messages | Wire::Chat) => match support {
+                Support::Effort(_) => chat(support),
+                Support::Toggle => switch("adaptive"),
+                Support::Budget(own) => {
+                    let alibaba = self.id.starts_with("alibaba/");
+                    let most = if alibaba { ALIBABA_MOST } else { self.output };
+                    self.budgets(own, most, budget)
+                }
+            },
+            (Vendor::Zai | Vendor::ZaiCodingPlan, Wire::Chat) => self.zai(support),
+            (Vendor::ZaiCodingPlan, Wire::Messages) => {
+                let id = self.id.to_lowercase();
+                let forced = ["glm-5.3", "glm-5-3", "glm-5p3"];
+                let forced = forced.iter().any(|own| id.contains(own));
+                match support {
+                    Support::Effort(all) => each(all, |own| {
+                        let kind = match own {
+                            "none" | "minimal" => "disabled",
+                            _ => "enabled",
+                        };
+                        Variant::new(own, json!({"thinking":{"type":kind},"effort":own}))
+                    }),
+                    Support::Toggle if !forced => switch("enabled"),
+                    _ => vec![],
+                }
+            }
+            (Vendor::OpenaiCompatible, Wire::Chat) if self.provider == "nvidia" => {
+                self.nvidia(support)
+            }
+            (_, Wire::Responses) => match support {
                 Support::Effort(all) => all.iter().map(|own| responses(own)).collect(),
                 _ => vec![],
             },
-            Api::Anthropic => self.claude(support),
-            Api::Google => self.gemini(support),
-            Api::OpenaiCompatible if self.provider == "nvidia" => self.nvidia(support),
-            Api::OpenaiCompatible => chat(support),
+            (_, Wire::Messages) => self.claude(support),
+            (_, Wire::Gemini) => self.gemini(support),
+            (_, Wire::Chat | Wire::Mistral | Wire::Cohere) => chat(support),
+        }
+    }
+
+    /// The first ones always think.
+    fn old_minimax(&self) -> bool {
+        let id = self.id.to_lowercase();
+        let rest = ["minimax-m2", "minimax.m2", "minimaxm2"]
+            .iter()
+            .find_map(|own| id.split_once(own));
+        rest.is_some_and(|(_, rest)| rest.is_empty() || rest.starts_with(['.', '-']))
+    }
+
+    fn alibaba(&self, support: Support) -> Vec<Variant> {
+        let set = |id: &str, on: bool| Variant::new(id, json!({"enableThinking":on}));
+        match support {
+            Support::Effort(all) => each(all, |own| match own {
+                "none" => set(own, false),
+                own => set(own, true).with(json!({"reasoningEffort":own})),
+            }),
+            Support::Toggle => vec![set("none", false), set("thinking", true)],
+            Support::Budget(own) => self.budgets(own, ALIBABA_MOST, |id, tokens| {
+                set(id, true).with(json!({"thinkingBudget":tokens}))
+            }),
+        }
+    }
+
+    /// GLM is told apart in the template, and one DeepSeek in the request.
+    fn baseten(&self, support: Support) -> Vec<Variant> {
+        let id = self.id.to_lowercase();
+        let template = |on: bool| json!({"chat_template_args":{"enable_thinking":on}});
+        let glm = ["glm-5.2", "glm-5-2", "glm-5p2"];
+        let glm = glm.iter().any(|own| id.contains(own));
+        match support {
+            Support::Effort(all) => each(all, |own| {
+                let body = if glm {
+                    template(own != "none")
+                } else if id.contains("deepseek-v4-pro-0813") && own != "none" {
+                    json!({"thinking":{"type":"enabled"}})
+                } else {
+                    json!({})
+                };
+                Variant::body(own, body).with(json!({"reasoningEffort":own}))
+            }),
+            Support::Toggle => vec![
+                Variant::body("none", template(false)),
+                Variant::body("thinking", template(true)),
+            ],
+            Support::Budget(_) => vec![],
+        }
+    }
+
+    /// GLM can be told how hard to think since 5.2, and cannot be told not to since 5.3.
+    fn zai(&self, support: Support) -> Vec<Variant> {
+        static VERSION: LazyLock<Option<Regex>> =
+            LazyLock::new(|| Regex::new(r"glm-?(\d+)(?:(?:[.-]|p)(\d+))?").ok());
+        let id = self.id.to_lowercase();
+        let found = VERSION.as_ref().and_then(|own| own.captures(&id));
+        let number = |at| found.as_ref()?.get(at)?.as_str().parse::<u32>().ok();
+        let version = number(1).map(|major| (major, number(2).unwrap_or_default()));
+        let coding = self.api.vendor == Vendor::ZaiCodingPlan;
+        let latest = coding || version.is_none_or(|own| own >= (5, 3));
+        let on = json!({"type":"enabled","clear_thinking":false});
+        match support {
+            Support::Toggle if latest => vec![],
+            Support::Toggle => vec![
+                switched("none", "disabled"),
+                Variant::new("thinking", json!({"thinking":on})),
+            ],
+            Support::Effort(all) => each(all, |own| match own {
+                "none" | "minimal" => switched(own, "disabled"),
+                own => Variant::new(own, json!({"thinking":on,"reasoningEffort":own})),
+            }),
+            Support::Budget(_) => vec![],
         }
     }
 
@@ -145,7 +369,7 @@ impl Subject<'_> {
         let info = Claude::of(self.id);
         let adaptive = json!({"type":"adaptive","display":"summarized"});
         let off = || Variant::new("none", json!({"thinking":{"type":"disabled"}}));
-        let budget = |tokens: u64| json!({"type":"enabled","budgetTokens":tokens});
+        let spend = |tokens: u64| json!({"type":"enabled","budgetTokens":tokens});
         let manual = || Some(self.output.saturating_sub(1).min(16_000)).filter(|own| *own >= 1024);
         match support {
             Support::Effort(all) => {
@@ -158,7 +382,7 @@ impl Subject<'_> {
                 }
                 let thinking = match first.then(manual) {
                     None => adaptive,
-                    Some(Some(tokens)) => budget(tokens),
+                    Some(Some(tokens)) => spend(tokens),
                     Some(None) => return vec![],
                 };
                 let all = all.iter().filter(|own| !info.always || *own != "none");
@@ -172,7 +396,7 @@ impl Subject<'_> {
             Support::Toggle => {
                 let thinking = match info.manual().then(manual) {
                     None => adaptive,
-                    Some(Some(tokens)) => budget(tokens),
+                    Some(Some(tokens)) => spend(tokens),
                     Some(None) => return vec![],
                 };
                 vec![
@@ -180,9 +404,7 @@ impl Subject<'_> {
                     Variant::new("thinking", json!({"thinking":thinking})),
                 ]
             }
-            Support::Budget(own) => self.budgets(own, CLAUDE_MOST, |id, tokens| {
-                Variant::new(id, json!({"thinking":budget(tokens)}))
-            }),
+            Support::Budget(own) => self.budgets(own, CLAUDE_MOST, budget),
         }
     }
 
@@ -381,16 +603,34 @@ pub fn apply(
         serde_json::from_value(settings.into())
     }
     let mut settings = settings.clone();
-    if let Some(Value::Object(thinking)) = settings.get_mut("thinking")
-        && let Some(tokens) = thinking.remove("budgetTokens")
-    {
-        thinking.insert("budget_tokens".into(), tokens);
-    }
-    let options: ProviderOptions = match api {
-        Api::Openai => read::<OpenAiResponsesOptions>(settings)?.into(),
-        Api::Anthropic => read::<AnthropicOptions>(settings)?.into(),
-        Api::Google => read::<GeminiOptions>(settings)?.into(),
-        Api::OpenaiCompatible => read::<OpenAiChatOptions>(settings)?.into(),
+    let options: ProviderOptions = match (api.vendor, api.wire) {
+        (Vendor::Alibaba, Wire::Chat) => read::<AlibabaChatOptions>(settings)?.into(),
+        (Vendor::Openrouter, Wire::Chat) => read::<OpenRouterOptions>(settings)?.into(),
+        (Vendor::Moonshot, Wire::Chat) => read::<MoonshotChatOptions>(settings)?.into(),
+        (Vendor::Minimax, Wire::Chat) => read::<MiniMaxChatOptions>(settings)?.into(),
+        (Vendor::Venice, Wire::Chat) => read::<VeniceOptions>(settings)?.into(),
+        (Vendor::Groq, _) => read::<GroqOptions>(settings)?.into(),
+        (Vendor::Xai, _) => read::<XaiResponsesOptions>(settings)?.into(),
+        (Vendor::Zai | Vendor::ZaiCodingPlan, Wire::Chat) => {
+            read::<ZaiChatOptions>(settings)?.into()
+        }
+        // Its Claude models take Anthropic's settings.
+        (Vendor::Vercel, Wire::Messages | Wire::Chat) if !settings.contains_key("effort") => {
+            read::<VercelAiGatewayOptions>(settings)?.into()
+        }
+        (_, Wire::Responses) => read::<OpenAiResponsesOptions>(settings)?.into(),
+        (_, Wire::Messages) => {
+            if let Some(Value::Object(thinking)) = settings.get_mut("thinking")
+                && let Some(tokens) = thinking.remove("budgetTokens")
+            {
+                thinking.insert("budget_tokens".into(), tokens);
+            }
+            read::<AnthropicOptions>(settings)?.into()
+        }
+        (_, Wire::Gemini) => read::<GeminiOptions>(settings)?.into(),
+        (_, Wire::Chat) => read::<OpenAiChatOptions>(settings)?.into(),
+        (_, Wire::Mistral) => read::<MistralOptions>(settings)?.into(),
+        (_, Wire::Cohere) => read::<CohereOptions>(settings)?.into(),
     };
     Ok(request.provider_options(options))
 }
@@ -398,6 +638,10 @@ pub fn apply(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn api(name: &str) -> Api {
+        name.to_owned().try_into().unwrap()
+    }
 
     fn offered(api: Api, provider: &str, id: &str, output: u64, reasoning: Value) -> Value {
         let reasoning = Reasoning::deserialize(reasoning).unwrap();
@@ -413,11 +657,11 @@ mod tests {
     #[test]
     fn each_connection_has_its_own_words() {
         let levels = json!({"supported":true,"toggle":true,"effort":["default","none","high"]});
-        let own = offered(Api::Openai, "openai", "gpt-6", 9, levels.clone());
+        let own = offered(Api::OPENAI, "openai", "gpt-6", 9, levels.clone());
         assert_eq!(own[0]["id"], "none");
         assert_eq!(own[1]["settings"]["reasoningEffort"], "high");
         let own = offered(
-            Api::Openai,
+            Api::OPENAI,
             "openai",
             "gpt-6",
             9,
@@ -425,7 +669,7 @@ mod tests {
         );
         assert_eq!(own[0]["id"], "persistent");
         let own = offered(
-            Api::Anthropic,
+            api("anthropic"),
             "anthropic",
             "claude-opus-5-6",
             64_000,
@@ -434,7 +678,7 @@ mod tests {
         assert_eq!(own[0]["settings"], json!({"thinking":{"type":"disabled"}}));
         assert_eq!(own[1]["settings"]["thinking"]["type"], "adaptive");
         let own = offered(
-            Api::Anthropic,
+            api("anthropic"),
             "anthropic",
             "claude-fable-5-2",
             64_000,
@@ -442,7 +686,7 @@ mod tests {
         );
         assert_eq!(own.as_array().unwrap().len(), 1);
         let own = offered(
-            Api::Anthropic,
+            api("anthropic"),
             "anthropic",
             "claude-haiku-4-5",
             64_000,
@@ -450,32 +694,83 @@ mod tests {
         );
         assert_eq!(own[2]["settings"]["thinking"]["budgetTokens"], 31_999);
         assert_eq!(own[1]["settings"]["thinking"]["budgetTokens"], 16_000);
-        let own = offered(Api::Google, "google", "gemini", 9, levels.clone());
+        let own = offered(api("google"), "google", "gemini", 9, levels.clone());
         assert_eq!(own[0]["settings"]["thinkingConfig"]["thinkingBudget"], 0);
-        let own = offered(
-            Api::OpenaiCompatible,
-            "nvidia",
-            "z-ai/glm-5",
-            9,
-            levels.clone(),
-        );
+        let own = offered(Api::COMPATIBLE, "nvidia", "z-ai/glm-5", 9, levels.clone());
         assert_eq!(
             own[1]["body"]["chat_template_kwargs"]["clear_thinking"],
             false
         );
-        let own = offered(Api::OpenaiCompatible, "other", "glm", 9, levels);
+        let own = offered(Api::COMPATIBLE, "other", "glm", 9, levels);
         assert_eq!(
             own[1],
             json!({"id":"high","settings":{"reasoningEffort":"high"}})
         );
         let none = offered(
-            Api::Google,
+            api("google"),
             "google",
             "gemini",
             9,
             json!({"supported":false}),
         );
         assert_eq!(none, json!([]));
+    }
+
+    #[test]
+    fn providers_have_words_of_their_own() {
+        let levels = json!({"supported":true,"toggle":true,"effort":["none","high"]});
+        let most = json!({"supported":true,"budget":{"min":1024}});
+        let ids = |own: &Value| {
+            let own = own.as_array().unwrap().iter();
+            own.map(|own| own["id"].as_str().unwrap().to_owned())
+                .collect::<Vec<_>>()
+        };
+        let made = offered(api("deepseek"), "deepseek", "v4", 9, levels.clone());
+        assert_eq!(made[0]["body"]["thinking"]["type"], "disabled");
+        assert_eq!(made[1]["body"]["thinking"]["type"], "enabled");
+        assert_eq!(made[1]["settings"]["reasoningEffort"], "high");
+        let made = offered(
+            api("alibaba/chat"),
+            "alibaba",
+            "qwen",
+            100_000,
+            most.clone(),
+        );
+        assert_eq!(made[1]["settings"]["thinkingBudget"], 63_999);
+        let made = offered(api("openrouter"), "openrouter", "a/b", 9, levels.clone());
+        assert_eq!(made[1]["settings"]["reasoning"], json!({"effort":"high"}));
+        let gateway = |id, own| {
+            offered(
+                api("vercel-ai-gateway/messages"),
+                "vercel",
+                id,
+                100_000,
+                own,
+            )
+        };
+        assert_eq!(
+            gateway("anthropic/claude-opus-5-6", levels.clone())[1]["settings"]["effort"],
+            "high"
+        );
+        assert_eq!(
+            gateway("other/own", most)[1]["settings"]["thinking"]["budgetTokens"],
+            99_999
+        );
+        let toggle = json!({"supported":true,"toggle":true});
+        let zai = |id| ids(&offered(api("zai"), "zai", id, 9, toggle.clone()));
+        assert_eq!(zai("glm-5"), ["none", "thinking"]);
+        assert!(zai("glm-5.3").is_empty());
+        let kimi = |id| {
+            ids(&offered(
+                api("moonshot"),
+                "moonshotai",
+                id,
+                9,
+                levels.clone(),
+            ))
+        };
+        assert_eq!(kimi("kimi-k3"), ["none", "high"]);
+        assert_eq!(kimi("kimi-k2.6"), ["none"]);
     }
 
     #[test]

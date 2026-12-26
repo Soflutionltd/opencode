@@ -2,6 +2,7 @@
 //! comes from an account the user connected.
 use super::{
     Failure,
+    api::{Api, Vendor, Wire, remembers},
     compaction::Size,
     connect::{Access, Plan},
     generate,
@@ -17,13 +18,11 @@ use arccode_server::{
 use axum::http::StatusCode;
 use opencode_ai::transport::{HttpResponse, TransportError, middleware_fn};
 use opencode_ai::{
-    AiError, AiErrorReason, AssistantMessage, Client, FinishReason, HttpOptions, MediaAsset,
-    MediaPart, Message, Model, NativeMetadata, Request, ReqwestTransport, Secret, StreamEvent,
-    SystemPart, TextPart, Timeout, TimeoutConfig, ToolCallPart, ToolDefinition,
-    ToolResultContentPart, ToolResultPart, ToolResultValue, UserContentPart,
-    providers::{
-        anthropic::Anthropic, google::Google, openai::OpenAi, openai_compatible::OpenAiCompatible,
-    },
+    AiError, AiErrorReason, AssistantMessage, Capabilities, Client, Compatibility, FinishReason,
+    HttpOptions, MediaAsset, MediaPart, Message, Model, ModelDefinition, NativeMetadata, Request,
+    ReqwestTransport, Secret, StreamEvent, SystemPart, TextPart, Timeout, TimeoutConfig,
+    ToolCallPart, ToolDefinition, ToolResultContentPart, ToolResultPart, ToolResultValue,
+    UserContentPart,
 };
 use reqwest::Url;
 use serde::{Deserialize, Serialize};
@@ -38,13 +37,13 @@ const RETRIES: u32 = 3;
 const INCOMPLETE: &str = "incomplete";
 const LIMIT: usize = 4 * 1024 * 1024;
 
-#[derive(Deserialize, Serialize, Clone, Copy, PartialEq)]
-#[serde(rename_all = "kebab-case")]
-pub enum Api {
-    Openai,
-    Anthropic,
-    Google,
-    OpenaiCompatible,
+/// What the catalog knows about a model that its provider reads in other ways than most.
+#[derive(Deserialize, Serialize, Clone, Default)]
+pub struct Traits {
+    #[serde(default)]
+    pub capabilities: Capabilities,
+    #[serde(default)]
+    pub compatibility: Compatibility,
 }
 
 /// Takes either a key or the integration whose account to use.
@@ -57,6 +56,8 @@ pub struct Remote {
     #[serde(rename = "apiKey")]
     pub(super) key: Option<Secret>,
     pub(super) integration: Option<String>,
+    #[serde(skip)]
+    traits: Traits,
 }
 
 // Never follow a redirect: provider keys travel in headers reqwest does not strip.
@@ -128,7 +129,7 @@ impl Remote {
             _ => return false,
         };
         let endpoint = match &self.base {
-            None => self.api != Api::OpenaiCompatible,
+            None => !self.api.needs_address(),
             Some(base) => Url::parse(base).is_ok_and(|url| {
                 url.username().is_empty()
                     && url.password().is_none()
@@ -144,8 +145,9 @@ impl Remote {
         endpoint && !source.trim().is_empty() && !source.chars().any(char::is_control)
     }
 
-    pub fn connected(api: Api, base: String, integration: &str) -> Self {
+    pub fn connected(api: Api, base: String, integration: &str, traits: Traits) -> Self {
         Self {
+            traits,
             api,
             base: Some(base),
             key: None,
@@ -156,7 +158,8 @@ impl Remote {
     /// A server of the user, which may want a key.
     pub fn open(base: String, key: Secret) -> Self {
         Self {
-            api: Api::OpenaiCompatible,
+            traits: Traits::default(),
+            api: Api::COMPATIBLE,
             base: Some(base),
             key: Some(key),
             integration: None,
@@ -165,42 +168,43 @@ impl Remote {
 
     /// Speaks OpenAI's own API, the only one a ChatGPT account opens.
     pub fn responses(&self) -> bool {
-        self.api == Api::Openai
+        self.api == Api::OPENAI
     }
 
-    fn model(&self, access: &Access, provider: &str, id: &str) -> Model {
+    fn model(&self, access: &Access, endpoint: &generate::Endpoint) -> Result<Model, Failure> {
         let codex = matches!(access.plan, Some(Plan::Codex(_))).then_some(CODEX);
         // The catalog names the address OpenAI keys use, which a Codex account does not.
         let own = self.base.as_deref();
         let own = own.filter(|base| codex.is_none() || *base != "https://api.openai.com/v1");
-        let base = own.or(codex);
-        macro_rules! build {
-            ($handle:expr) => {{
-                let handle = $handle.api_key(access.key.clone());
-                match base {
-                    Some(base) => handle.base_url(base),
-                    None => handle,
-                }
-                .model(id)
-            }};
+        let provider = self.api.provider(&endpoint.provider, own.or(codex));
+        let mut traits = self.traits.clone();
+        if self.api.wire == Wire::Chat && remembers(&endpoint.provider) {
+            traits.capabilities.affinity = Some(true);
         }
-        match self.api {
-            Api::Openai => build!(OpenAi::from_env()),
-            Api::Anthropic => build!(Anthropic::from_env()),
-            Api::Google => build!(Google::from_env()),
-            Api::OpenaiCompatible => build!(OpenAiCompatible::with_id(
-                provider,
-                self.base.clone().unwrap_or_default()
-            )),
-        }
+        let definition = ModelDefinition::api(self.api.wire.name())
+            .capabilities(traits.capabilities)
+            .compatibility(traits.compatibility);
+        let provider = provider.api_key(access.key.clone());
+        let model = provider.try_model_with(endpoint.id.as_str(), definition);
+        model.map_err(|_| rejected(endpoint, "provider"))
+    }
+
+    /// Whether a model is asked for short answers. Only OpenAI's own can be.
+    fn brief(&self, id: &str) -> bool {
+        let id = match self.api.vendor {
+            Vendor::Openai => self.responses().then_some(id),
+            Vendor::Vercel => id.strip_prefix("openai/"),
+            _ => None,
+        };
+        id.is_some_and(variants::concise)
     }
 
     /// Whether the model can be shown a file. Not every connection carries recordings.
     fn takes(&self, endpoint: &generate::Endpoint, mime: &str) -> bool {
         let kind = kind(mime);
         let carried = match kind {
-            "audio" => matches!(self.api, Api::Google | Api::Openai),
-            "video" => self.api == Api::Google,
+            "audio" => self.api.wire == Wire::Gemini || self.responses(),
+            "video" => self.api.wire == Wire::Gemini,
             _ => true,
         };
         // xAI refuses the whole conversation for a GIF.
@@ -217,7 +221,7 @@ impl Remote {
         prompt: String,
         variant: Option<&str>,
     ) -> Result<String, Failure> {
-        let request = Request::prompt(self.model(access, &endpoint.provider, &endpoint.id), prompt);
+        let request = Request::prompt(self.model(access, endpoint)?, prompt);
         let asked = variant.unwrap_or("default");
         let request = self.send(endpoint, access, request, asked, None, |_| {});
         Ok(request.await?.0.text())
@@ -238,7 +242,7 @@ impl Remote {
             .chain(prompt.map(|_| step.guidance.as_str()));
         let system = system.filter(|text| !text.is_empty()).map(SystemPart::new);
         let request = Request::messages(
-            self.model(access, &endpoint.provider, &endpoint.id),
+            self.model(access, endpoint)?,
             history(step, |mime| self.takes(endpoint, mime))
                 .ok_or_else(|| rejected(endpoint, "invalid_history"))?,
         )
@@ -272,6 +276,9 @@ impl Remote {
             headers: Some(Timeout::Duration(Duration::from_secs(120))),
             chunk: Some(Timeout::Duration(Duration::from_secs(300))),
         });
+        for (name, value) in self.api.courtesy(self.base.as_deref()) {
+            options = options.header(*name, *value);
+        }
         // Before what an account needs, which must win.
         if let Some(extra) = frame.map(|frame| frame.request) {
             for (name, value) in &extra.headers {
@@ -281,7 +288,7 @@ impl Remote {
         }
         let variant = endpoint.variant(asked);
         let mut settings = variant.map_or_else(Default::default, |own| own.settings.clone());
-        if self.responses() && frame.is_some() && variants::concise(&endpoint.id) {
+        if self.brief(&endpoint.id) && frame.is_some() {
             settings.insert("textVerbosity".into(), json!("low"));
         }
         let request = variants::apply(request, self.api, &settings)
@@ -312,7 +319,11 @@ impl Remote {
         });
         let mut request = request.http(options);
         // OpenAI counts a requested limit against rate limits, and ChatGPT refuses one.
-        if let Some(limits) = endpoint.catalog.as_ref().filter(|_| !self.responses()) {
+        if let Some(limits) = endpoint
+            .catalog
+            .as_ref()
+            .filter(|_| self.api.vendor != Vendor::Openai)
+        {
             request = request.max_tokens(room(limits, size).into());
         }
         // Only an answer is shown as it comes. Anything else can start over.

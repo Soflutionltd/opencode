@@ -56,6 +56,7 @@ impl Endpoint {
                 model.api,
                 model.base.clone(),
                 provider,
+                model.traits.clone(),
             )),
             variants: model.variants.clone(),
             preferred: model.preferred.clone(),

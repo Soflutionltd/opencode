@@ -1,8 +1,9 @@
 //! Models and prices from models.dev, for the providers whose API this service speaks.
 use super::{
     Host, Shared,
+    api::Api,
     generate::Endpoint,
-    remote::Api,
+    remote::Traits,
     studio::{Kind, Maker, Sdk},
     variants::{Reasoning, Subject, Variant},
 };
@@ -85,6 +86,8 @@ pub struct Model {
     pub variants: Vec<Variant>,
     /// The variant its provider uses when none is asked.
     pub preferred: Option<String>,
+    #[serde(default)]
+    pub traits: Traits,
 }
 
 #[derive(Default)]
@@ -597,15 +600,17 @@ fn model(provider: &str, source: SourceModel, raw: &RawValue, local: bool) -> Op
     {
         return None;
     }
-    let (api, base, entry) = reach(&source, local, |name| {
-        Some(match name {
-            "@opencode/ai/providers/openai/responses" => Api::Openai,
-            "@opencode/ai/providers/anthropic" => Api::Anthropic,
-            "@opencode/ai/providers/google" => Api::Google,
-            "@opencode/ai/providers/openai-compatible" => Api::OpenaiCompatible,
-            _ => return None,
-        })
-    })?;
+    let (api, base, entry) = reach(&source, local, |name| Api::named(name, &source.id))?;
+    let mut traits = Traits::default();
+    let compatibility = &entry["compatibility"];
+    traits.compatibility.reasoning_field =
+        compatibility["reasoning_field"].as_str().map(Into::into);
+    traits.compatibility.max_tokens_field =
+        Deserialize::deserialize(&compatibility["max_tokens_field"]).ok();
+    // Only a tested yes turns one on.
+    let tested = |name: &str| (entry["capabilities"][name] == true).then_some(true);
+    traits.capabilities.system_updates = tested("system_updates");
+    traits.capabilities.reasoning_updates = tested("effort_updates");
     let kinds = ["image", "pdf", "audio", "video"].into_iter();
     let accepted = |kind: &&str| {
         let mut inputs = source.modalities.input.iter();
@@ -628,6 +633,7 @@ fn model(provider: &str, source: SourceModel, raw: &RawValue, local: bool) -> Op
         output: output.into(),
     });
     Some(Model {
+        traits,
         preferred: reasoning.preferred(&variants),
         variants,
         free: free(raw),
@@ -704,7 +710,7 @@ mod tests {
         let limits = |provider: &str, id: &str, family: &str, signed: bool| {
             let model = json!({"id":id,"name":id,"family":family,"api":"openai","base":"https://a.example",
                 "released":0,"context":1_050_000,"input":922_000,"media":[],"output":128_000,"tools":true,
-                "status":"active","cost":[cost(None),cost(Some(272_000))],"free":false,"variants":[],"preferred":null});
+                "status":"active","cost":[cost(None),cost(Some(272_000))],"free":false,"variants":[]});
             let model = serde_json::from_value::<Model>(model).unwrap();
             let model = model.capped(provider, signed);
             (model.context, model.input)

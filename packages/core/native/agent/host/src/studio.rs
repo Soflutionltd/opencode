@@ -2,11 +2,12 @@
 //! `packages/core/src/generate.ts` and `video-generation.ts` do.
 use super::{
     Failure, Shared,
+    api::Api,
     builtin::Halt,
     codemode::Item,
     connect::{self, Access, Plan},
     interactive::{Call, skipped},
-    remote::{Api, CODEX, FILES, Remote, Trouble, reason},
+    remote::{CODEX, FILES, Remote, Traits, Trouble, reason},
     shell::locked,
 };
 use arccode_agent_engine::provider::Reconnect;
@@ -234,10 +235,10 @@ impl Maker {
 
     async fn reach(&self, host: &Shared, sid: &str, patience: Duration) -> Result<Reach, String> {
         let api = match self.provider.as_str() {
-            "openai" => Api::Openai,
-            _ => Api::OpenaiCompatible,
+            "openai" => Api::OPENAI,
+            _ => Api::COMPATIBLE,
         };
-        let remote = Remote::connected(api, self.base.clone(), &self.provider);
+        let remote = Remote::connected(api, self.base.clone(), &self.provider, Traits::default());
         let access = connect::enter(host, &self.provider, &remote, Some(sid), self.free);
         let access = access.await.map_err(|own| super::codemode::reason(&own))?;
         let mut http = HttpOptions::default().timeout(TimeoutConfig {

@@ -900,12 +900,11 @@ A reduced copy in `models.json` in the data directory serves the next start,
 offline too. The very first start lists nothing until the download ends: the
 main server ships a snapshot for that case, this one does not yet.
 
-Only models reached through OpenAI Responses, Anthropic, Google or OpenAI
-compatible APIs at a complete HTTPS address are kept. Providers with their own
-request code (OpenRouter, Amazon Bedrock, Azure, Vertex, Mistral and others),
-GitHub Copilot, speeds and modes such as `-fast`, promotions and the list ChatGPT
-returns for one account are not supported yet. `catalog.port` replaces
-models.dev with a loopback port, for fixtures.
+The catalog lists models of the 25 provider packages in `host/src/api.rs`, each asked in its own words: 307 of the 328
+providers of models.dev on 26 December 2026. Those whose address depends on an account are not listed yet (Amazon
+Bedrock, Azure, Vertex, Cloudflare, Databricks, Snowflake, Neon), nor those that need a package of the AI SDK (GitLab,
+SAP, watsonx, AIHubMix, Merge). Claude models reached through the gateway of Vercel are sent the beta header Anthropic
+asks for, which the main server leaves out.
 
 Each model lists how hard it can be asked to think as its `variants`, with the names and the settings of the main
 server, and the one its provider uses by default as `experimental.defaultVariant`. A conversation, an agent and a

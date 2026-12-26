@@ -3,6 +3,7 @@
 mod access;
 mod accounts;
 mod agents;
+mod api;
 mod attach;
 mod auth;
 mod automations;
