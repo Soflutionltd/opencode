@@ -1,6 +1,6 @@
 [package]
 name = "arccode-host"
-version = "0.0.93"
+version = "0.0.94"
 edition = "2024"
 publish = false
 license = "MIT"
@@ -31,7 +31,7 @@ neo_frizbee = { version = "0.13.3", features = ["safe_read"] }
 indexmap = { version = "2", features = ["serde"] }
 globset = "0.4"
 serde = { version = "1", features = ["derive"] }
-serde_json = { version = "1", features = ["raw_value"] }
+serde_json = { version = "1", features = ["raw_value", "float_roundtrip"] }
 ring = "0.17"
 sha2 = "0.10"
 zstd = { version = "0.13", default-features = false }

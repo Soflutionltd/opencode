@@ -6,7 +6,6 @@ use super::{
     vcs::{git, patch},
 };
 use serde_json::{Value, json};
-use sha2::{Digest, Sha256};
 use std::{
     collections::{BTreeMap, BTreeSet},
     env, fs, io,
@@ -180,10 +179,9 @@ impl Repository {
         let mut lines = text.lines().map(|line| root.join(line));
         let (own, common) = lines.next().zip(lines.next()).ok_or("git rev-parse")?;
         // Two folders of one repository are kept apart: each writes on its own.
-        let name = Sha256::digest(directory.as_os_str().as_encoded_bytes());
-        let name = name.iter().take(10).map(|byte| format!("{byte:02x}"));
+        let name = arccode_server::import::kept(&directory.to_string_lossy());
         Ok(Self {
-            store: folder.join(name.collect::<String>()),
+            store: folder.join(name),
             root,
             own,
             common,

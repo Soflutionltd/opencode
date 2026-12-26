@@ -2,6 +2,10 @@
 
 Release notes for OpenCode V2, newest first.
 
+## Soflution Desktop 0.0.94 (2026-12-26)
+
+- The Rust service can take over the conversations of the main server, with their files and changes.
+
 ## Soflution Desktop 0.0.93 (2026-12-26)
 
 - The Rust service lets agents use the tools of the application, such as its browser.

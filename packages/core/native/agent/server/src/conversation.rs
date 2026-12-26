@@ -18,7 +18,28 @@ const PROFILE: i32 = 0x41524331;
 // A legacy single-folder executable must never resume another folder's work.
 const GROUP_PROFILE: i32 = 0x41524332;
 /// Its projects are those of the folders the user opened, by their usual names.
-const OPEN_PROFILE: i32 = 0x41524333;
+pub(super) const OPEN_PROFILE: i32 = 0x41524333;
+
+/// Makes the tables of the main server, as those of a native profile.
+pub(super) fn prepare(db: &Connection, kind: i32) -> Result<()> {
+    let schema = include_str!("../../../../src/database/schema.gen.ts");
+    for section in schema.split("CREATE TABLE ").skip(1) {
+        let (definition, _) = section
+            .split_once(");")
+            .ok_or(rusqlite::Error::InvalidQuery)?;
+        db.execute_batch(&format!(
+            "CREATE TABLE {});",
+            definition.replace("\\`", "`")
+        ))?;
+    }
+    adopt(db, kind)
+}
+
+/// Makes a native profile of a database that has the tables.
+pub(super) fn adopt(db: &Connection, kind: i32) -> Result<()> {
+    db.execute_batch("CREATE INDEX native_history ON session_message(session_id,seq); CREATE INDEX native_inbox ON session_inbox(session_id,enqueued_seq); CREATE UNIQUE INDEX native_events ON event(aggregate_id,seq);")?;
+    db.pragma_update(None, "application_id", kind)
+}
 
 /// Creates or opens the database of a profile, and lets `set` complete it in the same transaction.
 fn profile(
@@ -72,16 +93,7 @@ fn profile(
     db.execute_batch("PRAGMA trusted_schema=OFF; PRAGMA foreign_keys=ON; PRAGMA locking_mode=EXCLUSIVE; PRAGMA synchronous=FULL;")?;
     let tx = db.transaction_with_behavior(rusqlite::TransactionBehavior::Exclusive)?;
     if fresh {
-        let schema = include_str!("../../../../src/database/schema.gen.ts");
-        for section in schema.split("CREATE TABLE ").skip(1) {
-            let (definition, _) = section.split_once(");").ok_or_else(invalid)?;
-            tx.execute_batch(&format!(
-                "CREATE TABLE {});",
-                definition.replace("\\`", "`")
-            ))?;
-        }
-        tx.execute_batch("CREATE INDEX native_history ON session_message(session_id,seq); CREATE INDEX native_inbox ON session_inbox(session_id,enqueued_seq); CREATE UNIQUE INDEX native_events ON event(aggregate_id,seq);")?;
-        tx.pragma_update(None, "application_id", kinds[0])?;
+        prepare(&tx, kinds[0])?;
     }
     compatible(&tx)?;
     set(&tx, fresh)?;
@@ -173,7 +185,14 @@ fn speaker(db: &Connection, sid: &str) -> Result<(String, Value)> {
 
 /// Every text of a tool result. Clients draw them apart, such as an output and its exit code.
 fn result_text(part: &Value) -> String {
-    let content = part["state"]["content"].as_array();
+    let state = &part["state"];
+    let content = state["content"].as_array();
+    if state["status"] == "error" && content.is_none_or(Vec::is_empty) {
+        return state["error"]["message"]
+            .as_str()
+            .unwrap_or("The tool failed")
+            .into();
+    }
     let texts = content
         .into_iter()
         .flatten()
@@ -732,6 +751,12 @@ impl Store {
                 if row.kind == "location-switched" {
                     text = moves::told(value);
                 }
+                if row.kind == "shell" {
+                    text = operations::told(value);
+                }
+                if text.is_empty() && media.is_empty() {
+                    continue;
+                }
                 let mut told = json!({"role":role,"content":text});
                 if !media.is_empty() {
                     told["media"] = media.into();
@@ -744,12 +769,26 @@ impl Store {
                 step.replay.insert(step.messages.len(), native.take());
             }
             let parts = value["content"].as_array().map_or(&[][..], Vec::as_slice);
-            let text = parts.iter().find(|part| part["type"] == "text");
+            let texts = parts.iter().filter(|part| part["type"] == "text");
+            let texts = texts.filter_map(|part| part["text"].as_str());
+            let texts = texts.filter(|text| !text.trim().is_empty());
+            let mut text = texts.collect::<Vec<_>>().join("\n\n");
             let tools = parts
                 .iter()
                 .filter(|part| part["type"] == "tool")
                 .collect::<Vec<_>>();
-            let mut turn = json!({"role":"assistant","content":text.map(|part| &part["text"])});
+            // A reply that failed is asked for again, unless its calls ran.
+            let error = &value["error"];
+            if !error.is_null() && error["type"] != "aborted" && tools.is_empty() {
+                text.clear();
+            }
+            if text.is_empty()
+                && tools.is_empty()
+                && !step.replay.contains_key(&step.messages.len())
+            {
+                continue;
+            }
+            let mut turn = json!({"role":"assistant","content":text});
             if !tools.is_empty() {
                 turn["tool_calls"] = tools.iter().map(|part| json!({"id":part["id"],"type":"function","function":{"name":part["name"],"arguments":part["state"]["input"].to_string()}})).collect();
             }

@@ -72,6 +72,15 @@ pub fn lost() -> Value {
 }
 
 /// Closes the commands that were running when the service was cut off.
+/// A command the user ran before the conversation came here, as the model is told.
+pub(super) fn told(shell: &Value) -> String {
+    format!(
+        "The following shell command was executed by the user:\n\nCommand:\n{}\n\nOutput:\n{}",
+        shell["command"].as_str().unwrap_or_default(),
+        shell["output"]["output"].as_str().unwrap_or_default()
+    )
+}
+
 pub(super) fn abandon_shells(db: &Connection) -> Result<()> {
     let left = db
         .prepare("SELECT message.session_id,event.data FROM session_message message JOIN event ON event.aggregate_id=message.session_id AND event.seq=message.seq WHERE message.type='shell' AND json_extract(message.data,'$.status')='running'")?

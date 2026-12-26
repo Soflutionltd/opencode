@@ -57,7 +57,7 @@ pub(super) struct Row {
 /// Where the part of the conversation the model still reads begins.
 pub(super) fn start(db: &Connection, sid: &str) -> Result<i64> {
     let found = db
-        .prepare_cached("SELECT seq FROM session_message WHERE session_id=? AND type='compaction' AND json_extract(data,'$.status')='completed' ORDER BY seq DESC LIMIT 1")?
+        .prepare_cached("SELECT seq FROM session_message WHERE session_id=? AND type='compaction' AND json_extract(data,'$.status')='completed' AND json_extract(data,'$.summary')<>'' ORDER BY seq DESC LIMIT 1")?
         .query_row([sid], |row| row.get(0))
         .optional()?;
     Ok(found.unwrap_or_default())
@@ -73,7 +73,7 @@ pub(super) fn rows(db: &Connection, sid: &str, from: i64, to: i64) -> Result<Vec
             data: serde_json::from_str(&text).map_err(|_| rusqlite::Error::InvalidQuery)?,
         })
     };
-    db.prepare_cached("SELECT seq,id,type,data FROM session_message WHERE session_id=? AND seq>=? AND seq<? AND type IN ('user','synthetic','skill','system','assistant','compaction','location-switched') ORDER BY seq")?
+    db.prepare_cached("SELECT seq,id,type,data FROM session_message WHERE session_id=? AND seq>=? AND seq<? AND (type IN ('user','synthetic','skill','system','assistant','compaction','location-switched') OR type='shell' AND json_extract(data,'$.metadata.imported')) ORDER BY seq")?
         .query_map(params![sid, from, to], read)?
         .collect()
 }
@@ -94,6 +94,7 @@ fn said(row: &Row) -> String {
         "synthetic" => format!("[Synthetic context]: {text}"),
         "skill" => skill(&row.data),
         "location-switched" => format!("[User]: {}", told(&row.data)),
+        "shell" => format!("[User]: {}", super::operations::told(&row.data)),
         "assistant" => {
             let parts = row.data["content"].as_array().into_iter().flatten();
             parts.filter_map(part).collect::<Vec<_>>().join("\n")
@@ -151,6 +152,10 @@ pub(super) fn checkpoint(db: &Connection, sid: &str, row: &Row) -> Result<Checkp
         None => vec![],
     };
     let kept = kept.iter().map(said).filter(|text| !text.is_empty());
+    // Older summaries hold the text itself.
+    let saved = [&row.data["recent"], &row.data["metadata"]["recent"]];
+    let saved = saved.iter().find_map(|text| text.as_str());
+    let kept = kept.chain(saved.map(str::to_owned).filter(|_| from.is_none()));
     Ok(Checkpoint {
         summary: row.data["summary"].as_str().unwrap_or_default().into(),
         recent: kept.collect::<Vec<_>>().join("\n\n"),

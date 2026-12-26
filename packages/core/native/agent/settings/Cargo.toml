@@ -1,6 +1,6 @@
 [package]
 name = "arccode-settings"
-version = "0.0.93"
+version = "0.0.94"
 edition = "2024"
 publish = false
 license = "MIT"

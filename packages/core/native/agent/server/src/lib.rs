@@ -8,6 +8,7 @@ pub mod catalog;
 pub mod compaction;
 pub mod conversation;
 pub mod credentials;
+pub mod import;
 pub mod instructions;
 mod kv;
 pub mod media;

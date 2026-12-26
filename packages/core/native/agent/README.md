@@ -145,6 +145,19 @@ without forwarding client credentials. No tool calls,
 variants or history writes are supported. A maximum of four requests can
 run concurrently. Without the list, generation is unavailable.
 
+### Copying the conversations of the main server
+
+`arccode-server --import` reads one line, `{ database, files, dataDir, takeOver? }`, makes the profile `dataDir` out of
+the main server's database and files, prints `{ imported }` with what came or `{ error }`, and ends. Open the profile
+with `open: true` afterwards. The original is only read, even while the main server uses it, so going back is always
+possible. Nothing is kept unless every message arrived with all its parts and the copy is sound. A database with
+other tables, from an older or newer version, is refused, and so is a profile that exists.
+
+Without `takeOver`, accounts, automations and waiting messages stay behind. Both servers must never use the same
+accounts, since a renewed token ends the other one. Work that was under way is closed as interrupted, and waiting
+messages go with the next prompt. Models get the text, calls and results of earlier replies, not their reasoning.
+Attached files and the kept states of files come too. Plugin data is copied but not used.
+
 ### Interactive mode (isolated profiles only)
 
 Set `interactive` in the private launch object to `{ directory, extensions?, terminal?, tools?, mcp?, permissions?, control?, policies?, config?, projects? }`.

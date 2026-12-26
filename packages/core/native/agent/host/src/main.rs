@@ -575,6 +575,36 @@ async fn main() -> std::process::ExitCode {
     std::process::ExitCode::SUCCESS
 }
 
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct Import {
+    /// The database and the files of the main server.
+    database: PathBuf,
+    files: PathBuf,
+    /// The folder of the new profile.
+    data_dir: PathBuf,
+    /// Whether the main server will not run on this data again.
+    #[serde(default)]
+    take_over: bool,
+}
+
+/// Copies the conversations of the main server, says what came, and ends.
+fn import(input: &str) -> Result<(), &'static str> {
+    let asked: Import = serde_json::from_str(input).map_err(|_| "configuration")?;
+    let done = arccode_server::import::import(
+        &asked.database,
+        &asked.files,
+        &asked.data_dir,
+        asked.take_over,
+    );
+    let answer = match &done {
+        Ok(imported) => json!({"imported":imported}),
+        Err(refused) => json!({"error":refused.to_string()}),
+    };
+    println!("{answer}");
+    done.map(|_| ()).map_err(|_| "import")
+}
+
 async fn run() -> Result<(), &'static str> {
     let mode = std::env::args_os().nth(1);
     if mode.as_deref() == Some(std::ffi::OsStr::new("--workspace")) {
@@ -592,6 +622,9 @@ async fn run() -> Result<(), &'static str> {
     }
     if mode.as_deref() == Some(std::ffi::OsStr::new("--terminal-service")) {
         return workspace::terminals(input).await;
+    }
+    if mode.as_deref() == Some(std::ffi::OsStr::new("--import")) {
+        return import(&input);
     }
     let inspect = mode.as_deref() == Some(std::ffi::OsStr::new("--inspect"));
     if mode.is_some() && !inspect {
