@@ -2,6 +2,10 @@
 
 Release notes for OpenCode V2, newest first.
 
+## Soflution Desktop 0.0.109 (2026-12-26)
+
+- The Rust service brings the conversations over when the main server was closed normally. It only managed while that server left its journal behind. The installed app still uses the main server.
+
 ## Soflution Desktop 0.0.108 (2026-12-26)
 
 - The Rust service finds the models served by Ollama, LM Studio and vLLM on this computer, or at the address the configuration gives. The installed app still uses the main server.

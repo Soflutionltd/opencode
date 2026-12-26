@@ -238,6 +238,27 @@ pub fn kept(folder: &str) -> String {
     hex(&Sha256::digest(folder)[..10])
 }
 
+/// The database of the main server, only to read. One that was closed well has no log beside it, and
+/// reading would have to create it: nobody writes then, and it is read as it is.
+fn original(database: &Path) -> Result<Connection> {
+    let mut log = database.as_os_str().to_owned();
+    log.push("-wal");
+    let read = OpenFlags::SQLITE_OPEN_READ_ONLY;
+    if Path::new(&log).exists() {
+        return Connection::open_with_flags(database, read);
+    }
+    let mut address = String::from("file:");
+    for byte in database.as_os_str().as_encoded_bytes() {
+        match byte {
+            b'/' | b'-' | b'.' | b'_' => address.push(char::from(*byte)),
+            byte if byte.is_ascii_alphanumeric() => address.push(char::from(*byte)),
+            byte => address.push_str(&format!("%{byte:02X}")),
+        }
+    }
+    address.push_str("?immutable=1");
+    Connection::open_with_flags(address, read | OpenFlags::SQLITE_OPEN_URI)
+}
+
 /// Makes the native profile `dir` out of the database and files of the main server. With `whole`, it
 /// takes over: accounts, automations and waiting messages come too. Both must not use them at once, as
 /// renewed tokens replace each other.
@@ -262,7 +283,7 @@ pub fn import(database: &Path, files: &Path, dir: &Path, whole: bool) -> Result<
         fs::set_permissions(&draft.0, fs::Permissions::from_mode(0o700))?;
     }
     let path = draft.0.join("interactive.sqlite");
-    let from = Connection::open_with_flags(database, OpenFlags::SQLITE_OPEN_READ_ONLY)?;
+    let from = original(database)?;
     from.busy_timeout(std::time::Duration::from_secs(5))?;
     let model = Connection::open_in_memory()?;
     prepare(&model, OPEN_PROFILE)?;
@@ -363,9 +384,13 @@ mod tests {
     }
 
     fn main_server(files: &Path) -> PathBuf {
-        let path = files.join("main.db");
+        let path = files.join("main ?é.db");
         let db = Connection::open(&path).unwrap();
         prepare(&db, 0).unwrap();
+        // As the main server keeps it. Closed well, it leaves no log beside it.
+        let mode = "PRAGMA journal_mode=WAL";
+        let mode = db.query_row(mode, [], |row| row.get::<_, String>(0));
+        assert_eq!(mode.unwrap(), "wal");
         db.execute_batch("DROP INDEX native_history; DROP INDEX native_inbox; DROP INDEX native_events;
             INSERT INTO project(id,worktree,time_created,time_updated,sandboxes) VALUES('p','/work',1,1,'[]');
             INSERT INTO credential(id,integration_id,label,value,active,time_created,time_updated) VALUES('cred_a','openai','Me','{}',1,1,1);
@@ -403,6 +428,14 @@ mod tests {
         message(&db, 5, "assistant", reply(json!({})));
         let cut = json!({"type":"tool","id":"c3","name":"shell","state":{"status":"running","input":{"command":"x"}}});
         part(&db, 5, 0, cut);
+        db.query_row("PRAGMA wal_checkpoint(TRUNCATE)", [], |_| Ok(()))
+            .unwrap();
+        db.close().unwrap();
+        for log in ["-wal", "-shm"] {
+            let mut own = path.as_os_str().to_owned();
+            own.push(log);
+            let _ = fs::remove_file(own);
+        }
         path
     }
 
@@ -414,6 +447,8 @@ mod tests {
         fs::create_dir(files.join("blobs")).unwrap();
         fs::write(files.join("blobs/one"), "1").unwrap();
         fs::write(files.join("blobs/two.part"), "2").unwrap();
+        assert_eq!(&fs::read(&path).unwrap()[18..20], [2, 2]);
+        assert_eq!(fs::read_dir(files).unwrap().count(), 2);
         let before = fs::read(&path).unwrap();
         let imported = import(&path, files, dir, true).unwrap();
         assert_eq!(
