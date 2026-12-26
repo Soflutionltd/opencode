@@ -70,6 +70,8 @@ pub struct StateMap {
     /// Sessions that must not start meanwhile.
     held: BTreeSet<String>,
     stopping: bool,
+    /// Subagents that were stopped by someone who says so.
+    quiet: BTreeSet<String>,
     /// Where the folders are found.
     pub main: Weak<Host>,
     /// Conversations being named.
@@ -83,6 +85,20 @@ impl StateMap {
 
     pub fn runs(&self, sid: &str) -> bool {
         self.running.contains_key(sid)
+    }
+
+    pub fn working(&self) -> Vec<String> {
+        self.running.keys().cloned().collect()
+    }
+
+    /// Stops the work of a session. When `quiet`, the one it works for is not told.
+    pub fn cut(&mut self, sid: &str, quiet: bool) {
+        if let Some(sender) = self.running.get(sid) {
+            sender.send_replace(true);
+            if quiet {
+                self.quiet.insert(sid.to_owned());
+            }
+        }
     }
 
     /// Keeps a session at rest, unless it is at work.
@@ -506,6 +522,8 @@ async fn drain(first: &Shared, sid: &str, mut stop: watch::Receiver<bool>) -> Re
     let mut place = first.clone();
     // The steps a run has made when it goes on in another folder.
     let mut going = None;
+    // How clients know this work, when it is for another session.
+    let mut job = None;
     loop {
         place = placed(place, sid).await?;
         let host = &place;
@@ -553,6 +571,10 @@ async fn drain(first: &Shared, sid: &str, mut stop: watch::Receiver<bool>) -> Re
             }
             if let Some(started) = step.started.take() {
                 host.feed.committed(sid, started, json!({"sessionID":sid}));
+                job = super::jobs::of(host, sid).await?;
+                if let Some(job) = &job {
+                    super::jobs::tell(host, job.clone(), "running");
+                }
             }
             step
         };
@@ -616,7 +638,11 @@ async fn drain(first: &Shared, sid: &str, mut stop: watch::Receiver<bool>) -> Re
             Some(answer) if outcome == "succeeded" => answer.text.as_str(),
             _ => body["error"]["message"].as_str().unwrap_or_default(),
         };
-        let report = super::agents::report(host, &state, sid, outcome, said).await?;
+        let quiet = state.quiet.remove(sid) && outcome == "interrupted";
+        let report = match quiet {
+            true => None,
+            false => super::agents::report(host, &state, sid, outcome, said).await?,
+        };
         let (owner, resume) = (
             sid.to_owned(),
             report.as_ref().is_some_and(|told| told.resume),
@@ -634,6 +660,14 @@ async fn drain(first: &Shared, sid: &str, mut stop: watch::Receiver<bool>) -> Re
             host.feed.send("session.usage.updated", &totals);
         }
         host.feed.committed(sid, finished.ended, body);
+        if let Some(job) = job.take() {
+            let status = match outcome {
+                "succeeded" => "completed",
+                "failed" => "error",
+                _ => "cancelled",
+            };
+            super::jobs::tell(host, job, status);
+        }
         if let Some((parent, notice)) = finished.told {
             noticed(host, &parent, notice);
             if resume {

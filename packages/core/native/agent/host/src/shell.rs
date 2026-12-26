@@ -87,6 +87,8 @@ struct Run {
     reason: Mutex<Option<Reason>>,
     /// Nobody waits for it in a call.
     detached: AtomicBool,
+    /// Whoever stopped it says so itself.
+    quiet: AtomicBool,
     /// Asks the call that waits for it to stop waiting.
     released: Notify,
     end: watch::Sender<Option<End>>,
@@ -102,7 +104,7 @@ pub struct Shells {
     following: Mutex<JoinSet<()>>,
 }
 
-fn now() -> u64 {
+pub fn now() -> u64 {
     let elapsed = SystemTime::now().duration_since(UNIX_EPOCH);
     elapsed.unwrap_or_default().as_millis() as u64
 }
@@ -173,6 +175,12 @@ impl Run {
             }
         }
         info
+    }
+
+    fn job(&self) -> Value {
+        json!({"kind":"shell","id":self.id,"sessionID":self.info["metadata"]["sessionID"],
+            "status":"running","title":self.command,"time":{"started":self.started},
+            "shellID":self.id,"command":self.command})
     }
 
     fn moved(&self, timeout: Option<u64>) -> String {
@@ -323,6 +331,25 @@ impl Shells {
         let runs = locked(&self.runs);
         let running = runs.values().filter(|run| run.done().is_none());
         running.map(|run| run.describe()).collect()
+    }
+
+    pub fn jobs(&self) -> Vec<Value> {
+        let runs = locked(&self.runs);
+        let going = |run: &&Arc<Run>| run.done().is_none() && run.detached.load(Ordering::Relaxed);
+        runs.values().filter(going).map(|run| run.job()).collect()
+    }
+
+    /// Stops a command that runs in the background. Whether there is one of this name.
+    pub fn cancel(&self, key: &str, quiet: bool) -> bool {
+        let run = locked(&self.runs).get(key).cloned();
+        let Some(run) = run.filter(|run| run.detached.load(Ordering::Relaxed)) else {
+            return false;
+        };
+        if run.done().is_none() {
+            run.quiet.store(quiet, Ordering::Relaxed);
+            run.stop(Reason::Killed);
+        }
+        true
     }
 
     /// The session, name and script of the commands that run in the background.
@@ -481,6 +508,7 @@ fn start(host: &Shared, sid: &str, request: &Request, about: Value) -> Result<Ar
         started,
         reason: Mutex::default(),
         detached: AtomicBool::default(),
+        quiet: AtomicBool::default(),
         released: Notify::default(),
         end: watch::Sender::new(None),
     });
@@ -549,6 +577,7 @@ pub async fn execute(host: &Shared, sid: &str, mid: &str, call: &Call, request: 
         }
     }
     run.detached.store(true, Ordering::Relaxed);
+    super::jobs::tell(host, run.job(), "running");
     let limit = request.timeout.filter(|_| request.background);
     {
         let mut following = locked(&host.shells.following);
@@ -581,6 +610,10 @@ async fn follow(host: Shared, sid: String, run: Arc<Run>, limit: Option<u64>) {
         .collect::<Vec<_>>()
         .join("\n\n");
     let outcome = if stopped { "cancelled" } else { "completed" };
+    super::jobs::tell(&host, run.job(), outcome);
+    if stopped && run.quiet.load(Ordering::Relaxed) {
+        return;
+    }
     facts["source"] = json!("shell");
     facts["shellID"] = json!(run.id);
     facts["jobID"] = json!(run.id);

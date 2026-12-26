@@ -37,6 +37,16 @@ pub struct Document {
     pub model: Option<Selection>,
     /// How deep subagents can go. Set by any `experimental` part, even without it.
     pub depth: Option<Option<usize>>,
+    /// Set likewise.
+    pub flags: Option<Flags>,
+    pub every_flag: Option<bool>,
+}
+
+/// Behavior clients adapt to.
+#[derive(Default)]
+pub struct Flags {
+    pub sidebar_multi_select: Option<bool>,
+    pub no_project: Option<bool>,
 }
 
 /// An agent as configured. Missing fields keep what the agent had.
@@ -686,6 +696,10 @@ impl Document {
         let depth = given
             .as_ref()
             .map(|given| reader.field(given, "subagent_depth"));
+        let flags = given.as_ref().map(|given| Flags {
+            sidebar_multi_select: reader.field(given, "sidebar_multi_select"),
+            no_project: reader.field(given, "no_project"),
+        });
         let experimental = given.unwrap_or_default();
         Some(Self {
             permissions: reader.permissions(&fields),
@@ -703,6 +717,8 @@ impl Document {
             agent: reader.field(&fields, "default_agent"),
             model: reader.field(&fields, "model"),
             depth,
+            flags,
+            every_flag: reader.field(&experimental, "all_flags"),
         })
     }
 }

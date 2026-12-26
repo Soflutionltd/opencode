@@ -3058,3 +3058,123 @@ async fn work_goes_on_in_other_checkouts_and_after_a_reload() {
     let (_, after) = server.send("GET", &path, json!(null)).await;
     assert_eq!(after["project"]["directory"], json!(plain));
 }
+
+#[tokio::test]
+async fn background_work_is_listed_and_can_be_stopped() {
+    let mut fixture = scripted_project().await;
+    fixture.config["interactive"]["open"] = json!(true);
+    let settings = fixture.home.join("settings");
+    std::fs::create_dir(&settings).unwrap();
+    let options = json!({"experimental":{"sidebar_multi_select":true}});
+    std::fs::write(settings.join("opencode.json"), options.to_string()).unwrap();
+    fixture.config["interactive"]["config"] = json!({"directory":settings});
+    fixture.config["interactive"]["permissions"] =
+        json!([{"action":"*","resource":"*","effect":"allow"}]);
+    let server = Server::open(&fixture.home, &fixture.config);
+    let mut events = server
+        .http
+        .get(format!(
+            "{}/event?types=experimental.job.updated",
+            server.base
+        ))
+        .basic_auth("opencode", Some(PASSWORD))
+        .send()
+        .await
+        .unwrap();
+    let mut heard = String::new();
+
+    let sleep = json!({"command":"sleep 60","background":true});
+    fixture.run(vec![
+        ("shell", sleep.clone()),
+        delegate("general", "work", ""),
+        ("child:shell", sleep.clone()),
+        ("child:shell", json!({"command":"sleep 61"})),
+    ]);
+    server.prompt("ses_jobs", "go").await;
+    server.settle("ses_jobs").await;
+    let child = server.child("ses_jobs").await;
+    let jobs = async |query: &str| {
+        let jobs = server.get(&format!("experimental/job{query}")).await;
+        jobs.as_array().unwrap().clone()
+    };
+    let wait = async |query: &str, count: usize| {
+        for _ in 0..500 {
+            let found = jobs(query).await;
+            if found.len() == count {
+                return found;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        panic!("{:?}", jobs(query).await);
+    };
+    let all = wait("", 3).await;
+    let own = jobs("?sessionID=ses_jobs").await;
+    let kinds = own.iter().map(|job| job["kind"].as_str().unwrap());
+    assert_eq!(kinds.collect::<Vec<_>>(), ["shell", "subagent"]);
+    assert_eq!(own[1]["id"], json!(child));
+    assert_eq!(own[1]["childSessionID"], json!(child));
+    assert_eq!(own[1]["agent"], "general");
+    let below = jobs("?sessionID=ses_jobs&descendants=true&kind=shell").await;
+    assert_eq!(below.len(), 2);
+    assert!(jobs("?status=completed").await.is_empty());
+    let (status, _) = server
+        .send("GET", "experimental/job?sessionID=ses_none", json!(null))
+        .await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+
+    // A quiet stop tells nobody. The other one tells the conversation, which goes on.
+    let stop = async |id: &str, query: &str| {
+        let path = format!("experimental/job/{id}/cancel{query}");
+        let (status, error) = server.send("POST", &path, json!(null)).await;
+        assert_eq!(status, StatusCode::NO_CONTENT, "{error}");
+    };
+    let before = server.settle("ses_jobs").await;
+    let deep = all.iter().find(|job| job["sessionID"] == *child).unwrap();
+    stop(deep["id"].as_str().unwrap(), "?quiet=true").await;
+    stop(&child, "?quiet=true").await;
+    wait("", 1).await;
+    server.settle(&child).await;
+    assert_eq!(server.settle("ses_jobs").await, before);
+    stop(own[0]["id"].as_str().unwrap(), "").await;
+    wait("", 0).await;
+    let told = async || {
+        let messages = server.settle("ses_jobs").await;
+        messages.to_string().contains("state=\\\"cancelled\\\"")
+    };
+    for _ in 0..500 {
+        if told().await {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    assert!(told().await);
+    stop("sh_unknown", "").await;
+    while heard.matches("\"cancelled\"").count() < 3 {
+        let more = tokio::time::timeout(Duration::from_secs(5), events.chunk());
+        let more = more.await.unwrap().unwrap().unwrap();
+        heard += &String::from_utf8_lossy(&more);
+    }
+    assert_eq!(heard.matches("\"running\"").count(), 3, "{heard}");
+
+    // What a client asks for when it starts.
+    let (_, flags) = server.send("GET", "experimental/flag", json!(null)).await;
+    let wanted = json!({"full_codemode":false,"mcp_apps":false,"sidebar_multi_select":true,"no_project":true});
+    assert_eq!(flags["data"], wanted);
+    let (_, shells) = server.send("GET", "config/shell", json!(null)).await;
+    let shells = shells.as_array().unwrap();
+    assert!(shells.iter().any(|shell| shell["path"] == "/bin/sh"));
+    let (status, made) = server
+        .send("POST", "experimental/location/scratch", json!(null))
+        .await;
+    assert_eq!(status, StatusCode::OK, "{made}");
+    let folder = made["directory"].as_str().unwrap();
+    let name = Path::new(folder).file_name().unwrap().to_str().unwrap();
+    let path = format!("location?location[directory]={folder}");
+    let (_, found) = server.send("GET", &path, json!(null)).await;
+    assert_eq!(found["project"]["id"], format!("scratch-{name}"));
+    let (_, projects) = server.send("GET", "project", json!(null)).await;
+    assert!(!projects.to_string().contains("scratch-"));
+    let (status, error) = server.send("GET", "plugin/gui?id=none", json!(null)).await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+    assert_eq!(error["_tag"], "PluginNotFoundError");
+}

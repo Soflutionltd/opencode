@@ -24,7 +24,7 @@ mod document;
 mod instructions;
 pub mod markdown;
 mod scan;
-pub use document::{Entry, Mode, Request, Selection};
+pub use document::{Entry, Flags, Mode, Request, Selection};
 pub use instructions::{Instructions, Source};
 pub use scan::files;
 
@@ -56,6 +56,7 @@ pub struct Setup {
     pub compaction: compaction::Settings,
     /// Whether the files are kept as they are at each step.
     pub snapshots: bool,
+    pub flags: Flags,
 }
 
 /// What the launch object says for one project. It comes after the files.
@@ -113,6 +114,7 @@ pub fn load(project: &Path, given: Given) -> Result<Loaded, &'static str> {
     let (mut entries, mut commands) = (Vec::new(), Vec::new());
     let (mut sources, mut depth, mut default, mut model) = (Vec::new(), None, None, None);
     let mut snapshots = true;
+    let (mut flags, mut every) = (Flags::default(), false);
     for document in documents {
         permissions.extend(document.permissions);
         settings = document.mcp.over(settings);
@@ -136,9 +138,15 @@ pub fn load(project: &Path, given: Given) -> Result<Loaded, &'static str> {
             });
         }
         depth = document.depth.unwrap_or(depth);
+        flags = document.flags.unwrap_or(flags);
+        every = document.every_flag.unwrap_or(every);
         default = document.agent.or(default);
         model = document.model.or(model);
         snapshots = document.snapshots.unwrap_or(snapshots);
+    }
+    if every {
+        flags.sidebar_multi_select.get_or_insert(true);
+        flags.no_project.get_or_insert(true);
     }
     permissions.extend(given.permissions);
     let home = home.as_deref();
@@ -161,6 +169,7 @@ pub fn load(project: &Path, given: Given) -> Result<Loaded, &'static str> {
             instructions: Arc::new(Instructions::new(own, sources, control)),
             compaction,
             snapshots,
+            flags,
             skills: Skills::new(skills),
             commands: Commands::new(commands),
             model: model.map(|Selection { provider, model }| (provider, model)),

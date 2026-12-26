@@ -112,6 +112,20 @@ impl Store {
             .collect()
     }
 
+    /// The work under way of a session that works for another one, as clients list it.
+    pub fn job(&self, sid: &str) -> Result<Option<Value>> {
+        self.0
+            .prepare_cached("SELECT id,parent_id,coalesce(agent,'build'),coalesce(title,''),coalesce(time_busy,time_updated) FROM session_v2 WHERE id=? AND parent_id IS NOT NULL")?
+            .query_row([sid], |row| {
+                let started = row.get::<_, i64>(4)?;
+                let Kin { id, parent, agent, title } = kin(row)?;
+                Ok(json!({"kind":"subagent","id":id,"sessionID":parent,"status":"running",
+                    "title":title,"time":{"started":started},"childSessionID":id,
+                    "agent":agent,"description":title}))
+            })
+            .optional()
+    }
+
     pub fn standing(&self, sid: &str) -> Result<Option<Standing>> {
         let found = self
             .0

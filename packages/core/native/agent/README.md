@@ -361,6 +361,20 @@ they run.
 28 requests on worktrees, moves and errors were compared with the main server: apart from the model, agent and empty title
 this service puts in a new session, the answers are the same.
 
+### Background work
+
+`GET /api/experimental/job` lists what runs in the background: commands, and conversations started by another one.
+`sessionID`, `descendants`, `kind` and `status` choose among them. They leave the list when they end, as their
+result is then a message, so only `running` ones are found. `experimental.job.updated` tells when one begins and
+ends. `POST /api/experimental/job/{id}/cancel` stops one. The conversation it worked for is told and goes on, unless
+`quiet=true`. The main server's `cancel` tool, part of its unfinished Code Mode, is not offered to models.
+
+`POST /api/experimental/location/scratch` makes a folder for a conversation without a project. `/api/experimental/flag`
+gives `no_project` and `sidebar_multi_select` as the `experimental` part of the configuration sets them, and
+`full_codemode` and `mcp_apps` off since they do not exist here. `/api/config/shell` lists the shells of `/etc/shells`.
+Extensions have no windows, updates or methods, and `/api/plugin/gui`, `check`, `update` and `/api/rpc` say so as the
+main server does for plugins it does not have. A request that cannot be read answers 400 `InvalidRequestError`.
+
 ### Changes and going back
 
 With `tools: true`, in a Git repository, the state of the project's files is kept before and after each step,

@@ -1,4 +1,5 @@
 use arccode_agent_runtime::extension::Worker;
+use axum::http::StatusCode;
 use serde_json::{Value, json};
 use std::{collections::BTreeMap, path::PathBuf};
 
@@ -160,4 +161,81 @@ pub async fn list(
     let host = scope.select(&host).await?;
     let items = host.plugins.get().map(Vec::as_slice).unwrap_or_default();
     Ok(axum::Json(json!({"location":host.location(),"data":items})))
+}
+
+/// What else a client asks for only matters for a plugin that is found.
+#[derive(serde::Deserialize)]
+pub struct Drawn {
+    #[serde(rename = "location[directory]")]
+    directory: Option<PathBuf>,
+    id: String,
+}
+
+/// Extensions of this service draw nothing in clients.
+pub async fn gui(
+    axum::extract::State(host): axum::extract::State<super::Shared>,
+    axum::extract::Query(wanted): axum::extract::Query<Drawn>,
+) -> super::Reply {
+    host.at(wanted.directory.as_deref()).await?;
+    let text = format!(
+        "No active plugin with a ./gui-experimental manifest: {}",
+        wanted.id
+    );
+    let mut missing = super::failure(StatusCode::NOT_FOUND, "PluginNotFoundError", &text);
+    missing.1["pluginID"] = json!(wanted.id);
+    Err(missing)
+}
+
+fn unlisted(names: &str, field: &str) -> super::Failure {
+    let subject = match field {
+        "target" => "Plugin package is",
+        _ => "Plugin packages are",
+    };
+    let text = format!("{subject} not in the current server inventory: {names}");
+    let mut wrong = super::failure(StatusCode::BAD_REQUEST, "InvalidRequestError", &text);
+    wrong.1["field"] = json!(field);
+    wrong
+}
+
+#[derive(serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Checked {
+    target: Option<String>,
+}
+
+/// Extensions are files the launcher names. None comes from a registry that could have a newer one.
+pub async fn check(
+    state: axum::extract::State<super::Shared>,
+    scope: axum::extract::Query<super::terminal::Scope>,
+    axum::Json(wanted): axum::Json<Checked>,
+) -> super::Reply {
+    if let Some(target) = wanted.target {
+        return Err(unlisted(&target, "target"));
+    }
+    list(state, scope).await
+}
+
+#[derive(serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Outdated {
+    targets: Vec<String>,
+}
+
+pub async fn update(
+    axum::Json(wanted): axum::Json<Outdated>,
+) -> std::result::Result<StatusCode, super::Failure> {
+    if !wanted.targets.is_empty() {
+        return Err(unlisted(&wanted.targets.join(", "), "targets"));
+    }
+    Ok(StatusCode::NO_CONTENT)
+}
+
+/// Extensions of this service offer no methods to clients.
+pub async fn call(
+    axum::extract::Path((rpc, _)): axum::extract::Path<(String, String)>,
+) -> super::Failure {
+    let text = format!("RPC is unavailable: {rpc}");
+    let mut missing = super::failure(StatusCode::BAD_REQUEST, "RpcError", &text);
+    missing.1["type"] = json!("rpc.unavailable");
+    missing
 }

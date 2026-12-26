@@ -24,6 +24,7 @@ mod generate;
 mod guidance;
 mod identity;
 mod interactive;
+mod jobs;
 mod loopback;
 mod mcp;
 mod media;
@@ -209,7 +210,7 @@ async fn guard(State(host): State<Shared>, req: Request, next: Next) -> Response
     {
         denied().into_response()
     } else {
-        next.run(req).await
+        legible(next.run(req).await).await
     };
     let headers = response.headers_mut();
     for (name, value) in [
@@ -227,6 +228,27 @@ async fn guard(State(host): State<Shared>, req: Request, next: Next) -> Response
             .or_insert(axum::http::HeaderValue::from_static(value));
     }
     response
+}
+
+/// What the framework says about a request it cannot read, as clients read errors.
+async fn legible(response: Response) -> Response {
+    let plain = response
+        .headers()
+        .get(header::CONTENT_TYPE)
+        .is_some_and(|kind| kind.as_bytes().starts_with(b"text/plain"));
+    let wrong = matches!(
+        response.status(),
+        StatusCode::BAD_REQUEST
+            | StatusCode::UNPROCESSABLE_ENTITY
+            | StatusCode::UNSUPPORTED_MEDIA_TYPE
+    );
+    if !plain || !wrong {
+        return response;
+    }
+    let text = axum::body::to_bytes(response.into_body(), 64 * 1024).await;
+    let text = text.unwrap_or_default();
+    let text = String::from_utf8_lossy(&text);
+    failure(StatusCode::BAD_REQUEST, "InvalidRequestError", &text).into_response()
 }
 
 fn valid_code(code: &str) -> bool {
@@ -306,6 +328,16 @@ fn router(host: Shared) -> Router {
             .route("/api/shell/{id}/output", get(shell::output))
             .route("/api/event", get(events::subscribe))
             .route("/api/plugin", get(extensions::list))
+            .route("/api/plugin/gui", get(extensions::gui))
+            .route("/api/plugin/check", post(extensions::check))
+            .route("/api/plugin/update", post(extensions::update))
+            .route("/api/rpc/{rpc}/{method}", post(extensions::call))
+            .route("/api/experimental/job", get(jobs::list))
+            .route("/api/experimental/job/{id}/cancel", post(jobs::cancel))
+            .route("/api/experimental/flag", get(jobs::flags))
+            .route("/api/experimental/usage/limits", get(jobs::limits))
+            .route("/api/experimental/location/scratch", post(jobs::scratch))
+            .route("/api/config/shell", get(jobs::shells))
             .route(
                 "/api/project/{project}",
                 axum::routing::patch(read::update_project),
