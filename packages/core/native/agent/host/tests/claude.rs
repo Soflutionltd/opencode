@@ -278,6 +278,28 @@ async fn the_user_connects_the_account_of_the_program() {
     assert_eq!(models[0]["limit"]["context"], 500_000);
     assert_eq!(models[0]["family"], "claude-opus");
     assert_eq!(models[0]["variants"][1]["id"], "high");
+    // Whether an address is that of the account signed in now.
+    let own = server.get("integration/claude-agent").await["connections"][0]["id"].clone();
+    let matches = async |model: &str, email: &str| {
+        let body = json!({"input":{"credentialID":own,"modelID":model,"email":email}});
+        let path = "rpc/arccode.claude/matches";
+        let (status, body) = server.send("POST", path, body).await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        body["output"].as_bool().unwrap()
+    };
+    assert!(!matches("opus", "me@example.com").await);
+    let account = r#"{"tokenSource":"claude.ai","apiProvider":"firstParty","subscriptionType":"max","email":"Me@example.com"}"#;
+    fs::write(fixture.own().join("account"), account).unwrap();
+    // The sign-in is noted just after the models.
+    for _ in 0..500 {
+        if server.get("integration/claude-agent").await["connections"][0]["status"].is_null() {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    assert!(matches("opus", "me@example.com").await);
+    assert!(!matches("opus", "you@example.com").await);
+    assert!(!matches("other", "me@example.com").await);
     let model = json!({"providerID":"claude-agent","id":"opus","variant":"huge"});
     let (status, _) = server
         .send("POST", "session", json!({"id":"ses_a","model":model}))

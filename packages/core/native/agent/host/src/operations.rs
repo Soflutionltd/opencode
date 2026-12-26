@@ -68,6 +68,7 @@ pub async fn cancel(
     });
     if let Some((recorded, body)) = cancelled.await? {
         host.feed.committed(&sid, recorded, body);
+        super::goals::reconcile(&host, &sid).await?;
     }
     Ok(StatusCode::NO_CONTENT)
 }

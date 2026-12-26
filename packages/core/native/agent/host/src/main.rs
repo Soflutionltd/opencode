@@ -23,6 +23,7 @@ mod extensions;
 mod files;
 mod forms;
 mod generate;
+mod goals;
 mod guidance;
 mod identity;
 mod interactive;
@@ -38,6 +39,7 @@ mod persistent;
 mod policies;
 mod projects;
 mod question;
+mod quota;
 mod read;
 mod remote;
 mod revert;
@@ -914,6 +916,14 @@ async fn run() -> Result<(), &'static str> {
     };
     host.attach(group, &start.data_dir, &outputs);
     let host = Arc::new(host);
+    if live && !inspect {
+        let boot = host.epoch.clone();
+        let left = host.persist(move |db| {
+            db.pause_goals(&boot, goals::RESTARTED)
+                .map_err(|_| unavailable())
+        });
+        left.await.map_err(|_| "goals")?;
+    }
     if let Some(lock) = &host.interactive {
         lock.lock().await.main = Arc::downgrade(&host);
     }

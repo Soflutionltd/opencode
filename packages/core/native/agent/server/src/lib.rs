@@ -9,6 +9,7 @@ pub mod claude;
 pub mod compaction;
 pub mod conversation;
 pub mod credentials;
+pub mod goals;
 pub mod import;
 pub mod instructions;
 mod kv;
@@ -23,6 +24,8 @@ pub mod revert;
 pub mod schedule;
 mod spaces;
 pub mod subagents;
+/// What reading or writing the database gives.
+pub use rusqlite::Result as Stored;
 pub use spaces::{Page as SpacePage, Query as SpaceQuery};
 #[cfg(test)]
 mod tests;

@@ -18,11 +18,11 @@ const SMALL: [&str; 4] = [
 ];
 
 /// Whether a session still has the name it was created with.
-fn untitled(subject: &Subject) -> bool {
-    let created = chrono::DateTime::from_timestamp_millis(subject.created);
-    subject.title.is_empty()
+pub fn untitled(title: &str, created: i64) -> bool {
+    let created = chrono::DateTime::from_timestamp_millis(created);
+    title.is_empty()
         || created.is_some_and(|at| {
-            subject.title == format!("New session - {}", at.format("%Y-%m-%dT%H:%M:%S%.3fZ"))
+            title == format!("New session - {}", at.format("%Y-%m-%dT%H:%M:%S%.3fZ"))
         })
 }
 
@@ -40,7 +40,7 @@ fn short(title: &str) -> String {
 /// What to name. Framed, so that the model does not answer or carry it out.
 fn question(subject: &Subject) -> String {
     let first = &subject.first;
-    if untitled(subject) {
+    if untitled(&subject.title, subject.created) {
         return format!(
             "Here is the first message of the conversation:\n\n<message>\n{first}\n</message>\n\nReply with only the title."
         );
@@ -140,7 +140,8 @@ pub async fn generate(host: &Shared, sid: &str) -> Result<(), Failure> {
 pub async fn begin(host: &Shared, sid: &str) -> Result<(), Failure> {
     let owner = sid.to_owned();
     let subject = host.persist(move |db| db.naming(&owner).map_err(|_| unavailable()));
-    let open = |subject: Subject| subject.parent.is_none() && untitled(&subject);
+    let open =
+        |subject: Subject| subject.parent.is_none() && untitled(&subject.title, subject.created);
     if !subject.await?.is_some_and(open) {
         return Ok(());
     }
@@ -150,6 +151,10 @@ pub async fn begin(host: &Shared, sid: &str) -> Result<(), Failure> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn named(subject: &Subject) -> bool {
+        untitled(&subject.title, subject.created)
+    }
 
     fn subject(title: &str, later: Vec<(&'static str, String)>) -> Subject {
         Subject {
@@ -165,16 +170,16 @@ mod tests {
 
     #[test]
     fn only_names_nobody_chose_are_replaced_without_asking() {
-        assert!(untitled(&subject("", vec![])));
-        assert!(untitled(&subject(
+        assert!(named(&subject("", vec![])));
+        assert!(named(&subject(
             "New session - 2026-09-22T00:00:00.123Z",
             vec![]
         )));
-        assert!(!untitled(&subject(
+        assert!(!named(&subject(
             "New session - 2026-09-22T00:00:00.124Z",
             vec![]
         )));
-        assert!(!untitled(&subject("Mine", vec![])));
+        assert!(!named(&subject("Mine", vec![])));
     }
 
     #[test]

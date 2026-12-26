@@ -537,6 +537,16 @@ async fn scripted(State((script, log)): State<(Script, Log)>, Json(body): Json<V
     let Some((name, input)) = next else {
         return reply(&[text("done")], "end_turn");
     };
+    match name {
+        "say" => return reply(&[text(input.as_str().unwrap())], "end_turn"),
+        "refuse" => {
+            let error =
+                json!({"type":"error","error":{"type":"invalid_request_error","message":input}});
+            return (StatusCode::BAD_REQUEST, Json(error)).into_response();
+        }
+        "hang" => tokio::time::sleep(Duration::from_secs(30)).await,
+        _ => {}
+    }
     let start = json!({"type":"tool_use","id":format!("call_{name}"),"name":name,"input":{}});
     let delta = json!([{"type":"input_json_delta","partial_json":input.to_string()}]);
     reply(&[(start, delta)], "tool_use")
@@ -2185,6 +2195,7 @@ async fn commands_send_what_was_written_in_advance() {
             "init",
             "review",
             "automation",
+            "goal",
             "old",
             "greet",
             "lost",
@@ -2193,7 +2204,7 @@ async fn commands_send_what_was_written_in_advance() {
             "deep/look"
         ]
     );
-    assert_eq!(known[4]["description"], "Greets");
+    assert_eq!(known[5]["description"], "Greets");
 
     server.post("session", json!({"id":"ses_command"})).await;
     let run = async |name: &str, text: &str| {
@@ -3541,4 +3552,279 @@ async fn automations_start_by_themselves() {
         .await;
     assert_eq!(status, StatusCode::NOT_FOUND);
     assert_eq!(error["_tag"], "AutomationNotFoundError");
+}
+
+#[tokio::test]
+async fn a_goal_goes_on_until_a_reviewer_finds_it_met() {
+    let fixture = scripted_project().await;
+    std::fs::write(fixture.project.join("a.txt"), "one\n").unwrap();
+    let opened = |fixture: &Scripted| Server::open(&fixture.home, &fixture.config);
+    let mut server = opened(&fixture);
+    let sent = |log: &Log| log.lock().unwrap().clone();
+    let read = || ("read", json!({"path":"a.txt"}));
+    let judged = |verdict: &str, reason: &str| {
+        let said = json!({"verdict":verdict,"reason":reason,"next_step":"Look again"});
+        ("say", json!(format!("Verdict: {said}")))
+    };
+    async fn order(server: &Server, sid: &str, text: &str) -> (StatusCode, Value) {
+        let body = json!({"name":"goal","text":text});
+        server
+            .send("POST", &format!("session/{sid}/command"), body)
+            .await
+    }
+    async fn goal(server: &Server, sid: &str) -> Value {
+        let body = json!({"input":{"sessionID":sid}});
+        let (status, reply) = server.send("POST", "rpc/opencode.goal/get", body).await;
+        assert_eq!(status, StatusCode::OK);
+        reply["output"].clone()
+    }
+
+    server.post("session", json!({"id":"ses_goal"})).await;
+    assert_eq!(goal(&server, "ses_goal").await, Value::Null);
+    for (text, reason) in [
+        ("", "Usage: /goal <objective> | pause | resume | clear"),
+        ("pause", "No active goal to pause."),
+        ("Resume", "No paused goal to resume."),
+        ("clear", "No goal is set."),
+    ] {
+        let (status, body) = order(&server, "ses_goal", text).await;
+        assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR);
+        assert_eq!(body["message"], reason);
+    }
+
+    // One run, however often it is told to go on.
+    fixture.run(vec![
+        read(),
+        ("say", json!("It is there")),
+        judged("continue", "Not shown"),
+        read(),
+        ("say", json!("Shown")),
+        ("say", json!("no idea")),
+        judged("done", "It was shown"),
+    ]);
+    let (status, _) = order(&server, "ses_goal", "\"Show <a>\"").await;
+    assert_eq!(status, StatusCode::NO_CONTENT);
+    let messages = server.settle("ses_goal").await;
+    let found = goal(&server, "ses_goal").await;
+    assert_eq!(found["status"], "complete", "{found} {messages}");
+    assert_eq!(found["reason"], "It was shown");
+    assert_eq!((&found["rounds"], &found["stalls"]), (&json!(1), &json!(0)));
+    assert_eq!(found["objective"], "Show <a>");
+    let told = messages.as_array().unwrap().iter();
+    let told = told.filter(|item| item["metadata"]["source"] == "goal");
+    let told = told.collect::<Vec<_>>();
+    assert_eq!(told.len(), 2, "{messages}");
+    assert_eq!(told[0]["type"], "synthetic");
+    assert_eq!(told[0]["description"], "Goal: Show <a>");
+    assert!(told[0]["text"].as_str().unwrap().contains("Show &lt;a&gt;"));
+    let onward = told[1]["text"].as_str().unwrap();
+    assert!(onward.contains("Not shown\nNext step: Look again"));
+    let mut runs = messages.as_array().unwrap().iter();
+    assert_eq!(
+        runs.by_ref().filter(|item| item["type"] == "idle").count(),
+        1
+    );
+    let (_, session) = server.send("GET", "session/ses_goal", json!({})).await;
+    assert_eq!(session["data"]["title"], "Show <a>");
+    let log = sent(&fixture.log);
+    assert_eq!(log.len(), 7);
+    let asked = log[2]["messages"].to_string();
+    assert!(asked.contains("You are now the reviewer") && asked.contains("It is there"));
+    assert_eq!(log[2]["tools"], log[1]["tools"]);
+    // It is not told what a user did not say.
+    assert!(!asked.contains("paused"));
+    let (_, refused) = order(&server, "ses_goal", " ").await;
+    let status = "Goal achieved: Show <a>\nIt was shown\nUsage: ";
+    assert!(refused["message"].as_str().unwrap().starts_with(status));
+
+    // A reviewer who reads too much has the conversation summed up once.
+    fixture.run(vec![
+        read(),
+        ("say", json!("Read")),
+        ("refuse", json!("prompt is too long: 9 tokens > 8 maximum")),
+        ("say", json!(SUMMARY)),
+        judged("blocked", "Needs a key"),
+    ]);
+    order(&server, "ses_goal", "Ship it").await;
+    let messages = server.settle("ses_goal").await;
+    let found = goal(&server, "ses_goal").await;
+    assert_eq!(found["status"], "paused", "{found} {messages}");
+    assert_eq!(found["reason"], "Needs a key");
+    let kinds = messages.as_array().unwrap().iter();
+    assert_eq!(kinds.filter(|item| item["type"] == "compaction").count(), 1);
+
+    // Three rounds without doing anything.
+    fixture.run(vec![
+        ("say", json!("Thinking")),
+        judged("continue", "a"),
+        ("say", json!("Thinking")),
+        judged("continue", "b"),
+        ("say", json!("Thinking")),
+        judged("continue", "c"),
+    ]);
+    order(&server, "ses_goal", "resume").await;
+    server.settle("ses_goal").await;
+    let found = goal(&server, "ses_goal").await;
+    assert_eq!(found["reason"], "Not making progress: c", "{found}");
+    assert_eq!(found["rounds"], 3);
+
+    // The user stops it, and a word of theirs is read by the reviewer.
+    fixture.run(vec![("hang", json!({}))]);
+    order(&server, "ses_goal", "resume").await;
+    while !fixture.script.lock().unwrap().is_empty() {
+        tokio::time::sleep(Duration::from_millis(5)).await;
+    }
+    server.post("session/ses_goal/interrupt", json!({})).await;
+    server.settle("ses_goal").await;
+    let found = goal(&server, "ses_goal").await;
+    assert_eq!(found["reason"], "Stopped by the user", "{found}");
+    fixture.run(vec![("say", json!("Hm")), judged("continue", "d")]);
+    order(&server, "ses_goal", "resume").await;
+    fixture.run(vec![
+        ("say", json!("Fine")),
+        judged("paused", "Asked to stop"),
+    ]);
+    server.prompt("ses_goal", "please stop").await;
+    server.settle("ses_goal").await;
+    let found = goal(&server, "ses_goal").await;
+    assert_eq!(found["reason"], "Asked to stop", "{found}");
+
+    // A start of the service goes on with nothing by itself.
+    fixture.run(vec![("hang", json!({}))]);
+    order(&server, "ses_goal", "resume").await;
+    while !fixture.script.lock().unwrap().is_empty() {
+        tokio::time::sleep(Duration::from_millis(5)).await;
+    }
+    drop(server);
+    server = opened(&fixture);
+    let found = goal(&server, "ses_goal").await;
+    assert_eq!(found["status"], "paused", "{found}");
+    let restarted = "The server restarted while the goal was active";
+    assert_eq!(found["reason"], restarted);
+    let (status, _) = order(&server, "ses_goal", "clear").await;
+    assert_eq!(status, StatusCode::NO_CONTENT);
+    assert_eq!(goal(&server, "ses_goal").await, Value::Null);
+
+    // Taking back its first message drops a goal. One with a file is a message of the user.
+    std::fs::write(fixture.project.join("b.txt"), "two\n").unwrap();
+    let uri = format!("file://{}/b.txt", fixture.project.display());
+    fixture.run(vec![("say", json!("Ok")), judged("done", "Yes")]);
+    server.post("session", json!({"id":"ses_file"})).await;
+    let body = json!({"name":"goal","text":"Read it","files":[{"uri":uri,"name":"b.txt"}]});
+    let (status, body) = server.send("POST", "session/ses_file/command", body).await;
+    assert_eq!(status, StatusCode::NO_CONTENT, "{body}");
+    let messages = server.settle("ses_file").await;
+    assert_eq!(goal(&server, "ses_file").await["status"], "complete");
+    let first = messages.as_array().unwrap().iter();
+    let first = first.clone().find(|item| item["type"] == "user").unwrap();
+    assert_eq!(first["metadata"]["source"], "goal");
+    let back = json!({"messageID":first["id"]});
+    let base = "session/ses_file/revert";
+    let (status, body) = server.send("POST", &format!("{base}/stage"), back).await;
+    assert!(status.is_success(), "{body}");
+    server
+        .send("POST", &format!("{base}/commit"), json!({}))
+        .await;
+    assert_eq!(goal(&server, "ses_file").await, Value::Null);
+
+    let (status, wrong) = server
+        .send("POST", "rpc/opencode.goal/set", json!({"input":{}}))
+        .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    assert_eq!(wrong["type"], "rpc.method_not_found");
+}
+
+#[tokio::test]
+async fn a_goal_waits_for_commands_and_survives_a_summary() {
+    let mut fixture = scripted_project().await;
+    let settings = json!({"compaction":{"keep":{"tokens":0}},"permission":"allow"});
+    std::fs::write(fixture.project.join("opencode.json"), settings.to_string()).unwrap();
+    std::fs::write(fixture.project.join("a.txt"), "one\n").unwrap();
+    let system = fixture.home.join("system");
+    fixture.config["interactive"]["config"] = json!({"system":system});
+    let server = Server::open(&fixture.home, &fixture.config);
+    let order = async |text: &str| {
+        let body = json!({"name":"goal","text":text});
+        let path = "session/ses_goal/command";
+        let (status, body) = server.send("POST", path, body).await;
+        assert_eq!(status, StatusCode::NO_CONTENT, "{body}");
+    };
+    let goal = async || {
+        let body = json!({"input":{"sessionID":"ses_goal"}});
+        let (_, mut reply) = server.send("POST", "rpc/opencode.goal/get", body).await;
+        reply["output"].take()
+    };
+    let judged = |verdict: &str| {
+        let said = json!({"verdict":verdict,"reason":verdict});
+        ("say", json!(said.to_string()))
+    };
+
+    // While its command runs, the conversation rests. The end of the command wakes it.
+    let go = fixture.project.join("go");
+    let command = format!("until [ -e {} ]; do sleep 0.05; done", go.display());
+    server.post("session", json!({"id":"ses_goal"})).await;
+    fixture.run(vec![
+        ("shell", json!({"command":command,"background":true})),
+        ("say", json!("Building")),
+        judged("wait"),
+    ]);
+    order("Build it").await;
+    server.settle("ses_goal").await;
+    assert_eq!(goal().await["status"], "active");
+    {
+        let log = fixture.log.lock().unwrap();
+        let asked = log.last().unwrap()["messages"].to_string();
+        assert!(asked.contains(&format!("- {command}")), "{asked}");
+    }
+    fixture.run(vec![("say", json!("Built")), judged("done")]);
+    std::fs::write(go, "").unwrap();
+    for _ in 0..500 {
+        if goal().await["status"] == "complete" {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    assert_eq!(goal().await["status"], "complete");
+    server.settle("ses_goal").await;
+
+    // A summary leaves the objective out, but the message to go on names it.
+    fixture.run(vec![
+        ("read", json!({"path":"a.txt"})),
+        ("say", json!("One")),
+        ("refuse", json!("prompt is too long: 9 tokens > 8 maximum")),
+        ("say", json!(SUMMARY)),
+        judged("continue"),
+        ("read", json!({"path":"a.txt"})),
+        ("say", json!("Two")),
+        judged("done"),
+    ]);
+    order("Count lines").await;
+    let messages = server.settle("ses_goal").await;
+    assert_eq!(goal().await["status"], "complete", "{messages}");
+    let shown = |text: &str| {
+        let log = fixture.log.lock().unwrap();
+        let asked = log.last().unwrap()["messages"].to_string();
+        asked.matches(text).count()
+    };
+    assert_eq!(shown("A goal is active for this session"), 0);
+
+    // One made while it works is followed by a reminder.
+    fixture.run(vec![
+        ("shell", json!({"command":"sleep 0.4"})),
+        ("say", json!(SUMMARY)),
+        ("read", json!({"path":"a.txt"})),
+        ("say", json!("Three")),
+        judged("done"),
+    ]);
+    order("Count words").await;
+    while fixture.script.lock().unwrap().len() > 4 {
+        tokio::time::sleep(Duration::from_millis(5)).await;
+    }
+    server.post("session/ses_goal/compact", json!({})).await;
+    let messages = server.settle("ses_goal").await;
+    assert_eq!(goal().await["status"], "complete", "{messages}");
+    assert_eq!(shown("A goal is active for this session"), 1, "{messages}");
+    let told = messages.as_array().unwrap().iter();
+    let told = told.filter(|item| item["metadata"]["reminder"] == true);
+    assert_eq!(told.count(), 1);
 }

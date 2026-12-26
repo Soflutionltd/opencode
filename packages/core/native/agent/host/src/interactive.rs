@@ -5,7 +5,7 @@ use super::{
     builtin::{Halt, approve},
     compaction::{self, Reason},
     extensions::Tools,
-    generate, invalid,
+    generate, goals, invalid,
     mcp::Offer,
     permissions::Approvals,
     read, titles, unavailable, usage,
@@ -76,6 +76,8 @@ pub struct StateMap {
     pub main: Weak<Host>,
     /// Conversations being named.
     naming: BTreeMap<String, AbortHandle>,
+    /// Goals that wait for work in the background.
+    waiting: BTreeMap<String, AbortHandle>,
 }
 
 impl StateMap {
@@ -89,6 +91,14 @@ impl StateMap {
 
     pub fn working(&self) -> Vec<String> {
         self.running.keys().cloned().collect()
+    }
+
+    /// Watches over a goal, instead of what did so before.
+    pub fn watch(&mut self, sid: &str, task: AbortHandle) {
+        self.waiting.retain(|_, task| !task.is_finished());
+        if let Some(before) = self.waiting.insert(sid.to_owned(), task) {
+            before.abort();
+        }
     }
 
     /// Stops the work of a session. When `quiet`, the one it works for is not told.
@@ -407,6 +417,7 @@ pub async fn admit(
         .await?;
     if let Some((record, body)) = admission.noted {
         host.feed.committed(&sid, record, body);
+        goals::reconcile(host, &sid).await?;
     }
     if let Some(record) = admission.enqueued {
         host.feed.committed(&sid,record,json!({"sessionID":sid,"inboxID":admission.item["id"],"item":{"type":"user","payload":admission.item["payload"],"delivery":admission.item["delivery"]}}));
@@ -440,25 +451,36 @@ pub async fn compact(
         if state.stopping {
             return Err(unavailable());
         }
-        let owner = sid.clone();
-        let admission = host.read(move |db| {
-            read::require_session(db, &owner)?;
-            db.admit_compaction(&owner, &mid, &delivery)
-                .map_err(|_| unavailable())?
-                .ok_or_else(|| {
-                    let text = "Compaction input ID conflicts with an existing durable record";
-                    super::failure(StatusCode::CONFLICT, "ConflictError", text)
-                })
-        });
-        let Admission { item, enqueued, .. } = admission.await?;
-        if let Some(record) = enqueued {
-            host.feed.committed(&sid,record,json!({"sessionID":sid,"inboxID":item["id"],"item":{"type":"compaction","payload":{},"delivery":item["delivery"]}}));
-        }
+        let item = shrink(&host, &sid, mid, delivery).await?;
         wake(&mut state, &host, sid);
         Ok(Json(json!({"data":item})))
     };
     // As for a prompt, losing the client must not lose the wake.
     tokio::spawn(work).await.map_err(|_| unavailable())?
+}
+
+/// Records that a summary is wanted.
+pub async fn shrink(
+    host: &Shared,
+    sid: &str,
+    mid: String,
+    delivery: String,
+) -> Result<Value, Failure> {
+    let owner = sid.to_owned();
+    let admission = host.read(move |db| {
+        read::require_session(db, &owner)?;
+        db.admit_compaction(&owner, &mid, &delivery)
+            .map_err(|_| unavailable())?
+            .ok_or_else(|| {
+                let text = "Compaction input ID conflicts with an existing durable record";
+                super::failure(StatusCode::CONFLICT, "ConflictError", text)
+            })
+    });
+    let Admission { item, enqueued, .. } = admission.await?;
+    if let Some(record) = enqueued {
+        host.feed.committed(sid,record,json!({"sessionID":sid,"inboxID":item["id"],"item":{"type":"compaction","payload":{},"delivery":item["delivery"]}}));
+    }
+    Ok(item)
 }
 
 /// Adds a message the user did not write. The model answers it now, or with the next prompt when not
@@ -506,7 +528,7 @@ pub async fn deliver(
     Ok(())
 }
 
-fn noticed(host: &Shared, sid: &str, admission: Admission) {
+pub fn noticed(host: &Shared, sid: &str, admission: Admission) {
     if let Some(record) = admission.enqueued {
         let item = admission.item;
         host.feed.committed(
@@ -618,10 +640,15 @@ async fn drain(first: &Shared, sid: &str, mut stop: watch::Receiver<bool>) -> Re
             _=stop.wait_for(|signal|*signal)=>None,
             reply=run(host,sid,step,going.take(),&cut)=>Some(reply)
         };
+        let mut told = None;
         let answer = match answer {
             Some(Ok(Ran::Elsewhere(steps))) => {
                 going = Some(steps);
                 continue;
+            }
+            Some(Ok(Ran::Told(text))) => {
+                told = Some(text);
+                Some(Ok(None))
             }
             Some(Ok(Ran::Done(answer))) => Some(Ok(answer.map(|answer| *answer))),
             Some(Err(failure)) => Some(Err(failure)),
@@ -670,6 +697,7 @@ async fn drain(first: &Shared, sid: &str, mut stop: watch::Receiver<bool>) -> Re
         };
         let said = match &text {
             Some(answer) if outcome == "succeeded" => answer.text.as_str(),
+            None if told.is_some() => told.as_deref().unwrap_or_default(),
             _ => body["error"]["message"].as_str().unwrap_or_default(),
         };
         let quiet = state.quiet.remove(sid) && outcome == "interrupted";
@@ -693,7 +721,10 @@ async fn drain(first: &Shared, sid: &str, mut stop: watch::Receiver<bool>) -> Re
         if let Some(totals) = finished.spent {
             host.feed.send("session.usage.updated", &totals);
         }
+        let failed = body["error"]["message"].as_str();
+        let failed = failed.unwrap_or_default().to_owned();
         host.feed.committed(sid, finished.ended, body);
+        goals::ended(&mut state, host, sid, outcome, &failed).await?;
         if let Some(claude) = &host.models.claude {
             claude.finished(sid, job.is_some());
         }
@@ -999,6 +1030,8 @@ impl Turn {
 enum Ran {
     /// Without an answer when the user only asked for a compaction.
     Done(Option<Box<conversation::Answer>>),
+    /// With this answer, which is recorded.
+    Told(String),
     /// It goes on after so many steps, in another folder or with this one opened again.
     Elsewhere(usize),
 }
@@ -1071,7 +1104,9 @@ async fn run(
     let mut answering = step.compaction.is_none() || from.is_some();
     // The files as the last step left them, when nothing came between.
     let mut known = None;
-    for number in from.unwrap_or_default()..=limit {
+    let mut number = from.unwrap_or_default();
+    let mut too_long = None;
+    'steps: while number <= limit {
         tools.definitions.clone_from(&own);
         let offer = match (&host.mcp, builtin) {
             (Some(servers), Some(_)) => {
@@ -1125,14 +1160,24 @@ async fn run(
                 step = shorten(host, sid, &selected, &step, &plain, reason, asked).await?;
                 // Nothing waits for an answer.
                 if alone && step.delivered.is_empty() && step.compaction.is_none() {
-                    tools.close().await.map_err(|_| unavailable())?;
-                    return Ok(Ran::Done(None));
+                    publish(host, sid, &mut step);
+                    let next = goals::further(host, sid, &selected, &plain, &mut too_long).await?;
+                    let Some(next) = next else {
+                        tools.close().await.map_err(|_| unavailable())?;
+                        return Ok(Ran::Done(None));
+                    };
+                    step = next;
+                    answering = step.compaction.is_none();
                 }
                 publish(host, sid, &mut step);
                 if step.handoff {
                     tools.close().await.map_err(|_| unavailable())?;
                     return Ok(Ran::Elsewhere(number));
                 }
+                continue;
+            }
+            if let Some(reminded) = goals::remind(host, sid, &step).await? {
+                step = reminded;
                 continue;
             }
             answering = true;
@@ -1183,18 +1228,42 @@ async fn run(
         };
         // Calls of the last step are left out, or they would need a result and one more step.
         if turn.calls.is_empty() || last {
-            tools.close().await.map_err(|_| unavailable())?;
             let start = std::mem::take(&mut *cut.now()).start;
             let end = End {
                 usage: turn.usage,
                 snapshot: seen(host, start.as_deref()).await,
                 error: None,
             };
-            return Ok(Ran::Done(Some(Box::new(conversation::Answer {
+            let answer = conversation::Answer {
                 mid,
                 text: turn.text,
                 end,
-            }))));
+            };
+            if !goals::pursued(host, sid).await? {
+                tools.close().await.map_err(|_| unavailable())?;
+                return Ok(Ran::Done(Some(Box::new(answer))));
+            }
+            // The reviewer reads what was said, and the run goes on until the goal is met.
+            let (owner, text) = (sid.to_owned(), answer.text.clone());
+            let said =
+                host.persist(move |db| db.answer_native(&owner, answer).map_err(|_| unavailable()));
+            publish(host, sid, &mut said.await?);
+            let plain = frame(None);
+            let next = goals::further(host, sid, &selected, &plain, &mut too_long).await?;
+            let Some(next) = next else {
+                tools.close().await.map_err(|_| unavailable())?;
+                return Ok(Ran::Told(text));
+            };
+            step = next;
+            publish(host, sid, &mut step);
+            if step.handoff {
+                tools.close().await.map_err(|_| unavailable())?;
+                return Ok(Ran::Elsewhere(0));
+            }
+            answering = step.compaction.is_none();
+            known = None;
+            number = 0;
+            continue 'steps;
         }
         if number == limit {
             return Err(unavailable());
@@ -1284,6 +1353,7 @@ async fn run(
             tools.close().await.map_err(|_| unavailable())?;
             return Ok(Ran::Elsewhere(number + 1));
         }
+        number += 1;
     }
     Err(unavailable())
 }

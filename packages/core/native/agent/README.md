@@ -387,7 +387,24 @@ ends. `POST /api/experimental/job/{id}/cancel` stops one. The conversation it wo
 gives `no_project` and `sidebar_multi_select` as the `experimental` part of the configuration sets them, and
 `full_codemode` and `mcp_apps` off since they do not exist here. `/api/config/shell` lists the shells of `/etc/shells`.
 Extensions have no windows, updates or methods, and `/api/plugin/gui`, `check`, `update` and `/api/rpc` say so as the
-main server does for plugins it does not have. A request that cannot be read answers 400 `InvalidRequestError`.
+main server does for plugins it does not have. Only the methods of the service itself answer: those of goals below, and
+`arccode.chatgpt/matches` and `arccode.claude/matches`, which tell whether an e-mail address is that of the
+account in use without giving it. For Claude the program is asked each time, without a model call. A request that cannot be read answers 400 `InvalidRequestError`.
+
+### Goals
+
+`/goal <objective>` keeps a conversation at work until the objective is met, and `/goal pause`, `resume` and `clear`
+manage it. When the model would stop, the same model reviews the conversation without acting, and its verdict ends the
+goal, pauses it, waits for a background command, or sends the model on with what is missing. All of it is one
+execution, so clients are told once that the work ended. A goal pauses when the user stops the run, when a step or the
+review fails, after 50 rounds, after three rounds in a row without progress, or after 30 minutes without news of the
+background work it waits for. One that was active when the service stopped is found paused. After a summary that
+leaves the objective out, the model is reminded of it once.
+
+`POST /api/rpc/opencode.goal/get` reads a goal and `rpc.opencode.goal.changed` tells each change, as for the main
+server, whose storage keys are used too. Deleting the conversation or going back before its first message drops it, and
+forks start without one. Six scenarios were run on both servers with the same scripted model: the requests, verdicts
+and stored goals are the same, apart from the wording of provider errors.
 
 ### Servers run by applications
 

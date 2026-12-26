@@ -231,6 +231,7 @@ pub async fn commit(
         let done = shared.persist(move |db| db.commit_revert(&owner).map_err(|_| unavailable()));
         if let Some((recorded, body)) = done.await? {
             shared.feed.committed(&sid, recorded, body);
+            super::goals::reconcile(&shared, &sid).await?;
         }
         Ok(())
     };

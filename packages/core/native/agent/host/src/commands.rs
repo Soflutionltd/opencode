@@ -4,7 +4,7 @@ use super::{
     Failure, Reply, Shared, agents,
     builtin::Halt,
     config::{Selection, markdown},
-    interactive, invalid,
+    goals, interactive, invalid,
     terminal::Scope,
     unavailable,
 };
@@ -133,6 +133,7 @@ impl Commands {
 
 enum Work {
     BuiltIn(&'static str),
+    Goal,
     Configured(Box<Command>),
     /// A prompt of an MCP server.
     Served {
@@ -185,6 +186,11 @@ async fn known(host: &Shared) -> Result<IndexMap<String, Known>, Failure> {
         };
         found.insert(name.to_owned(), known);
     }
+    let goal = Known {
+        about: Some(goals::ABOUT.into()),
+        work: Work::Goal,
+    };
+    found.insert(goals::NAME.to_owned(), goal);
     let served = host.mcp.iter().flat_map(|servers| servers.prompts());
     for (server, prompt) in served {
         let own = prompt["name"].as_str().unwrap_or_default();
@@ -439,6 +445,16 @@ async fn execute(host: &Shared, sid: String, command: Known, input: Input) -> Re
     }
     let (mut agent, mut model, mut apart) = (None, None, false);
     let mut text = match &command.work {
+        Work::Goal => {
+            let asked = goals::Asked {
+                text: input.text,
+                files: input.files,
+                agents: input.agents,
+                skills: input.skills,
+                delivery,
+            };
+            return goals::command(host, sid, asked).await;
+        }
         Work::BuiltIn(template) => built_in(host, template, &input.text),
         Work::Served { server, prompt } => {
             let text = served(host, &input.name, (server, prompt), &input.text).await;

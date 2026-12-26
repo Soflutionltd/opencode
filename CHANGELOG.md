@@ -2,6 +2,10 @@
 
 Release notes for OpenCode V2, newest first.
 
+## Soflution Desktop 0.0.97 (2026-12-26)
+
+- The Rust service runs goals set with /goal, and tells whether an account is the one whose limits are shown.
+
 ## Soflution Desktop 0.0.96 (2026-12-26)
 
 - The Rust service runs the terminals of conversations, which stay open when it restarts.

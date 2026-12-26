@@ -106,7 +106,7 @@ fn profile(
     Ok(Store(db, Some(blobs)))
 }
 
-pub(super) fn now() -> i64 {
+pub fn now() -> i64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .unwrap_or_default()
@@ -172,6 +172,40 @@ pub(super) fn message(
         params![at, sid],
     )?;
     Ok(())
+}
+
+/// Adds a message the user did not write, where the conversation is now.
+pub(super) fn synthetic(
+    db: &Connection,
+    sid: &str,
+    mut row: Value,
+    at: i64,
+) -> Result<(Recorded, Value)> {
+    let mut body = row.clone();
+    body["sessionID"] = json!(sid);
+    let recorded = event(db, sid, "session.synthetic", at, &body)?;
+    row["time"] = json!({"created":at});
+    // Clients that follow the events name it this way.
+    let mid = recorded.id.replacen("evt_", "msg_", 1);
+    message(db, sid, &mid, "synthetic", recorded.seq, at, row)?;
+    Ok((recorded, body))
+}
+
+/// Records an answer without calls. Gives what clients are told, then what the session spent.
+fn say(
+    db: &Connection,
+    sid: &str,
+    Answer { mid, text, end }: Answer,
+    at: i64,
+) -> Result<([(Recorded, Value); 2], Value)> {
+    let (agent, model) = speaker(db, sid)?;
+    let body = json!({"sessionID":sid,"assistantMessageID":mid,"ordinal":0,"text":text});
+    let recorded = event(db, sid, "session.text.ended", at, &body)?;
+    let mut row = json!({"agent":agent,"model":model,"time":{"created":at,"completed":at},"content":[{"type":"text","text":text}]});
+    end.describe(&mut row, "stop");
+    message(db, sid, &mid, "assistant", recorded.seq, at, row)?;
+    let (ended, totals) = usage::step(db, sid, &mid, "stop", &end, at)?;
+    Ok(([(recorded, body), ended], totals))
 }
 
 /// The agent and model a reply is recorded with.
@@ -713,7 +747,8 @@ impl Store {
         instructions::added(&self.0, sid)
     }
 
-    fn native_history(&self, sid: &str, guidance: Option<&Guidance>) -> Result<Step> {
+    /// The conversation as the model reads it.
+    pub fn native_history(&self, sid: &str, guidance: Option<&Guidance>) -> Result<Step> {
         let mut session = self
             .session(sid)?
             .ok_or(rusqlite::Error::QueryReturnedNoRows)?;
@@ -891,14 +926,8 @@ impl Store {
         attached::link(&tx, sid, mid, seq, &kept)?;
         let (ended, spent) = usage::step(&tx, sid, mid, "tool-calls", &end, at)?;
         noted.push(ended);
-        if let Some(mut notice) = notice {
-            let mut body = notice.clone();
-            body["sessionID"] = json!(sid);
-            let recorded = event(&tx, sid, "session.synthetic", at, &body)?;
-            notice["time"] = json!({"created":at});
-            let mid = recorded.id.replacen("evt_", "msg_", 1);
-            message(&tx, sid, &mid, "synthetic", recorded.seq, at, notice)?;
-            noted.push((recorded, body));
+        if let Some(notice) = notice {
+            noted.push(synthetic(&tx, sid, notice, at)?);
         }
         tx.commit()?;
         let mut step = self.advance(sid, guidance, noted, open)?;
@@ -951,6 +980,18 @@ impl Store {
         Ok(step)
     }
 
+    /// Records an answer of a run that may go on.
+    pub fn answer_native(&mut self, sid: &str, answer: Answer) -> Result<Step> {
+        let tx = self.0.transaction()?;
+        let (noted, spent) = say(&tx, sid, answer, now())?;
+        tx.commit()?;
+        Ok(Step {
+            noted: noted.into(),
+            spent: Some(spent),
+            ..Step::default()
+        })
+    }
+
     pub fn finish_native(
         &mut self,
         sid: &str,
@@ -961,15 +1002,9 @@ impl Store {
         let tx = self.0.transaction()?;
         let at = now();
         let (mut noted, mut spent) = (Vec::new(), None);
-        if let Some(Answer { mid, text, end }) = answer {
-            let (agent, model) = speaker(&tx, sid)?;
-            let body = json!({"sessionID":sid,"assistantMessageID":mid,"ordinal":0,"text":text});
-            let recorded = event(&tx, sid, "session.text.ended", at, &body)?;
-            let mut row = json!({"agent":agent,"model":model,"time":{"created":at,"completed":at},"content":[{"type":"text","text":text}]});
-            end.describe(&mut row, "stop");
-            message(&tx, sid, &mid, "assistant", recorded.seq, at, row)?;
-            let (ended, totals) = usage::step(&tx, sid, &mid, "stop", &end, at)?;
-            noted.extend([(recorded, body), ended]);
+        if let Some(answer) = answer {
+            let (said, totals) = say(&tx, sid, answer, at)?;
+            noted.extend(said);
             spent = Some(totals);
         }
         noted.extend(compaction::abandon(&tx, sid)?);

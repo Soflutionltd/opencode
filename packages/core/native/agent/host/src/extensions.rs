@@ -230,12 +230,36 @@ pub async fn update(
     Ok(StatusCode::NO_CONTENT)
 }
 
-/// Extensions of this service offer no methods to clients.
+/// Why a method was not called.
+pub fn refused(kind: &str, text: &str) -> super::Failure {
+    let mut wrong = super::failure(StatusCode::BAD_REQUEST, "RpcError", text);
+    wrong.1["type"] = json!(kind);
+    wrong
+}
+
+#[derive(serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Asked {
+    #[serde(default)]
+    input: Value,
+}
+
+/// Methods of the service's own features. Extensions offer none to clients.
 pub async fn call(
-    axum::extract::Path((rpc, _)): axum::extract::Path<(String, String)>,
-) -> super::Failure {
-    let text = format!("RPC is unavailable: {rpc}");
-    let mut missing = super::failure(StatusCode::BAD_REQUEST, "RpcError", &text);
-    missing.1["type"] = json!("rpc.unavailable");
-    missing
+    axum::extract::State(host): axum::extract::State<super::Shared>,
+    axum::extract::Path((rpc, method)): axum::extract::Path<(String, String)>,
+    axum::extract::Query(scope): axum::extract::Query<super::terminal::Scope>,
+    axum::Json(asked): axum::Json<Asked>,
+) -> super::Reply {
+    let host = scope.select(&host).await?;
+    match rpc.as_str() {
+        super::goals::RPC => super::goals::call(&host, &method, &asked.input).await,
+        super::quota::CHATGPT | super::quota::CLAUDE => {
+            super::quota::call(&host, &rpc, &method, asked.input).await
+        }
+        _ => {
+            let text = format!("RPC is unavailable: {rpc}");
+            Err(refused("rpc.unavailable", &text))
+        }
+    }
 }

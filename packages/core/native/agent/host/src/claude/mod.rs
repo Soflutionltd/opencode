@@ -7,7 +7,7 @@ mod sessions;
 mod sync;
 
 pub use models::Launch;
-pub use sessions::infer;
+pub use sessions::{connected, infer};
 
 use super::{Failure, Host, Shared, generate::Endpoint, unavailable};
 use models::Listed;

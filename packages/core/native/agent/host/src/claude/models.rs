@@ -13,6 +13,14 @@ use std::{
     time::Duration,
 };
 
+/// Settings that replace the account of the program.
+const LOGINS: [&str; 5] = [
+    "ANTHROPIC_API_KEY",
+    "ANTHROPIC_AUTH_TOKEN",
+    "ANTHROPIC_BASE_URL",
+    "ANTHROPIC_CUSTOM_HEADERS",
+    "CLAUDE_CODE_OAUTH_TOKEN",
+];
 /// Older versions take what the user wrote for commands of their own.
 const OLDEST: [u32; 3] = [2, 1, 248];
 /// Older versions do not tell how much a model reads.
@@ -298,7 +306,20 @@ impl Claude {
         }
     }
 
-    async fn probe(&self) -> Result<(Ready, BTreeMap<String, u32>), String> {
+    /// Who is signed in now, unless something else than that account is used.
+    pub async fn account(&self) -> Option<Value> {
+        if LOGINS.iter().any(|name| self.launch.set(name)) {
+            return None;
+        }
+        let asked = tokio::time::timeout(Duration::from_secs(10), async {
+            let (process, ready) = self.start().await?;
+            process.stop().await;
+            Ok::<_, String>(ready.account)
+        });
+        asked.await.ok()?.ok()
+    }
+
+    async fn start(&self) -> Result<(Process, Ready), String> {
         let executable = self.executable()?;
         let system = System::After(String::new());
         let mut process = Process::start(&Options {
@@ -312,6 +333,11 @@ impl Claude {
             origin: Origin::New,
         })?;
         let ready = process.ready(&system, "ArcCode").await?;
+        Ok((process, ready))
+    }
+
+    async fn probe(&self) -> Result<(Ready, BTreeMap<String, u32>), String> {
+        let (mut process, ready) = self.start().await?;
         let mut windows = BTreeMap::new();
         let version = ready.version.as_deref();
         if version.is_some_and(|version| least(version, MEASURES)) {

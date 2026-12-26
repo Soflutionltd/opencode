@@ -441,7 +441,20 @@ async fn accounts_connect_renew_expire_and_leave() {
     // Switching and leaving.
     let [oauth, key] = [0, 1].map(|n| connections[n]["id"].as_str().unwrap().to_owned());
     let path = format!("credential/{key}/activate");
+    // Whether an address is that of the account in use.
+    let matches = async |credential: &str, email: &str| {
+        let body = json!({"input":{"credentialID":credential,"email":email}});
+        let path = "rpc/arccode.chatgpt/matches";
+        let (status, body) = server.send("POST", path, body).await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        body["output"].as_bool().unwrap()
+    };
+    assert!(matches(&oauth, " User@example.com").await);
+    assert!(!matches(&oauth, "other@example.com").await);
+    assert!(!matches(&oauth, "user").await);
+    assert!(!matches(&key, "user@example.com").await);
     server.send("POST", &path, Value::Null).await;
+    assert!(!matches(&oauth, "user@example.com").await);
     server.ask("ses_key", "hi").await;
     assert_eq!(asked().0, "Bearer sk-one");
     let path = format!("credential/{oauth}");
