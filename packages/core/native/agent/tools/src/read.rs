@@ -1,6 +1,6 @@
 //! Pages of a text file or directory. A file is streamed, so one far larger than memory is fine.
 use crate::{
-    Ask, Failure, Output, files,
+    Ask, Failure, Output, files, media,
     path::{Kind, Root, Target, external, show},
     text,
 };
@@ -94,13 +94,11 @@ impl Read {
             offset => offset,
         };
         let limit = self.input.limit.unwrap_or(MAX_LINES).min(MAX_LINES);
-        let mut head = [0; 16];
+        let mut head = [0; 64];
         let mut file = File::open(path).map_err(failed)?;
         let filled = file.read(&mut head).map_err(failed)?;
-        if let Some(kind) = media(&head[..filled]) {
-            return Err(format!(
-                "{shown} is {kind}. This server only reads text files and directories."
-            ));
+        if media::detect(&head[..filled]).is_some_and(media::viewable) {
+            return show_media(path, shown);
         }
         // A small file is checked whole, a larger one only as far as it is read.
         let whole = self.input.offset.is_none() && self.input.limit.is_none();
@@ -182,6 +180,7 @@ impl Read {
         Ok(Output {
             text: out.join("\n"),
             metadata: json!({"truncated":truncated}),
+            media: None,
         })
     }
 
@@ -238,6 +237,7 @@ impl Read {
         Ok(Output {
             text: out.join("\n"),
             metadata: json!({"truncated":next}),
+            media: None,
         })
     }
 
@@ -455,15 +455,28 @@ fn size(bytes: usize) -> String {
     }
 }
 
-fn media(head: &[u8]) -> Option<&'static str> {
-    if head.starts_with(b"%PDF-") {
-        return Some("a PDF");
+/// An image, PDF or recording, for models that accept them.
+fn show_media(path: &Path, shown: &str) -> Result<Output, Failure> {
+    let failed = |error: io::Error| format!("Unable to read {shown}: {}", files::reason(&error));
+    let limit = media::LIMIT;
+    if fs::metadata(path).map_err(failed)?.len() > limit as u64 {
+        return Err(format!(
+            "Media exceeds {limit} byte ingestion limit: {shown}"
+        ));
     }
-    let image = head.starts_with(b"\x89PNG\r\n\x1a\n")
-        || head.starts_with(b"\xff\xd8\xff")
-        || head.starts_with(b"GIF8")
-        || (head.starts_with(b"RIFF") && head.get(8..12) == Some(b"WEBP"));
-    image.then_some("an image")
+    let own = media::open(fs::read(path).map_err(failed)?, shown)?;
+    let own = own.ok_or_else(|| format!("Cannot read binary file: {shown}"))?;
+    let kind = match own.mime.split_once('/') {
+        Some(("application", _)) => "PDF",
+        Some(("audio", _)) => "Audio",
+        Some(("video", _)) => "Video",
+        _ => "Image",
+    };
+    Ok(Output {
+        text: format!("{kind} read successfully: {shown} [{}]", own.mime),
+        metadata: json!({"truncated":false}),
+        media: Some(own),
+    })
 }
 
 fn names(folder: &Path) -> io::Result<Vec<String>> {

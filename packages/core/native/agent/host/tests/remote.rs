@@ -1896,3 +1896,105 @@ async fn the_model_can_ask_the_user() {
         assert_eq!(status, wanted);
     }
 }
+
+const PIXEL: &str = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkYPhfDwAChwGA60e6kgAAAABJRU5ErkJggg==";
+
+#[tokio::test]
+async fn files_go_with_a_prompt_and_images_are_shown() {
+    use base64::{Engine, prelude::BASE64_STANDARD};
+    let mut fixture = scripted_project().await;
+    let model = &mut fixture.config["localModels"][0];
+    model["catalog"] =
+        json!({"context":100_000,"output":2048,"released":1_700_000_000_000_u64,"media":["image"]});
+    std::fs::create_dir(fixture.project.join("docs")).unwrap();
+    std::fs::write(fixture.project.join("docs/a.txt"), "one\ntwo\nthree").unwrap();
+    let pixel = BASE64_STANDARD.decode(PIXEL).unwrap();
+    std::fs::write(fixture.project.join("shot.png"), &pixel).unwrap();
+    std::fs::write(fixture.project.join("note.pdf"), "%PDF-1.7\n").unwrap();
+    let server = Server::open(&fixture.home, &fixture.config);
+    let last = |log: &Log| log.lock().unwrap().last().unwrap()["messages"].clone();
+
+    server.post("session", json!({"id":"ses_files"})).await;
+    let folder = fixture.project.to_str().unwrap();
+    let image = format!("data:image/png;base64,{PIXEL}");
+    let prompt = json!({"id":"msg_files","text":"look","agents":[{"name":"explore"}],"files":[
+        {"uri":image,"name":"pasted.png","mime":"image/png","mention":{"start":0,"end":4,"text":"look"}},
+        {"uri":format!("file://{folder}/docs/a.txt?start=2&end=2")},
+        {"uri":format!("file://{folder}/docs")},
+        {"uri":format!("file://{folder}/note.pdf")}]});
+    let path = "session/ses_files/prompt";
+    let sent = server.post(path, prompt.clone()).await;
+    assert_eq!(sent.status(), StatusCode::OK);
+    let sent = sent.json::<Value>().await.unwrap();
+    assert_eq!(sent["data"]["payload"]["files"][0]["data"], PIXEL);
+    let messages = server.settle("ses_files").await;
+    assert_eq!(messages[0]["files"][0]["data"], PIXEL, "{messages}");
+    assert_eq!(messages[0]["files"][1]["name"], "a.txt");
+    assert_eq!(messages[0]["agents"][0]["name"], "explore");
+    let content = last(&fixture.log)[0]["content"].clone();
+    let said = content[0]["text"].as_str().unwrap();
+    assert_eq!(
+        said,
+        format!(
+            "look\n\nAttached file: a.txt\n\ntwo\n\nAttached directory: {folder}/docs\n\na.txt"
+        )
+    );
+    assert_eq!(content[1]["text"], "Attached file (look): pasted.png");
+    assert_eq!(content[2]["source"]["data"], PIXEL, "{content}");
+    assert_eq!(content[2]["source"]["media_type"], "image/png");
+    let refused = content[4]["text"].as_str().unwrap();
+    assert!(refused.contains("does not support pdf input"), "{content}");
+
+    // The same message again changes nothing, and its files come back.
+    let again = server.post(path, prompt).await;
+    let again = again.json::<Value>().await.unwrap();
+    assert_eq!(again["data"]["payload"], sent["data"]["payload"]);
+
+    // An image a tool reads is shown too, and both stay in the conversation after a restart.
+    fixture.run(vec![("read", json!({"path":"shot.png"}))]);
+    server.prompt("ses_files", "read it").await;
+    let messages = server.settle("ses_files").await;
+    let shown = messages.to_string();
+    assert!(shown.contains("Image read successfully: shot.png [image/png]"));
+    assert!(shown.contains(&format!("\"uri\":\"{image}\"")), "{shown}");
+    drop(server);
+    let server = Server::open(&fixture.home, &fixture.config);
+    server.prompt("ses_files", "and now").await;
+    server.settle("ses_files").await;
+    let sent = last(&fixture.log).to_string();
+    assert_eq!(sent.matches(PIXEL).count(), 2, "{sent}");
+
+    // Stored once, beside the database.
+    let blobs = std::fs::read_dir(fixture.home.join("blobs")).unwrap();
+    let mut sizes = blobs
+        .map(|file| file.unwrap().metadata().unwrap().len())
+        .collect::<Vec<_>>();
+    sizes.sort_unstable();
+    assert_eq!(sizes, [9, pixel.len() as u64]);
+
+    // A stored file can be sent again by its address. Mistakes are refused before anything is kept.
+    let hash = std::fs::read_dir(fixture.home.join("blobs")).unwrap();
+    let hash = hash
+        .map(|file| file.unwrap())
+        .find(|file| file.metadata().unwrap().len() == pixel.len() as u64);
+    let hash = hash.unwrap().file_name().into_string().unwrap();
+    let stored = json!({"text":"","files":[{"uri":format!("media:{hash}")}]});
+    let sent = server.post(path, stored).await;
+    assert_eq!(sent.status(), StatusCode::OK);
+    server.settle("ses_files").await;
+    for (uri, message) in [
+        ("file:///nowhere/a", "Unable to read attachment"),
+        ("https://a.test/a", "Unsupported attachment URI"),
+        ("media:00", "no longer stored"),
+    ] {
+        let wrong = json!({"text":"x","files":[{"uri":uri}]});
+        let reply = server.post(path, wrong).await;
+        assert_eq!(reply.status(), StatusCode::BAD_REQUEST);
+        let reply = reply.json::<Value>().await.unwrap();
+        assert!(reply["message"].as_str().unwrap().contains(message));
+    }
+    let wrong = server
+        .post(path, json!({"text":"x","skills":[{"id":"a","name":"a"}]}))
+        .await;
+    assert_eq!(wrong.status(), StatusCode::BAD_REQUEST);
+}

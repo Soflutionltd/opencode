@@ -2,6 +2,10 @@
 
 Release notes for OpenCode V2, newest first.
 
+## Soflution Desktop 0.0.81 (2026-12-26)
+
+- Send files and images from the isolated Rust service: attached to a prompt, read by the model or returned by MCP servers. Large images are made to fit, and files are stored once. The standard service is unchanged.
+
 ## Soflution Desktop 0.0.80 (2026-12-26)
 
 - Ask the user from the isolated Rust service: the model can ask questions in a form, and MCP servers can request input or send the user to a page. The standard service is unchanged.

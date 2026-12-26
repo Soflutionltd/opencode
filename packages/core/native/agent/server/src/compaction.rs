@@ -1,7 +1,7 @@
 //! Summaries that stand for the older part of a conversation. The messages stay stored; the model is
 //! given the latest summary, the text of the messages kept beside it, and what came after.
 use super::{
-    Store,
+    Store, attached,
     conversation::{Admission, Recorded, Step, enqueue, event, id, message, now},
     instructions::{self, Guidance},
     usage::Usage,
@@ -81,7 +81,12 @@ pub(super) fn rows(db: &Connection, sid: &str, from: i64, to: i64) -> Result<Vec
 fn said(row: &Row) -> String {
     let text = row.data["text"].as_str().unwrap_or_default();
     match row.kind.as_str() {
-        "user" => format!("[User]: {text}"),
+        "user" => {
+            let files = row.data["files"].as_array().into_iter().flatten();
+            let lines = (!text.is_empty()).then(|| text.to_owned()).into_iter();
+            let lines = lines.chain(files.map(attached::named));
+            format!("[User]: {}", lines.collect::<Vec<_>>().join("\n"))
+        }
         "synthetic" => format!("[Synthetic context]: {text}"),
         "assistant" => {
             let parts = row.data["content"].as_array().into_iter().flatten();
@@ -109,7 +114,10 @@ fn part(part: &Value) -> Option<String> {
         return Some(format!("{call}\n[Tool error]: {error}"));
     }
     let content = state["content"].as_array().into_iter().flatten();
-    let texts = content.filter_map(|item| item["text"].as_str());
+    let texts = content.map(|item| match item["text"].as_str() {
+        Some(text) => text.to_owned(),
+        None => attached::named(item),
+    });
     let texts = texts.collect::<Vec<_>>().join("\n");
     let shown = match texts.char_indices().nth(OUTPUT) {
         Some((end, _)) => format!("{}\n[truncated]", &texts[..end]),

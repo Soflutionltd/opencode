@@ -383,7 +383,7 @@ async fn start(host: &Shared, sid: &str, mid: &str, call: &Call) -> Result<Strin
         host,
         child.clone(),
         mid,
-        text,
+        json!({"text":text}),
         "steer".into(),
         None,
     )

@@ -13,7 +13,7 @@ use base64::{Engine, engine::general_purpose::STANDARD};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 
-fn load(db: &Store, hash: &str) -> Result<Option<Media>, Failure> {
+pub fn load(db: &Store, hash: &str) -> Result<Option<Media>, Failure> {
     let blob = db.media(hash).map_err(|_| unavailable())?;
     if let Some(value) = &blob
         && format!("{:x}", Sha256::digest(&value.bytes)) != hash

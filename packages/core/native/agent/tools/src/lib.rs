@@ -4,6 +4,7 @@
 mod diff;
 mod edit;
 mod files;
+pub mod media;
 mod patch;
 mod path;
 mod read;
@@ -34,6 +35,8 @@ pub struct Ask {
 pub struct Output {
     pub text: String,
     pub metadata: Value,
+    /// Shown to the model beside the text.
+    pub media: Option<media::Media>,
 }
 
 pub struct Call {

@@ -1,12 +1,17 @@
 //! Runs the calls models make to MCP servers, once they are approved.
-use super::{Offer, Servers, content};
+use super::{
+    Offer, Servers,
+    content::{self, Part},
+};
 use crate::{
     Failure, Shared,
     access::Wanted,
+    attach,
     builtin::{Halt, approve},
     interactive::{Call, skipped},
     unavailable,
 };
+use arccode_tools::media::Media;
 use serde::Deserialize;
 use serde_json::{Value, json};
 use std::sync::Arc;
@@ -57,12 +62,15 @@ pub async fn execute(
     let servers = host.mcp.as_ref()?;
     let outcome = match offer.find(&call.name) {
         Some((server, tool)) => run(host, sid, mid, servers, call, server, tool).await,
-        None if offer.resources && call.name == LIST => list(host, sid, mid, servers, call).await,
+        None if offer.resources && call.name == LIST => {
+            let found = list(host, sid, mid, servers, call).await;
+            found.map(|text| (text, vec![]))
+        }
         None if offer.resources && call.name == READ => read(host, sid, mid, servers, call).await,
         None => return None,
     };
-    let text = match outcome {
-        Ok(text) => text,
+    let (text, media) = match outcome {
+        Ok(found) => found,
         Err(Halt::Refused(reason)) => return Some(Ok(skipped(&call.input, &reason))),
         Err(Halt::Ended(failure)) => return Some(Err(failure)),
     };
@@ -81,9 +89,11 @@ pub async fn execute(
     if let Some(file) = file {
         metadata["outputPath"] = json!(file);
     }
+    let text = (!shown.text.is_empty()).then(|| json!({"type":"text","text":shown.text}));
+    let content = text.into_iter().chain(media.iter().map(attach::shown));
+    let content = content.collect::<Vec<_>>();
     Some(Ok(
-        json!({"status":"completed","input":call.input,"metadata":metadata,
-        "content":[{"type":"text","text":shown.text}]}),
+        json!({"status":"completed","input":call.input,"metadata":metadata,"content":content}),
     ))
 }
 
@@ -95,7 +105,7 @@ async fn run(
     call: &Call,
     server: &str,
     tool: &str,
-) -> Result<String, Halt> {
+) -> Result<(String, Vec<Media>), Halt> {
     let about = json!({"input":call.input,"arcMcp":format!("{server}.{tool}")});
     let every = ["*".to_owned()];
     let wanted = Wanted {
@@ -119,7 +129,7 @@ async fn run(
         let block = serde_json::to_value(block).map_err(|_| unavailable())?;
         parts.extend(content::block(&host.shells, &block).map_err(Halt::Refused)?);
     }
-    let text = content::join(&parts);
+    let (text, media) = content::split(parts);
     let text = match structured {
         Some(value) if text.trim().is_empty() => value.to_string(),
         _ => text,
@@ -129,7 +139,9 @@ async fn run(
         let reason = "MCP tool returned an error";
         return Err(Halt::Refused(if empty { reason.into() } else { text }));
     }
-    Ok(if empty { "(no output)".into() } else { text })
+    let nothing = empty && media.is_empty();
+    let text = if nothing { "(no output)".into() } else { text };
+    Ok((text, media))
 }
 
 async fn list(
@@ -175,7 +187,7 @@ async fn read(
     mid: &str,
     servers: &Arc<Servers>,
     call: &Call,
-) -> Result<String, Halt> {
+) -> Result<(String, Vec<Media>), Halt> {
     let Resource { server, uri } = parse(&call.input)?;
     let about = json!({"server":server,"uri":uri});
     let resources = [format!("{server}:{uri}")];
@@ -201,7 +213,7 @@ async fn read(
     for part in result["contents"].as_array().into_iter().flatten() {
         let own = part["uri"].as_str().unwrap_or(&uri);
         if let Some(text) = part["text"].as_str() {
-            parts.push(format!("[Resource {own}]\n{text}"));
+            parts.push(Part::Text(format!("[Resource {own}]\n{text}")));
         } else if let Some(data) = part["blob"].as_str() {
             let kind = part["mimeType"].as_str();
             let kind = kind.unwrap_or("application/octet-stream");
@@ -209,10 +221,8 @@ async fn read(
             parts.push(text.map_err(failed)?);
         }
     }
-    let empty = parts.is_empty();
-    Ok(if empty {
-        "(no output)".into()
-    } else {
-        content::join(&parts)
-    })
+    if parts.is_empty() {
+        parts.push(Part::Text("(no output)".into()));
+    }
+    Ok(content::split(parts))
 }

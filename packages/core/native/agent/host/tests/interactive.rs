@@ -706,7 +706,12 @@ async fn inspection_does_not_read_or_resume_the_profile_inbox() {
             .create_native(sid, "Queued", &json!({"providerID":"local","id":"chat"}))
             .unwrap();
         store
-            .admit_native(sid, "msg_waiting", "pending", "queue")
+            .admit_native(
+                sid,
+                "msg_waiting",
+                serde_json::json!({"text":"pending"}),
+                "queue",
+            )
             .unwrap()
             .unwrap();
         assert_eq!(store.recover_native().unwrap(), [sid]);

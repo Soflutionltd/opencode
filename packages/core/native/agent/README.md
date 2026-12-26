@@ -172,7 +172,7 @@ changing rules. Post an idle watermark to `/api/session/{session}/view`.
 
 At least one `localModels` entry or `catalog` is required. Create a session with
 `POST /api/session` and an optional `model` selected from the allowlist.
-Submit `{ text, id?, delivery? }` to `POST /api/session/{session}/prompt`.
+Submit `{ text, id?, delivery?, files?, agents? }` to `POST /api/session/{session}/prompt`.
 Admission is durable and duplicate user message IDs preserve the first input.
 Each prompt is delivered in a separate transaction. A steered prompt joins a run
 under way after its current tool step. Otherwise steered prompts precede queued
@@ -205,8 +205,30 @@ before every model call. A change is added to the conversation, so the start of
 the request stays the same and cached. Reading a file adds the instruction
 files between it and the project's folder, once per session.
 
-Compared with the main server, formatters do not run after a change, images and
-PDFs are refused, and `machine:` and `skill://` paths are unknown.
+Compared with the main server, formatters do not run after a change, and `machine:`
+and `skill://` paths are unknown.
+
+#### Files and images
+
+`files` holds up to 100 entries of the form `{ uri, name?, description?, mention?, source? }`.
+An address is `file:` (with `?start=` and `end=` for some lines), `data:`, or `media:` and the
+hash of a file already sent. Each is at most 20 MB and is read when the prompt arrives. A
+mistake refuses the whole prompt. Text files and folder listings are written into the message.
+Images, PDFs and recordings are shown to the model, and other files are only named. `read` and
+MCP servers can return images, PDFs and recordings too.
+
+What a file is comes from its content. Images over 2000 pixels or 5 MB are made smaller, large
+opaque PNGs become JPEGs when that is lighter, and BMPs are converted. The catalog says what a
+model accepts, or `media: ["image", "pdf"]` in the `catalog` of a launch model. Otherwise the
+model is told it cannot see the file. Files are stored once by content in `<dataDir>/blobs`.
+
+One request carries at most 20 MB of files, as base64, and 50 of them. Past that, the older half
+is replaced by a line of text, and the newest message is always whole. The main server learns
+these limits from refusals instead.
+
+Compared with the main server, a PDF that needs a password is not recognized, the model is not
+told where a pasted file is stored, `skills` are refused, and files stay after their messages
+are gone.
 
 `shell` runs a command with the user's shell, or zsh or bash when that is fish
 or nu, in its own process group and without a terminal. The script is split into
@@ -395,8 +417,8 @@ and `disconnect`, change servers until the restart. `mcp.status.changed`,
 Compared with the main server, `identity` is refused with a message, `codemode`
 and `pool` change nothing (tools are always offered directly, one connection per
 project). Prompts, skills, events,
-apps and servers hosted by a client are not supported. Images and other media
-are saved to a file instead of shown to the model. Tool lists are not kept
+apps and servers hosted by a client are not supported. Files models
+cannot be shown are saved to a file. Tool lists are not kept
 between two starts.
 
 For macOS text-only sessions the supervisor can instead supply entries
@@ -489,7 +511,7 @@ Only models reached through OpenAI Responses, Anthropic, Google or OpenAI
 compatible APIs at a complete HTTPS address are kept. Providers with their own
 request code (OpenRouter, Amazon Bedrock, Azure, Vertex, Mistral and others),
 GitHub Copilot, free models without an account, speeds and modes such as
-`-fast`, promotions, reasoning variants, image input and the list ChatGPT
+`-fast`, promotions, reasoning variants and the list ChatGPT
 returns for one account are not supported yet. `catalog.port` replaces
 models.dev with a loopback port, for fixtures.
 

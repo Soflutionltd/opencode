@@ -210,6 +210,12 @@ pub struct Prompt {
     id: Option<String>,
     text: String,
     delivery: Option<String>,
+    #[serde(default)]
+    files: Vec<super::attach::File>,
+    #[serde(default)]
+    agents: Vec<super::attach::Named>,
+    #[serde(default)]
+    skills: Vec<Value>,
 }
 
 pub async fn prompt(
@@ -222,10 +228,24 @@ pub async fn prompt(
     let mid = key(input.id, "msg")?;
     let delivery = input.delivery.unwrap_or_else(|| "steer".into());
     if !matches!(delivery.as_str(), "steer" | "queue")
-        || input.text.trim().is_empty()
+        || input.text.trim().is_empty() && input.files.is_empty()
         || input.text.len() > 128 * 1024
     {
         return Err(invalid());
+    }
+    if !input.skills.is_empty() {
+        let message = "Skills are not available on this server yet";
+        return Err(Failure(
+            StatusCode::BAD_REQUEST,
+            json!({"_tag":"InvalidRequestError","message":message,"field":"skills"}),
+        ));
+    }
+    let mut payload = json!({"text":input.text});
+    if !input.files.is_empty() {
+        payload["files"] = super::attach::prepare(&host, input.files).await?.into();
+    }
+    if !input.agents.is_empty() {
+        payload["agents"] = json!(input.agents);
     }
     // Once an admission starts, losing the HTTP client must not lose the wake.
     tokio::spawn(async move {
@@ -235,7 +255,7 @@ pub async fn prompt(
             &host,
             sid,
             mid,
-            input.text,
+            payload,
             delivery,
             input.metadata,
         )
@@ -252,7 +272,7 @@ pub async fn admit(
     host: &Shared,
     sid: String,
     mid: String,
-    text: String,
+    payload: Value,
     delivery: String,
     selection: Option<Selection>,
 ) -> Result<Value, Failure> {
@@ -283,15 +303,17 @@ pub async fn admit(
                     ));
                 }
             }
-            db.admit_native(&owner, &mid, &text, &delivery)
-                .map_err(|_| unavailable())?
-                .ok_or_else(|| {
-                    super::failure(
-                        StatusCode::CONFLICT,
-                        "ConflictError",
-                        "Message already belongs to another session",
-                    )
-                })
+            let admission = db.admit_native(&owner, &mid, payload, &delivery);
+            let admission = admission.map_err(|_| unavailable())?;
+            let mut admission = admission.ok_or_else(|| {
+                super::failure(
+                    StatusCode::CONFLICT,
+                    "ConflictError",
+                    "Message already belongs to another session",
+                )
+            })?;
+            super::message::restore_files(db, &mut admission.item["payload"])?;
+            Ok(admission)
         })
         .await?;
     if let Some(record) = admission.enqueued {
@@ -888,6 +910,30 @@ pub fn skipped(input: &Value, reason: &str) -> Value {
     json!({"status":"error","input":input,"error":{"type":"unknown","message":reason},"content":[{"type":"text","text":reason}]})
 }
 
+/// What stands for a file the model is not shown.
+pub fn refusal(item: &Value, accepted: bool) -> Option<String> {
+    if let Some(text) = item["text"].as_str() {
+        return Some(text.into());
+    }
+    if accepted {
+        return None;
+    }
+    let kind = kind(item["mime"].as_str().unwrap_or_default());
+    let name = item["name"].as_str();
+    let name = name.map_or_else(|| kind.to_owned(), |name| format!("\"{name}\""));
+    Some(format!(
+        "ERROR: Cannot read {name} (this model does not support {kind} input). Inform the user."
+    ))
+}
+
+/// As the catalog names what a model accepts.
+pub fn kind(mime: &str) -> &str {
+    match mime.split_once('/') {
+        Some((kind @ ("image" | "audio" | "video"), _)) => kind,
+        _ => "pdf",
+    }
+}
+
 /// The conversation for models that only take system text at its start.
 fn plain(step: &Step, prompt: Option<&str>) -> Vec<Value> {
     let start = prompt.map(|prompt| {
@@ -896,7 +942,21 @@ fn plain(step: &Step, prompt: Option<&str>) -> Vec<Value> {
     });
     let rest = step.messages.iter().map(|message| {
         if message["role"] != "system" {
-            return message.clone();
+            let mut own = json!({"role":message["role"],"content":message["content"]});
+            for name in ["tool_calls", "tool_call_id"] {
+                if !message[name].is_null() {
+                    own[name] = message[name].clone();
+                }
+            }
+            // These connections carry text only.
+            let media = message["media"].as_array().into_iter().flatten();
+            let missing = media.map(|item| refusal(item, false).unwrap_or_default());
+            let missing = missing.collect::<Vec<_>>().join("\n");
+            if !missing.is_empty() {
+                let text = message["content"].as_str().unwrap_or_default();
+                own["content"] = format!("{text}\n\n{missing}").trim_start().into();
+            }
+            return own;
         }
         let text = message["content"].as_str().unwrap_or_default();
         let text = text

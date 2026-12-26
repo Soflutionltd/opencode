@@ -17,6 +17,9 @@ pub struct Catalog {
     /// Zero when only the window is known.
     #[serde(default)]
     input: u32,
+    /// What the model can be shown besides text: `image`, `pdf`, `audio`, `video`.
+    #[serde(default)]
+    pub(super) media: Vec<String>,
     #[serde(skip)]
     name: Option<String>,
     #[serde(skip)]
@@ -72,6 +75,7 @@ impl From<super::catalog::Model> for Catalog {
                 .unwrap_or(std::num::NonZeroU32::MIN),
             output: model.output,
             input: model.input,
+            media: model.media,
             name: Some(model.name),
             family: model.family,
             status: Some(model.status),
@@ -102,11 +106,14 @@ fn model(host: &Shared, entry: &super::generate::Endpoint) -> Result<Value, supe
         Some(_) => "Claude",
         None => catalog.name.as_ref().unwrap_or(&entry.id),
     };
+    let inputs = ["text"].into_iter();
+    let inputs = inputs.chain(catalog.media.iter().map(String::as_str));
+    let inputs = inputs.collect::<Vec<_>>();
     let mut info = json!({"id":entry.id,"modelID":entry.id,"providerID":entry.provider,
         "time":{"released":catalog.released},"limit":{"context":catalog.context,"output":catalog.output},"cost":catalog.cost,
         "type":"chat","name":name,"enabled":true,"status":catalog.status.as_deref().unwrap_or("active"),
         "variants":[{"id":"default"}],
-        "capabilities":{"tools":(!host.sources.is_empty() || host.tools.is_some()) && entry.callable(),"input":["text"],"output":["text"]}});
+        "capabilities":{"tools":(!host.sources.is_empty() || host.tools.is_some()) && entry.callable(),"input":inputs,"output":["text"]}});
     if catalog.input > 0 {
         info["limit"]["input"] = json!(catalog.input);
     }

@@ -1,6 +1,6 @@
 //! Single-owner native sessions. Never open an existing desktop profile for writing.
 use super::{
-    Store,
+    Store, attached,
     compaction::{self, Checkpoint},
     instructions::{self, Guidance},
     recovery,
@@ -196,6 +196,10 @@ fn deliver(
     body["time"] = json!({"created":created});
     let recorded = event(db, sid, "session.inbox.delivered", at, &json!({"id":mid}))?;
     message(db, sid, &mid, &kind, recorded.seq, at, body)?;
+    db.execute(
+        "UPDATE blob_ref_v2 SET seq=? WHERE session_id=? AND message_id=?",
+        params![recorded.seq, sid, mid],
+    )?;
     db.execute("DELETE FROM session_inbox WHERE id=?", [&mid])?;
     Ok((recorded, mid))
 }
@@ -495,9 +499,13 @@ impl Store {
         &mut self,
         sid: &str,
         mid: &str,
-        text: &str,
+        mut payload: Value,
         delivery: &str,
     ) -> Result<Option<Admission>> {
+        // Written first: a file nothing names is harmless, a name without its file is not.
+        let files = payload.get_mut("files").and_then(Value::as_array_mut);
+        let files = files.into_iter().flatten();
+        let kept = attached::keep(self.1.as_deref(), files)?;
         let tx = self.0.transaction()?;
         let existing=tx.query_row("SELECT session_id,type FROM session_inbox WHERE id=?1 UNION ALL SELECT session_id,type FROM session_message WHERE id=?1",[mid],|r|Ok((r.get::<_,String>(0)?,r.get::<_,String>(1)?))).optional()?;
         if let Some((owner, kind)) = existing {
@@ -511,7 +519,10 @@ impl Store {
                 enqueued: None,
             }));
         }
-        let admission = enqueue(&tx, sid, mid, "user", &json!({"text":text}), delivery, true)?;
+        let admission = enqueue(&tx, sid, mid, "user", &payload, delivery, true)?;
+        if let Some(recorded) = &admission.enqueued {
+            attached::link(&tx, sid, mid, recorded.seq, &kept)?;
+        }
         tx.commit()?;
         Ok(Some(admission))
     }
@@ -610,8 +621,12 @@ impl Store {
                 } else {
                     "user"
                 };
-                step.messages
-                    .push(json!({"role":role,"content":value["text"]}));
+                let (text, media) = attached::user(value);
+                let mut told = json!({"role":role,"content":text});
+                if !media.is_empty() {
+                    told["media"] = media.into();
+                }
+                step.messages.push(told);
                 step.ids.push(row.id);
                 continue;
             }
@@ -642,11 +657,18 @@ impl Store {
                     same: value["model"] == model && value["agent"] == *agent,
                 });
             }
-            step.messages.extend(tools.iter().map(
-                |part| json!({"role":"tool","tool_call_id":part["id"],"content":result_text(part)}),
-            ));
+            step.messages.extend(tools.iter().map(|part| {
+                let mut told =
+                    json!({"role":"tool","tool_call_id":part["id"],"content":result_text(part)});
+                let media = attached::returned(part);
+                if !media.is_empty() {
+                    told["media"] = media.into();
+                }
+                told
+            }));
             step.ids.resize(step.messages.len(), row.id);
         }
+        self.load(&mut step.messages)?;
         step.model = model;
         step.agent = agent;
         Ok(step)
@@ -669,6 +691,12 @@ impl Store {
             usage,
             open,
         } = settled;
+        let returned = parts.iter_mut().flat_map(|part| {
+            let content = part.pointer_mut("/state/content");
+            let content = content.and_then(Value::as_array_mut).into_iter().flatten();
+            content.filter(|item| item["type"] == "file")
+        });
+        let kept = attached::keep(self.1.as_deref(), returned)?;
         let tx = self.0.transaction()?;
         let at = now();
         let mut noted = Vec::new();
@@ -696,15 +724,9 @@ impl Store {
         if let Some(native) = replay {
             body["replay"] = native;
         }
-        message(
-            &tx,
-            sid,
-            mid,
-            "assistant",
-            seq.ok_or(rusqlite::Error::InvalidQuery)?,
-            at,
-            body,
-        )?;
+        let seq = seq.ok_or(rusqlite::Error::InvalidQuery)?;
+        message(&tx, sid, mid, "assistant", seq, at, body)?;
+        attached::link(&tx, sid, mid, seq, &kept)?;
         let (ended, spent) = usage::step(&tx, sid, mid, "tool-calls", &usage, at)?;
         noted.push(ended);
         if let Some(mut notice) = notice {
@@ -812,9 +834,15 @@ mod tests {
         store
             .create_native(sid, "example", &json!({"id":"model","providerID":"local"}))
             .unwrap();
-        store.admit_native(sid, "msg_a", "alpha", "steer").unwrap();
-        store.admit_native(sid, "msg_b", "beta", "queue").unwrap();
-        store.admit_native(sid, "msg_c", "gamma", "steer").unwrap();
+        store
+            .admit_native(sid, "msg_a", json!({"text":"alpha"}), "steer")
+            .unwrap();
+        store
+            .admit_native(sid, "msg_b", json!({"text":"beta"}), "queue")
+            .unwrap();
+        store
+            .admit_native(sid, "msg_c", json!({"text":"gamma"}), "steer")
+            .unwrap();
         let step = store.next_native(sid, None).unwrap().unwrap();
         assert_eq!(step.messages.len(), 1);
         assert_eq!(step.messages[0]["content"], "alpha");

@@ -3,6 +3,7 @@
 mod access;
 mod accounts;
 mod agents;
+mod attach;
 mod auth;
 mod blobs;
 mod builtin;
@@ -40,7 +41,7 @@ use arccode_server::Store;
 use auth::Auth;
 use axum::{
     Json, Router,
-    extract::{Path, Request, State},
+    extract::{DefaultBodyLimit, Path, Request, State},
     http::{HeaderMap, StatusCode, header},
     middleware::{self, Next},
     response::{IntoResponse, Response},
@@ -368,7 +369,10 @@ fn router(host: Shared) -> Router {
             .route("/api/session/{session}/view", post(edits::view))
             .route("/api/session/{session}/agent", post(agents::change))
             .route("/api/session/{session}/model", post(agents::change_model))
-            .route("/api/session/{session}/prompt", post(interactive::prompt))
+            .route(
+                "/api/session/{session}/prompt",
+                post(interactive::prompt).layer(DefaultBodyLimit::max(attach::BODY)),
+            )
             .route("/api/session/{session}/compact", post(interactive::compact))
             .route(
                 "/api/session/{session}/interrupt",

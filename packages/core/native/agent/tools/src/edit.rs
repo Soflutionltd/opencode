@@ -40,6 +40,7 @@ fn replace(
         output: Some(Output {
             text,
             metadata: json!({"files":[diff]}),
+            media: None,
         }),
     }
 }

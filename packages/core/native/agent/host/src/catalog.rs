@@ -66,6 +66,8 @@ pub struct Model {
     pub context: u32,
     /// The longest prompt, when it is less than the window. Zero when unknown.
     pub input: u32,
+    /// What it can be shown besides text.
+    pub media: Vec<String>,
     /// Zero when unknown.
     pub output: u32,
     pub tools: bool,
@@ -402,6 +404,12 @@ fn model(source: SourceModel) -> Option<Model> {
     let (api, base) = recommended
         .and_then(speaks)
         .or_else(|| source.api.values().find_map(speaks))?;
+    let kinds = ["image", "pdf", "audio", "video"].into_iter();
+    let accepted = |kind: &&str| {
+        let mut inputs = source.modalities.input.iter();
+        inputs.any(|input| input.starts_with(kind))
+    };
+    let media = kinds.filter(accepted).map(String::from).collect();
     let context = source.limit.context.filter(|size| *size >= 1.0)? as u32;
     let released = chrono::NaiveDate::parse_from_str(&source.release_date, "%Y-%m-%d");
     let released = released.ok().and_then(|day| day.and_hms_opt(0, 0, 0));
@@ -414,6 +422,7 @@ fn model(source: SourceModel) -> Option<Model> {
         released: released.map_or(0, |at| at.and_utc().timestamp_millis()),
         context,
         input: source.limit.input.unwrap_or_default() as u32,
+        media,
         output: (source.limit.output.unwrap_or_default() as u32).min(context),
         tools: source.capabilities.tools.supported,
         status: match source.status.as_deref() {

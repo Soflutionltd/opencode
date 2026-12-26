@@ -1,6 +1,6 @@
 //! What naming a session needs, and the name it gets.
 use super::{
-    Store,
+    Store, attached,
     conversation::{Recorded, event, now},
 };
 use rusqlite::{OptionalExtension, Result, params};
@@ -40,7 +40,12 @@ impl Store {
             let user = row.get::<_, String>(0)? == "user";
             let data: Value = serde_json::from_str(&row.get::<_, String>(1)?).map_err(invalid)?;
             if user {
-                said.push(("User", data["text"].as_str().unwrap_or_default().to_owned()));
+                let mut text = data["text"].as_str().unwrap_or_default().to_owned();
+                if text.trim().is_empty() {
+                    let files = data["files"].as_array().into_iter().flatten();
+                    text = files.map(attached::named).collect::<Vec<_>>().join("\n");
+                }
+                said.push(("User", text));
                 continue;
             }
             let parts = data["content"].as_array().into_iter().flatten();

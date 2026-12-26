@@ -204,6 +204,7 @@ impl Patch {
         batch.output = Some(Output {
             text: summary.join("\n"),
             metadata: json!({"files":Value::Array(records)}),
+            media: None,
         });
         Ok(Change {
             ask: Ask {

@@ -251,8 +251,13 @@ fn older_history_without_identity_is_not_silently_bound() {
     let db = || arccode_server::Store::interactive(&profile, home.path(), home.path()).unwrap();
     let model = json!({"id":"default","providerID":"claude"});
     db().create_native("ses_old", "existing", &model).unwrap();
-    db().admit_native("ses_old", "msg_old", "private", "steer")
-        .unwrap();
+    db().admit_native(
+        "ses_old",
+        "msg_old",
+        serde_json::json!({"text":"private"}),
+        "steer",
+    )
+    .unwrap();
     db().next_native("ses_old", None).unwrap().unwrap();
     rusqlite::Connection::open(&profile)
         .unwrap()

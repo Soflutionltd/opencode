@@ -1,6 +1,7 @@
 //! File-backed server storage. The host migrates the database before opening this connection.
 #![forbid(unsafe_code)]
 
+pub mod attached;
 pub mod blobs;
 pub mod catalog;
 pub mod compaction;

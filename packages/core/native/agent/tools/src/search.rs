@@ -187,6 +187,7 @@ impl Glob {
         Ok(Output {
             text: lines.join("\n"),
             metadata: json!({"count":count,"truncated":truncated}),
+            media: None,
         })
     }
 }
@@ -422,5 +423,6 @@ fn render(found: &[Match], truncated: bool) -> Output {
     Output {
         text: out,
         metadata: json!({"matches":found.len(),"truncated":cut}),
+        media: None,
     }
 }

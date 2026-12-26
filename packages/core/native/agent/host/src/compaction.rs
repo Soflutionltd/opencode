@@ -122,7 +122,23 @@ fn weigh(message: &Value) -> u64 {
         let part = |name: &str| call["function"][name].as_str().unwrap_or_default();
         tokens(&format!("{}{}", part("name"), part("arguments")))
     });
-    tokens(message["content"].as_str().unwrap_or_default()) + calls.sum::<u64>()
+    let media = message["media"].as_array().into_iter().flatten();
+    let own = tokens(message["content"].as_str().unwrap_or_default());
+    own + calls.sum::<u64>() + media.map(picture).sum::<u64>()
+}
+
+/// About what a file costs. Recordings are counted by their size.
+fn picture(item: &Value) -> u64 {
+    if let Some(text) = item["text"].as_str() {
+        return tokens(text);
+    }
+    let size = item["data"].as_str().map_or(0, str::len) as u64;
+    match interactive::kind(item["mime"].as_str().unwrap_or_default()) {
+        "image" => 1_500,
+        "video" => size.div_ceil(500).max(1_500),
+        "audio" => size.div_ceil(650),
+        _ => 2_000,
+    }
 }
 
 fn around(step: &Step, frame: &Frame) -> u64 {
@@ -174,7 +190,15 @@ fn clip(text: &str) -> String {
 /// One message as lines of a transcript. Empty for what the level leaves out.
 fn flatten(message: &Value, level: usize) -> String {
     let role = message["role"].as_str().unwrap_or_default();
+    let media = message["media"].as_array().into_iter().flatten();
+    let names = media.map(arccode_server::attached::named);
+    let names = names.collect::<Vec<_>>().join("\n");
     let content = message["content"].as_str().unwrap_or_default();
+    let content = &match (content, names.as_str()) {
+        (content, "") => content.to_owned(),
+        ("", names) => names.to_owned(),
+        (content, names) => format!("{content}\n{names}"),
+    };
     if role == "system" || level == OMITTED || level >= USER_ONLY && role != "user" {
         return String::new();
     }

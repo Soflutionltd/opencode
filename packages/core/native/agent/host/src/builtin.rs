@@ -71,10 +71,14 @@ pub async fn execute(
         };
     }
     match run(host, sid, mid, root, call).await {
-        Ok(output) => Ok(
-            json!({"status":"completed","input":call.input,"metadata":output.metadata,
-            "content":[{"type":"text","text":output.text}]}),
-        ),
+        Ok(output) => {
+            let shown = output.media.iter().map(super::attach::shown);
+            let content = [json!({"type":"text","text":output.text})];
+            let content = content.into_iter().chain(shown).collect::<Vec<_>>();
+            Ok(
+                json!({"status":"completed","input":call.input,"metadata":output.metadata,"content":content}),
+            )
+        }
         Err(Halt::Refused(reason)) => Ok(skipped(&call.input, &reason)),
         Err(Halt::Ended(failure)) => Err(failure),
     }

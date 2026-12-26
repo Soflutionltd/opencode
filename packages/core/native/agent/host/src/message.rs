@@ -275,7 +275,8 @@ pub async fn list(
     .await
 }
 
-fn restore_files(db: &Store, item: &mut Value) -> Result<(), Failure> {
+/// Puts the content of attached files back in place of its hash.
+pub fn restore_files(db: &Store, item: &mut Value) -> Result<(), Failure> {
     if let Some(files) = item.get_mut("files") {
         for file in files.as_array_mut().ok_or_else(unavailable)? {
             media::restore(db, file, false)?;

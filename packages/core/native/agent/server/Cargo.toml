@@ -1,16 +1,18 @@
 [package]
 name = "arccode-server"
-version = "0.0.80"
+version = "0.0.81"
 edition = "2024"
 publish = false
 license = "MIT"
 
 [dependencies]
+base64 = "0.23"
 getrandom = "0.4"
 rusqlite = { version = "0.44", default-features = false, features = ["cache"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = { version = "1", features = ["raw_value"] }
 sha2 = "0.10"
+url = "2"
 
 [target.'cfg(unix)'.dependencies]
 rustix = { version = "1.1", features = ["fs"] }

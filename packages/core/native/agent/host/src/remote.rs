@@ -5,16 +5,17 @@ use super::{
     compaction::Size,
     connect::{Access, Plan},
     generate,
-    interactive::Frame,
+    interactive::{Frame, kind, refusal},
     usage,
 };
 use arccode_server::{conversation::Step, usage::Usage};
 use axum::http::StatusCode;
 use opencode_ai::transport::{TransportError, middleware_fn};
 use opencode_ai::{
-    AiError, AiErrorReason, AssistantMessage, Client, FinishReason, HttpOptions, Message, Model,
-    Request, ReqwestTransport, Secret, StreamEvent, SystemPart, TextPart, Timeout, TimeoutConfig,
-    ToolCallPart, ToolDefinition, ToolResultPart, ToolResultValue,
+    AiError, AiErrorReason, AssistantMessage, Client, FinishReason, HttpOptions, MediaAsset,
+    MediaPart, Message, Model, Request, ReqwestTransport, Secret, StreamEvent, SystemPart,
+    TextPart, Timeout, TimeoutConfig, ToolCallPart, ToolDefinition, ToolResultContentPart,
+    ToolResultPart, ToolResultValue, UserContentPart,
     providers::{
         anthropic::Anthropic, google::Google, openai::OpenAi, openai_compatible::OpenAiCompatible,
     },
@@ -161,6 +162,20 @@ impl Remote {
         }
     }
 
+    /// Whether the model can be shown a file. Not every connection carries recordings.
+    fn takes(&self, endpoint: &generate::Endpoint, mime: &str) -> bool {
+        let kind = kind(mime);
+        let carried = match kind {
+            "audio" => matches!(self.api, Api::Google | Api::Openai),
+            "video" => self.api == Api::Google,
+            _ => true,
+        };
+        // xAI refuses the whole conversation for a GIF.
+        let foreign = endpoint.provider == "xai" && mime == "image/gif";
+        let known = endpoint.catalog.as_ref();
+        carried && !foreign && known.is_some_and(|own| own.media.iter().any(|own| own == kind))
+    }
+
     /// One stateless answer without tools or history.
     pub async fn text(
         &self,
@@ -189,7 +204,8 @@ impl Remote {
         let system = system.filter(|text| !text.is_empty()).map(SystemPart::new);
         let request = Request::messages(
             self.model(access, &endpoint.provider, &endpoint.id),
-            history(step).ok_or_else(|| rejected(endpoint, "invalid_history"))?,
+            history(step, |mime| self.takes(endpoint, mime))
+                .ok_or_else(|| rejected(endpoint, "invalid_history"))?,
         )
         .system_parts(system)
         .tools(frame.tools.definitions.iter().map(definition));
@@ -354,12 +370,47 @@ fn definition(tool: &Value) -> ToolDefinition {
 }
 
 /// Rebuild history, replaying the provider's own message where one was stored.
-fn history(step: &Step) -> Option<Vec<Message>> {
+fn history(step: &Step, takes: impl Fn(&str) -> bool) -> Option<Vec<Message>> {
     let mut names = std::collections::BTreeMap::new();
     let mut messages = Vec::with_capacity(step.messages.len());
+    // The files of a message, each with what stands for it when the model is not shown it.
+    let media = |message: &Value| {
+        let media = message["media"].as_array().cloned().unwrap_or_default();
+        let shown = media.into_iter().map(|item| {
+            let mime = item["mime"].as_str().unwrap_or_default();
+            let refused = refusal(&item, takes(mime));
+            (item, refused)
+        });
+        shown.collect::<Vec<_>>()
+    };
     for (index, message) in step.messages.iter().enumerate() {
         match message["role"].as_str()? {
-            "user" => messages.push(Message::user(message["content"].as_str()?)),
+            "user" => {
+                let text = message["content"].as_str()?;
+                let mut parts = Vec::new();
+                let files = media(message);
+                if !text.is_empty() || files.is_empty() {
+                    parts.push(text.into());
+                }
+                for (item, refused) in files {
+                    if let Some(label) = item["label"].as_str() {
+                        parts.push(label.into());
+                    }
+                    parts.push(match refused {
+                        Some(text) => text.into(),
+                        None => {
+                            let asset = MediaAsset::from_base64(
+                                item["data"].as_str()?,
+                                item["mime"].as_str()?,
+                            );
+                            let mut part = MediaPart::new(asset);
+                            part.filename = item["name"].as_str().map(String::from);
+                            UserContentPart::Media(part)
+                        }
+                    });
+                }
+                messages.push(Message::user_parts(parts));
+            }
             "system" => messages.push(Message::system(message["content"].as_str()?)),
             "assistant" => {
                 let assistant = match step.replay.get(&index) {
@@ -373,10 +424,36 @@ fn history(step: &Step) -> Option<Vec<Message>> {
             }
             "tool" => {
                 let id = message["tool_call_id"].as_str()?;
+                let text = message["content"].as_str()?;
+                let mut content = Vec::new();
+                for (item, refused) in media(message) {
+                    content.push(match refused {
+                        Some(text) => ToolResultContentPart::Text { text },
+                        None => {
+                            let mime = item["mime"].as_str()?;
+                            let data = item["data"].as_str()?;
+                            ToolResultContentPart::File {
+                                uri: Some(format!("data:{mime};base64,{data}")),
+                                data: None,
+                                mime: mime.into(),
+                                filename: item["name"].as_str().map(String::from),
+                            }
+                        }
+                    });
+                }
+                let result = if content.is_empty() {
+                    ToolResultValue::text(text)
+                } else {
+                    if !text.is_empty() {
+                        let text = text.into();
+                        content.insert(0, ToolResultContentPart::Text { text });
+                    }
+                    ToolResultValue::Content { value: content }
+                };
                 messages.push(Message::tool(ToolResultPart::new(
                     id,
                     names.get(id)?,
-                    ToolResultValue::text(message["content"].as_str()?),
+                    result,
                 )));
             }
             _ => return None,

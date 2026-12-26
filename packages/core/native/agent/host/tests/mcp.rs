@@ -55,6 +55,7 @@ while IFS= read -r line; do
     *'"text":"fail"'*) say "{\"jsonrpc\":\"2.0\",\"id\":$id,\"result\":{\"isError\":true,\"content\":[{\"type\":\"text\",\"text\":\"it failed\"}]}}";;
     *'"text":"hang"'*) ;;
     *'"text":"picture"'*) say "{\"jsonrpc\":\"2.0\",\"id\":$id,\"result\":{\"content\":[{\"type\":\"image\",\"data\":\"aGk=\",\"mimeType\":\"image/png\"}]}}";;
+    *'"text":"photo"'*) say "{\"jsonrpc\":\"2.0\",\"id\":$id,\"result\":{\"content\":[{\"type\":\"image\",\"data\":\"iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkYPhfDwAChwGA60e6kgAAAABJRU5ErkJggg==\",\"mimeType\":\"image/png\"}]}}";;
     *'"text":"long"'*) say "{\"jsonrpc\":\"2.0\",\"id\":$id,\"result\":{\"content\":[{\"type\":\"text\",\"text\":\"$(printf 'x%.0s' $(seq 60000))\"}]}}";;
     *'"text":"grow"'*)
       tools='{"name":"echo","inputSchema":{"type":"object"}},{"name":"second","inputSchema":{"type":"object"}}'
@@ -291,7 +292,7 @@ fn state(messages: &Value, index: usize) -> &Value {
 async fn approved_calls_reach_the_server_and_mistakes_reach_the_model() {
     let fixture = fixture(json!({"GREETING":"bonjour"}), "legacy").await;
     let mut server = Server::open(&fixture.home, &fixture.config);
-    for text in ["hello", "fail", "picture", "long", "grow"] {
+    for text in ["hello", "fail", "picture", "long", "grow", "photo"] {
         fixture.call(text);
     }
     server.ask("ses_calls").await;
@@ -299,7 +300,7 @@ async fn approved_calls_reach_the_server_and_mistakes_reach_the_model() {
     assert_eq!(request["action"], "My_fixture_echo");
     assert_eq!(request["resources"], json!(["*"]));
     assert_eq!(request["metadata"]["arcMcp"], "My fixture.echo");
-    for _ in 0..4 {
+    for _ in 0..5 {
         server.decide("ses_calls", "once").await;
     }
     let messages = server.settle("ses_calls").await;
@@ -317,6 +318,14 @@ async fn approved_calls_reach_the_server_and_mistakes_reach_the_model() {
     assert!(shown(4).len() < 60_000 && shown(4).contains("full output saved to"));
     assert_eq!(state(&messages, 4)["metadata"]["truncated"], true);
     assert_eq!(shown(5), r#"{"grown":true}"#);
+    // An image is kept as one, whatever this model can be shown.
+    let photo = &state(&messages, 6)["content"][0];
+    assert_eq!(
+        (&photo["type"], &photo["mime"]),
+        (&json!("file"), &json!("image/png"))
+    );
+    let told = fixture.log.lock().unwrap()[6]["messages"].to_string();
+    assert!(told.contains("does not support image input"), "{told}");
 
     // The malformed tool was left out, and the new one is offered from the next prompt at the latest.
     {
