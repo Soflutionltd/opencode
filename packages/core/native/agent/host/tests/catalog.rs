@@ -1,7 +1,7 @@
 //! The model catalog against a local stand-in for models.dev.
 use axum::{
     Json, Router,
-    http::{StatusCode, header},
+    http::{HeaderMap, StatusCode, header},
     routing::{get, post},
 };
 use serde_json::{Value, json};
@@ -24,12 +24,17 @@ fn model(id: &str, day: &str, sdk: &str) -> Value {
 
 fn source() -> Value {
     let sdk = "openai/responses";
+    let mut old = model("old", "2026-01-01", sdk);
+    old["cost"]["multipliers"] =
+        json!([{"when":{"service_tier":{"equals":"priority"}},"factor":2.5}]);
+    old["experimental"]["modes"]["fast"] =
+        json!({"service_tier":"priority","body":{"service_tier":"priority"}});
     json!({
         "openai":{"id":"openai","name":"OpenAI","env":["OPENAI_API_KEY"],"models":{
-            "old":model("old","2026-01-01",sdk),"new":model("new","2026-09-01",sdk)}},
+            "old":old,"new":model("new","2026-09-01",sdk)}},
         "example":{"id":"example","name":"Example AI","env":["EXAMPLE_KEY"],"models":{
             "chatty":model("chatty","2026-05-01","openai-compatible")}},
-        "openai-codex":{"id":"openai-codex","name":"Codex","env":[],"models":{"old":{}}}
+        "openai-codex":{"id":"openai-codex","name":"Codex","env":[],"models":{"old":{"id":"old","modalities":{"input":["text","image/png"]}}}}
     })
 }
 
@@ -42,7 +47,7 @@ struct Server {
 impl Server {
     fn open(home: &Path, port: u16, variable: Option<&str>) -> Self {
         let config = json!({"database":home.join("interactive.sqlite"),"dataDir":home,"password":PASSWORD,
-            "catalog":{"port":port},"interactive":{"directory":home,"tools":true,"config":{}}});
+            "catalog":{"port":port},"signInPort":port,"interactive":{"directory":home,"tools":true,"config":{}}});
         let mut command = Command::new(env!("CARGO_BIN_EXE_arccode-server"));
         command.env_clear().env("HOME", home).current_dir(home);
         if let Some(name) = variable {
@@ -132,7 +137,12 @@ async fn models_follow_the_catalog_and_the_accounts() {
     server
         .post("integration/openai/connect/key", key.clone())
         .await;
-    assert_eq!(server.models().await, ["new", "old"]);
+    assert_eq!(server.models().await, ["new", "old", "old-fast"]);
+    let fast = server.get("model").await[2].take();
+    assert_eq!(fast["name"], "Model old Fast");
+    assert_eq!(fast["modelID"], "old");
+    assert_eq!(fast["body"]["service_tier"], "priority");
+    assert_eq!(fast["cost"][0]["output"], 37.5);
     assert_eq!(server.get("provider").await[0]["name"], "OpenAI");
     let first = server.get("model").await[0].take();
     assert_eq!(first["name"], "Model new");
@@ -154,6 +164,9 @@ async fn models_follow_the_catalog_and_the_accounts() {
     let account = json!({"integrationID":"openai","value":account});
     server.post("credential", account).await;
     assert_eq!(server.models().await, ["old"]);
+    let own = server.get("model").await[0].take();
+    assert_eq!(own["cost"], json!([]));
+    assert_eq!(own["capabilities"]["input"], json!(["text", "image"]));
     server.post("integration/example/connect/key", key).await;
     let models = server.get("model").await;
     assert_eq!(models[0]["id"], "chatty");
@@ -186,6 +199,8 @@ async fn a_conversation_thinks_as_hard_as_asked() {
     let port = listener.local_addr().unwrap().port();
     let mut own = model("gpt-6-a", "2026-09-01", "openai/responses");
     own["api"]["main"]["base_url"] = json!(format!("http://127.0.0.1:{port}/v1"));
+    own["experimental"]["modes"]["fast"] =
+        json!({"body":{"service_tier":"priority"},"headers":{"x-speed":"fast"}});
     own["capabilities"]["reasoning"] = json!({"supported":true,"effort":["low","medium","high"],
         "default":{"type":"effort","value":"medium"}});
     let catalog = json!({"example":{"id":"example","name":"Example AI","env":["EXAMPLE_KEY"],"models":{"gpt-6-a":own}}});
@@ -223,6 +238,21 @@ async fn a_conversation_thinks_as_hard_as_asked() {
     let asked = log.lock().unwrap()[0].clone();
     assert_eq!(asked["reasoning"]["effort"], "high", "{asked}");
     assert_eq!(asked["text"]["verbosity"], "low");
+
+    // A faster way to ask for a model is one of its names here, not for the provider.
+    let model = json!({"providerID":"example","id":"gpt-6-a-fast","variant":"low"});
+    let session = json!({"id":"ses_fast","title":"Mine","model":model});
+    server.post("session", session).await;
+    server
+        .post("session/ses_fast/prompt", json!({"text":"go"}))
+        .await;
+    server
+        .post("experimental/session/ses_fast/wait", json!({}))
+        .await;
+    let asked = log.lock().unwrap().last().unwrap().clone();
+    assert_eq!(asked["model"], "gpt-6-a");
+    assert_eq!(asked["service_tier"], "priority");
+    assert_eq!(asked["reasoning"]["effort"], "low");
 
     // One the model does not have is refused before anything is sent.
     let model = json!({"providerID":"example","id":"gpt-6-a","variant":"max"});
@@ -292,6 +322,50 @@ async fn models_of_this_computer_need_no_account() {
         .post("experimental/session/ses_near/wait", json!({}))
         .await;
     assert_eq!(log.lock().unwrap()[0]["model"], "small:4b");
+    drop(server);
+    task.abort();
+}
+
+#[tokio::test]
+async fn an_account_says_which_models_and_speeds_it_opens() {
+    let asked = Arc::new(Mutex::new(Vec::<String>::new()));
+    let heard = asked.clone();
+    let offers = move |headers: HeaderMap| async move {
+        let bearer = headers[header::AUTHORIZATION].to_str().unwrap().to_owned();
+        heard.lock().unwrap().push(bearer);
+        let own = |slug: &str, visibility: &str, tiers: Value| json!({"slug":slug,"visibility":visibility,"supported_in_api":true,"service_tiers":tiers});
+        Json(
+            json!({"models":[own("new","list",json!([])),own("old","hide",json!([{"id":"priority"}]))]}),
+        )
+    };
+    let app = Router::new()
+        .route(
+            "/experimental/v2.0/api.json",
+            get(|| async { Json(source()) }),
+        )
+        .route("/v1/models", get(offers));
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let task = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+    let home = tempfile::tempdir().unwrap();
+    let home = home.path().canonicalize().unwrap();
+    let server = Server::open(&home, port, None);
+    while server.get("integration").await == json!([]) {
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    let account = json!({"type":"oauth","methodID":"chatgpt-token-sharing","access":"own","refresh":"b",
+        "expires":4_000_000_000_000_i64});
+    let account = json!({"integrationID":"openai","value":account});
+    server.post("credential", account).await;
+    // The answer of the account replaces what the catalog supposes.
+    for _ in 0..500 {
+        if server.models().await == ["new"] {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    assert_eq!(server.models().await, ["new"]);
+    assert_eq!(asked.lock().unwrap()[0], "Bearer own");
     drop(server);
     task.abort();
 }

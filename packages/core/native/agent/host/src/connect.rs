@@ -1,6 +1,8 @@
 //! Connecting providers: keys, the ChatGPT sign-in and the accounts they save.
 use super::{
     Failure, Host, Reply, Shared,
+    api::Api,
+    catalog::Loaded,
     chatgpt::{self, Issuer, Method, Renewal, SignIn},
     claude, failure,
     generate::Endpoint,
@@ -8,7 +10,7 @@ use super::{
     loopback::{self, Outcome},
     mcp::oauth::{self, Target},
     policies::{Action, BLOCKED},
-    remote::Remote,
+    remote::{Remote, Traits},
     studio::Maker,
     terminal::Scope,
     unavailable,
@@ -48,6 +50,43 @@ pub struct Accounts {
     /// One per account being renewed or removed.
     turns: Mutex<BTreeMap<String, Arc<tokio::sync::Mutex<()>>>>,
     tasks: Mutex<JoinSet<()>>,
+    /// What each ChatGPT account says it opens, with the speeds of each model.
+    offers: Mutex<BTreeMap<String, Arc<Offers>>>,
+    /// Told when the account of OpenAI changes.
+    changed: tokio::sync::Notify,
+}
+
+type Offers = BTreeMap<String, Vec<String>>;
+/// How often an account is asked what it opens.
+const EVERY: Duration = Duration::from_secs(10 * 60);
+
+/// Keeps what the ChatGPT account opens current until the service stops. The catalog stands in until
+/// it answers.
+pub async fn follow(host: Shared) {
+    loop {
+        if let Some((key, offers)) = offers(&host).await {
+            let before = lock(&host.accounts.offers).insert(key, offers.clone());
+            if before != Some(offers) {
+                host.listed();
+            }
+        }
+        tokio::select! {
+            () = tokio::time::sleep(EVERY) => {}
+            () = host.accounts.changed.notified() => {}
+        }
+    }
+}
+
+async fn offers(host: &Shared) -> Option<(String, Arc<Offers>)> {
+    let saved = saved(host).await.ok()?;
+    let own = saved.iter().rfind(|item| item.integration == "openai")?;
+    if Method::of(&own.value) != Some(Method::Sharing) || rejected(&own.value) {
+        return None;
+    }
+    let remote = Remote::connected(Api::OPENAI, String::new(), "openai", Traits::default());
+    let access = enter(host, "openai", &remote, None, false).await.ok()?;
+    let offers = host.accounts.issuer.models(access.key.expose()).await?;
+    Some((own.id.clone(), Arc::new(offers)))
 }
 
 struct Attempt {
@@ -240,10 +279,9 @@ pub async fn saved(host: &Host) -> Result<Vec<Credential>, Failure> {
         .read(|db| db.credentials().map_err(|_| unavailable()))
         .await?;
     let own = saved.iter().rfind(|item| item.integration == "openai");
-    let signed = own.is_some_and(|item| Method::of(&item.value).is_some());
-    host.models
-        .signed
-        .store(signed, std::sync::atomic::Ordering::Relaxed);
+    let signed = own.and_then(|item| Method::of(&item.value));
+    let known = &host.models.signed;
+    *known.write().unwrap_or_else(PoisonError::into_inner) = signed;
     Ok(saved)
 }
 
@@ -347,6 +385,9 @@ impl Host {
             && let Some(claude) = &self.models.claude
         {
             claude.check(self);
+        }
+        if integration == "openai" {
+            self.accounts.changed.notify_one();
         }
         let body = json!({"integrationID":integration,"credentialID":next});
         self.feed.send("credential.switched", &body);
@@ -1119,8 +1160,8 @@ struct Opened {
     connected: BTreeSet<String>,
     /// Whether OpenCode's free models are used without an account.
     free: bool,
-    /// The kind of ChatGPT account, and what it opens when that is known.
-    plan: Option<(Method, Option<BTreeSet<String>>)>,
+    /// The kind of ChatGPT account, and what it says it opens when that is known.
+    plan: Option<(Method, Option<Arc<Offers>>)>,
 }
 
 impl Opened {
@@ -1148,22 +1189,36 @@ impl Opened {
                 free = true;
             }
         }
-        // A ChatGPT account opens some of OpenAI's models. An empty list is a mistake, not a refusal.
-        let listed = host.models.catalog.current();
-        let plan = active("openai").and_then(|item| Method::of(&item.value));
-        let plan = plan.map(|method| {
-            let list = match method {
-                Method::Sharing => "openai-chatgpt",
-                _ => "openai-codex",
-            };
-            let list = listed.plans.get(list).filter(|models| !models.is_empty());
-            (method, list.cloned())
+        let plan = active("openai").and_then(|item| {
+            let offers = lock(&host.accounts.offers).get(&item.id).cloned();
+            Some((Method::of(&item.value)?, offers))
         });
         Ok(Self {
             connected,
             free,
             plan,
         })
+    }
+
+    /// Whether the ChatGPT account opens a model of OpenAI, whose name for it can be another one.
+    fn covers(&self, listed: &Loaded, id: &str, model: &str) -> bool {
+        let Some((method, offers)) = &self.plan else {
+            return true;
+        };
+        let Some(offers) = offers else {
+            // Token sharing refuses the longest thinking.
+            let pro = *method == Method::Sharing && id.ends_with("-pro");
+            return !pro && listed.plans.get(method).is_none_or(|plan| plan.opens(id));
+        };
+        let Some(speeds) = offers.get(model) else {
+            return false;
+        };
+        let speed = id.strip_prefix(model).map(|rest| match rest {
+            "-fast" => "priority",
+            "-ultrafast" => "ultrafast",
+            _ => rest,
+        });
+        speed.is_some_and(|speed| speed.is_empty() || speeds.iter().any(|own| own == speed))
     }
 
     fn has(&self, integration: &str, free: bool) -> bool {
@@ -1178,7 +1233,7 @@ pub async fn ready(host: &Host) -> Result<Vec<Arc<Endpoint>>, Failure> {
     }
     let opened = Opened::read(host).await?;
     let mut entries = host.models.all(&host.setup);
-    let plan = opened.plan.as_ref().and_then(|(_, list)| list.as_ref());
+    let listed = host.models.catalog.current();
     let configured = host.models.configured(&host.setup.policies).len();
     let mut position = 0;
     entries.retain(|entry| {
@@ -1190,7 +1245,7 @@ pub async fn ready(host: &Host) -> Result<Vec<Arc<Endpoint>>, Failure> {
         let account = remote.and_then(|remote| remote.integration.as_deref());
         let allowed = position <= configured
             || account != Some("openai")
-            || plan.is_none_or(|models| models.contains(&entry.id));
+            || remote.is_none_or(|own| opened.covers(&listed, &entry.id, own.name(entry)));
         let free = entry.catalog.as_ref().is_some_and(|own| own.free);
         allowed && account.is_none_or(|id| opened.has(id, free))
     });
@@ -1206,11 +1261,10 @@ pub async fn makers(host: &Host) -> Result<Vec<Arc<Maker>>, Failure> {
     let opened = Opened::read(host).await?;
     let usable = |own: &&Arc<Maker>| {
         let plan = match &opened.plan {
-            Some((method, list)) if own.provider == "openai" => match (list, method) {
-                (Some(list), _) => list.contains(&own.id),
+            Some((method, _)) if own.provider == "openai" => match listed.plans.get(method) {
+                Some(plan) if !plan.listed.is_empty() => plan.listed.contains(&own.id),
                 // What Codex draws with.
-                (None, Method::Sharing) => false,
-                (None, _) => own.id == "gpt-image-2",
+                _ => *method != Method::Sharing && own.id == "gpt-image-2",
             },
             _ => true,
         };

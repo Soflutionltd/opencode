@@ -44,6 +44,14 @@ pub struct Traits {
     pub capabilities: Capabilities,
     #[serde(default)]
     pub compatibility: Compatibility,
+    /// Its name for the provider, when it is another one.
+    #[serde(default)]
+    pub model: Option<String>,
+    /// Added to its requests.
+    #[serde(default)]
+    pub body: Value,
+    #[serde(default)]
+    pub headers: std::collections::BTreeMap<String, String>,
 }
 
 /// Takes either a key or the integration whose account to use.
@@ -57,7 +65,7 @@ pub struct Remote {
     pub(super) key: Option<Secret>,
     pub(super) integration: Option<String>,
     #[serde(skip)]
-    traits: Traits,
+    pub(super) traits: Traits,
 }
 
 // Never follow a redirect: provider keys travel in headers reqwest does not strip.
@@ -185,8 +193,13 @@ impl Remote {
             .capabilities(traits.capabilities)
             .compatibility(traits.compatibility);
         let provider = provider.api_key(access.key.clone());
-        let model = provider.try_model_with(endpoint.id.as_str(), definition);
+        let model = provider.try_model_with(self.name(endpoint), definition);
         model.map_err(|_| rejected(endpoint, "provider"))
+    }
+
+    /// What the provider calls the model.
+    pub(super) fn name<'a>(&'a self, endpoint: &'a generate::Endpoint) -> &'a str {
+        self.traits.model.as_deref().unwrap_or(&endpoint.id)
     }
 
     /// Whether a model is asked for short answers. Only OpenAI's own can be.
@@ -279,6 +292,9 @@ impl Remote {
         for (name, value) in self.api.courtesy(self.base.as_deref()) {
             options = options.header(*name, *value);
         }
+        for (name, value) in &self.traits.headers {
+            options = options.header(name, value);
+        }
         // Before what an account needs, which must win.
         if let Some(extra) = frame.map(|frame| frame.request) {
             for (name, value) in &extra.headers {
@@ -288,11 +304,18 @@ impl Remote {
         }
         let variant = endpoint.variant(asked);
         let mut settings = variant.map_or_else(Default::default, |own| own.settings.clone());
-        if self.brief(&endpoint.id) && frame.is_some() {
+        if self.brief(self.name(endpoint)) && frame.is_some() {
             settings.insert("textVerbosity".into(), json!("low"));
         }
         let request = variants::apply(request, self.api, &settings)
             .map_err(|_| rejected(endpoint, "invalid_request"))?;
+        let request = if self.traits.body.is_object() {
+            let mut extra = HttpOptions::default();
+            extra.body = Some(self.traits.body.clone());
+            request.http(extra)
+        } else {
+            request
+        };
         // What an agent adds comes over it.
         let request = match variant.filter(|own| !own.body.is_empty()) {
             Some(own) => {

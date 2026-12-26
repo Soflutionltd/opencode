@@ -136,6 +136,13 @@ impl From<super::catalog::Model> for Catalog {
     }
 }
 
+fn name_of(entry: &super::generate::Endpoint) -> &str {
+    entry
+        .remote
+        .as_ref()
+        .map_or(&entry.id, |own| own.name(entry))
+}
+
 pub fn model(host: &Shared, entry: &super::generate::Endpoint) -> Result<Value, super::Failure> {
     let catalog = entry.catalog.as_ref().ok_or_else(|| {
         super::failure(
@@ -152,11 +159,16 @@ pub fn model(host: &Shared, entry: &super::generate::Endpoint) -> Result<Value, 
     let inputs = ["text"].into_iter();
     let inputs = inputs.chain(catalog.media.iter().map(String::as_str));
     let inputs = inputs.collect::<Vec<_>>();
-    let mut info = json!({"id":entry.id,"modelID":entry.id,"providerID":entry.provider,
+    let mut info = json!({"id":entry.id,"modelID":name_of(entry),"providerID":entry.provider,
         "time":{"released":catalog.released},"limit":{"context":catalog.context,"output":catalog.output},"cost":catalog.cost,
         "type":"chat","name":name,"enabled":true,"status":catalog.status.as_deref().unwrap_or("active"),
         "variants":entry.variants,
         "capabilities":{"tools":(!host.sources.is_empty() || host.tools.is_some()) && entry.callable(),"input":inputs,"output":["text"]}});
+    if let Some(body) = entry.remote.as_ref().map(|own| &own.traits.body)
+        && body.is_object()
+    {
+        info["body"] = body.clone();
+    }
     if let Some(preferred) = &entry.preferred {
         info["experimental"] = json!({"defaultVariant":preferred});
     }

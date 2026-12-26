@@ -20,7 +20,7 @@ const PORTS: [u16; 2] = [1455, 1457];
 const LIMIT: Duration = Duration::from_secs(30);
 
 /// How an account signed in, in the order they are offered.
-#[derive(Clone, Copy, PartialEq)]
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub enum Method {
     Browser,
     Device,
@@ -76,6 +76,52 @@ impl Issuer {
             Some(port) => format!("http://127.0.0.1:{port}{path}"),
             None => format!("{ISSUER}{path}"),
         }
+    }
+
+    /// The models an account opens, with the speeds of each.
+    pub async fn models(
+        &self,
+        key: &str,
+    ) -> Option<std::collections::BTreeMap<String, Vec<String>>> {
+        #[derive(serde::Deserialize)]
+        struct Tier {
+            id: String,
+        }
+        #[derive(serde::Deserialize)]
+        struct Listed {
+            slug: String,
+            visibility: String,
+            supported_in_api: bool,
+            #[serde(default)]
+            service_tiers: Vec<Tier>,
+        }
+        #[derive(serde::Deserialize)]
+        struct Page {
+            models: Vec<Listed>,
+        }
+        let url = match self.0 {
+            Some(_) => self.url("/v1/models"),
+            None => "https://api.openai.com/v1/models".into(),
+        };
+        let http = reqwest::Client::builder()
+            .redirect(reqwest::redirect::Policy::none())
+            .user_agent(concat!(
+                "opencode/arccode/",
+                env!("CARGO_PKG_VERSION"),
+                "/arccode"
+            ))
+            .timeout(Duration::from_secs(15))
+            .build();
+        let reply = http.ok()?.get(url).bearer_auth(key).send().await.ok()?;
+        let reply = reply.error_for_status().ok()?;
+        let page = serde_json::from_slice::<Page>(&reply.bytes().await.ok()?).ok()?;
+        let open = page.models.into_iter();
+        let open = open.filter(|own| own.visibility == "list" && own.supported_in_api);
+        let open = open.map(|own| {
+            let speeds = own.service_tiers.into_iter().map(|tier| tier.id);
+            (own.slug, speeds.collect())
+        });
+        Some(open.collect::<std::collections::BTreeMap<_, _>>()).filter(|own| !own.is_empty())
     }
 
     async fn post(&self, path: &str, form: &[(&str, &str)]) -> Result<(u16, Value), String> {

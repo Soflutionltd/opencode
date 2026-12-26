@@ -2,6 +2,7 @@
 use super::{
     Host, Shared,
     api::Api,
+    chatgpt::Method,
     generate::Endpoint,
     remote::Traits,
     studio::{Kind, Maker, Sdk},
@@ -48,8 +49,8 @@ struct Saved {
     version: String,
     etag: Option<String>,
     providers: Vec<Provider>,
-    /// The OpenAI models each kind of ChatGPT account opens.
-    plans: BTreeMap<String, BTreeSet<String>>,
+    /// The OpenAI models each kind of ChatGPT account opens, and what they can be shown there.
+    plans: BTreeMap<String, BTreeMap<String, Vec<String>>>,
     makers: Vec<Maker>,
 }
 
@@ -97,9 +98,40 @@ pub struct Loaded {
     pub models: Vec<Arc<Endpoint>>,
     /// Those that do not chat, newest first.
     pub makers: Vec<Arc<Maker>>,
-    pub plans: BTreeMap<String, BTreeSet<String>>,
-    /// Those of OpenAI that a ChatGPT account asks less of, by name.
-    pub signed: BTreeMap<String, Arc<Endpoint>>,
+    /// Those of OpenAI as each kind of ChatGPT account uses them, by name.
+    pub plans: BTreeMap<Method, Plan>,
+}
+
+#[derive(Default)]
+pub struct Plan {
+    /// What the catalog says it opens. Empty when it does not say.
+    pub listed: BTreeSet<String>,
+    pub models: BTreeMap<String, Arc<Endpoint>>,
+}
+
+impl Plan {
+    /// Whether the account opens a model, as far as the catalog tells.
+    pub fn opens(&self, id: &str) -> bool {
+        if !self.listed.is_empty() {
+            return self.listed.contains(id);
+        }
+        let own = self.models.get(id).and_then(|own| own.remote.as_ref());
+        own.is_none_or(|own| {
+            let base = own.traits.model.as_deref().unwrap_or(id);
+            // Codex refuses GPT 5.5 and older ones.
+            let version = base
+                .strip_prefix("gpt-")
+                .and_then(|own| own.split('-').next());
+            let mut version = version.unwrap_or_default().split('.');
+            let mut number = || {
+                version
+                    .next()
+                    .map_or(Some(0), |own| own.parse::<u32>().ok())
+            };
+            let recent = number().zip(number()).is_some_and(|own| own > (5, 5));
+            recent && base != "gpt-5.6" && own.traits.body["reasoning"]["mode"] != "pro"
+        })
+    }
 }
 
 /// Claude models take a million tokens, and every step pays for all of them again. Anthropic's own
@@ -181,14 +213,34 @@ impl Model {
 impl From<Saved> for Loaded {
     fn from(saved: Saved) -> Self {
         let mut models = Vec::new();
-        let mut signed = BTreeMap::new();
+        let mut plans = Method::ALL.map(|method| {
+            let known = saved.plans.get(match method {
+                Method::Sharing => "openai-chatgpt",
+                _ => "openai-codex",
+            });
+            let listed = known.into_iter().flat_map(|own| own.keys().cloned());
+            let listed = listed.collect::<BTreeSet<_>>();
+            (method, known, BTreeMap::new(), listed)
+        });
         let mut providers = BTreeMap::new();
         for mut provider in saved.providers {
             for model in std::mem::take(&mut provider.models) {
                 if provider.id == "openai" {
-                    let own =
-                        Endpoint::listed(&provider.id, model.clone().capped(&provider.id, true));
-                    signed.insert(model.id.clone(), Arc::new(own));
+                    for (method, known, models, _) in &mut plans {
+                        let mut own = model.clone().capped(&provider.id, true);
+                        // The plan covers what it uses.
+                        own.cost = vec![];
+                        let base = own.traits.model.as_ref().unwrap_or(&own.id);
+                        let media = known.and_then(|all| all.get(&own.id).or(all.get(base)));
+                        if let Some(media) = media {
+                            own.media.clone_from(media);
+                        }
+                        if *method == Method::Sharing {
+                            own.traits.capabilities.reasoning_updates = Some(false);
+                        }
+                        let own = Endpoint::listed(&provider.id, own);
+                        models.insert(own.id.clone(), Arc::new(own));
+                    }
                 }
                 let model = model.capped(&provider.id, false);
                 models.push((model.released, Endpoint::listed(&provider.id, model)));
@@ -205,8 +257,10 @@ impl From<Saved> for Loaded {
                 .into_iter()
                 .map(|(_, model)| Arc::new(model))
                 .collect(),
-            plans: saved.plans,
-            signed,
+            plans: plans
+                .into_iter()
+                .map(|(method, _, models, listed)| (method, Plan { listed, models }))
+                .collect(),
         }
     }
 }
@@ -360,6 +414,33 @@ struct SourceProvider<'a> {
     models: IndexMap<String, &'a RawValue>,
 }
 
+/// A model that a ChatGPT account opens.
+#[derive(Deserialize)]
+struct Planned {
+    id: String,
+    #[serde(default)]
+    modalities: Modalities,
+    #[serde(default)]
+    experimental: Experimental,
+}
+
+#[derive(Deserialize, Default)]
+struct Experimental {
+    #[serde(default)]
+    modes: IndexMap<String, Value>,
+}
+
+/// Another way to ask for a model, listed as a model of its own.
+#[derive(Deserialize)]
+struct Mode {
+    service_tier: Option<String>,
+    cost: Option<Cost>,
+    #[serde(default)]
+    body: Value,
+    #[serde(default)]
+    headers: BTreeMap<String, String>,
+}
+
 #[derive(Deserialize)]
 struct SourceModel {
     id: String,
@@ -374,13 +455,16 @@ struct SourceModel {
     #[serde(default)]
     limit: Limits,
     cost: Option<Cost>,
+    #[serde(default)]
+    experimental: Experimental,
     /// In the order of preference of the source.
     api: IndexMap<String, Value>,
     recommended_api: Option<String>,
 }
-#[derive(Deserialize)]
+#[derive(Deserialize, Default)]
 struct Modalities {
     input: Vec<String>,
+    #[serde(default)]
     output: Vec<String>,
 }
 #[derive(Deserialize)]
@@ -403,6 +487,14 @@ struct Limits {
 #[derive(Deserialize)]
 struct Cost {
     text: Option<Text>,
+    #[serde(default)]
+    multipliers: Vec<Multiplier>,
+}
+#[derive(Deserialize)]
+struct Multiplier {
+    when: BTreeMap<String, Value>,
+    #[serde(default)]
+    factor: Value,
 }
 #[derive(Deserialize)]
 struct Text {
@@ -469,7 +561,17 @@ fn reduce(body: &[u8], local: bool) -> Option<Saved> {
             continue;
         };
         if matches!(provider.id.as_str(), "openai-codex" | "openai-chatgpt") {
-            let models = provider.models.into_keys().collect();
+            let mut models = BTreeMap::new();
+            for raw in provider.models.values() {
+                let Ok(own) = serde_json::from_str::<Planned>(raw.get()) else {
+                    continue;
+                };
+                let media = media(&own.modalities.input);
+                for mode in own.experimental.modes.keys() {
+                    models.insert(format!("{}-{mode}", own.id), media.clone());
+                }
+                models.insert(own.id, media);
+            }
             saved.plans.insert(provider.id, models);
             continue;
         }
@@ -566,6 +668,19 @@ fn status(source: &SourceModel) -> String {
     }
 }
 
+/// What a model can be shown besides text.
+fn media(inputs: &[String]) -> Vec<String> {
+    let kinds = [
+        ("image", "image"),
+        ("application/pdf", "pdf"),
+        ("audio", "audio"),
+        ("video", "video"),
+    ];
+    let accepted = |(start, _): &(&str, &str)| inputs.iter().any(|input| input.starts_with(start));
+    let kinds = kinds.into_iter().filter(accepted);
+    kinds.map(|(_, kind)| kind.into()).collect()
+}
+
 fn maker(provider: &str, source: SourceModel, raw: &RawValue, local: bool) -> Option<Maker> {
     if source.status.as_deref() == Some("deprecated") {
         return None;
@@ -588,11 +703,133 @@ fn maker(provider: &str, source: SourceModel, raw: &RawValue, local: bool) -> Op
         id: source.id,
         name: source.name,
         family: source.family,
-        cost: cost(source.cost.and_then(|cost| cost.text)),
+        cost: cost(source.cost.as_ref().and_then(|cost| cost.text.as_ref())),
     })
 }
 
-fn model(provider: &str, source: SourceModel, raw: &RawValue, local: bool) -> Option<Model> {
+/// A model and the other ways to ask for it.
+fn model(provider: &str, source: SourceModel, raw: &RawValue, local: bool) -> Vec<Model> {
+    let Some(base) = plain(provider, &source, raw, local) else {
+        return vec![];
+    };
+    let today = chrono::Utc::now().format("%Y-%m-%d").to_string();
+    let modes = source.experimental.modes.iter().filter_map(|(name, own)| {
+        let mode = Mode::deserialize(own).ok()?;
+        let mut letters = name.chars();
+        let first = letters.next()?.to_uppercase();
+        let mut own = base.clone();
+        own.traits.model = Some(std::mem::replace(
+            &mut own.id,
+            format!("{}-{name}", base.id),
+        ));
+        own.name = format!("{} {first}{}", base.name, letters.as_str());
+        own.cost = mode_cost(source.cost.as_ref(), &base.cost, name, &mode, &today);
+        own.traits.body = mode.body;
+        own.traits.headers = mode.headers;
+        Some(own)
+    });
+    let modes = modes.collect::<Vec<_>>();
+    std::iter::once(base).chain(modes).collect()
+}
+
+/// Its own prices, or those of the model times what its speed costs that day, or the prices listed for
+/// that speed.
+fn mode_cost(
+    source: Option<&Cost>,
+    base: &[Value],
+    name: &str,
+    mode: &Mode,
+    today: &str,
+) -> Vec<Value> {
+    if let Some(own) = &mode.cost {
+        let own = cost(own.text.as_ref()).into_iter().take(1);
+        return own.chain(base.iter().skip(1).cloned()).collect();
+    }
+    let speed = mode.service_tier.as_deref().unwrap_or(name);
+    let wanted = |when: &BTreeMap<String, Value>| {
+        when.get("service_tier")
+            .is_some_and(|own| own["equals"] == speed)
+    };
+    for own in source.iter().flat_map(|own| &own.multipliers) {
+        let known = own
+            .when
+            .keys()
+            .all(|key| key == "service_tier" || key == "date");
+        let holds = own.when.get("date").is_none_or(|date| {
+            let day = |name: &str| date[name].as_str();
+            day("lt").is_none_or(|own| today < own)
+                && day("lte").is_none_or(|own| today <= own)
+                && day("gt").is_none_or(|own| today > own)
+                && day("gte").is_none_or(|own| today >= own)
+        });
+        if !known || !holds || !wanted(&own.when) {
+            continue;
+        }
+        let mut prices = base.to_vec();
+        if let Some(first) = prices.first_mut() {
+            for (at, path) in [
+                ("/input", &["text", "input", "price"][..]),
+                ("/output", &["text", "output", "price"]),
+                ("/cache/read", &["text", "input", "cache", "read"]),
+                ("/cache/write", &["text", "input", "cache", "write"]),
+            ] {
+                if let Some(price) = first.pointer_mut(at) {
+                    let scaled = price.as_f64().unwrap_or_default() * factor(&own.factor, path);
+                    *price = json!((scaled * 1e10).round() / 1e10);
+                }
+            }
+        }
+        return prices;
+    }
+    let text = source.and_then(|own| own.text.as_ref());
+    let sides = text.and_then(|own| own.input.as_ref().zip(own.output.as_ref()));
+    let Some((input, output)) = sides else {
+        return base.to_vec();
+    };
+    let listed = |prices: &Value| {
+        let size = prices["tier"]["size"].as_u64();
+        let own = |own: &&Override| {
+            wanted(&own.when)
+                && own.when.len() == if size.is_some() { 2 } else { 1 }
+                && size.is_none_or(|size| own.when.get("context").and_then(passed) == Some(size))
+        };
+        let mut prices = prices.clone();
+        let mut set = |at: &str, price: Option<f64>| {
+            if let (Some(price), Some(own)) = (price, prices.pointer_mut(at)) {
+                *own = json!(price);
+            }
+        };
+        if let Some(own) = input.overrides.iter().find(own) {
+            set("/input", own.price);
+            set("/cache/read", own.cache.read);
+            set("/cache/write", own.cache.write());
+        }
+        let own = output.overrides.iter().find(own);
+        set("/output", own.and_then(|own| own.price));
+        prices
+    };
+    base.iter().map(listed).collect()
+}
+
+/// A price nobody names stays as it is. One for each lifetime of the cache counts as the first.
+fn factor(factor: &Value, path: &[&str]) -> f64 {
+    let mut own = factor;
+    for name in path {
+        if own.is_number() {
+            break;
+        }
+        own = &own[*name];
+    }
+    let first = own.as_object().and_then(|own| own.values().next());
+    first.unwrap_or(own).as_f64().unwrap_or(1.0)
+}
+
+/// The size of a prompt from which a price holds.
+fn passed(size: &Value) -> Option<u64> {
+    size["gt"].as_u64().or_else(|| size["gte"].as_u64())
+}
+
+fn plain(provider: &str, source: &SourceModel, raw: &RawValue, local: bool) -> Option<Model> {
     let text = |kinds: &[String]| kinds.is_empty() || kinds.iter().any(|k| k.starts_with("text"));
     if source.status.as_deref() == Some("deprecated")
         || !text(&source.modalities.input)
@@ -600,7 +837,7 @@ fn model(provider: &str, source: SourceModel, raw: &RawValue, local: bool) -> Op
     {
         return None;
     }
-    let (api, base, entry) = reach(&source, local, |name| Api::named(name, &source.id))?;
+    let (api, base, entry) = reach(source, local, |name| Api::named(name, &source.id))?;
     let mut traits = Traits::default();
     let compatibility = &entry["compatibility"];
     traits.compatibility.reasoning_field =
@@ -611,12 +848,6 @@ fn model(provider: &str, source: SourceModel, raw: &RawValue, local: bool) -> Op
     let tested = |name: &str| (entry["capabilities"][name] == true).then_some(true);
     traits.capabilities.system_updates = tested("system_updates");
     traits.capabilities.reasoning_updates = tested("effort_updates");
-    let kinds = ["image", "pdf", "audio", "video"].into_iter();
-    let accepted = |kind: &&str| {
-        let mut inputs = source.modalities.input.iter();
-        inputs.any(|input| input.starts_with(kind))
-    };
-    let media = kinds.filter(accepted).map(String::from).collect();
     let context = source.limit.context.filter(|size| *size >= 1.0)? as u32;
     let output = (source.limit.output.unwrap_or_default() as u32).min(context);
     let own = &entry["capabilities"]["reasoning"];
@@ -638,25 +869,25 @@ fn model(provider: &str, source: SourceModel, raw: &RawValue, local: bool) -> Op
         variants,
         free: free(raw),
         released: released(&source.release_date),
-        status: status(&source),
-        id: source.id,
-        name: source.name,
-        family: source.family,
+        status: status(source),
+        id: source.id.clone(),
+        name: source.name.clone(),
+        family: source.family.clone(),
         api,
         base,
         context,
         input: source.limit.input.unwrap_or_default() as u32,
-        media,
+        media: media(&source.modalities.input),
         output,
         tools: source.capabilities.tools.supported,
-        cost: cost(source.cost.and_then(|cost| cost.text)),
+        cost: cost(source.cost.as_ref().and_then(|cost| cost.text.as_ref())),
     })
 }
 
 /// Prices per million text tokens, then the ones that replace them for long prompts.
-fn cost(text: Option<Text>) -> Vec<Value> {
+fn cost(text: Option<&Text>) -> Vec<Value> {
     let priced = |side: &Side| matches!(side.unit.as_deref(), None | Some("token"));
-    let sides = text.and_then(|text| text.input.zip(text.output));
+    let sides = text.and_then(|text| text.input.as_ref().zip(text.output.as_ref()));
     let Some((input, output)) = sides.filter(|(one, two)| priced(one) && priced(two)) else {
         return vec![json!({"input":0,"output":0,"cache":{"read":0,"write":0}})];
     };
@@ -670,7 +901,7 @@ fn cost(text: Option<Text>) -> Vec<Value> {
             .when
             .get("context")
             .filter(|_| change.when.len() == 1);
-        let size = size.and_then(|size| size["gt"].as_u64().or_else(|| size["gte"].as_u64()));
+        let size = size.and_then(passed);
         let Some(size) = size else {
             continue;
         };
@@ -783,7 +1014,7 @@ mod tests {
         assert_eq!(model.cost[0]["cache"], json!({"read":0.1,"write":1.25}));
         assert_eq!(model.cost[1]["input"], 2.0);
         assert_eq!(model.cost[1]["output"], 5.0);
-        assert!(saved.plans["openai-codex"].contains("gpt"));
+        assert!(saved.plans["openai-codex"].is_empty());
         assert!(reduce(br#"{"error":"down"}"#, false).is_none());
         assert!(reduce(b"<html>", false).is_none());
     }

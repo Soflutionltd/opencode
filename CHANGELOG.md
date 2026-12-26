@@ -2,6 +2,10 @@
 
 Release notes for OpenCode V2, newest first.
 
+## Soflution Desktop 0.0.112 (2026-12-26)
+
+- The Rust service lists the fast and other modes of models, with their prices, and offers what a ChatGPT account says it opens. The installed app still uses the main server.
+
 ## Soflution Desktop 0.0.111 (2026-12-26)
 
 - The Rust service reaches 307 model providers of the catalog instead of 268, among them OpenRouter, Vercel, Alibaba, Mistral, Groq, xAI, Z.ai, Moonshot and MiniMax. The installed app still uses the main server.

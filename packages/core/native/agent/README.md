@@ -919,6 +919,11 @@ another address or a key. The rest of `providers` is not read yet. A server that
 server, an Ollama model that cannot use tools is not given any, since Ollama refuses them; decision models of LM Studio
 are not listed, and a key is only read from the configuration. With `catalog.port` only written addresses are asked.
 
+Speeds and other modes of a model (`-fast`, `-ultrafast`, `-flex`, `-pro`) are listed as models of their own, with their
+prices and what they add to requests. A ChatGPT account costs nothing per token. What it opens comes from the
+`openai-chatgpt` and `openai-codex` lists of models.dev. A token sharing account is also asked every 10 minutes and
+when it changes, and its own answer wins. Promotions are not shown yet.
+
 Long prompts of GPT models that cost more, or use up a ChatGPT plan faster, are left out of the window of a model, and
 Claude models work in 432,000 tokens, as on the main server. Requests of a conversation carry its name, or that of the
 conversation it was copied from or works for, so that providers find the prompts they already read.
