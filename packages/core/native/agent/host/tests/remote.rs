@@ -346,8 +346,17 @@ async fn answers_retry_throttling_and_never_expose_the_key() {
     ] {
         server.prompt(sid, prompt).await;
         let messages = server.settle(sid).await;
-        assert_eq!(messages.as_array().unwrap().len(), 2, "{prompt}");
-        assert_eq!(messages[1]["outcome"], "failed", "{prompt}: {messages}");
+        let messages = messages.as_array().unwrap();
+        let last = messages.last().unwrap();
+        assert_eq!(last["outcome"], "failed", "{prompt}: {messages:?}");
+        // What was written before the end stays, marked as cut off.
+        if prompt == "cut" {
+            assert_eq!(messages.len(), 3);
+            assert_eq!(messages[1]["finish"], "error");
+            assert!(messages[1]["error"]["message"].is_string());
+        } else {
+            assert_eq!(messages.len(), 2, "{prompt}");
+        }
     }
     assert!(
         !STOLEN.load(Ordering::SeqCst),
@@ -2460,10 +2469,13 @@ async fn a_conversation_is_copied_and_the_user_acts_beside_the_model() {
         .settle("ses_own")
         .await
         .to_string()
-        .contains("end\\n")
+        .contains("state=\\\"completed")
     {
         tokio::time::sleep(Duration::from_millis(10)).await;
     }
+
+    // The answer to that may still be under way.
+    server.settle("ses_own").await;
 
     // A command of the user runs without the model, which reads it with the next prompt.
     let asked = fixture.log.lock().unwrap().len();
@@ -2550,4 +2562,168 @@ async fn a_conversation_is_copied_and_the_user_acts_beside_the_model() {
     server.settle(sid).await;
     assert!(last()["messages"].to_string().contains("other"));
     assert!(last().to_string().contains("Be long."));
+}
+
+#[tokio::test]
+async fn changes_are_shown_and_taken_back_with_the_messages() {
+    let mut fixture = scripted_project().await;
+    fixture.config["interactive"]["permissions"] =
+        json!([{"action":"*","resource":"*","effect":"allow"}]);
+    let project = fixture.project.clone();
+    let write = |name: &str, text: &str| std::fs::write(project.join(name), text).unwrap();
+    let read = |name: &str| std::fs::read_to_string(project.join(name)).ok();
+    git(&project, &["init", "-q"]);
+    write(".gitignore", "*.log\n");
+    write("kept", "one\n");
+    write("gone", "still here\n");
+    git(&project, &["add", "."]);
+    let server = Server::open(&fixture.home, &fixture.config);
+    let diff = async |query: &str| {
+        let (status, body) = server
+            .send("GET", &format!("session/ses_undo/diff{query}"), json!(null))
+            .await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        let rows = body["data"].as_array().unwrap().iter();
+        let named = rows.map(|row| {
+            let (file, kind) = (row["file"].as_str(), row["status"].as_str());
+            format!("{} {}", kind.unwrap(), file.unwrap())
+        });
+        named.collect::<Vec<_>>()
+    };
+    server.post("session", json!({"id":"ses_undo"})).await;
+    assert!(diff("").await.is_empty());
+    let say = async |id: &str, calls: Vec<(&'static str, Value)>| {
+        fixture.run(calls);
+        let body = json!({"id":id,"text":id});
+        let sent = server.post("session/ses_undo/prompt", body).await;
+        assert_eq!(sent.status(), StatusCode::OK);
+        server.settle("ses_undo").await
+    };
+    let shell = |command: &str| ("shell", json!({"command":command}));
+    let messages = say(
+        "msg_one",
+        vec![
+            shell("printf 'one\\ntwo\\n' > kept; echo x > a.log"),
+            shell("mkdir 'new dir' && echo new > 'new dir/é*.txt'"),
+        ],
+    )
+    .await;
+    let seen = &messages[1]["snapshot"];
+    assert_eq!(seen["files"], json!(["kept"]));
+    assert_ne!(seen["start"], seen["end"]);
+    assert_eq!(messages[2]["snapshot"]["start"], seen["end"]);
+    // The user changes something between.
+    write("own", "mine\n");
+    say("msg_two", vec![shell("rm gone; echo three >> kept")]).await;
+    let first = ["modified kept", "added new dir/é*.txt"];
+    assert_eq!(diff("?from=msg_one").await, first);
+    assert_eq!(diff("").await, ["deleted gone", "modified kept"]);
+    assert_eq!(
+        diff("?from=msg_one&to=msg_two&context=1").await,
+        [
+            "deleted gone",
+            "modified kept",
+            "added new dir/é*.txt",
+            "added own"
+        ]
+    );
+    let (status, error) = server
+        .send(
+            "GET",
+            "session/ses_undo/diff?from=msg_two&to=msg_one",
+            json!(null),
+        )
+        .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    assert_eq!(error["field"], "to");
+
+    // Back to the second message, then further to the first, then all of it again.
+    let stage = async |body: Value| {
+        let (status, reply) = server
+            .send("POST", "session/ses_undo/revert/stage", body)
+            .await;
+        assert_eq!(status, StatusCode::OK, "{reply}");
+        reply["data"].clone()
+    };
+    let revert = stage(json!({"messageID":"msg_two"})).await;
+    assert_eq!(revert["files"].as_array().unwrap().len(), 2);
+    assert_eq!(read("kept").unwrap(), "one\ntwo\n");
+    assert_eq!(read("gone").unwrap(), "still here\n");
+    stage(json!({"messageID":"msg_one"})).await;
+    assert_eq!(read("kept").unwrap(), "one\n");
+    assert_eq!(read("new dir/é*.txt"), None);
+    assert_eq!(read("own").unwrap(), "mine\n");
+    let (_, session) = server.send("GET", "session/ses_undo", json!(null)).await;
+    assert_eq!(session["data"]["revert"]["messageID"], "msg_one");
+    let (status, _) = server
+        .send("DELETE", "session/ses_undo/revert", json!(null))
+        .await;
+    assert_eq!(status, StatusCode::NO_CONTENT);
+    assert_eq!(read("kept").unwrap(), "one\ntwo\nthree\n");
+    assert_eq!(read("gone"), None);
+    assert_eq!(read("new dir/é*.txt").unwrap(), "new\n");
+
+    // Only the conversation goes back, and what followed is forgotten with the next prompt.
+    let revert = stage(json!({"messageID":"msg_two","files":false})).await;
+    assert_eq!(revert, json!({"messageID":"msg_two","files":[]}));
+    assert_eq!(read("gone"), None);
+    let messages = say("msg_three", vec![]).await;
+    let sent = fixture.log.lock().unwrap().last().unwrap().to_string();
+    assert!(sent.contains("msg_one") && !sent.contains("msg_two") && sent.contains("msg_three"));
+    assert!(!messages.to_string().contains("msg_two"));
+    let (_, session) = server.send("GET", "session/ses_undo", json!(null)).await;
+    assert!(session["data"]["revert"].is_null());
+
+    // What was running when the user stopped it stays in the conversation, and can be taken back.
+    fixture.run(vec![shell("echo half > part; echo said; sleep 60")]);
+    let last = json!({"id":"msg_four","text":"four"});
+    server.post("session/ses_undo/prompt", last).await;
+    while read("part").is_none_or(|text| text.is_empty()) {
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    let (status, error) = server
+        .send(
+            "POST",
+            "session/ses_undo/revert/stage",
+            json!({"messageID":"msg_four"}),
+        )
+        .await;
+    assert_eq!(status, StatusCode::CONFLICT);
+    assert_eq!(error["_tag"], "SessionBusyError");
+    server.post("session/ses_undo/interrupt", json!({})).await;
+    let messages = server.settle("ses_undo").await;
+    let cut = messages
+        .as_array()
+        .unwrap()
+        .iter()
+        .rfind(|item| item["type"] == "assistant")
+        .unwrap();
+    assert_eq!(cut["error"]["message"], "Step interrupted");
+    assert_eq!(cut["finish"], "error");
+    assert_eq!(cut["snapshot"]["files"], json!(["part"]));
+    assert_eq!(result(cut), "Tool execution interrupted");
+    stage(json!({"messageID":"msg_four"})).await;
+    assert_eq!(read("part"), None);
+    let (status, _) = server
+        .send("POST", "session/ses_undo/revert/commit", json!({}))
+        .await;
+    assert_eq!(status, StatusCode::NO_CONTENT);
+    let (_, session) = server.send("GET", "session/ses_undo", json!(null)).await;
+    assert_eq!(session["data"]["outcome"], "succeeded");
+    let (status, error) = server
+        .send(
+            "POST",
+            "session/ses_undo/revert/stage",
+            json!({"messageID":"msg_four"}),
+        )
+        .await;
+    assert_eq!(status, StatusCode::NOT_FOUND, "{error}");
+    // The project's own repository has seen nothing of it.
+    let objects = std::process::Command::new("git")
+        .args(["diff", "--cached", "--name-only"])
+        .current_dir(&project)
+        .output()
+        .unwrap();
+    let staged = String::from_utf8(objects.stdout).unwrap();
+    assert_eq!(staged, ".gitignore\ngone\nkept\n");
 }

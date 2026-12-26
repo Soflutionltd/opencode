@@ -34,8 +34,10 @@ mod projects;
 mod question;
 mod read;
 mod remote;
+mod revert;
 mod shell;
 mod skills;
+mod snapshots;
 mod terminal;
 mod titles;
 mod usage;
@@ -86,6 +88,7 @@ struct Host {
     /// Set with the tools.
     mcp: Option<Arc<mcp::Servers>>,
     shells: shell::Shells,
+    snapshots: snapshots::Snapshots,
     /// Of its files, for searches.
     names: files::Index,
     plugins: tokio::sync::OnceCell<Vec<Value>>,
@@ -410,6 +413,13 @@ fn router(host: Shared) -> Router {
             )
             .route("/api/session/{session}/compact", post(interactive::compact))
             .route("/api/session/{session}/fork", post(operations::fork))
+            .route("/api/session/{session}/diff", get(revert::diff))
+            .route(
+                "/api/session/{session}/revert",
+                axum::routing::delete(revert::clear),
+            )
+            .route("/api/session/{session}/revert/stage", post(revert::stage))
+            .route("/api/session/{session}/revert/commit", post(revert::commit))
             .route("/api/session/{session}/shell", post(shell::typed))
             .route("/api/session/{session}/background", post(shell::background))
             .route(
@@ -647,6 +657,8 @@ async fn run() -> Result<(), &'static str> {
     let mcp = home.map(|home| {
         mcp::Servers::new(settings, &setup.policies, forms.clone(), feed.clone(), home)
     });
+    let snapshots = tools.is_some() && setup.snapshots;
+    let snapshots = snapshots::Snapshots::new(snapshots, start.data_dir.clone(), "global");
     let mut host = Host {
         project: "global".into(),
         projects: Default::default(),
@@ -660,6 +672,7 @@ async fn run() -> Result<(), &'static str> {
         setup,
         mcp,
         shells: shell::Shells::new(outputs.join("global")),
+        snapshots,
         names: Default::default(),
         plugins: Default::default(),
         auth: Arc::new(auth),

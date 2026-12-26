@@ -14,6 +14,7 @@ pub mod messages;
 pub mod operations;
 pub mod permissions;
 mod recovery;
+pub mod revert;
 mod spaces;
 pub mod subagents;
 pub use spaces::{Page as SpacePage, Query as SpaceQuery};

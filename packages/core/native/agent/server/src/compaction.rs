@@ -296,6 +296,7 @@ impl Store {
             return Ok(Some(Admission {
                 item,
                 enqueued: None,
+                noted: None,
             }));
         }
         let admission = enqueue(&tx, sid, mid, "compaction", &json!({}), delivery, true)?;

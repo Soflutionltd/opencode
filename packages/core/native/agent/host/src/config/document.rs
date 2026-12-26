@@ -25,6 +25,8 @@ pub struct Document {
     pub policies: Vec<Statement>,
     pub mcp: Settings,
     pub compaction: compaction::Settings,
+    /// Whether what the model changes in the files is kept, to take it back.
+    pub snapshots: Option<bool>,
     pub agents: Vec<(String, Entry)>,
     pub commands: Vec<Source>,
     pub instructions: Vec<String>,
@@ -690,6 +692,10 @@ impl Document {
             policies: reader.policies(&fields, &experimental),
             mcp: reader.mcp(&fields, &experimental),
             compaction: reader.compaction(&fields),
+            snapshots: match reader.field(&fields, "snapshots") {
+                None => reader.field(&fields, "snapshot"),
+                own => own,
+            },
             agents: reader.agents(&fields),
             commands: reader.commands(&fields),
             instructions: reader.list(&fields, "instructions"),

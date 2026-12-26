@@ -319,6 +319,26 @@ if the client leaves. The model reads the result with the next prompt. A command
 is shown as killed. `POST /api/session/{session}/background` moves the commands the model waits for to the
 background and tells it so.
 
+### Changes and going back
+
+With `tools: true`, in a Git repository, the state of the project's files is kept before and after each step,
+as trees of a Git store under `<dataDir>/snapshot`. The store reads the objects of the project's repository
+and never writes to it. What the project ignores and new files over 2 MiB are left out. Nothing is kept for the
+home folder, the root of the disk or a folder that holds the service's own data, nor with `snapshots: false`.
+The state is read while the request leaves, and awaited before the first tool runs.
+
+`GET /api/session/{session}/diff` with `from`, `to` and `context` shows what the work that answered a
+message changed. `POST .../revert/stage` with `{ messageID, files? }` hides that message and what follows and
+gives the files changed since their former content, `DELETE .../revert` undoes this, and
+`.../revert/commit` or the next prompt forgets those messages. A session at work answers 409.
+
+A step that was stopped or failed now stays in the conversation with `finish: "error"`, the text it had
+written, its calls and the files it changed.
+
+On a copy of this repository (18,459 files) the eight trees of a trial were those of the main server, bit for bit.
+A step without changes took 91 to 93 ms (88 to 94 ms there), one with two changed files 119 to 123 ms (118 to 123 ms).
+Git does nearly all of this work in both.
+
 ### Files and Git
 
 `GET /api/location` gives the folder of a project and the root of its repository.
@@ -444,7 +464,7 @@ for the system's folder in tests). What the launch object gives comes after them
 Without `config`, no configuration file is read.
 
 `permissions`, `policies`, `mcp`, `agents`, `default_agent`, `model`, `instructions`, `skills`, `commands`,
-`experimental.subagent_depth` and `experimental.mcp_timeout` apply, also under their
+`snapshots`, `experimental.subagent_depth` and `experimental.mcp_timeout` apply, also under their
 first-version names, with `{env:}` and `{file:}`. Agents can be Markdown files in
 `agents/` or `modes/`. For policies the order is reversed, so a project cannot lift what
 the user or the administrator forbids. A value that cannot be read is left out and named
@@ -458,7 +478,7 @@ what a conversation uses from its next prompt on.
 Compared with the main server, a change of these files needs a restart, except for the
 instructions. Model variants, organization accounts, `config/project/<id>` and
 `OPENCODE_CONFIG_CONTENT` are not used. `providers`, `plugins`,
-`references`, `formatter`, `lsp`, `shell`, `snapshots`, `tool_output`,
+`references`, `formatter`, `lsp`, `shell`, `tool_output`,
 `websearch`, `warming` and the agent `summary` are accepted
 and have nothing to act on yet.
 
@@ -618,8 +638,8 @@ after any gap. The feed does not replay history.
 Set `stream: true` on a loopback model in an interactive profile without
 extensions to request streaming chat completions. Text deltas are provisional.
 Only an explicit stop followed by the completion marker commits a response.
-A truncated response fails the execution. On failure or interruption discard
-the preview. For both streaming and buffered responses, `session.text.ended`
+A truncated response fails the execution. After a failure or interruption the
+part already written stays, and `session.text.ended` carries it. For both streaming and buffered responses, `session.text.ended`
 carries the committed assistant message ID and full text. External clients
 deliver buffered responses only.
 
@@ -707,7 +727,7 @@ window. It launches a disposable server with temporary storage, no extension
 activation and no terminals. It does not open the profile's database.
 
 Desktop integration still needs the existing service for legacy profiles,
-persistent terminal handoff and snapshots, full permissions, the remaining
+persistent terminal handoff, full permissions, the remaining
 providers and sign-ins, provider streaming and the full plugin lifecycle.
 Keep live profiles on the existing service until compatibility is verified.
 

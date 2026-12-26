@@ -160,8 +160,49 @@ pub(super) fn epoch(db: &Connection, sid: &str) -> Result<i64> {
     Ok(found.unwrap_or_default())
 }
 
+/// What the model had been told at one point.
+struct Told {
+    start: i64,
+    through: i64,
+    initial: Map<String, Value>,
+    current: Map<String, Value>,
+}
+
+/// Nothing before the last summary, which replaced it.
+fn at(db: &Connection, sid: &str, seq: i64) -> Result<Option<Told>> {
+    let start = epoch(db, sid)?;
+    let Some(initial) = stored(db, sid, "initial_values")?.filter(|_| seq >= start) else {
+        return Ok(None);
+    };
+    let mut query = db.prepare_cached("SELECT seq,json_extract(data,'$.metadata.instructionDelta') FROM session_message WHERE session_id=? AND type='system' AND seq BETWEEN ? AND ? AND json_extract(data,'$.metadata.notice')='instructions' ORDER BY seq")?;
+    let notices = query
+        .query_map(params![sid, start, seq], |row| {
+            Ok((row.get::<_, i64>(0)?, row.get::<_, String>(1)?))
+        })?
+        .collect::<Result<Vec<_>>>()?;
+    let (mut current, mut through) = (initial.clone(), start);
+    for (seq, delta) in notices {
+        let delta: Map<String, Value> =
+            serde_json::from_str(&delta).map_err(|_| rusqlite::Error::InvalidQuery)?;
+        for (key, hash) in delta {
+            if hash == "removed" {
+                current.remove(&key);
+            } else {
+                current.insert(key, hash);
+            }
+        }
+        through = seq;
+    }
+    Ok(Some(Told {
+        start,
+        through,
+        initial,
+        current,
+    }))
+}
+
 /// Gives a copy what its original had been told at `copied`, so that its requests start the same and
-/// stay cached. Before the last summary that is gone, and the newest values start over at `seq`.
+/// stay cached. When that is gone, the newest values start over at `seq`.
 pub(super) fn fork(
     db: &Connection,
     sid: &str,
@@ -172,38 +213,30 @@ pub(super) fn fork(
     let Some(newest) = current(db, sid)? else {
         return Ok(());
     };
-    let start = epoch(db, sid)?;
-    let (from, through, initial, values) = match copied.filter(|copied| *copied >= start) {
-        None => {
-            let from = seq.max(copied.unwrap_or_default() + 1);
-            (from, from, newest.clone(), newest)
+    let known = copied.map(|copied| at(db, sid, copied)).transpose()?;
+    let told = known.flatten().unwrap_or_else(|| {
+        let start = seq.max(copied.unwrap_or_default() + 1);
+        Told {
+            start,
+            through: start,
+            initial: newest.clone(),
+            current: newest,
         }
-        Some(copied) => {
-            let initial = stored(db, sid, "initial_values")?.unwrap_or_default();
-            let mut values = initial.clone();
-            let mut through = start;
-            let mut query = db.prepare_cached("SELECT seq,json_extract(data,'$.metadata.instructionDelta') FROM session_message WHERE session_id=? AND type='system' AND seq BETWEEN ? AND ? AND json_extract(data,'$.metadata.notice')='instructions' ORDER BY seq")?;
-            let notices = query
-                .query_map(params![sid, start, copied], |row| {
-                    Ok((row.get::<_, i64>(0)?, row.get::<_, String>(1)?))
-                })?
-                .collect::<Result<Vec<_>>>()?;
-            for (seq, delta) in notices {
-                let delta: Map<String, Value> =
-                    serde_json::from_str(&delta).map_err(|_| rusqlite::Error::InvalidQuery)?;
-                for (key, hash) in delta {
-                    if hash == "removed" {
-                        values.remove(&key);
-                    } else {
-                        values.insert(key, hash);
-                    }
-                }
-                through = seq;
-            }
-            (start, through, initial, values)
-        }
+    });
+    db.execute("INSERT INTO instruction_state(session_id,epoch_start,through_seq,initial_values,current_values) VALUES(?,?,?,?,?)",params![child,told.start,told.through,Value::Object(told.initial).to_string(),Value::Object(told.current).to_string()])?;
+    Ok(())
+}
+
+/// Forgets what the model was told from `boundary` on, once those messages are gone.
+pub(super) fn rewind(db: &Connection, sid: &str, boundary: i64) -> Result<()> {
+    match at(db, sid, boundary - 1)? {
+        Some(told) => db.execute(
+            "UPDATE instruction_state SET through_seq=?,current_values=? WHERE session_id=?",
+            params![told.through, Value::Object(told.current).to_string(), sid],
+        )?,
+        // The next request starts over.
+        None => db.execute("DELETE FROM instruction_state WHERE session_id=?", [sid])?,
     };
-    db.execute("INSERT INTO instruction_state(session_id,epoch_start,through_seq,initial_values,current_values) VALUES(?,?,?,?,?)",params![child,from,through,Value::Object(initial).to_string(),Value::Object(values).to_string()])?;
     Ok(())
 }
 

@@ -48,17 +48,64 @@ pub(super) fn spend(db: &Connection, sid: &str, usage: &Usage) -> Result<Value> 
         )
 }
 
+/// How a step ended, besides what it said.
+#[derive(Default)]
+pub struct End {
+    pub usage: Usage,
+    /// The trees of the project's files before (`start`) and after (`end`), and the `files` that differ.
+    pub snapshot: Option<Value>,
+    /// Why it was cut off.
+    pub error: Option<Value>,
+}
+
+impl End {
+    /// Adds what its message keeps.
+    pub(super) fn describe(&self, row: &mut Value, finish: &str) {
+        row["finish"] = json!(if self.error.is_some() {
+            "error"
+        } else {
+            finish
+        });
+        row["cost"] = json!(self.usage.cost);
+        row["tokens"] = self.usage.tokens();
+        for (name, value) in [("snapshot", &self.snapshot), ("error", &self.error)] {
+            if let Some(value) = value {
+                row[name] = value.clone();
+            }
+        }
+    }
+}
+
 /// Records the end of a step of the conversation. Returns its public form, and the new totals.
 pub(super) fn step(
     db: &Connection,
     sid: &str,
     mid: &str,
     finish: &str,
-    usage: &Usage,
+    end: &End,
     at: i64,
 ) -> Result<((Recorded, Value), Value)> {
-    let body = json!({"sessionID":sid,"assistantMessageID":mid,"finish":finish,"cost":usage.cost,"tokens":usage.tokens()});
-    let recorded = event(db, sid, "session.step.ended", at, &body)?;
+    let usage = &end.usage;
+    let mut body =
+        json!({"sessionID":sid,"assistantMessageID":mid,"cost":usage.cost,"tokens":usage.tokens()});
+    if let Some(seen) = &end.snapshot {
+        for (name, own) in [("snapshot", "end"), ("files", "files")] {
+            if !seen[own].is_null() {
+                body[name] = seen[own].clone();
+            }
+        }
+    }
+    let kind = match &end.error {
+        Some(error) => {
+            body["error"] = error.clone();
+            "session.step.failed"
+        }
+        None => {
+            body["finish"] = json!(finish);
+            "session.step.ended"
+        }
+    };
+    let recorded = event(db, sid, kind, at, &body)?;
     Ok(((recorded, body), spend(db, sid, usage)?))
 }
 

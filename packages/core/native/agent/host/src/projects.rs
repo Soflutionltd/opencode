@@ -167,6 +167,7 @@ impl Host {
                     home,
                 )
             });
+            let kept = tools.is_some() && item.setup.snapshots;
             let child = Self {
                 project: key.clone(),
                 projects: Default::default(),
@@ -181,6 +182,7 @@ impl Host {
                 access: item.access,
                 setup: item.setup,
                 shells: super::shell::Shells::new(outputs),
+                snapshots: super::snapshots::Snapshots::new(kept, data.to_owned(), &key),
                 names: Default::default(),
                 plugins: Default::default(),
                 models: self.models.clone(),

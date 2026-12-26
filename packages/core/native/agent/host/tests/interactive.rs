@@ -597,18 +597,22 @@ async fn provisional_text_arrives_before_completion_and_truncated_streams_fail()
             assert_eq!(&messages[1]["id"], mid);
             assert_eq!(messages[1]["content"][0]["text"], "été!");
         } else {
+            // What was written stays, marked as cut off.
+            let end = frame(&mut stream, &mut buffer).await;
+            assert_eq!(end["type"], "session.text.ended");
+            assert_eq!(&end["data"]["assistantMessageID"], mid);
             assert_eq!(
                 frame(&mut stream, &mut buffer).await["type"],
                 "session.execution.failed"
             );
             service.wait(sid).await;
-            assert!(
-                !service
-                    .get("session/ses_partial/message")
-                    .await
-                    .to_string()
-                    .contains("été")
-            );
+            let messages = service.get("session/ses_partial/message").await;
+            let cut = messages.as_array().unwrap().iter();
+            let mut cut = cut.filter(|item| item["type"] == "assistant");
+            let cut = cut.next().unwrap();
+            assert_eq!(cut["content"][0]["text"], "été");
+            assert_eq!(cut["finish"], "error");
+            assert!(cut["error"]["message"].is_string());
         }
     }
     drop(stream);

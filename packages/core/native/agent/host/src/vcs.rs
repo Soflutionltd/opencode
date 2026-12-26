@@ -1,7 +1,7 @@
 //! The state of a project's Git repository, for clients. Behaves as
 //! `packages/core/src/vcs.ts` and its Git provider.
-mod git;
-mod patch;
+pub mod git;
+pub mod patch;
 
 use super::{
     Failure, Reply, Shared, failure, files,

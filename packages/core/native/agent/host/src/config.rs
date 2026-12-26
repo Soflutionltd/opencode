@@ -54,6 +54,8 @@ pub struct Setup {
     /// The provider and the model of new conversations.
     pub model: Option<(String, String)>,
     pub compaction: compaction::Settings,
+    /// Whether the files are kept as they are at each step.
+    pub snapshots: bool,
 }
 
 /// What the launch object says for one project. It comes after the files.
@@ -110,6 +112,7 @@ pub fn load(project: &Path, given: Given) -> Result<Loaded, &'static str> {
     let mut compaction = compaction::Settings::default();
     let (mut entries, mut commands) = (Vec::new(), Vec::new());
     let (mut sources, mut depth, mut default, mut model) = (Vec::new(), None, None, None);
+    let mut snapshots = true;
     for document in documents {
         permissions.extend(document.permissions);
         settings = document.mcp.over(settings);
@@ -135,6 +138,7 @@ pub fn load(project: &Path, given: Given) -> Result<Loaded, &'static str> {
         depth = document.depth.unwrap_or(depth);
         default = document.agent.or(default);
         model = document.model.or(model);
+        snapshots = document.snapshots.unwrap_or(snapshots);
     }
     permissions.extend(given.permissions);
     let home = home.as_deref();
@@ -156,6 +160,7 @@ pub fn load(project: &Path, given: Given) -> Result<Loaded, &'static str> {
             agents: Agents::new(entries, default, depth),
             instructions: Arc::new(Instructions::new(own, sources, control)),
             compaction,
+            snapshots,
             skills: Skills::new(skills),
             commands: Commands::new(commands),
             model: model.map(|Selection { provider, model }| (provider, model)),

@@ -13,7 +13,7 @@ use super::{
 use arccode_agent_runtime::local::{self, Answer};
 use arccode_server::{
     conversation::{self, Admission, Settled, Step, id},
-    usage::Usage,
+    usage::{End, Usage},
 };
 use axum::{
     Json,
@@ -22,7 +22,11 @@ use axum::{
 };
 use serde::Deserialize;
 use serde_json::{Value, json};
-use std::{collections::BTreeMap, path::PathBuf, sync::Arc};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    path::PathBuf,
+    sync::{Arc, PoisonError},
+};
 use tokio::{
     sync::{Mutex, watch},
     task::AbortHandle,
@@ -59,6 +63,8 @@ pub struct Profile {
 pub struct StateMap {
     pub permissions: Approvals,
     running: BTreeMap<String, watch::Sender<bool>>,
+    /// Sessions that must not start meanwhile.
+    held: BTreeSet<String>,
     stopping: bool,
     /// Conversations being named.
     naming: BTreeMap<String, AbortHandle>,
@@ -72,6 +78,22 @@ impl StateMap {
     pub fn runs(&self, sid: &str) -> bool {
         self.running.contains_key(sid)
     }
+
+    /// Keeps a session at rest, unless it is at work.
+    pub fn hold(&mut self, sid: &str) -> bool {
+        !self.stopping && !self.runs(sid) && self.held.insert(sid.to_owned())
+    }
+
+    pub fn free(&mut self, sid: &str) {
+        self.held.remove(sid);
+    }
+}
+
+pub fn busy(sid: &str) -> Failure {
+    let text = format!("Session is busy: {sid}");
+    let mut busy = super::failure(StatusCode::CONFLICT, "SessionBusyError", &text);
+    busy.1["sessionID"] = json!(sid);
+    busy
 }
 
 impl Host {
@@ -287,6 +309,10 @@ pub async fn admit(
     if state.stopping {
         return Err(unavailable());
     }
+    // What it would follow may be about to go.
+    if state.held.contains(&sid) {
+        return Err(busy(&sid));
+    }
     let owner = sid.clone();
     let admission = host
         .read(move |db| {
@@ -324,6 +350,9 @@ pub async fn admit(
             Ok(admission)
         })
         .await?;
+    if let Some((record, body)) = admission.noted {
+        host.feed.committed(&sid, record, body);
+    }
     if let Some(record) = admission.enqueued {
         host.feed.committed(&sid,record,json!({"sessionID":sid,"inboxID":admission.item["id"],"item":{"type":"user","payload":admission.item["payload"],"delivery":admission.item["delivery"]}}));
         wake(state, host, sid);
@@ -366,7 +395,7 @@ pub async fn compact(
                     super::failure(StatusCode::CONFLICT, "ConflictError", text)
                 })
         });
-        let Admission { item, enqueued } = admission.await?;
+        let Admission { item, enqueued, .. } = admission.await?;
         if let Some(record) = enqueued {
             host.feed.committed(&sid,record,json!({"sessionID":sid,"inboxID":item["id"],"item":{"type":"compaction","payload":{},"delivery":item["delivery"]}}));
         }
@@ -414,7 +443,7 @@ fn noticed(host: &Shared, sid: &str, admission: Admission) {
 }
 
 pub fn wake(state: &mut StateMap, host: &Shared, sid: String) {
-    if state.running.contains_key(&sid) {
+    if state.running.contains_key(&sid) || state.held.contains(&sid) {
         return;
     }
     let (interrupt, receiver) = watch::channel(false);
@@ -470,10 +499,25 @@ async fn drain(host: &Shared, sid: &str, mut stop: watch::Receiver<bool>) -> Res
             }
             step
         };
+        let cut = Cut::default();
         let answer = tokio::select! {
             biased;
             _=stop.wait_for(|signal|*signal)=>None,
-            reply=run(host,sid,step)=>Some(reply)
+            reply=run(host,sid,step,&cut)=>Some(reply)
+        };
+        let left = match &answer {
+            Some(Ok(_)) => None,
+            Some(Err(failure)) => {
+                let message = failure.1["message"].as_str();
+                let message = message.unwrap_or("Session execution failed");
+                let kind = failure.1["_tag"].as_str().unwrap_or("ExecutionError");
+                keep(host, sid, cut, json!({"type":kind,"message":message})).await?
+            }
+            None => {
+                host.shells.settle(sid).await;
+                let error = json!({"type":"aborted","message":"Step interrupted"});
+                keep(host, sid, cut, error).await?
+            }
         };
         let mut state = host.live()?.lock().await;
         state.permissions.cancel(sid);
@@ -485,10 +529,9 @@ async fn drain(host: &Shared, sid: &str, mut stop: watch::Receiver<bool>) -> Res
             _ => None,
         };
         let (outcome, text) = match answer {
-            _ if *stop.borrow() => ("interrupted", None),
-            None => ("interrupted", None),
-            Some(Ok(answer)) => ("succeeded", answer),
-            Some(Err(_)) => ("failed", None),
+            Some(Ok(answer)) if !*stop.borrow() => ("succeeded", answer),
+            Some(Err(_)) if !*stop.borrow() => ("failed", left),
+            _ => ("interrupted", left),
         };
         let body = match outcome {
             "interrupted" => {
@@ -504,8 +547,8 @@ async fn drain(host: &Shared, sid: &str, mut stop: watch::Receiver<bool>) -> Res
             _ => json!({"sessionID":sid}),
         };
         let said = match &text {
-            Some(answer) => answer.text.as_str(),
-            None => body["error"]["message"].as_str().unwrap_or_default(),
+            Some(answer) if outcome == "succeeded" => answer.text.as_str(),
+            _ => body["error"]["message"].as_str().unwrap_or_default(),
         };
         let report = super::agents::report(host, &state, sid, outcome, said).await?;
         let (owner, resume) = (
@@ -626,10 +669,107 @@ fn publish(host: &Shared, sid: &str, step: &mut Step) {
     }
 }
 
+/// The step under way, to keep what it said and did when it is cut off.
+#[derive(Default)]
+struct Cut(std::sync::Mutex<Under>);
+
+#[derive(Default)]
+struct Under {
+    mid: String,
+    /// The files when it began.
+    start: Option<String>,
+    text: String,
+    /// Its calls once it ends, as they are if nothing more happens.
+    calls: Option<Calls>,
+}
+
+struct Calls {
+    parts: Vec<Value>,
+    replay: Option<Value>,
+    usage: Usage,
+}
+
+impl Cut {
+    fn now(&self) -> std::sync::MutexGuard<'_, Under> {
+        self.0.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+}
+
+/// The state of the files when a step ends, and what changed since it began.
+async fn seen(host: &Shared, start: Option<&str>) -> Option<Value> {
+    let folder = &host.feed.directory;
+    let end = host.snapshots.capture(folder).await;
+    let mut seen = json!({});
+    if let Some(start) = start {
+        seen["start"] = json!(start);
+    }
+    if let Some(end) = &end {
+        seen["end"] = json!(end);
+    }
+    if let Some((start, end)) = start.zip(end.as_deref()) {
+        match host.snapshots.files(folder, start, end).await {
+            Ok(files) => seen["files"] = json!(files),
+            Err(reason) => eprintln!("ArcCode could not list what a step changed: {reason}"),
+        }
+    }
+    (seen != json!({})).then_some(seen)
+}
+
+/// Records the calls of a step that was cut off, or returns the text it had written.
+async fn keep(
+    host: &Shared,
+    sid: &str,
+    cut: Cut,
+    error: Value,
+) -> Result<Option<conversation::Answer>, Failure> {
+    let under = cut.0.into_inner().unwrap_or_else(PoisonError::into_inner);
+    let Under {
+        mid,
+        start,
+        text,
+        calls,
+    } = under;
+    if calls.is_none() && text.is_empty() {
+        return Ok(None);
+    }
+    let mut end = End {
+        snapshot: seen(host, start.as_deref()).await,
+        error: Some(error),
+        ..End::default()
+    };
+    let Some(calls) = calls else {
+        return Ok(Some(conversation::Answer { mid, text, end }));
+    };
+    end.usage = calls.usage;
+    let settled = Settled {
+        text: (!text.is_empty()).then_some(text),
+        parts: calls.parts,
+        replay: calls.replay,
+        notice: None,
+        end,
+        open: false,
+    };
+    let owner = sid.to_owned();
+    let mut step = host
+        .persist(move |db| {
+            db.native_tools(&owner, &mid, settled, None)
+                .map_err(|_| unavailable())
+        })
+        .await?;
+    publish(host, sid, &mut step);
+    Ok(None)
+}
+
 /// Publish provisional text for one assistant message.
-fn preview<'a>(host: &'a Shared, sid: &'a str, mid: &'a str) -> impl FnMut(&str) + 'a {
+fn preview<'a>(
+    host: &'a Shared,
+    sid: &'a str,
+    mid: &'a str,
+    cut: &'a Cut,
+) -> impl FnMut(&str) + 'a {
     let mut started = false;
     move |piece| {
+        cut.now().text += piece;
         if !started {
             started = true;
             host.feed.send(
@@ -702,6 +842,7 @@ async fn run(
     host: &Shared,
     sid: &str,
     mut step: Step,
+    cut: &Cut,
 ) -> Result<Option<conversation::Answer>, Failure> {
     let selected = generate::select(
         host,
@@ -755,6 +896,8 @@ async fn run(
     let own = tools.definitions.clone();
     // Whether something waits for an answer, besides a compaction.
     let mut answering = step.compaction.is_none();
+    // The files as the last step left them, when nothing came between.
+    let mut known = None;
     for number in 0..=limit {
         tools.definitions.clone_from(&own);
         let offer = match (&host.mcp, builtin) {
@@ -804,6 +947,7 @@ async fn run(
                     Some(_) => Reason::Manual,
                     None => Reason::Auto,
                 };
+                known = None;
                 step = shorten(host, sid, &selected, &step, &plain, reason, asked).await?;
                 // Nothing waits for an answer.
                 if alone && step.delivered.is_empty() && step.compaction.is_none() {
@@ -821,13 +965,28 @@ async fn run(
                 step.messages.push(json!({"role":"system","content":text}));
             }
             let mid = id("msg").map_err(|_| unavailable())?;
+            *cut.now() = Under {
+                mid: mid.clone(),
+                ..Under::default()
+            };
+            // The files only have to be known before the tools run, not before the request.
+            let begun = {
+                let (host, known) = (host.clone(), known.take());
+                tokio::spawn(async move {
+                    match known {
+                        None => host.snapshots.capture(&host.feed.directory).await,
+                        known => known,
+                    }
+                })
+            };
             let turn = {
                 let slot = host.models.slots.acquire().await;
                 let _slot = slot.map_err(|_| unavailable())?;
-                let emit = preview(host, sid, &mid);
+                let emit = preview(host, sid, &mid, cut);
                 infer(host, sid, &selected, &step, &frame(Some(size)), emit).await
             };
             step.messages.truncate(said);
+            cut.now().start = begun.await.ok().flatten();
             match turn {
                 Err(failure)
                     if compaction::overflowed(&failure) && settings.auto() && !recovered =>
@@ -843,18 +1002,38 @@ async fn run(
         // Calls of the last step are left out, or they would need a result and one more step.
         if turn.calls.is_empty() || last {
             tools.close().await.map_err(|_| unavailable())?;
+            let start = std::mem::take(&mut *cut.now()).start;
+            let end = End {
+                usage: turn.usage,
+                snapshot: seen(host, start.as_deref()).await,
+                error: None,
+            };
             return Ok(Some(conversation::Answer {
                 mid,
                 text: turn.text,
-                usage: turn.usage,
+                end,
             }));
         }
         if number == limit {
             return Err(unavailable());
         }
-        let mut parts = Vec::with_capacity(turn.calls.len());
+        let part = |call: &Call, state: Value| json!({"type":"tool","id":call.id,"name":call.name,"state":state});
+        let parts = turn.calls.iter().map(|call| {
+            let state = skipped(&call.input, "Tool execution interrupted");
+            part(call, state)
+        });
+        let parts = parts.collect();
+        {
+            let mut under = cut.now();
+            under.text.clone_from(&turn.text);
+            under.calls = Some(Calls {
+                parts,
+                replay: turn.replay,
+                usage: turn.usage,
+            });
+        }
         let mut stopped = None;
-        for call in &turn.calls {
+        for (index, call) in turn.calls.iter().enumerate() {
             // Every call needs a result, or the provider rejects the stored history.
             let state = match &stopped {
                 Some(_) => skipped(&call.input, "Not run because an earlier call stopped"),
@@ -873,20 +1052,37 @@ async fn run(
                     }
                 },
             };
-            parts.push(json!({"type":"tool","id":call.id,"name":call.name,"state":state}));
+            if let Some(calls) = &mut cut.now().calls {
+                calls.parts[index] = part(call, state);
+            }
         }
+        let start = cut.now().start.clone();
+        let snapshot = seen(host, start.as_deref()).await;
+        let after = snapshot.as_ref().and_then(|seen| seen["end"].as_str());
+        let after = after.map(String::from);
+        let parts = cut.now().calls.as_ref().map(|calls| calls.parts.clone());
+        let parts = parts.unwrap_or_default();
         let reads = builtin.map_or(vec![], |root| {
             super::builtin::reads(root, &turn.calls, &parts)
         });
         let notice = super::guidance::after(host, sid, reads).await?;
         let guidance = super::guidance::current(host, sid).await?;
         let owner = sid.to_owned();
+        // From here on the step is recorded even if it is stopped.
+        let done = std::mem::take(&mut *cut.now()).calls;
+        let Some(Calls { replay, usage, .. }) = done else {
+            return Err(unavailable());
+        };
         let settled = Settled {
             text: (!turn.text.is_empty()).then_some(turn.text),
             parts,
-            replay: turn.replay,
+            replay,
             notice,
-            usage: turn.usage,
+            end: End {
+                usage,
+                snapshot,
+                error: None,
+            },
             open: stopped.is_none(),
         };
         step = host
@@ -896,6 +1092,7 @@ async fn run(
             })
             .await?;
         publish(host, sid, &mut step);
+        known = after;
         if let Some(error) = stopped {
             return Err(error);
         }
@@ -1213,6 +1410,7 @@ mod tests {
             mcp: None,
             access: Default::default(),
             shells: Default::default(),
+            snapshots: Default::default(),
             names: Default::default(),
             plugins: Default::default(),
             epoch: String::new(),

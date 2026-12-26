@@ -301,6 +301,20 @@ impl Shells {
         let _ = tokio::time::timeout(GRACE, following.join_all()).await;
     }
 
+    /// Waits until the commands a session was waiting for have ended, once they were stopped.
+    pub async fn settle(&self, sid: &str) {
+        let runs = locked(&self.runs).values().cloned().collect::<Vec<_>>();
+        let waited = runs.iter().filter(|run| {
+            let about = &run.info["metadata"];
+            about["sessionID"] == *sid
+                && about["background"].is_null()
+                && !run.detached.load(Ordering::Relaxed)
+        });
+        for run in waited {
+            let _ = tokio::time::timeout(GRACE + Duration::from_millis(500), run.wait()).await;
+        }
+    }
+
     fn list(&self) -> Vec<Value> {
         let runs = locked(&self.runs);
         let running = runs.values().filter(|run| run.done().is_none());

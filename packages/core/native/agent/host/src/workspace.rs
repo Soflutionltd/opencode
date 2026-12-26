@@ -314,6 +314,7 @@ pub async fn terminals(input: String) -> Result<()> {
         mcp: None,
         access: Default::default(),
         shells: Default::default(),
+        snapshots: Default::default(),
         names: Default::default(),
         plugins: Default::default(),
         interactive: None,

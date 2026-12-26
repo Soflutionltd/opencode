@@ -3,9 +3,9 @@ use super::{
     Store, attached,
     compaction::{self, Checkpoint},
     instructions::{self, Guidance},
-    operations, recovery,
+    operations, recovery, revert,
     subagents::{self, Report},
-    usage::{self, Usage},
+    usage::{self, End},
 };
 use rusqlite::{Connection, OpenFlags, OptionalExtension, Result, params};
 use serde_json::{Value, json};
@@ -149,7 +149,7 @@ pub struct Settled {
     pub replay: Option<Value>,
     /// A message about what the calls read.
     pub notice: Option<Value>,
-    pub usage: Usage,
+    pub end: End,
     /// Whether the model goes on, and can be given what arrived meanwhile.
     pub open: bool,
 }
@@ -158,7 +158,7 @@ pub struct Settled {
 pub struct Answer {
     pub mid: String,
     pub text: String,
-    pub usage: Usage,
+    pub end: End,
 }
 
 /// What ended with an execution, with the public form of each fact.
@@ -173,6 +173,8 @@ pub struct Finished {
 pub struct Admission {
     pub item: Value,
     pub enqueued: Option<Recorded>,
+    /// What was taken back for good before it.
+    pub noted: Option<(Recorded, Value)>,
 }
 
 pub(super) fn enqueue(
@@ -191,6 +193,7 @@ pub(super) fn enqueue(
     Ok(Admission {
         item,
         enqueued: Some(recorded),
+        noted: None,
     })
 }
 
@@ -528,9 +531,13 @@ impl Store {
             return Ok(Some(Admission {
                 item,
                 enqueued: None,
+                noted: None,
             }));
         }
-        let admission = enqueue(&tx, sid, mid, "user", &payload, delivery, true)?;
+        // Going on from there leaves what followed behind.
+        let noted = revert::commit(&tx, sid)?;
+        let mut admission = enqueue(&tx, sid, mid, "user", &payload, delivery, true)?;
+        admission.noted = noted;
         if let Some(recorded) = &admission.enqueued {
             attached::link(&tx, sid, mid, recorded.seq, &kept)?;
         }
@@ -569,6 +576,10 @@ impl Store {
 
     pub fn next_native(&mut self, sid: &str, guidance: Option<&Guidance>) -> Result<Option<Step>> {
         let tx = self.0.transaction()?;
+        // Until the user keeps or gives up what was taken back.
+        if revert::staged(&tx, sid)?.is_some() {
+            return Ok(None);
+        }
         // Notices come with the prompt that follows them, instead of costing a model call each.
         let ordering = "SELECT id,payload,time_created,type FROM session_inbox WHERE session_id=?1 AND type<>'compaction' ORDER BY type='synthetic' DESC,delivery='steer' DESC,enqueued_seq";
         let asked = compaction::due(&tx, sid, true)?;
@@ -720,7 +731,7 @@ impl Store {
             mut parts,
             replay,
             notice,
-            usage,
+            end,
             open,
         } = settled;
         let returned = parts.iter_mut().flat_map(|part| {
@@ -752,14 +763,15 @@ impl Store {
         if let Some(text) = text {
             parts.insert(0, json!({"type":"text","text":text}));
         }
-        let mut body = json!({"agent":agent,"model":model,"time":{"created":at,"completed":at},"content":parts,"finish":"tool-calls","cost":usage.cost,"tokens":usage.tokens()});
+        let mut body = json!({"agent":agent,"model":model,"time":{"created":at,"completed":at},"content":parts});
+        end.describe(&mut body, "tool-calls");
         if let Some(native) = replay {
             body["replay"] = native;
         }
         let seq = seq.ok_or(rusqlite::Error::InvalidQuery)?;
         message(&tx, sid, mid, "assistant", seq, at, body)?;
         attached::link(&tx, sid, mid, seq, &kept)?;
-        let (ended, spent) = usage::step(&tx, sid, mid, "tool-calls", &usage, at)?;
+        let (ended, spent) = usage::step(&tx, sid, mid, "tool-calls", &end, at)?;
         noted.push(ended);
         if let Some(mut notice) = notice {
             let mut body = notice.clone();
@@ -820,20 +832,14 @@ impl Store {
         let tx = self.0.transaction()?;
         let at = now();
         let (mut noted, mut spent) = (Vec::new(), None);
-        if let Some(Answer { mid, text, usage }) = answer {
+        if let Some(Answer { mid, text, end }) = answer {
             let (agent, model) = speaker(&tx, sid)?;
             let body = json!({"sessionID":sid,"assistantMessageID":mid,"ordinal":0,"text":text});
             let recorded = event(&tx, sid, "session.text.ended", at, &body)?;
-            message(
-                &tx,
-                sid,
-                &mid,
-                "assistant",
-                recorded.seq,
-                at,
-                json!({"agent":agent,"model":model,"time":{"created":at,"completed":at},"content":[{"type":"text","text":text}],"finish":"stop","cost":usage.cost,"tokens":usage.tokens()}),
-            )?;
-            let (ended, totals) = usage::step(&tx, sid, &mid, "stop", &usage, at)?;
+            let mut row = json!({"agent":agent,"model":model,"time":{"created":at,"completed":at},"content":[{"type":"text","text":text}]});
+            end.describe(&mut row, "stop");
+            message(&tx, sid, &mid, "assistant", recorded.seq, at, row)?;
+            let (ended, totals) = usage::step(&tx, sid, &mid, "stop", &end, at)?;
             noted.extend([(recorded, body), ended]);
             spent = Some(totals);
         }
@@ -856,6 +862,7 @@ impl Store {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::usage::Usage;
 
     #[test]
     fn restart_preserves_pending_messages_without_replaying_work() {
@@ -898,11 +905,14 @@ mod tests {
                 Some(Answer {
                     mid: id("msg").unwrap(),
                     text: "ok".into(),
-                    usage: Usage {
-                        cost: 0.5,
-                        input: 3,
-                        read: 2,
-                        ..Usage::default()
+                    end: End {
+                        usage: Usage {
+                            cost: 0.5,
+                            input: 3,
+                            read: 2,
+                            ..Usage::default()
+                        },
+                        ..End::default()
                     },
                 }),
                 None,
