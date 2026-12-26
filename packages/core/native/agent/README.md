@@ -375,6 +375,23 @@ gives `no_project` and `sidebar_multi_select` as the `experimental` part of the 
 Extensions have no windows, updates or methods, and `/api/plugin/gui`, `check`, `update` and `/api/rpc` say so as the
 main server does for plugins it does not have. A request that cannot be read answers 400 `InvalidRequestError`.
 
+### Automations
+
+`/api/experimental/automation` creates, lists, changes, pauses, resumes, runs and deletes work that starts by itself:
+a prompt for a conversation or for a new subagent, or a shell command, at a time (`at`), at an interval (`every`) or
+on a `cron`. Requests, answers, errors and the stored table are those of the main server, and `cron` times were
+compared with it on 6,000 random expressions around clock changes. With the tools on, models get `automation_create`,
+`_update`, `_list`, `_pause`, `_resume` and `_delete`, and users `/automation`. `automations: false` turns this off
+for a folder, and `timezone` sets the zone of times that name none.
+
+A command is approved once, when the automation is made. Over HTTP nobody can approve it, so only what the rules
+allow is accepted. The same holds for a subagent, whose conversation reports to nobody. A prompt is not sent again
+while the last one still waits. Times missed while the service was stopped run once, late. A run that cannot go on
+pauses its automation and tells the conversation that made it. The service reads the times again at least every
+30 seconds, and sleeps when no automation waits for a time.
+
+Two kinds are refused with a message for now: programs for Code Mode (`code`) and MCP events (`event`).
+
 ### Deleting a conversation
 
 `DELETE /api/session/{id}` deletes a conversation and those it started. Their work is stopped first: runs, commands,

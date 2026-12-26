@@ -30,6 +30,7 @@ use std::{
 };
 
 const TEXT: usize = 1024 * 1024;
+const AUTOMATION: &str = "Manage this project's automations.\n\nRequest: $ARGUMENTS\n\nUse `automation_create` to add one, and `automation_list`, `automation_update`, `automation_pause`, `automation_resume` or `automation_delete` to manage them (find ids with `automation_list`). Their descriptions explain triggers and actions. If the request is empty, list the automations with their name, trigger, status and next run.\n\nReply in one line: what changed and when it runs.";
 
 /// A command as configured.
 #[derive(Deserialize, Clone)]
@@ -169,7 +170,15 @@ async fn known(host: &Shared) -> Result<IndexMap<String, Known>, Failure> {
             "review changes [commit|branch|pr], defaults to uncommitted",
             include_str!("../../../../src/plugin/command/review.txt"),
         ),
+        (
+            "automation",
+            "create an automation, or list, update, pause, resume and delete this project's automations",
+            AUTOMATION,
+        ),
     ] {
+        if name == "automation" && !(host.setup.automations && host.tools.is_some()) {
+            continue;
+        }
         let known = Known {
             about: Some(about.into()),
             work: Work::BuiltIn(template),

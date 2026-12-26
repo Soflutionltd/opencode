@@ -40,6 +40,8 @@ pub struct Document {
     /// Set likewise.
     pub flags: Option<Flags>,
     pub every_flag: Option<bool>,
+    pub automations: Option<bool>,
+    pub timezone: Option<String>,
 }
 
 /// Behavior clients adapt to.
@@ -717,6 +719,8 @@ impl Document {
             agent: reader.field(&fields, "default_agent"),
             model: reader.field(&fields, "model"),
             depth,
+            automations: reader.field(&fields, "automations"),
+            timezone: reader.field(&fields, "timezone"),
             flags,
             every_flag: reader.field(&experimental, "all_flags"),
         })

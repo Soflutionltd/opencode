@@ -115,7 +115,7 @@ impl Store {
     /// The work under way of a session that works for another one, as clients list it.
     pub fn job(&self, sid: &str) -> Result<Option<Value>> {
         self.0
-            .prepare_cached("SELECT id,parent_id,coalesce(agent,'build'),coalesce(title,''),coalesce(time_busy,time_updated) FROM session_v2 WHERE id=? AND parent_id IS NOT NULL")?
+            .prepare_cached("SELECT id,parent_id,coalesce(agent,'build'),coalesce(title,''),coalesce(time_busy,time_updated) FROM session_v2 WHERE id=? AND parent_id IS NOT NULL AND id NOT GLOB 'ses_aut_*'")?
             .query_row([sid], |row| {
                 let started = row.get::<_, i64>(4)?;
                 let Kin { id, parent, agent, title } = kin(row)?;

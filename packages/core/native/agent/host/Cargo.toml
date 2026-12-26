@@ -1,6 +1,6 @@
 [package]
 name = "arccode-host"
-version = "0.0.91"
+version = "0.0.92"
 edition = "2024"
 publish = false
 license = "MIT"
@@ -23,6 +23,7 @@ axum = { version = "0.8.9", default-features = false, features = ["http1", "json
 base64 = "0.23"
 chrono = { version = "0.4", default-features = false, features = ["clock"] }
 getrandom = "0.4"
+jiff = "1.1"
 rmcp = { version = "3.17.0", default-features = false, features = ["client", "transport-async-rw", "transport-streamable-http-client-reqwest"] }
 hmac = "0.12"
 mime_guess = { version = "2.0.5", default-features = false }

@@ -118,6 +118,53 @@ async fn command(
     Ok(request)
 }
 
+/// A command that runs when nobody is there, with every approval it needs when `about` says what for.
+/// Without a call to answer for, only what the rules allow is approved.
+pub async fn unattended(
+    host: &Shared,
+    sid: &str,
+    caller: Option<(&str, &Call)>,
+    command: &str,
+    about: Option<&Value>,
+) -> Result<Request, Halt> {
+    let root = host.tools.clone().ok_or_else(unavailable)?;
+    let input = json!({"command":command,"background":true});
+    let opened = blocking(move || arccode_tools::shell::open(&root, &input)).await?;
+    let mut request = opened.map_err(Halt::Refused)?;
+    let Some(about) = about else {
+        return Ok(request);
+    };
+    let name = arccode_tools::shell::NAME;
+    if let Some(reason) = request.opaque
+        && access(host, sid).await?.denies(name)?
+    {
+        return Err(Halt::Refused(format!(
+            "The command cannot be checked against the rules: {reason}"
+        )));
+    }
+    for ask in std::mem::take(&mut request.asks) {
+        // Only this command is approved, not others like it.
+        let wanted = Wanted {
+            action: ask.action,
+            resources: &ask.resources,
+            save: &[],
+            metadata: about,
+        };
+        match caller {
+            Some((mid, call)) => approve(host, sid, mid, call, &wanted).await?,
+            None if access(host, sid).await?.allows(&wanted)? => {}
+            None => {
+                return Err(Halt::Refused(format!(
+                    "Permission denied: {} ({})",
+                    ask.action,
+                    ask.resources.join(", ")
+                )));
+            }
+        }
+    }
+    Ok(request)
+}
+
 async fn run(
     host: &Shared,
     sid: &str,

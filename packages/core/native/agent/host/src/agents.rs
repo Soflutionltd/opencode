@@ -40,8 +40,8 @@ pub struct Agent {
     pub only: Option<&'static [&'static str]>,
     /// Rules of its own, after those of the configuration.
     pub rules: Vec<Rule>,
-    mode: Mode,
-    hidden: bool,
+    pub mode: Mode,
+    pub hidden: bool,
     color: Option<String>,
     pub model: Option<Selection>,
     /// The model calls a prompt can make. The last one cannot use tools.
@@ -128,7 +128,7 @@ impl Agent {
 pub struct Agents {
     list: Vec<Arc<Agent>>,
     chosen: Option<String>,
-    depth: usize,
+    pub depth: usize,
 }
 
 impl Default for Agents {
@@ -370,7 +370,7 @@ async fn start(host: &Shared, sid: &str, mid: &str, call: &Call) -> Result<Strin
         (None, _) => {
             text = format!("{SPAWNED}\n{text}");
             let model = choose(host, named, agent.model.as_ref()).await?;
-            spawn(host, &parent, &agent, title, model).await?
+            spawn(host, fresh()?, &parent, &agent, title, model).await?
         }
     };
     begin(host, child.clone(), json!({"text":text})).await?;
@@ -378,8 +378,9 @@ async fn start(host: &Shared, sid: &str, mid: &str, call: &Call) -> Result<Strin
 }
 
 /// A session that works for this one.
-async fn spawn(
+pub async fn spawn(
     host: &Shared,
+    key: String,
     parent: &Value,
     agent: &Agent,
     title: String,
@@ -393,9 +394,12 @@ async fn spawn(
         }
     }
     let model = model.unwrap_or_else(|| parent["model"].clone());
-    let key = id("ses").map_err(|_| unavailable())?;
     interactive::open(host, key.clone(), title, model, attributes).await?;
     Ok(key)
+}
+
+fn fresh() -> Result<String, Failure> {
+    id("ses").map_err(|_| unavailable())
 }
 
 async fn begin(host: &Shared, child: String, payload: Value) -> Result<(), Failure> {
@@ -425,7 +429,7 @@ pub async fn delegate(
     let model = model.as_ref().or(agent.model.as_ref());
     let model = choose(host, None, model).await?;
     let title = title.chars().take(200).collect();
-    let child = spawn(host, &parent, &agent, title, model).await?;
+    let child = spawn(host, fresh()?, &parent, &agent, title, model).await?;
     Ok(begin(host, child, payload).await?)
 }
 
@@ -503,6 +507,9 @@ pub async fn report(
     outcome: &str,
     text: &str,
 ) -> Result<Option<Report>, Failure> {
+    if sid.starts_with(super::automations::CHILD) {
+        return Ok(None);
+    }
     let owner = sid.to_owned();
     let family = host
         .persist(move |db| db.family(&owner).map_err(|_| unavailable()))

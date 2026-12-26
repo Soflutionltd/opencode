@@ -272,6 +272,7 @@ impl Host {
                 let data = data.to_owned();
                 Arc::new(super::snapshots::Snapshots::new(kept, data, key))
             }),
+            timers: self.timers.clone(),
             names: before.map_or_else(Default::default, |before| before.names.clone()),
             plugins: Default::default(),
             models: self.models.clone(),

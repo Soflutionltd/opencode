@@ -611,7 +611,21 @@ async fn built_in_tools_ask_before_changes_and_survive_mistakes() {
     assert_eq!(
         names,
         [
-            "read", "glob", "grep", "write", "edit", "patch", "shell", "question", "skill",
+            "read",
+            "glob",
+            "grep",
+            "write",
+            "edit",
+            "patch",
+            "shell",
+            "question",
+            "automation_create",
+            "automation_update",
+            "automation_list",
+            "automation_pause",
+            "automation_resume",
+            "automation_delete",
+            "skill",
             "subagent"
         ]
     );
@@ -2170,6 +2184,7 @@ async fn commands_send_what_was_written_in_advance() {
         [
             "init",
             "review",
+            "automation",
             "old",
             "greet",
             "lost",
@@ -2178,7 +2193,7 @@ async fn commands_send_what_was_written_in_advance() {
             "deep/look"
         ]
     );
-    assert_eq!(known[3]["description"], "Greets");
+    assert_eq!(known[4]["description"], "Greets");
 
     server.post("session", json!({"id":"ses_command"})).await;
     let run = async |name: &str, text: &str| {
@@ -3309,4 +3324,221 @@ async fn files_go_with_the_last_conversation_that_uses_them() {
         .await;
     assert_eq!(status, StatusCode::NO_CONTENT);
     assert_eq!(kept(), 1);
+}
+
+#[tokio::test]
+async fn automations_start_by_themselves() {
+    let mut fixture = scripted_project().await;
+    fixture.config["interactive"]["open"] = json!(true);
+    let settings = fixture.home.join("settings");
+    std::fs::create_dir(&settings).unwrap();
+    let options = json!({"timezone":"Asia/Kolkata"});
+    std::fs::write(settings.join("opencode.json"), options.to_string()).unwrap();
+    fixture.config["interactive"]["config"] = json!({"directory":settings});
+    let server = Server::open(&fixture.home, &fixture.config);
+    let base = "experimental/automation";
+    let ask = async |method: &str, path: &str, body: Value| {
+        let (status, reply) = server.send(method, &format!("{base}{path}"), body).await;
+        (status.as_u16(), reply)
+    };
+    let read = async |id: &str| ask("GET", &format!("/{id}"), json!(null)).await.1["data"].clone();
+    let until = async |id: &str, done: &dyn Fn(&Value) -> bool| {
+        for _ in 0..1000 {
+            let own = read(id).await;
+            if done(&own) {
+                return own;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        panic!("{}", read(id).await);
+    };
+
+    // A prompt at a time, for a conversation that is at rest.
+    server.prompt("ses_timer", "hello").await;
+    server.settle("ses_timer").await;
+    let prompt = json!({"type":"prompt","prompt":"check the build"});
+    let soon = json!({"sessionID":"ses_timer","name":"Soon","trigger":{"type":"at","at":"in 1 second"},"action":prompt});
+    let (status, made) = ask("POST", "", soon).await;
+    assert_eq!(status, 200, "{made}");
+    let soon = made["data"]["id"].as_str().unwrap();
+    assert_eq!(made["data"]["tz"], "Asia/Kolkata");
+    assert_eq!(made["data"]["status"], "active");
+    let done = until(soon, &|own| own["status"] == "done").await;
+    assert_eq!(done["lastOutcome"], "fired", "{done}");
+    assert_eq!(done["lastOutput"], "Prompted ses_timer");
+    assert!(done["nextDueAt"].is_null());
+    let messages = server.settle("ses_timer").await;
+    let sent = messages.as_array().unwrap().iter();
+    let sent = sent.filter(|message| message["text"] == "check the build");
+    let sent = sent.collect::<Vec<_>>();
+    assert_eq!(sent.len(), 1, "{messages}");
+    assert_eq!(sent[0]["metadata"]["automation"]["trigger"], "schedule");
+    assert_eq!(sent[0]["description"], "Automation \"Soon\"");
+    assert_eq!(messages.as_array().unwrap().last().unwrap()["type"], "idle");
+
+    // What cannot be done is refused before anything is kept.
+    let cron = json!({"type":"cron","cron":"0 9 * * mon"});
+    for (trigger, action, more, reason) in [
+        (
+            json!({"type":"every","every":"10 seconds"}),
+            prompt.clone(),
+            json!({}),
+            "every must be at least 1 minute",
+        ),
+        (
+            json!({"type":"at","at":"2020-01-01"}),
+            prompt.clone(),
+            json!({}),
+            "Time is in the past: 2020-01-01",
+        ),
+        (
+            json!({"type":"cron","cron":"0 0 30 2 *"}),
+            prompt.clone(),
+            json!({}),
+            "cron never runs: 0 0 30 2 *",
+        ),
+        (
+            json!({"type":"cron","cron":"0 9 * * mon","tz":"Mars"}),
+            prompt.clone(),
+            json!({}),
+            "Unknown time zone: Mars",
+        ),
+        (
+            cron.clone(),
+            prompt.clone(),
+            json!({"expires":"in 1 second"}),
+            "The automation expires before it first runs",
+        ),
+        (
+            cron.clone(),
+            json!({"type":"prompt","prompt":"x","to":{"subagent":"nobody"}}),
+            json!({}),
+            "Unknown subagent: nobody",
+        ),
+        (
+            cron.clone(),
+            json!({"type":"shell","command":"true"}),
+            json!({}),
+            "Permission denied: shell (true)",
+        ),
+        (
+            cron.clone(),
+            json!({"type":"code","code":"return"}),
+            json!({}),
+            "Code automations are not available in this service yet. Use a prompt or shell action.",
+        ),
+    ] {
+        let mut body =
+            json!({"sessionID":"ses_timer","name":"x","trigger":trigger,"action":action});
+        for (key, value) in more.as_object().unwrap() {
+            body[key] = value.clone();
+        }
+        let (status, error) = ask("POST", "", body).await;
+        assert!(matches!(status, 400 | 403), "{status}");
+        assert_eq!(error["message"], reason);
+    }
+
+    // The model makes one with a command, which the user approves once.
+    let weekly = json!({"name":"Weekly","trigger":cron,"action":{"type":"shell","command":"echo made > made; pwd"},"timeout":"1 minute"});
+    fixture.run(vec![
+        ("automation_create", weekly),
+        ("automation_list", json!({})),
+    ]);
+    server.prompt("ses_timer", "every week").await;
+    let request = server.answer("ses_timer", json!({"decision":"once"})).await;
+    assert_eq!(request["action"], "shell");
+    assert_eq!(request["metadata"]["automation"], "Weekly");
+    assert!(request["save"].as_array().is_none_or(Vec::is_empty));
+    let messages = server.settle("ses_timer").await.to_string();
+    assert!(
+        messages.contains("cron \\\"0 9 * * mon\\\" (Asia/Kolkata), active, next "),
+        "{messages}"
+    );
+    let (_, all) = ask("GET", "?sessionID=ses_timer", json!(null)).await;
+    let weekly = all["data"][1]["id"].as_str().unwrap().to_owned();
+    let (status, _) = ask("POST", &format!("/{weekly}/run"), json!(null)).await;
+    assert_eq!(status, 200);
+    let ran = until(&weekly, &|own| own["lastOutput"].is_string()).await;
+    let shown = ran["lastOutput"].as_str().unwrap();
+    assert!(shown.starts_with("Exit code: 0\n/"), "{shown}");
+    assert_eq!(
+        (&ran["runCount"], &ran["lastOutcome"]),
+        (&json!(1), &json!("fired"))
+    );
+    assert!(fixture.project.join("made").exists());
+
+    // A subagent works for each run without telling the conversation.
+    let path = format!("/{weekly}");
+    let action = json!({"type":"prompt","prompt":"look around","to":{"subagent":"general"}});
+    let (status, error) = ask("PATCH", &path, json!({"action":action})).await;
+    assert_eq!(status, 400, "{error}");
+    let wanted = json!({"action":action,"timeout":false,"name":"Look"});
+    let (status, error) = ask("PATCH", &path, wanted.clone()).await;
+    assert_eq!(status, 400);
+    assert!(
+        error["message"]
+            .as_str()
+            .unwrap()
+            .contains("Cannot start subagent general")
+    );
+    let rules = json!({"permissions":[{"action":"subagent","resource":"*","effect":"allow"}]});
+    let (status, error) = server.send("PATCH", "session/ses_timer", rules).await;
+    assert!(status.is_success(), "{error}");
+    let before = server.settle("ses_timer").await;
+    let (status, changed) = ask("PATCH", &path, wanted).await;
+    assert_eq!(status, 200, "{changed}");
+    assert_eq!(changed["data"]["nextDueAt"], ran["nextDueAt"]);
+    let (_, ran) = ask("POST", &format!("{path}/run"), json!(null)).await;
+    let output = ran["data"]["lastOutput"].as_str().unwrap();
+    let child = output.strip_prefix("Started subagent ").unwrap();
+    assert!(child.starts_with("ses_aut_") && child.ends_with("_2"));
+    let messages = server.settle(child).await;
+    assert_eq!(messages[0]["text"], "look around");
+    assert_eq!(server.settle("ses_timer").await, before);
+
+    // Paused, it only runs once resumed. Without its conversation it stops and says why.
+    for (order, status) in [("pause", "paused"), ("resume", "active")] {
+        let (_, own) = ask("POST", &format!("{path}/{order}"), json!(null)).await;
+        assert_eq!(own["data"]["status"], status);
+        let (code, _) = ask("POST", &format!("/{weekly}/run"), json!(null)).await;
+        assert_eq!(code, if order == "pause" { 400 } else { 200 });
+    }
+    server.settle(&format!("ses_{weekly}_3")).await;
+    let (status, _) = server
+        .send("DELETE", "session/ses_timer", json!(null))
+        .await;
+    assert_eq!(status, StatusCode::NO_CONTENT);
+    let (_, own) = ask("POST", &format!("{path}/run"), json!(null)).await;
+    assert_eq!(own["data"]["status"], "paused");
+    assert_eq!(
+        own["data"]["lastOutput"],
+        "The session that created this automation no longer exists"
+    );
+
+    // They outlive the service, and one missed meanwhile runs late, once.
+    server.post("session", json!({"id":"ses_late"})).await;
+    let missed = json!({"sessionID":"ses_late","name":"Missed","trigger":{"type":"at","at":"in 1 second"},"action":prompt});
+    let (_, missed) = ask("POST", "", missed).await;
+    let missed = missed["data"]["id"].as_str().unwrap().to_owned();
+    drop(server);
+    tokio::time::sleep(Duration::from_millis(1100)).await;
+    let server = Server::open(&fixture.home, &fixture.config);
+    for _ in 0..1000 {
+        let own = server.get(&format!("{base}/{missed}")).await;
+        if own["status"] == "done" {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    let messages = server.settle("ses_late").await;
+    assert_eq!(messages[0]["text"], "check the build");
+    let (status, _) = server
+        .send("DELETE", &format!("{base}/{missed}"), json!(null))
+        .await;
+    assert_eq!(status, StatusCode::NO_CONTENT);
+    let (status, error) = server
+        .send("GET", &format!("{base}/{missed}"), json!(null))
+        .await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+    assert_eq!(error["_tag"], "AutomationNotFoundError");
 }

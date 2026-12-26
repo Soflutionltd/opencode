@@ -57,6 +57,9 @@ pub struct Setup {
     /// Whether the files are kept as they are at each step.
     pub snapshots: bool,
     pub flags: Flags,
+    /// Whether work may start by itself, and the time zone of its times.
+    pub automations: bool,
+    pub timezone: Option<String>,
 }
 
 /// What the launch object says for one project. It comes after the files.
@@ -114,6 +117,7 @@ pub fn load(project: &Path, given: Given) -> Result<Loaded, &'static str> {
     let (mut entries, mut commands) = (Vec::new(), Vec::new());
     let (mut sources, mut depth, mut default, mut model) = (Vec::new(), None, None, None);
     let mut snapshots = true;
+    let (mut automations, mut timezone) = (true, None);
     let (mut flags, mut every) = (Flags::default(), false);
     for document in documents {
         permissions.extend(document.permissions);
@@ -138,6 +142,8 @@ pub fn load(project: &Path, given: Given) -> Result<Loaded, &'static str> {
             });
         }
         depth = document.depth.unwrap_or(depth);
+        automations = document.automations.unwrap_or(automations);
+        timezone = document.timezone.or(timezone);
         flags = document.flags.unwrap_or(flags);
         every = document.every_flag.unwrap_or(every);
         default = document.agent.or(default);
@@ -170,6 +176,8 @@ pub fn load(project: &Path, given: Given) -> Result<Loaded, &'static str> {
             compaction,
             snapshots,
             flags,
+            automations,
+            timezone,
             skills: Skills::new(skills),
             commands: Commands::new(commands),
             model: model.map(|Selection { provider, model }| (provider, model)),

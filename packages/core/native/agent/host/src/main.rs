@@ -5,6 +5,7 @@ mod accounts;
 mod agents;
 mod attach;
 mod auth;
+mod automations;
 mod blobs;
 mod builtin;
 mod catalog;
@@ -96,6 +97,7 @@ struct Host {
     /// Set with the tools.
     mcp: Option<Arc<mcp::Servers>>,
     shells: Arc<shell::Shells>,
+    timers: Arc<automations::Timers>,
     snapshots: Arc<snapshots::Snapshots>,
     /// Of its files, for searches.
     names: Arc<files::Index>,
@@ -335,6 +337,20 @@ fn router(host: Shared) -> Router {
             .route("/api/experimental/job", get(jobs::list))
             .route("/api/experimental/job/{id}/cancel", post(jobs::cancel))
             .route("/api/experimental/flag", get(jobs::flags))
+            .route(
+                "/api/experimental/automation",
+                get(automations::list).post(automations::make),
+            )
+            .route(
+                "/api/experimental/automation/{automation}",
+                get(automations::get)
+                    .patch(automations::edit)
+                    .delete(automations::remove),
+            )
+            .route(
+                "/api/experimental/automation/{automation}/{order}",
+                post(automations::order),
+            )
             .route("/api/experimental/usage/limits", get(jobs::limits))
             .route("/api/experimental/location/scratch", post(jobs::scratch))
             .route("/api/config/shell", get(jobs::shells))
@@ -759,6 +775,7 @@ async fn run() -> Result<(), &'static str> {
         setup,
         mcp,
         shells: Arc::new(shell::Shells::new(outputs.join(&project))),
+        timers: Default::default(),
         project,
         snapshots: Arc::new(snapshots),
         names: Default::default(),
@@ -803,6 +820,9 @@ async fn run() -> Result<(), &'static str> {
         for (sid, owner) in recovery {
             interactive::wake(&mut state, &owner, sid);
         }
+    }
+    if live && !inspect {
+        following.push(tokio::spawn(automations::follow(host.clone())));
     }
     if host.models.catalog.enabled() && !inspect {
         following.push(tokio::spawn(catalog::follow(host.clone())));

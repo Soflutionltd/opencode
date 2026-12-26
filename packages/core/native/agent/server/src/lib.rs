@@ -2,6 +2,7 @@
 #![forbid(unsafe_code)]
 
 pub mod attached;
+pub mod automations;
 pub mod blobs;
 pub mod catalog;
 pub mod compaction;
@@ -17,6 +18,7 @@ pub mod permissions;
 pub mod places;
 mod recovery;
 pub mod revert;
+pub mod schedule;
 mod spaces;
 pub mod subagents;
 pub use spaces::{Page as SpacePage, Query as SpaceQuery};

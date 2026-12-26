@@ -734,11 +734,14 @@ async fn prompts_of_a_server_are_commands() {
     let server = Server::open(&fixture.home, &fixture.config);
     let known = until(async || {
         let known = server.get("command").await;
-        (known.as_array().unwrap().len() == 3).then_some(known)
+        let mut known = known.as_array().unwrap().iter();
+        known
+            .find(|command| command["name"] == "My_fixture:a_plan")
+            .cloned()
     })
     .await;
     assert_eq!(
-        known[2],
+        known,
         json!({"name":"My_fixture:a_plan","description":"Plans"})
     );
     server

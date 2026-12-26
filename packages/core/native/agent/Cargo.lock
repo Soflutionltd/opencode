@@ -49,7 +49,7 @@ checksum = "2cb931c189b85683d69a5cfad41d4d418671e1ac413dd209f3f2fc31e3cfd902"
 
 [[package]]
 name = "arccode-agent"
-version = "0.0.91"
+version = "0.0.92"
 dependencies = [
  "arccode-agent-engine",
  "arccode-agent-runtime",
@@ -64,11 +64,11 @@ dependencies = [
 
 [[package]]
 name = "arccode-agent-engine"
-version = "0.0.91"
+version = "0.0.92"
 
 [[package]]
 name = "arccode-agent-runtime"
-version = "0.0.91"
+version = "0.0.92"
 dependencies = [
  "futures-util",
  "reqwest",
@@ -79,7 +79,7 @@ dependencies = [
 
 [[package]]
 name = "arccode-extension"
-version = "0.0.91"
+version = "0.0.92"
 dependencies = [
  "arccode-agent-runtime",
  "boa_engine",
@@ -91,7 +91,7 @@ dependencies = [
 
 [[package]]
 name = "arccode-host"
-version = "0.0.91"
+version = "0.0.92"
 dependencies = [
  "arccode-agent-engine",
  "arccode-agent-runtime",
@@ -106,6 +106,7 @@ dependencies = [
  "globset",
  "hmac",
  "indexmap",
+ "jiff",
  "mime_guess",
  "neo_frizbee",
  "opencode-ai",
@@ -133,10 +134,11 @@ dependencies = [
 
 [[package]]
 name = "arccode-server"
-version = "0.0.91"
+version = "0.0.92"
 dependencies = [
  "base64 0.23.1",
  "getrandom 0.4.4",
+ "jiff",
  "rusqlite",
  "rustix",
  "serde",
@@ -149,7 +151,7 @@ dependencies = [
 
 [[package]]
 name = "arccode-settings"
-version = "0.0.91"
+version = "0.0.92"
 dependencies = [
  "regex",
  "serde",
@@ -162,7 +164,7 @@ dependencies = [
 
 [[package]]
 name = "arccode-tools"
-version = "0.0.91"
+version = "0.0.92"
 dependencies = [
  "grep-matcher",
  "grep-regex",
@@ -1593,10 +1595,12 @@ checksum = "9d5393684dfd5427b4d4082e58d89fcbf1d7ed781ccb099fa4abd2274a77c2ec"
 dependencies = [
  "jiff-core",
  "jiff-static",
+ "jiff-tzdb-platform",
  "log",
  "portable-atomic",
  "portable-atomic-util",
  "serde_core",
+ "windows-link 0.2.1",
 ]
 
 [[package]]
@@ -1618,6 +1622,21 @@ dependencies = [
  "proc-macro2",
  "quote",
  "syn 3.0.10",
+]
+
+[[package]]
+name = "jiff-tzdb"
+version = "1.0.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "12e71a1b68a875a44a33bb7a1dd84392cb77145a3367a552a3cfe6a4f5cf3afc"
+
+[[package]]
+name = "jiff-tzdb-platform"
+version = "1.0.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "dc65b284afcfa8f6cf189c7274c805505314a7ab975c60e1f548bff56525420e"
+dependencies = [
+ "jiff-tzdb",
 ]
 
 [[package]]

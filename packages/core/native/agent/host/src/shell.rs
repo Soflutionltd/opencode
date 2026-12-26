@@ -77,7 +77,7 @@ struct End {
     reason: Option<Reason>,
 }
 
-struct Run {
+pub struct Run {
     id: String,
     command: String,
     file: PathBuf,
@@ -352,6 +352,13 @@ impl Shells {
         true
     }
 
+    /// Lets work about a command finish when the service stops.
+    pub fn accompany(&self, work: impl Future<Output = ()> + Send + 'static) {
+        let mut following = locked(&self.following);
+        while following.try_join_next().is_some() {}
+        following.spawn(work);
+    }
+
     /// Stops the commands of a session without telling it. Whether some still ran.
     pub fn leave(&self, sid: &str) -> bool {
         let runs = locked(&self.runs);
@@ -545,6 +552,30 @@ fn start(host: &Shared, sid: &str, request: &Request, about: Value) -> Result<Ar
         host.feed.send("shell.exited", &body);
     });
     Ok(run)
+}
+
+/// Starts a command nobody waits for.
+pub fn launch(host: &Shared, sid: &str, request: &Request) -> Result<Arc<Run>, String> {
+    request.check()?;
+    start(host, sid, request, json!({}))
+}
+
+/// The exit code, below zero when there is none, and the output of a command once it ended. `None` when
+/// it took longer than `limit` milliseconds, which stops it.
+pub async fn end(run: &Arc<Run>, limit: Option<u64>) -> Option<(i32, String)> {
+    let end = match limit {
+        None => run.wait().await,
+        Some(limit) => {
+            let ended = tokio::time::timeout(Duration::from_millis(limit), run.wait()).await;
+            if ended.is_err() {
+                run.stop(Reason::Timeout);
+                run.wait().await;
+            }
+            ended.ok()?
+        }
+    };
+    let code = end.status.and_then(|status| status.code());
+    Some((code.unwrap_or(-1), run.report(end, None).await.0))
 }
 
 fn state(input: &Value, texts: Vec<String>, metadata: Value) -> Value {

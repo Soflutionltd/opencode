@@ -466,8 +466,29 @@ pub async fn notify(
     payload: Value,
     resume: bool,
 ) -> Result<(), Failure> {
+    deliver(host, sid, key(None, "msg")?, payload, resume).await
+}
+
+/// Makes a session that is at rest look for what waits.
+pub async fn poke(host: &Shared, sid: &str) -> Result<(), Failure> {
     let mut state = host.live()?.lock().await;
-    let mid = key(None, "msg")?;
+    let owner = sid.to_owned();
+    let ready = host.persist(move |db| db.can_resume(&owner).map_err(|_| unavailable()));
+    if ready.await? {
+        wake(&mut state, host, sid.to_owned());
+    }
+    Ok(())
+}
+
+/// The same with a name for the message, which is only delivered once.
+pub async fn deliver(
+    host: &Shared,
+    sid: String,
+    mid: String,
+    payload: Value,
+    resume: bool,
+) -> Result<(), Failure> {
+    let mut state = host.live()?.lock().await;
     let (owner, resume) = (sid.clone(), resume && !state.stopping);
     let admission = host
         .persist(move |db| {
@@ -996,6 +1017,9 @@ async fn run(
         tools.definitions.extend(arccode_tools::definitions());
         tools.definitions.push(arccode_tools::shell::definition());
         tools.definitions.push(super::question::definition());
+        if host.setup.automations {
+            tools.definitions.extend(super::automations::definitions());
+        }
         if !super::skills::all(host).await?.is_empty() {
             tools.definitions.push(super::skills::definition());
         }
@@ -1411,6 +1435,9 @@ async fn perform(
         if call.name == super::question::NAME {
             return super::question::execute(host, sid, mid, call).await;
         }
+        if super::automations::named(&call.name) {
+            return super::automations::execute(host, sid, mid, call).await;
+        }
         if call.name == super::agents::NAME {
             return super::agents::execute(host, sid, mid, call).await;
         }
@@ -1545,6 +1572,7 @@ mod tests {
             tools: None,
             mcp: None,
             access: Default::default(),
+            timers: Default::default(),
             shells: Default::default(),
             snapshots: Default::default(),
             names: Default::default(),
