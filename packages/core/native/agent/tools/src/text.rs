@@ -1,5 +1,5 @@
 //! Text comparisons shared by the edit and patch tools.
-use unicode_normalization::UnicodeNormalization;
+use unicode_normalization::{UnicodeNormalization, char::is_combining_mark};
 
 pub const BOM: char = '\u{feff}';
 
@@ -16,6 +16,11 @@ pub fn plain(letter: char) -> char {
 
 pub fn plain_text(text: &str) -> String {
     text.chars().map(plain).collect()
+}
+
+/// Letters without their accents.
+pub fn letters(text: &str) -> impl Iterator<Item = char> {
+    text.nfd().filter(|letter| !is_combining_mark(*letter))
 }
 
 pub fn composed(text: &str) -> String {

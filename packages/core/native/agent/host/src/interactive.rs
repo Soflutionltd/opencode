@@ -1207,6 +1207,7 @@ mod tests {
             mcp: None,
             access: Default::default(),
             shells: Default::default(),
+            names: Default::default(),
             plugins: Default::default(),
             epoch: String::new(),
             address: String::new(),

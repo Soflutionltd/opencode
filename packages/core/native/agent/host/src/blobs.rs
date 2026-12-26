@@ -109,7 +109,7 @@ pub async fn one(State(host): State<Shared>, Path(id): Path<String>) -> Reply {
         .await
 }
 
-fn download_type(mime: &str) -> &str {
+pub(super) fn download_type(mime: &str) -> &str {
     let lower = mime.to_ascii_lowercase();
     if lower.contains("/xml")
         || lower.contains("+xml")
@@ -199,13 +199,24 @@ pub async fn content(
     if file.metadata().map_err(|_| unavailable())?.len() != size {
         return Err(unavailable());
     }
+    let mut builder = builder
+        .status(status)
+        .header(header::CONTENT_LENGTH, length);
+    if let Some(range) = range {
+        builder = builder.header(header::CONTENT_RANGE, range)
+    }
+    let body = part(file, offset, length).await?;
+    builder.body(body).map_err(|_| unavailable())
+}
+
+/// Sends part of a file. A slow client holds at most one chunk and blocks nothing.
+pub(super) async fn part(file: std::fs::File, offset: u64, length: u64) -> Result<Body, Failure> {
     let mut file = tokio::fs::File::from_std(file);
     if offset != 0 {
         file.seek(io::SeekFrom::Start(offset))
             .await
             .map_err(|_| unavailable())?;
     }
-    // A slow client holds at most one chunk and never blocks the SQLite worker.
     let stream = futures_util::stream::try_unfold((file, length), |(mut file, left)| async move {
         if left == 0 {
             return Ok::<_, io::Error>(None);
@@ -215,13 +226,5 @@ pub async fn content(
         let remaining = left - chunk.len() as u64;
         Ok(Some((chunk, (file, remaining))))
     });
-    let mut builder = builder
-        .status(status)
-        .header(header::CONTENT_LENGTH, length);
-    if let Some(range) = range {
-        builder = builder.header(header::CONTENT_RANGE, range)
-    }
-    builder
-        .body(Body::from_stream(stream))
-        .map_err(|_| unavailable())
+    Ok(Body::from_stream(stream))
 }

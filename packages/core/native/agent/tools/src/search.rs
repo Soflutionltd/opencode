@@ -54,6 +54,44 @@ fn walker(folder: &Path, filters: Override, hidden: bool) -> WalkBuilder {
     walk
 }
 
+/// The files under a folder that no ignore file leaves out, in no order.
+pub fn names(
+    folder: &Path,
+    skipped: &[&str],
+    limit: usize,
+    stopped: &(dyn Fn() -> bool + Sync),
+) -> Vec<String> {
+    let globs = skipped.iter().map(|name| format!("!/{name}/**"));
+    let globs = globs.collect::<Vec<_>>();
+    let globs = globs.iter().map(String::as_str).collect::<Vec<_>>();
+    let Ok(filters) = filters(folder, &globs, "skipped") else {
+        return vec![];
+    };
+    let found = Mutex::new(Vec::new());
+    walker(folder, filters, true).build_parallel().run(|| {
+        let found = &found;
+        Box::new(move |entry| {
+            if stopped() {
+                return WalkState::Quit;
+            }
+            let Ok(entry) = entry else {
+                return WalkState::Continue;
+            };
+            if entry.file_type().is_some_and(|kind| kind.is_file())
+                && let Ok(inside) = entry.path().strip_prefix(folder)
+            {
+                let mut found = found.lock().unwrap_or_else(PoisonError::into_inner);
+                if found.len() >= limit {
+                    return WalkState::Quit;
+                }
+                found.push(crate::path::show(inside));
+            }
+            WalkState::Continue
+        })
+    });
+    found.into_inner().unwrap_or_else(PoisonError::into_inner)
+}
+
 fn kind(target: &Target, shown: &str) -> Result<std::fs::Metadata, Failure> {
     std::fs::metadata(&target.absolute).map_err(|_| format!("Search path does not exist: {shown}"))
 }

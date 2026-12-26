@@ -302,6 +302,26 @@ them.
 Compared with the main server, commands stop with the service instead of
 surviving a restart, and Windows is not supported.
 
+### Files and Git
+
+`GET /api/location` gives the folder of a project and the root of its repository.
+`fs/list`, `fs/find`, `fs/read` and `experimental/fs/write` are those of the main server. Reading
+stays within the project, links included; listing and writing do not, as there. A written file
+replaces the former one once it was received in full.
+
+`fs/find` reads names with ripgrep's own libraries and ranks them with `neo_frizbee`, the matcher
+of the library the main server uses. It keeps no history of what was opened. Every word must match,
+with one or two typing mistakes allowed in longer ones. Names are kept 10 seconds, then read again
+in the background.
+
+`vcs`, `vcs/base`, `vcs/status`, `vcs/branch`, `vcs/diff` and `vcs/init` start the user's Git, found
+beside the usual places even when the app was opened without `PATH`. Answers were compared with those of
+the main server on a repository with staged, deleted, binary, renamed-mode, nested, ignored
+and oddly named files, from its root and from new folders, and on a copy of this repository: they are the same.
+The branch is read for each request and is therefore right from the first one.
+
+Mercurial, `fs/watch`, `filesystem.changed` and `vcs.branch.updated` are missing.
+
 ### Names and usage
 
 With `tools: true`, a new conversation without a title gets one beside its first
@@ -420,7 +440,7 @@ what a conversation uses from its next prompt on.
 
 Compared with the main server, a change of these files needs a restart, except for the
 instructions. Model variants, organization accounts, `config/project/<id>` and
-`OPENCODE_CONFIG_CONTENT` are not used. `providers`, `commands`, `plugins`,
+`OPENCODE_CONFIG_CONTENT` are not used. `providers`, `plugins`,
 `references`, `formatter`, `lsp`, `shell`, `snapshots`, `tool_output`,
 `websearch`, `warming` and the agent `summary` are accepted
 and have nothing to act on yet.

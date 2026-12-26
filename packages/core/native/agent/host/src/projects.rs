@@ -181,6 +181,7 @@ impl Host {
                 access: item.access,
                 setup: item.setup,
                 shells: super::shell::Shells::new(outputs),
+                names: Default::default(),
                 plugins: Default::default(),
                 models: self.models.clone(),
                 interactive: self.interactive.clone(),

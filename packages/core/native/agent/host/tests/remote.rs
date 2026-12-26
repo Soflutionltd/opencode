@@ -2246,3 +2246,158 @@ async fn commands_send_what_was_written_in_advance() {
     assert_eq!(run("fresh", "").await.0, StatusCode::NO_CONTENT);
     assert_eq!(last().await, "Fresh");
 }
+
+fn git(folder: &Path, arguments: &[&str]) {
+    let done = Command::new("git")
+        .args(["-c", "user.name=x", "-c", "user.email=x@example.com"])
+        .args(arguments)
+        .current_dir(folder)
+        .env("HOME", folder)
+        .env("GIT_CONFIG_NOSYSTEM", "1")
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .status()
+        .unwrap();
+    assert!(done.success(), "{arguments:?}");
+}
+
+#[tokio::test]
+async fn clients_see_the_files_and_the_git_state_of_a_project() {
+    let set = scripted_project().await;
+    let (project, server) = (&set.project, Server::open(&set.home, &set.config));
+    let write = |name: &str, text: &str| {
+        std::fs::create_dir_all(project.join(name).parent().unwrap()).unwrap();
+        std::fs::write(project.join(name), text).unwrap();
+    };
+    write("src/main.rs", "one\ntwo\n");
+    assert_eq!(server.get("vcs").await, json!({"branch":{}}));
+    assert_eq!(server.get("vcs/status").await, json!([]));
+
+    // A repository is made once.
+    let (status, _) = server.send("POST", "vcs/init", json!({})).await;
+    assert_eq!(status, StatusCode::NO_CONTENT);
+    let (status, refused) = server.send("POST", "vcs/init", json!({})).await;
+    assert_eq!(status, StatusCode::CONFLICT);
+    assert_eq!(refused["_tag"], "ConflictError");
+
+    // Before the first commit, everything is new.
+    git(project, &["checkout", "-q", "-b", "main"]);
+    let rows = server.get("vcs/diff?mode=working").await;
+    assert_eq!(rows[0]["file"], "src/main.rs");
+    assert!(rows[0]["patch"].as_str().unwrap().ends_with("+one\n+two\n"));
+    assert_eq!(server.get("vcs/diff?mode=committed").await, json!([]));
+    assert!(server.get("vcs/base").await.is_null());
+
+    write(".gitignore", "*.log\n");
+    git(project, &["add", "-A"]);
+    git(project, &["commit", "-qm", "first"]);
+    git(project, &["checkout", "-q", "-b", "feature", "main"]);
+    write("feature.txt", "x\n");
+    git(project, &["add", "-A"]);
+    git(project, &["commit", "-qm", "second"]);
+    write("src/main.rs", "one\n2\n");
+    write("new/a.txt", "a\nb\n");
+    write("new/[b]*.txt", "b");
+    write("noise.log", "");
+    assert_eq!(
+        server.get("vcs").await,
+        json!({"provider":"git","branch":{"current":"feature","default":"main"}})
+    );
+    assert_eq!(
+        server.get("vcs/branch?search=FEAT&limit=1").await,
+        json!(["feature"])
+    );
+    assert_eq!(
+        server.get("vcs/base").await,
+        json!({"name":"main","ref":"refs/heads/main","source":"reflog"})
+    );
+    assert_eq!(
+        server.get("vcs/status").await,
+        json!([
+            {"file":"new/[b]*.txt","additions":1,"deletions":0,"status":"added"},
+            {"file":"new/a.txt","additions":2,"deletions":0,"status":"added"},
+            {"file":"src/main.rs","additions":1,"deletions":1,"status":"modified"},
+        ])
+    );
+    let files = |rows: Value| {
+        let rows = rows.as_array().unwrap().iter();
+        rows.map(|row| row["file"].as_str().unwrap().to_owned())
+            .collect::<Vec<_>>()
+    };
+    let rows = server
+        .get("vcs/diff?mode=branch&untracked=folders&context=0")
+        .await;
+    assert!(rows[2]["patch"].as_str().unwrap().contains("@@ -2 +2 @@"));
+    assert_eq!(files(rows), ["feature.txt", "new/", "src/main.rs"]);
+    let rows = server.get("vcs/diff?mode=committed").await;
+    assert_eq!(files(rows), ["feature.txt"]);
+    let (status, refused) = server
+        .send("GET", "vcs/diff?mode=branch&base=nowhere", json!({}))
+        .await;
+    assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE);
+    assert_eq!(refused["message"], "No merge base available for nowhere");
+    // Looking changed nothing.
+    assert_eq!(server.get("vcs/status").await[0]["status"], "added");
+
+    let listed = server.get("fs/list").await;
+    let listed = listed.as_array().unwrap().iter();
+    let listed = listed.map(|entry| entry["path"].as_str().unwrap());
+    assert_eq!(
+        listed.collect::<Vec<_>>(),
+        [
+            ".git/",
+            "new/",
+            "src/",
+            ".gitignore",
+            "feature.txt",
+            "noise.log"
+        ]
+    );
+    let (status, _) = server.send("GET", "fs/list?path=nowhere", json!({})).await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+    // What Git ignores is not found.
+    assert_eq!(server.get("fs/find?query=noise").await, json!([]));
+    assert_eq!(
+        server.get("fs/find?query=main&type=file").await,
+        json!([{"path":"src/main.rs","type":"file"}])
+    );
+
+    let read = |path: &str, name: &'static str, value: String| {
+        let request = server.http.get(format!("{}/fs/read/{path}", server.base));
+        let request = request.basic_auth("opencode", Some(PASSWORD));
+        request.header(name, value).send()
+    };
+    let part = read("src/main.rs", "range", "bytes=4-4".into())
+        .await
+        .unwrap();
+    assert_eq!(part.status(), StatusCode::PARTIAL_CONTENT);
+    assert_eq!(part.headers()["content-range"], "bytes 4-4/6");
+    let etag = part.headers()["etag"].to_str().unwrap().to_owned();
+    assert_eq!(part.text().await.unwrap(), "2");
+    let same = read("src/main.rs", "if-none-match", etag).await.unwrap();
+    assert_eq!(same.status(), StatusCode::NOT_MODIFIED);
+    // Neither a path nor a link leads out of the project.
+    std::fs::write(set.home.join("secret"), "s").unwrap();
+    std::os::unix::fs::symlink(set.home.join("secret"), project.join("link")).unwrap();
+    let away = format!("..%2F{}%2Fsecret", set.home.file_name().unwrap().display());
+    for path in ["link", "src", &away] {
+        let refused = read(path, "accept", "*/*".into()).await.unwrap();
+        assert_eq!(refused.status(), StatusCode::NOT_FOUND, "{path}");
+    }
+
+    let sent = server.http.post(format!(
+        "{}/experimental/fs/write?path=deep/er/file.txt",
+        server.base
+    ));
+    let sent = sent.basic_auth("opencode", Some(PASSWORD)).body("written");
+    let saved = sent.send().await.unwrap().json::<Value>().await.unwrap();
+    let target = project.join("deep/er/file.txt");
+    assert_eq!(saved["data"]["path"], json!(target));
+    assert_eq!(std::fs::read_to_string(&target).unwrap(), "written");
+    assert_eq!(
+        std::fs::read_dir(target.parent().unwrap()).unwrap().count(),
+        1
+    );
+    let (_, place) = server.send("GET", "location", json!({})).await;
+    assert_eq!(place["project"]["directory"], json!(project));
+}

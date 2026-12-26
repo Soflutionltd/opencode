@@ -13,6 +13,8 @@ pub mod shell;
 mod text;
 
 pub use path::Root;
+pub use search::names;
+pub use text::letters;
 
 use serde::de::DeserializeOwned;
 use serde_json::{Value, json};

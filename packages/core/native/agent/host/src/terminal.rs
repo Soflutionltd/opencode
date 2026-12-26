@@ -172,7 +172,7 @@ impl Scope {
         Ok(target)
     }
 }
-fn reply(host: &Shared, value: Value) -> Reply {
+pub(super) fn reply(host: &Shared, value: Value) -> Reply {
     Ok(Json(
         json!({"location":{"directory":host.feed.directory},"data":value}),
     ))

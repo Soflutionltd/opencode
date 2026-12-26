@@ -49,7 +49,7 @@ checksum = "2cb931c189b85683d69a5cfad41d4d418671e1ac413dd209f3f2fc31e3cfd902"
 
 [[package]]
 name = "arccode-agent"
-version = "0.0.84"
+version = "0.0.85"
 dependencies = [
  "arccode-agent-engine",
  "arccode-agent-runtime",
@@ -64,11 +64,11 @@ dependencies = [
 
 [[package]]
 name = "arccode-agent-engine"
-version = "0.0.84"
+version = "0.0.85"
 
 [[package]]
 name = "arccode-agent-runtime"
-version = "0.0.84"
+version = "0.0.85"
 dependencies = [
  "futures-util",
  "reqwest",
@@ -79,7 +79,7 @@ dependencies = [
 
 [[package]]
 name = "arccode-extension"
-version = "0.0.84"
+version = "0.0.85"
 dependencies = [
  "arccode-agent-runtime",
  "boa_engine",
@@ -91,7 +91,7 @@ dependencies = [
 
 [[package]]
 name = "arccode-host"
-version = "0.0.84"
+version = "0.0.85"
 dependencies = [
  "arccode-agent-engine",
  "arccode-agent-runtime",
@@ -106,6 +106,8 @@ dependencies = [
  "globset",
  "hmac",
  "indexmap",
+ "mime_guess",
+ "neo_frizbee",
  "opencode-ai",
  "portable-pty",
  "regex",
@@ -131,7 +133,7 @@ dependencies = [
 
 [[package]]
 name = "arccode-server"
-version = "0.0.84"
+version = "0.0.85"
 dependencies = [
  "base64 0.23.1",
  "getrandom 0.4.4",
@@ -146,7 +148,7 @@ dependencies = [
 
 [[package]]
 name = "arccode-settings"
-version = "0.0.84"
+version = "0.0.85"
 dependencies = [
  "regex",
  "serde",
@@ -159,7 +161,7 @@ dependencies = [
 
 [[package]]
 name = "arccode-tools"
-version = "0.0.84"
+version = "0.0.85"
 dependencies = [
  "grep-matcher",
  "grep-regex",
@@ -1785,6 +1787,16 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "d5848f5a9e8117cf94f2f90faac24a87ff81600ff8628c1e3deaab572e76bfa1"
 
 [[package]]
+name = "mime_guess"
+version = "2.0.5"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "f7c44f8e672c00fe5308fa235f821cb4198414e1c77935c1ab6948d3fd78550e"
+dependencies = [
+ "mime",
+ "unicase",
+]
+
+[[package]]
 name = "miniz_oxide"
 version = "0.8.9"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1905,6 +1917,15 @@ dependencies = [
  "security-framework",
  "security-framework-sys",
  "tempfile",
+]
+
+[[package]]
+name = "neo_frizbee"
+version = "0.13.3"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "fb0dd0e69b342eaddb657120a21a56f3e887ddc505fac780cf430dbbbb3aed26"
+dependencies = [
+ "serde",
 ]
 
 [[package]]
@@ -3401,6 +3422,12 @@ name = "typenum"
 version = "1.20.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "b6f5e870be6c3b371b77fe0ee0bafb859fa4964b4404c27de1d380043c4dda20"
+
+[[package]]
+name = "unicase"
+version = "2.10.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "357cc3acc6a036009fd6c973ed009037c732d60d0b4f6c673e9041497482a28f"
 
 [[package]]
 name = "unicode-general-category"

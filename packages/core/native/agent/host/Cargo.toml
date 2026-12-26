@@ -1,6 +1,6 @@
 [package]
 name = "arccode-host"
-version = "0.0.84"
+version = "0.0.85"
 edition = "2024"
 publish = false
 license = "MIT"
@@ -25,6 +25,8 @@ chrono = { version = "0.4", default-features = false, features = ["clock"] }
 getrandom = "0.4"
 rmcp = { version = "3.17.0", default-features = false, features = ["client", "transport-async-rw", "transport-streamable-http-client-reqwest"] }
 hmac = "0.12"
+mime_guess = { version = "2.0.5", default-features = false }
+neo_frizbee = { version = "0.13.3", features = ["safe_read"] }
 indexmap = { version = "2", features = ["serde"] }
 globset = "0.4"
 serde = { version = "1", features = ["derive"] }

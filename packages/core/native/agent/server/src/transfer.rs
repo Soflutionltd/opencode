@@ -82,6 +82,37 @@ impl Request {
         }
     }
 
+    /// A file that may change. Dates are in milliseconds.
+    pub fn file(
+        size: u64,
+        etag: String,
+        modified: Option<i64>,
+        if_none_match: Option<String>,
+        if_modified_since: Option<i64>,
+    ) -> Self {
+        Self {
+            kind: Kind::File,
+            modified,
+            if_modified_since,
+            ..Self::media(size, etag, if_none_match)
+        }
+    }
+
+    /// The same request for only a part.
+    pub fn ranged(
+        self,
+        range: Option<String>,
+        if_range: Option<String>,
+        if_range_date: Option<i64>,
+    ) -> Self {
+        Self {
+            range,
+            if_range,
+            if_range_date,
+            ..self
+        }
+    }
+
     pub fn plan(&self) -> Plan {
         let unchanged = match &self.if_none_match {
             Some(tags) => tags

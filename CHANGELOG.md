@@ -2,6 +2,10 @@
 
 Release notes for OpenCode V2, newest first.
 
+## Soflution Desktop 0.0.85 (2026-12-26)
+
+- The Rust service lists, finds, reads and writes the files of a project, and shows its Git state: branches, changes and differences, the same as the standard server on the repositories compared
+
 ## Soflution Desktop 0.0.84 (2026-12-26)
 
 - The Rust service runs commands: the built-in ones, those of the configuration and the prompts of MCP servers, with arguments, scripts, agents, models and subagents

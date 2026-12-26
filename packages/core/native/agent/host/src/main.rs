@@ -18,6 +18,7 @@ mod desktop;
 mod edits;
 mod events;
 mod extensions;
+mod files;
 mod forms;
 mod generate;
 mod guidance;
@@ -37,6 +38,7 @@ mod skills;
 mod terminal;
 mod titles;
 mod usage;
+mod vcs;
 mod workspace;
 
 use arccode_server::Store;
@@ -83,6 +85,8 @@ struct Host {
     /// Set with the tools.
     mcp: Option<Arc<mcp::Servers>>,
     shells: shell::Shells,
+    /// Of its files, for searches.
+    names: files::Index,
     plugins: tokio::sync::OnceCell<Vec<Value>>,
     epoch: String,
     address: String,
@@ -310,6 +314,20 @@ fn router(host: Shared) -> Router {
                 "/api/experimental/session/{session}/skill",
                 post(skills::activate),
             )
+            .route("/api/location", get(files::location))
+            .route("/api/fs/list", get(files::list))
+            .route("/api/fs/find", get(files::find))
+            .route("/api/fs/read/{*path}", get(files::read))
+            .route(
+                "/api/experimental/fs/write",
+                post(files::write).layer(DefaultBodyLimit::disable()),
+            )
+            .route("/api/vcs", get(vcs::info))
+            .route("/api/vcs/init", post(vcs::init))
+            .route("/api/vcs/base", get(vcs::base))
+            .route("/api/vcs/status", get(vcs::status))
+            .route("/api/vcs/branch", get(vcs::branches))
+            .route("/api/vcs/diff", get(vcs::diff))
             .route("/api/mcp", get(mcp::list))
             .route("/api/mcp/resource", get(mcp::catalog))
             .route(
@@ -634,6 +652,7 @@ async fn run() -> Result<(), &'static str> {
         setup,
         mcp,
         shells: shell::Shells::new(outputs.join("global")),
+        names: Default::default(),
         plugins: Default::default(),
         auth: Arc::new(auth),
         accounts: Arc::new(connect::Accounts::new(chatgpt::Issuer(start.sign_in_port))),
