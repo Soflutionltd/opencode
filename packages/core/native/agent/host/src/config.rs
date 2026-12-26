@@ -9,6 +9,7 @@ use super::{
     mcp,
     policies::{Policies, Statement},
     skills::Skills,
+    websearch::Choice,
 };
 use arccode_settings::store;
 use document::{Document, Made};
@@ -98,6 +99,8 @@ pub struct Setup {
     pub videos: Making,
     /// Whether work may start by itself, and the time zone of its times.
     pub automations: bool,
+    /// Who searches the web, over what the user chose.
+    pub search: Option<Choice>,
     pub timezone: Option<String>,
     /// Of new terminals.
     pub shell: Option<String>,
@@ -162,7 +165,7 @@ pub fn load(project: &Path, given: Given) -> Result<Loaded, &'static str> {
     let (mut sources, mut depth, mut default, mut model) = (Vec::new(), None, None, None);
     let mut snapshots = true;
     let (mut automations, mut timezone) = (true, None);
-    let mut shell = None;
+    let (mut shell, mut search) = (None, None);
     let (mut images, mut videos) = (None, None);
     let (mut flags, mut every) = (Flags::default(), false);
     let mut addresses = BTreeMap::<String, Address>::new();
@@ -199,6 +202,7 @@ pub fn load(project: &Path, given: Given) -> Result<Loaded, &'static str> {
         automations = document.automations.unwrap_or(automations);
         timezone = document.timezone.or(timezone);
         shell = document.shell.or(shell);
+        search = document.search.or(search);
         images = document.images.or(images);
         videos = document.videos.or(videos);
         flags = document.flags.unwrap_or(flags);
@@ -236,6 +240,7 @@ pub fn load(project: &Path, given: Given) -> Result<Loaded, &'static str> {
             images: images.into(),
             videos: videos.into(),
             automations,
+            search,
             timezone,
             shell,
             addresses,

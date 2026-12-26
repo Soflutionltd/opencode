@@ -14,6 +14,7 @@ use super::{
     studio::Maker,
     terminal::Scope,
     unavailable,
+    websearch::{Engine, NEEDS_KEY},
 };
 use arccode_server::credentials::{Credential, Removed};
 use axum::{
@@ -168,12 +169,30 @@ impl Host {
             "openai" => "OpenAI",
             "anthropic" => "Anthropic",
             "google" => "Google",
-            other => listed.providers.get(other).map_or(other, |own| &own.name),
+            other => match (Engine::named(other), listed.providers.get(other)) {
+                (Some(own), _) => own.name(),
+                (None, own) => own.map_or(other, |own| &own.name),
+            },
         };
         let own = self.setup.providers.iter().rev();
         let mut own = own.filter(|(id, _)| id == integration);
         let own = own.find_map(|(_, own)| own.name.as_deref().filter(|name| !name.is_empty()));
         own.unwrap_or(name).into()
+    }
+
+    /// The key an integration uses, saved or from the environment.
+    pub async fn held(&self, integration: &str) -> Result<Option<Secret>, Failure> {
+        let saved = self.read(|db| db.credentials().map_err(|_| unavailable()));
+        let mut saved = saved.await?.into_iter();
+        let own = saved.rfind(|item| item.integration == integration);
+        let key = match own {
+            Some(own) => own.value["key"].as_str().map(str::to_owned),
+            None => {
+                let names = self.variables(integration);
+                names.iter().find_map(|name| set(name))
+            }
+        };
+        Ok(key.filter(|key| !key.is_empty()).map(Secret::new))
     }
 
     fn variables(&self, integration: &str) -> Vec<String> {
@@ -190,6 +209,10 @@ impl Host {
                 "GOOGLE_GENERATIVE_AI_API_KEY",
                 "GEMINI_API_KEY",
             ],
+            other if Engine::named(other).is_some() => {
+                let own = Engine::named(other).into_iter();
+                return own.map(|own| own.variable().to_owned()).collect();
+            }
             other => {
                 let listed = self.models.catalog.current();
                 let own = listed.providers.get(other);
@@ -249,6 +272,11 @@ fn offered(host: &Host) -> BTreeMap<String, bool> {
     }
     for (id, _) in &host.setup.providers {
         found.entry(id.clone()).or_default();
+    }
+    if host.tools.is_some() {
+        for engine in Engine::ALL {
+            found.entry(engine.id().into()).or_default();
+        }
     }
     if host.models.claude.is_some() {
         found.insert(claude::ID.into(), false);
@@ -409,6 +437,9 @@ impl Host {
                     servers.switched(integration);
                 }
                 continue;
+            }
+            if integration == NEEDS_KEY {
+                host.feed.send("websearch.updated", &json!({}));
             }
             host.feed.send("provider.updated", &json!({}));
             host.feed.send("model.updated", &json!({}));

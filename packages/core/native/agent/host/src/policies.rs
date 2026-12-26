@@ -31,8 +31,10 @@ pub enum Action {
     Plugin,
     #[serde(rename = "skill.use")]
     Skill,
-    /// About features this service does not have.
-    #[serde(rename = "websearch.use", alias = "experimental.server.pair")]
+    #[serde(rename = "websearch.use")]
+    Search,
+    /// About a feature this service does not have.
+    #[serde(rename = "experimental.server.pair")]
     Absent,
 }
 

@@ -663,8 +663,8 @@ what is kept.
 nothing else can allow what they deny. `tool.use`, `experimental.tool.auto` and
 `experimental.permission.save` limit actions. `mcp.use`, `plugin.use`,
 `provider.use`, `integration.use` and `integration.connect` withhold servers,
-extensions, models and accounts, and `skill.use` skills. Statements about web search and pairing
-are accepted and have nothing to act on, since this service has none of them.
+extensions, models and accounts, `skill.use` skills and `websearch.use` services that search the
+web. Statements about pairing are accepted and have nothing to act on, since this service has none.
 
 Compared with the main server, plugin hooks do not take part.
 
@@ -678,6 +678,22 @@ model is told. Stopping a run takes its form back. The `general` agent cannot as
 those of a conversation, and `/form/{form}` reads, `DELETE`s or answers one (`/reply`), with
 the main server's checks. `form.created`, `form.replied` and `form.cancelled` follow them.
 A settled form can be read for ten minutes. Forms do not survive a restart.
+
+### Web search
+
+With `tools: true`, models can search the web with `websearch`, through Exa, Firecrawl, Parallel,
+Perplexity, Tavily or TinyFish. All but Perplexity work without an account. A key is saved like
+that of a model provider, or read from the environment (`EXA_API_KEY`…). `websearch` in a
+configuration file names the service, takes `random`, or turns searches off with `false`. Without
+it, the first search asks the user, whose choice is kept under the key of the main server.
+
+`random` keeps one service per conversation. One that is rate limited, out of quota or that
+reports an error rests, for as long as it says, one minute, or fifteen for a quota, and another
+takes its place. A refused key is told. `GET /api/websearch/provider` lists those that can be used
+and `POST /api/websearch` searches. The launch field `searchPort` is a stand-in for fixtures.
+
+Compared with the main server, the search hosted by an OpenCode workspace does not exist, services
+that rest do so for every project, and extensions cannot add services.
 
 ### Subagents
 

@@ -1119,6 +1119,9 @@ async fn run(
                     .definitions
                     .extend(super::browser::tools::definitions());
             }
+            if super::websearch::offered(host).await? {
+                tools.definitions.push(super::websearch::definition());
+            }
             tools.definitions.extend(offer.definitions(coded));
             tools
                 .definitions
@@ -1664,6 +1667,9 @@ pub async fn perform(
         if call.name == super::question::NAME {
             return super::question::execute(host, sid, mid, call).await;
         }
+        if call.name == super::websearch::NAME && kit.wanted(&call.name).is_some() {
+            return super::websearch::execute(host, sid, mid, call).await;
+        }
         if super::automations::named(&call.name) {
             return super::automations::execute(host, sid, mid, call).await;
         }
@@ -1813,6 +1819,7 @@ mod tests {
             access: Default::default(),
             timers: Default::default(),
             works: Default::default(),
+            searches: Default::default(),
             browsers: Default::default(),
             shells: Default::default(),
             snapshots: Default::default(),

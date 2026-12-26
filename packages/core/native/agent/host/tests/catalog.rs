@@ -121,7 +121,14 @@ async fn models_follow_the_catalog_and_the_accounts() {
 
     // The first start answers at once and fills in when the download ends.
     let server = Server::open(&home, port, None);
-    let integrations = async || server.get("integration").await.as_array().unwrap().clone();
+    let integrations = async || {
+        let mut found = server.get("integration").await.as_array().unwrap().clone();
+        // Those that search the web need no catalog.
+        found.retain(|own| {
+            !own["methods"].to_string().contains("_API_KEY\"]") || own["id"] == "openai"
+        });
+        found
+    };
     while integrations().await.is_empty() {
         tokio::time::sleep(Duration::from_millis(10)).await;
     }

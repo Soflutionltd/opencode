@@ -317,6 +317,7 @@ pub async fn terminals(input: String) -> Result<()> {
         access: Default::default(),
         timers: Default::default(),
         works: Default::default(),
+        searches: Default::default(),
         browsers: Default::default(),
         shells: Default::default(),
         snapshots: Default::default(),

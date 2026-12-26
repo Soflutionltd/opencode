@@ -47,6 +47,7 @@ pub fn taken() -> Vec<&'static str> {
         super::question::NAME,
         super::skills::NAME,
         super::agents::NAME,
+        super::websearch::NAME,
         arccode_tools::shell::NAME,
     ];
     arccode_tools::NAMES.into_iter().chain(own).collect()

@@ -63,6 +63,7 @@ mod transcripts;
 mod usage;
 mod variants;
 mod vcs;
+mod websearch;
 mod workspace;
 mod worktrees;
 
@@ -118,6 +119,7 @@ struct Host {
     shells: Arc<shell::Shells>,
     timers: Arc<automations::Timers>,
     works: Arc<studio::Works>,
+    searches: Arc<websearch::Searches>,
     browsers: Arc<browser::Browsers>,
     snapshots: Arc<snapshots::Snapshots>,
     /// Of its files, for searches.
@@ -500,6 +502,8 @@ fn router(host: Shared) -> Router {
                 "/api/permission/saved/{id}",
                 axum::routing::patch(access::update).delete(access::remove),
             )
+            .route("/api/websearch", post(websearch::query))
+            .route("/api/websearch/provider", get(websearch::providers))
             .route("/api/integration", get(connect::list))
             .route("/api/integration/{integration}", get(connect::one))
             .route(
@@ -652,6 +656,9 @@ struct Start {
     /// A port of this computer that stands in for OpenAI's sign-in, for fixtures.
     #[serde(rename = "signInPort")]
     sign_in_port: Option<std::num::NonZeroU16>,
+    /// The same for the services that search the web.
+    #[serde(rename = "searchPort")]
+    search_port: Option<std::num::NonZeroU16>,
 }
 
 #[tokio::main(flavor = "current_thread")]
@@ -955,6 +962,7 @@ async fn run() -> Result<(), &'static str> {
         shells: Arc::new(shell::Shells::new(outputs.join(&project))),
         timers: Default::default(),
         works: Default::default(),
+        searches: Arc::new(websearch::Searches::new(start.search_port)),
         browsers: Arc::new(browser::Browsers::new(start.data_dir.join("browser"))),
         project,
         snapshots: Arc::new(snapshots),

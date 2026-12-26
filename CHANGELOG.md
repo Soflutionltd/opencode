@@ -2,6 +2,10 @@
 
 Release notes for OpenCode V2, newest first.
 
+## Soflution Desktop 0.0.117 (2026-12-26)
+
+- Models can search the web in the Rust service, through Exa, Firecrawl, Parallel, Perplexity, Tavily or TinyFish.
+
 ## Soflution Desktop 0.0.116 (2026-12-26)
 
 - The app build that reuses the Rocketwright engine of an earlier app works with the shell of macOS.

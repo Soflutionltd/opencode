@@ -692,7 +692,16 @@ async fn built_in_tools_ask_before_changes_and_survive_mistakes() {
     assert_eq!(
         names,
         [
-            "read", "glob", "grep", "write", "edit", "shell", "question", "execute", "skill",
+            "read",
+            "glob",
+            "grep",
+            "write",
+            "edit",
+            "shell",
+            "question",
+            "execute",
+            "skill",
+            "websearch",
             "subagent"
         ]
     );
@@ -1402,7 +1411,7 @@ async fn a_subagent_works_beside_the_conversation_and_reports_to_it() {
     let tools = tools
         .map(|tool| tool["name"].as_str().unwrap())
         .collect::<Vec<_>>();
-    assert_eq!(tools, ["read", "glob", "grep", "shell"]);
+    assert_eq!(tools, ["read", "glob", "grep", "shell", "websearch"]);
 
     // Continued as another agent, whose own work is listed until it ends.
     fixture.run(vec![
@@ -2027,6 +2036,172 @@ async fn the_model_can_ask_the_user() {
             .await;
         assert_eq!(status, wanted);
     }
+}
+
+#[tokio::test]
+async fn the_model_searches_the_web_where_the_user_allows() {
+    use axum::{body::Bytes, http::Uri, response::IntoResponse};
+    let mut fixture = scripted_project().await;
+    let asked = Arc::new(Mutex::new(Vec::<(String, Value)>::new()));
+    let refusing = Arc::new(Mutex::new(Vec::<String>::new()));
+    let (log, refused) = (asked.clone(), refusing.clone());
+    let answer = move |uri: Uri, body: Bytes| {
+        let name = uri.path().trim_matches('/').to_owned();
+        let body = serde_json::from_slice(&body).unwrap();
+        log.lock().unwrap().push((name.clone(), body));
+        let refused = refused.lock().unwrap().contains(&name);
+        async move {
+            if refused {
+                return StatusCode::PAYMENT_REQUIRED.into_response();
+            }
+            let hit = json!({"url":format!("https://{name}.test"),"title":"Found","snippet":"text","content":"text",
+                "description":"text","publish_date":"2026-01-02","excerpts":["one","two"]});
+            if name == "tavily" {
+                return axum::Json(json!({"results":[hit]})).into_response();
+            }
+            let text = if name == "exa" {
+                "Title: Found\nURL: https://exa.test\nText: text".to_owned()
+            } else {
+                json!({"results":[hit],"data":{"web":[hit]}}).to_string()
+            };
+            let result = json!({"content":[{"type":"text","text":text}],"structuredContent":{"results":[hit]}});
+            let told = json!({"jsonrpc":"2.0","id":1,"result":result});
+            format!("event: message\ndata: {told}\n\n").into_response()
+        }
+    };
+    let app = axum::Router::new().fallback(answer);
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    fixture.config["searchPort"] = json!(listener.local_addr().unwrap().port());
+    let task = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+    let server = Server::open(&fixture.home, &fixture.config);
+    let search = || fixture.run(vec![("websearch", json!({"query":"rust news"}))]);
+    let waiting = async |title: &str| {
+        for _ in 0..500 {
+            let forms = server.get("session/ses_web/form").await;
+            if forms[0]["title"] == title {
+                return forms[0].clone();
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        panic!("no form")
+    };
+    let reply = async |form: &Value, answer: Value| {
+        let path = format!(
+            "session/ses_web/form/{}/reply",
+            form["id"].as_str().unwrap()
+        );
+        let (status, _) = server.send("POST", &path, json!({"answer":answer})).await;
+        assert_eq!(status, StatusCode::NO_CONTENT);
+    };
+    let last = |messages: &Value| {
+        let calls = messages.as_array().unwrap().iter().rev();
+        let mut calls = calls.filter(|item| item["content"][0]["type"] == "tool");
+        calls.next().unwrap()["content"][0]["state"].clone()
+    };
+    let listed = server.get("websearch/provider").await;
+    let listed = listed.as_array().unwrap().iter();
+    let listed = listed.map(|own| own["id"].as_str().unwrap().to_owned());
+    let listed = listed.collect::<Vec<_>>();
+    assert_eq!(
+        listed,
+        ["exa", "firecrawl", "parallel", "tavily", "tinyfish"]
+    );
+    let (status, body) = server.send("POST", "websearch", json!({"query":"a"})).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    assert_eq!(body["kind"], "websearch_provider_required");
+    for name in &listed {
+        let own = json!({"query":"a","providerID":name});
+        let (status, body) = server.send("POST", "websearch", own).await;
+        assert_eq!(status, StatusCode::OK, "{name}: {body}");
+        assert_eq!(body["data"]["providerID"], json!(name));
+        let hit = &body["data"]["results"][0];
+        assert_eq!(hit["url"], format!("https://{name}.test"));
+        assert_eq!(hit["title"], "Found");
+        let content = if name == "parallel" {
+            "one\n\ntwo"
+        } else {
+            "text"
+        };
+        assert_eq!(hit["content"], content, "{name}");
+        assert_eq!(
+            hit["time"]["published"].is_i64(),
+            name == "parallel" || name != "exa"
+        );
+    }
+
+    // The search is approved, then the user says who can make it.
+    search();
+    server.prompt("ses_web", "go").await;
+    server.decide("ses_web", "once").await;
+    let form = waiting("Web Search").await;
+    assert_eq!(form["metadata"]["kind"], "websearch.provider");
+    assert_eq!(
+        form["fields"][0]["options"][0]["label"],
+        "Allow search via Exa, Firecrawl, Parallel, Tavily, TinyFish"
+    );
+    reply(&form, json!({"choice":"allow"})).await;
+    let state = last(&server.settle("ses_web").await);
+    let first = state["metadata"]["provider"].as_str().unwrap().to_owned();
+    let text = state["content"][0]["text"].as_str().unwrap();
+    assert!(text.starts_with(&format!("## [Found](https://{first}.test)")));
+
+    // One that refuses is replaced, and the conversation keeps the other.
+    refusing.lock().unwrap().push(first.clone());
+    let mut kept = Vec::new();
+    for _ in 0..2 {
+        search();
+        server.prompt("ses_web", "again").await;
+        server.decide("ses_web", "once").await;
+        let state = last(&server.settle("ses_web").await);
+        assert_eq!(state["status"], "completed", "{state}");
+        kept.push(state["metadata"]["provider"].clone());
+    }
+    assert_ne!(kept[0], json!(first));
+    assert_eq!(kept[0], kept[1]);
+    refusing.lock().unwrap().clone_from(&listed);
+    search();
+    server.prompt("ses_web", "none").await;
+    server.decide("ses_web", "once").await;
+    let state = last(&server.settle("ses_web").await);
+    assert_eq!(
+        state["error"]["message"],
+        "Web search request failed (HTTP 402)"
+    );
+    refusing.lock().unwrap().clear();
+
+    // An account opens the one that needs it.
+    let key = json!({"key":"own"});
+    server.post("integration/perplexity/connect/key", key).await;
+    let all = server.get("websearch/provider").await;
+    assert_eq!(all.as_array().unwrap().len(), 6);
+    drop(server);
+
+    // The configuration goes before what the user chose, and can turn searches off.
+    let folder = fixture.home.join("settings");
+    std::fs::create_dir(&folder).unwrap();
+    fixture.config["interactive"]["config"] = json!({"directory":folder,"system":folder});
+    let write = |value: Value| {
+        std::fs::write(
+            folder.join("opencode.json"),
+            json!({"websearch":value}).to_string(),
+        )
+        .unwrap()
+    };
+    write(json!({"provider":"tavily"}));
+    let server = Server::open(&fixture.home, &fixture.config);
+    let (_, body) = server.send("POST", "websearch", json!({"query":"a"})).await;
+    assert_eq!(body["data"]["providerID"], "tavily");
+    drop(server);
+    write(json!(false));
+    let server = Server::open(&fixture.home, &fixture.config);
+    let (_, body) = server.send("POST", "websearch", json!({"query":"a"})).await;
+    assert_eq!(body["kind"], "websearch_disabled");
+    fixture.run(vec![]);
+    server.prompt("ses_off", "hello").await;
+    server.settle("ses_off").await;
+    let tools = fixture.log.lock().unwrap().last().unwrap()["tools"].to_string();
+    assert!(tools.contains("\"question\"") && !tools.contains("\"websearch\""));
+    task.abort();
 }
 
 const PIXEL: &str = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkYPhfDwAChwGA60e6kgAAAABJRU5ErkJggg==";

@@ -376,7 +376,9 @@ async fn signing_in_connects_the_server_and_tokens_are_renewed() {
     assert_eq!(shown["metadata"]["source"], "mcp");
     assert_eq!(shown["methods"][0]["type"], "oauth");
     let all = server.get("integration").await;
-    assert_eq!(all.as_array().unwrap().len(), 1);
+    let all = all.as_array().unwrap().iter();
+    let servers = all.filter(|own| own["metadata"]["source"] == "mcp");
+    assert_eq!(servers.count(), 1);
 
     let issuer = format!("http://127.0.0.1:{}/login", fixture.port);
     // An answer that names another server is worth nothing.

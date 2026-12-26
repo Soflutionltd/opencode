@@ -8,6 +8,7 @@ use crate::{
     mcp::{Config, Settings, Timeouts},
     own,
     policies::Statement,
+    websearch::Choice,
 };
 use indexmap::IndexMap;
 use serde::{Deserialize, de::DeserializeOwned};
@@ -47,6 +48,7 @@ pub struct Document {
     pub automations: Option<bool>,
     pub timezone: Option<String>,
     pub shell: Option<String>,
+    pub search: Option<Choice>,
     pub addresses: Vec<(String, Address)>,
     pub providers: Vec<(String, own::Provider)>,
 }
@@ -667,6 +669,17 @@ impl Reader<'_> {
         found
     }
 
+    /// `false`, or who searches.
+    fn search(&mut self, fields: &Fields) -> Option<Choice> {
+        let own = self.field::<Value>(fields, "websearch")?;
+        let named = own.get("provider").unwrap_or(&own);
+        let found = Choice::read(named).filter(|_| own == false || own.is_object());
+        if found.is_none() {
+            self.skipped.push("websearch".into());
+        }
+        found
+    }
+
     fn compaction(&mut self, fields: &Fields) -> compaction::Settings {
         let Some(own) = self.field::<Fields>(fields, "compaction") else {
             return Default::default();
@@ -813,6 +826,7 @@ impl Document {
             automations: reader.field(&fields, "automations"),
             timezone: reader.field(&fields, "timezone"),
             shell: reader.field(&fields, "shell"),
+            search: reader.search(&fields),
             addresses: reader.addresses(&fields),
             providers: reader.providers(&fields),
             flags,

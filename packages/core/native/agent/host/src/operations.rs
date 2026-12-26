@@ -188,6 +188,7 @@ async fn clear(
         for kin in &family {
             state.permissions.leave(&kin.id);
             host.forms.leave(&kin.id);
+            host.searches.forget(&kin.id);
         }
         if let Some(claude) = &host.models.claude {
             for kin in &family {
