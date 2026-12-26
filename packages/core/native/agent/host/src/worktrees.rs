@@ -142,7 +142,7 @@ pub async fn create(State(host): State<Shared>, Json(wanted): Json<Wanted>) -> R
             None => {
                 let opener = host.places.open.as_ref().ok_or_else(invalid)?;
                 let short = project.chars().take(6).collect::<String>();
-                opener.data.join("worktree").join(short)
+                opener.folders.join("worktree").join(short)
             }
         };
         std::fs::create_dir_all(&folder).map_err(|error| refused(error.to_string()))?;

@@ -114,6 +114,8 @@ pub struct Opener {
     pub permissions: Option<serde_json::Value>,
     /// Where the service keeps its own files, and what commands print.
     pub data: PathBuf,
+    /// Where those it makes for conversations go: worktrees, and folders without a project.
+    pub folders: PathBuf,
     pub outputs: PathBuf,
 }
 
@@ -377,7 +379,7 @@ impl Host {
         if *self.feed.stop.borrow() {
             return Err(unavailable());
         }
-        let found = super::identity::find(&directory, &opener.data).await;
+        let found = super::identity::find(&directory, &opener.folders).await;
         let (key, checkout) = (found.id.clone(), Checkout::new(&directory, &found));
         let known = self.persist(move |db| db.resolve_project(&found).map_err(|_| unavailable()));
         let known = known.await?;

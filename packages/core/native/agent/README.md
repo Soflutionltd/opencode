@@ -111,11 +111,15 @@ starts it as its service when built or told to, see below. Launching both server
 would not make the reader aware of in-flight edits.
 
 A trusted supervisor sends one newline-terminated JSON object (at most
-16 KiB) over a private stdin pipe with three required fields.
+16 KiB) over a private stdin pipe with these fields.
+Only `foldersDir` can be left out.
 
 - `database` is the absolute path of an existing, migrated SQLite file.
 - `dataDir` is the absolute application data directory for that same profile,
   containing the `blobs` directory. It can differ from the database directory.
+- `foldersDir` is where the folders it makes for conversations go: `worktree`, and `scratch` for those without a
+  project. By default it is `dataDir`. The background service gives the folder it shares with the main server, as the
+  app recognizes these folders by their place.
 - `password` is a fresh, random per-launch secret of 32 to 256 bytes. Never
   supply it on the command line, print it or reuse the live server credential.
 
@@ -543,8 +547,6 @@ each run asks nobody, and what a rule about some resources, an administrator or 
 asked is refused. It gets `state`, `now`, `runs` and `args`, and returns nothing or `{ state?, done?, send? }`. Four run
 at once, one never twice. A run that fails, or that the service stops, keeps nothing and is not counted. Automations
 started by MCP events are refused with a message.
-
-Two kinds are refused with a message for now: programs (`code`) and MCP events (`event`).
 
 ### Deleting a conversation
 

@@ -97,6 +97,24 @@ async fn one_service_runs_until_it_is_told_to_end() {
     assert_eq!(info["version"], known["version"]);
     assert_eq!(info["pid"], known["pid"]);
 
+    // The app recognizes a folder without a project by its place.
+    let client = reqwest::Client::builder().no_proxy().build().unwrap();
+    let made = client
+        .post(format!(
+            "http://127.0.0.1:{port}/api/experimental/location/scratch"
+        ))
+        .basic_auth("opencode", known["password"].as_str());
+    let made = made.send().await.unwrap().json::<Value>().await.unwrap();
+    let place = Path::new(made["directory"].as_str().unwrap()).parent();
+    assert_eq!(place, Some(&*home.join(".local/share/opencode/scratch")));
+    let path = format!(
+        "location?location[directory]={}",
+        made["directory"].as_str().unwrap()
+    );
+    let (_, found) = ask(&known, &path).await;
+    let id = found["project"]["id"].as_str().unwrap();
+    assert!(id.starts_with("scratch-"), "{found}");
+
     // Another one sees it and leaves it alone.
     assert!(start(&home, port).ends());
     assert_eq!(registered(&home).await, known);

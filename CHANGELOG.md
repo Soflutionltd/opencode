@@ -2,6 +2,10 @@
 
 Release notes for OpenCode V2, newest first.
 
+## Soflution Desktop 0.0.120 (2026-12-26)
+
+- Conversations brought over from the main server are no longer marked as interrupted, and conversations without a project stay among the recent ones in the Rust service.
+
 ## Soflution Desktop 0.0.119 (2026-12-26)
 
 - Automations can run a program without a model in the Rust service, approved once with the tools it names.

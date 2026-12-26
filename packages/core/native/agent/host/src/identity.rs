@@ -121,8 +121,8 @@ async fn mercurial(top: PathBuf) -> Found {
     }
 }
 
-/// `data` holds the folders of conversations without a project.
-pub async fn find(directory: &Path, data: &Path) -> Found {
+/// `folders` holds those of conversations without a project.
+pub async fn find(directory: &Path, folders: &Path) -> Found {
     let real = directory.canonicalize();
     let directory = real.unwrap_or_else(|_| directory.to_owned());
     let plain = |id| Found {
@@ -132,7 +132,7 @@ pub async fn find(directory: &Path, data: &Path) -> Found {
         canonical: directory.clone(),
         vcs: None,
     };
-    if directory.parent() == Some(&data.join("scratch"))
+    if directory.parent() == Some(&folders.join("scratch"))
         && let Some(name) = directory.file_name().and_then(|name| name.to_str())
         && uuid(name)
     {

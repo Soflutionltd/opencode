@@ -197,7 +197,7 @@ pub async fn begin(options: &[String]) -> Result<Option<Service>, &'static str> 
     }
 
     let mut launch = json!({
-        "database":database,"dataDir":data,"password":password,"catalog":{},"claude":{},
+        "database":database,"dataDir":data,"foldersDir":folders.data,"password":password,"catalog":{},"claude":{},
         "interactive":{
             "directory":folders.home,"open":true,"tools":true,"terminal":true,
             "config":{"directory":folders.config,"file":set("OPENCODE_CONFIG")},

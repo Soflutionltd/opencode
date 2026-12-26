@@ -190,7 +190,7 @@ pub async fn scratch(
         &text[16..20],
         &text[20..],
     ];
-    let directory = opener.data.join("scratch").join(parts.join("-"));
+    let directory = opener.folders.join("scratch").join(parts.join("-"));
     let mut builder = std::fs::DirBuilder::new();
     std::os::unix::fs::DirBuilderExt::mode(&mut builder, 0o700);
     let made = builder.recursive(true).create(&directory);

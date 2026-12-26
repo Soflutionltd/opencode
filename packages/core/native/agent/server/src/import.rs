@@ -173,7 +173,9 @@ fn translate(db: &Connection) -> Result<()> {
     }
     db.execute_batch(
         "DELETE FROM session_part;
-         UPDATE session_v2 SET time_suspended=coalesce(time_suspended,time_busy),resume_attempts=0,doorbell=0;
+         -- The main server keeps when the last work began after it ended.
+         UPDATE session_v2 SET time_suspended=coalesce(time_suspended,CASE WHEN time_busy>coalesce(time_idle,-1) THEN time_busy END),
+            resume_attempts=0,doorbell=0;
          DELETE FROM job;
          UPDATE session_inbox SET wake_on_restart=0;",
     )
@@ -397,6 +399,7 @@ mod tests {
             INSERT INTO kv(key,value,time_created,time_updated) VALUES('CLAUDEsessions/ses_a','{}',1,1),('CLAUDEmodels','{}',1,1);
             INSERT INTO event_sequence(aggregate_id,seq) VALUES('ses_a',9);
             INSERT INTO session_v2(id,project_id,slug,directory,title,model,agent,version,time_created,time_updated,time_busy) VALUES('ses_a','p','a','/work','Old','{\"id\":\"m\",\"providerID\":\"openai\"}','build','1',1,1,5);
+            INSERT INTO session_v2(id,project_id,slug,directory,title,model,agent,version,time_created,time_updated,time_busy,time_idle,idle_outcome) VALUES('ses_b','p','b','/work','Done','{\"id\":\"m\",\"providerID\":\"openai\"}','build','1',1,1,5,6,'succeeded');
             INSERT INTO session_inbox(id,session_id,type,payload,delivery,wake_on_restart,enqueued_seq,time_created) VALUES('msg_w','ses_a','user','{\"text\":\"next\"}','steer',1,9,1);".replace("CLAUDE", claude::PREFIX).as_str()).unwrap();
         let time = json!({"created":1});
         message(&db, 1, "user", json!({"text":"hello","time":time}));
@@ -455,7 +458,7 @@ mod tests {
             imported,
             Imported {
                 projects: 1,
-                sessions: 1,
+                sessions: 2,
                 messages: 5,
                 accounts: 1,
                 automations: 0,
@@ -470,6 +473,12 @@ mod tests {
         let mut store = Store::interactive_open(&own, dir, &[]).unwrap();
         // The work that was cut off is closed, and nothing starts by itself.
         assert!(store.recover_native().unwrap().is_empty());
+        let ends = |sid: &str| {
+            let query = "SELECT count(*) FROM session_message WHERE type='idle' AND session_id=?";
+            let count = store.0.query_row(query, [sid], |row| row.get::<_, i64>(0));
+            count.unwrap()
+        };
+        assert_eq!((ends("ses_a"), ends("ses_b")), (1, 0));
         assert_eq!(store.credentials().unwrap().len(), 1);
         let step = store.next_native("ses_a", None).unwrap().unwrap();
         let told = step.messages.iter().map(|message| {

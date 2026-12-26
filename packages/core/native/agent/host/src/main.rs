@@ -643,6 +643,9 @@ struct Start {
     database: PathBuf,
     #[serde(rename = "dataDir")]
     data_dir: PathBuf,
+    /// Where the folders it makes for conversations go, by default with its data.
+    #[serde(rename = "foldersDir")]
+    folders_dir: Option<PathBuf>,
     password: String,
     #[serde(default, rename = "localModels")]
     local_models: Vec<generate::Endpoint>,
@@ -751,6 +754,7 @@ async fn run() -> Result<(), &'static str> {
             .canonicalize()
             .map_err(|_| "diagnostic storage")?;
         start.database = start.data_dir.join("interactive.sqlite");
+        start.folders_dir = None;
         let project = start
             .interactive
             .as_mut()
@@ -855,7 +859,11 @@ async fn run() -> Result<(), &'static str> {
             let store = Store::interactive_open(&start.database, data, &bindings);
             let mut store = store.map_err(|_| "native project database or account binding")?;
             let real = data.canonicalize().map_err(|_| "project storage")?;
-            let found = identity::find(&directory, &real).await;
+            let folders = match &start.folders_dir {
+                Some(folders) => folders.canonicalize().map_err(|_| "folders")?,
+                None => real.clone(),
+            };
+            let found = identity::find(&directory, &folders).await;
             // Nobody listens yet to what this changes.
             store.resolve_project(&found).map_err(|_| "project")?;
             let checkout = projects::Checkout::new(&directory, &found);
@@ -868,6 +876,7 @@ async fn run() -> Result<(), &'static str> {
                 mcp: profile.mcp,
                 permissions: profile.permissions,
                 data: real,
+                folders,
                 outputs: outputs.clone(),
             }));
             store
