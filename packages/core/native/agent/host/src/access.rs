@@ -3,7 +3,9 @@
 use super::{
     Failure, Reply, Shared,
     edits::{Effect, Rule, glob, rules},
-    failure, invalid, unavailable,
+    failure, invalid,
+    policies::{BLOCKED, Policies, Tool},
+    unavailable,
 };
 use arccode_server::permissions::Edit;
 use arccode_settings::{
@@ -34,10 +36,15 @@ pub struct Control {
 pub struct Settings {
     configured: Vec<Rule>,
     control: Option<Control>,
+    policies: Policies,
 }
 
 impl Settings {
-    pub fn new(configured: Option<Value>, control: Option<Control>) -> Result<Self, &'static str> {
+    pub fn new(
+        configured: Option<Value>,
+        control: Option<Control>,
+        policies: Policies,
+    ) -> Result<Self, &'static str> {
         if control
             .as_ref()
             .is_some_and(|control| !control.folder.is_absolute())
@@ -64,6 +71,7 @@ impl Settings {
         Ok(Self {
             configured,
             control,
+            policies,
         })
     }
 }
@@ -97,12 +105,22 @@ struct Controlled {
 }
 
 impl Controlled {
-    fn read(control: Control, project: PathBuf, session: &str) -> io::Result<Self> {
+    /// `line` is the session and those it works for, the closest first.
+    fn read(control: Control, project: PathBuf, line: &[String]) -> io::Result<Self> {
         let folder = store::folder(&control.folder, &project);
+        let mut choice = None;
+        for (distance, session) in line.iter().enumerate() {
+            if let Some(found) = store::choice(&control.folder, session)? {
+                // A subagent has no choice of its own. It only shares the full access given to the
+                // conversation that started it.
+                choice = Some(found).filter(|found| distance == 0 || found.mode == "full");
+                break;
+            }
+        }
         Ok(Self {
             global: store::rules(&control.folder)?,
             local: store::rules(&folder)?,
-            choice: store::choice(&control.folder, session)?,
+            choice,
             project: folder,
             internal: control.internal,
             folder: control.folder,
@@ -112,24 +130,27 @@ impl Controlled {
 
 /// Everything that decides for one session, read once for a call that checks several resources.
 pub struct Access {
+    /// The only actions its agent is allowed, unless a rule says otherwise.
+    only: Option<&'static [&'static str]>,
     rules: Vec<Rule>,
     saved: Vec<Rule>,
+    policies: Policies,
     control: Option<Controlled>,
 }
 
 pub async fn access(host: &Shared, sid: &str) -> Result<Access, Failure> {
     let (owner, project) = (sid.to_owned(), host.project.clone());
-    let (session, saved) = host
+    let (standing, saved) = host
         .read(move |db| {
-            let rules = db.session_permissions(&owner).map_err(|_| unavailable())?;
-            let rules = rules.ok_or_else(|| super::read::missing(&owner))?;
+            let standing = db.standing(&owner).map_err(|_| unavailable())?;
+            let standing = standing.ok_or_else(|| super::read::missing(&owner))?;
             let saved = db.saved_permissions(&project).map_err(|_| unavailable())?;
-            Ok((rules, saved))
+            Ok((standing, saved))
         })
         .await?;
     let mut all = host.access.configured.clone();
-    if !session.is_null() {
-        all.extend(rules(&session)?);
+    if !standing.permissions.is_null() {
+        all.extend(rules(&standing.permissions)?);
     }
     let text = |item: &Value, key: &str| item[key].as_str().unwrap_or_default().to_owned();
     let saved = saved.iter().map(|item| Rule {
@@ -140,8 +161,10 @@ pub async fn access(host: &Shared, sid: &str) -> Result<Access, Failure> {
     let control = match host.access.control.clone() {
         None => None,
         Some(control) => {
-            let (project, sid) = (host.feed.directory.clone(), sid.to_owned());
-            let read = move || Controlled::read(control, project, &sid);
+            let project = host.feed.directory.clone();
+            let mut line = standing.ancestors;
+            line.insert(0, sid.to_owned());
+            let read = move || Controlled::read(control, project, &line);
             let read = tokio::task::spawn_blocking(read).await;
             let read = read.map_err(|_| unavailable())?;
             // An unreadable choice is never taken as permission.
@@ -155,17 +178,28 @@ pub async fn access(host: &Shared, sid: &str) -> Result<Access, Failure> {
         }
     };
     Ok(Access {
+        // An agent this version does not know can do nothing.
+        only: super::agents::find(&standing.agent).map_or(Some(&[]), |agent| agent.only),
         rules: all,
         saved: saved.collect(),
+        policies: host.access.policies.clone(),
         control,
     })
 }
 
 impl Access {
+    /// Whether the agent cannot do this unless a rule allows it.
+    fn withheld(&self, action: &str) -> bool {
+        self.only.is_some_and(|only| !only.contains(&action))
+    }
+
     /// Reading and searching the project needs no approval, except for files that usually hold
     /// secrets. Changes and paths outside the project always ask. ArcCode's settings ask for those
     /// themselves, so with them everything else starts allowed, as in the main server.
     fn initial(&self, action: &str, resource: &str) -> Effect {
+        if self.withheld(action) {
+            return Effect::Deny;
+        }
         let name = resource.rsplit('/').next().unwrap_or(resource);
         let name = name.to_lowercase();
         let secret =
@@ -180,7 +214,11 @@ impl Access {
 
     /// The last matching rule per resource. Deny wins across resources, and what the user always
     /// allows only settles what would ask.
-    fn effect(&self, action: &str, resources: &[String]) -> Result<Effect, Failure> {
+    pub fn effect(&self, action: &str, resources: &[String]) -> Result<Effect, Failure> {
+        self.weigh(action, resources, &self.saved)
+    }
+
+    fn weigh(&self, action: &str, resources: &[String], saved: &[Rule]) -> Result<Effect, Failure> {
         let action = action.replace('\\', "/");
         let resources = resources
             .iter()
@@ -190,7 +228,7 @@ impl Access {
             .iter()
             .map(|resource| self.initial(&action, resource))
             .collect::<Vec<_>>();
-        let layers = [(&self.rules, false), (&self.saved, true)];
+        let layers = [(&self.rules[..], false), (saved, true)];
         for (rule, saved) in layers
             .into_iter()
             .flat_map(|(rules, saved)| rules.iter().map(move |rule| (rule, saved)))
@@ -236,7 +274,8 @@ impl Access {
 
     /// Whether the rules leave some resource open, and whether they deny some.
     fn reach(&self, action: &str) -> Result<(bool, bool), Failure> {
-        let (mut open, mut denied) = (true, false);
+        let denied = self.withheld(action);
+        let (mut open, mut denied) = (!denied, denied);
         for rule in &self.rules {
             if !rule.covers(action)? {
                 continue;
@@ -264,7 +303,19 @@ impl Access {
             metadata,
             ..
         } = *wanted;
-        let base = self.effect(action, resources)?;
+        let unsaved = self.policies.unsaved(action, resources, wanted.save);
+        let saved = if unsaved { &[][..] } else { &self.saved };
+        let mut base = self.weigh(action, resources, saved)?;
+        let opaque = action == "shell" && metadata["reason"].is_string();
+        let policy = self.policies.tool(action, resources, opaque);
+        // A denial of the rules says which one.
+        let forbidden = base != Effect::Deny && policy == Tool::Denied;
+        let forced = base != Effect::Deny && policy == Tool::Ask;
+        if forbidden {
+            base = Effect::Deny;
+        } else if forced {
+            base = Effect::Ask;
+        }
         let mut about = metadata.clone();
         if let Some(fields) = about.as_object_mut() {
             // Only this decision may ask the window for an automatic answer.
@@ -272,8 +323,18 @@ impl Access {
         }
         // A pattern too long to be read back would stop every later check.
         let save = wanted.save.iter().all(|pattern| pattern.len() <= 512);
-        let save = if save { wanted.save.to_vec() } else { vec![] };
+        let save = if save && !unsaved && !forced {
+            wanted.save.to_vec()
+        } else {
+            vec![]
+        };
+        if forced {
+            about["required"] = json!(true);
+        }
         let blocked = || {
+            if forbidden {
+                return Verdict::Deny(BLOCKED.into());
+            }
             let resources = resources.join(", ");
             Verdict::Deny(format!(
                 "A rule of this session blocks {action} on {resources}."
@@ -302,7 +363,7 @@ impl Access {
         });
         let (asked, origin) = (rule["effect"].as_str(), &rule["origin"]);
         let origin = origin.as_str().unwrap_or("engine");
-        let required = metadata["required"] == true;
+        let required = forced || metadata["required"] == true;
         let choice = control.choice.as_ref();
         let outcome = review(Review {
             mode: choice.map(|choice| choice.mode.clone()),
@@ -465,8 +526,10 @@ mod tests {
 
     fn plain(rules: Vec<Rule>, saved: Vec<Rule>) -> Access {
         Access {
+            only: None,
             rules,
             saved,
+            policies: Policies::default(),
             control: None,
         }
     }
@@ -510,6 +573,27 @@ mod tests {
         assert_eq!(check(&["git status"]), Effect::Allow);
         assert_eq!(check(&["git status", "ls"]), Effect::Ask);
         assert_eq!(check(&["git status", "git push origin"]), Effect::Deny);
+    }
+
+    #[test]
+    fn an_agent_with_few_actions_keeps_their_approvals_and_rules_can_add_one() {
+        let explore = |rules| Access {
+            only: super::super::agents::find("explore").unwrap().only,
+            ..plain(rules, vec![])
+        };
+        let check = |access: &Access, action: &str| {
+            let closed = access.closed(action).ok().unwrap();
+            let effect = access.effect(action, &["a".into()]).ok().unwrap();
+            (closed, effect)
+        };
+        let access = explore(vec![]);
+        assert_eq!(check(&access, "read"), (false, Effect::Allow));
+        assert_eq!(check(&access, "shell"), (false, Effect::Ask));
+        for action in ["edit", "subagent", "McpHub_call", "extension.greet"] {
+            assert_eq!(check(&access, action), (true, Effect::Deny), "{action}");
+        }
+        let access = explore(vec![rule("edit", "a", Effect::Allow)]);
+        assert_eq!(check(&access, "edit"), (false, Effect::Allow));
     }
 
     #[test]

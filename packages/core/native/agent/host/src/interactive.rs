@@ -9,7 +9,7 @@ use super::{
     read, unavailable,
 };
 use arccode_agent_runtime::local::{self, Answer};
-use arccode_server::conversation::{Settled, Step, id};
+use arccode_server::conversation::{Admission, Settled, Step, id};
 use axum::{
     Json,
     extract::{Path, State},
@@ -38,6 +38,9 @@ pub struct Profile {
     pub permissions: Option<Value>,
     /// ArcCode's access settings, for every project.
     pub control: Option<super::access::Control>,
+    /// What nobody can allow, in every project.
+    #[serde(default)]
+    pub policies: Vec<super::policies::Statement>,
     #[serde(default)]
     pub projects: Vec<super::projects::Project>,
 }
@@ -47,6 +50,16 @@ pub struct StateMap {
     pub permissions: Approvals,
     running: BTreeMap<String, watch::Sender<bool>>,
     stopping: bool,
+}
+
+impl StateMap {
+    pub fn stopping(&self) -> bool {
+        self.stopping
+    }
+
+    pub fn runs(&self, sid: &str) -> bool {
+        self.running.contains_key(sid)
+    }
 }
 
 impl Host {
@@ -106,9 +119,21 @@ pub async fn create(State(host): State<Shared>, Json(input): Json<Session>) -> R
     let model = json!({"providerID":endpoint.provider,"id":endpoint.id,"variant":"default"});
     let title = input.title.unwrap_or_default();
     let attributes = super::edits::attributes(input.metadata, input.permissions)?;
+    let row = open(&host, sid, title, model, attributes).await?;
+    Ok(Json(json!({"data":read::session_info(row)})))
+}
+
+/// The session of this name, created unless it exists. `attributes` may name its parent and agent.
+pub async fn open(
+    host: &Shared,
+    sid: String,
+    title: String,
+    model: Value,
+    attributes: Value,
+) -> Result<Value, Failure> {
     let feed = host.feed.clone();
     let project = host.project.clone();
-    host.read(move |db| {
+    host.persist(move |db| {
         let (row,created) = db
             .create_in_project(&project,&sid, &title, &model,&attributes)
             .map_err(|_| unavailable())?;
@@ -118,7 +143,7 @@ pub async fn create(State(host): State<Shared>, Json(input): Json<Session>) -> R
             if let Some(fields)=attributes.as_object(){for (name,value) in fields{body[name]=value.clone();}}
             feed.committed(&sid,record,body);
         }
-        Ok(Json(json!({"data":read::session_info(row)})))
+        Ok(row)
     })
     .await
 }
@@ -135,7 +160,7 @@ pub async fn active(State(host): State<Shared>) -> Reply {
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
-struct Selection {
+pub struct Selection {
     agent: Option<String>,
     model: Option<SelectedModel>,
 }
@@ -176,40 +201,75 @@ pub async fn prompt(
     // Once an admission starts, losing the HTTP client must not lose the wake.
     tokio::spawn(async move {
         let mut state = host.live()?.lock().await;
-        if state.stopping {
-            return Err(unavailable());
-        }
-        let owner = sid.clone();
-        let admission = host
-            .read(move |db| {
-                read::require_session(db, &owner)?;
-                if let Some(selected)=input.metadata {
-                    let session=db.session(&owner).map_err(|_|unavailable())?.ok_or_else(invalid)?;
-                    let current=&session["model"];
-                    if selected.agent.is_some_and(|id|session["agent"]!=id)
-                        || selected.model.is_some_and(|model|current["id"]!=model.id || current["providerID"]!=model.provider || model.variant.is_some_and(|variant|variant!="default")){
-                        return Err(super::failure(StatusCode::CONFLICT,"ConflictError","Session selection changed"));
-                    }
-                }
-                db.admit_native(&owner, &mid, &input.text, &delivery)
-                    .map_err(|_| unavailable())?
-                    .ok_or_else(|| {
-                        super::failure(
-                            StatusCode::CONFLICT,
-                            "ConflictError",
-                            "Message already belongs to another session",
-                        )
-                    })
-            })
-            .await?;
-        if let Some(record)=admission.enqueued {
-            host.feed.committed(&sid,record,json!({"sessionID":sid,"inboxID":admission.item["id"],"item":{"type":"user","payload":admission.item["payload"],"delivery":admission.item["delivery"]}}));
-            wake(&mut state, &host, sid);
-        }
-        Ok(Json(json!({"data":admission.item})))
+        let item = admit(
+            &mut state,
+            &host,
+            sid,
+            mid,
+            input.text,
+            delivery,
+            input.metadata,
+        )
+        .await?;
+        Ok(Json(json!({"data":item})))
     })
     .await
     .map_err(|_| unavailable())?
+}
+
+/// Records a prompt and starts the session unless it is at work.
+pub async fn admit(
+    state: &mut StateMap,
+    host: &Shared,
+    sid: String,
+    mid: String,
+    text: String,
+    delivery: String,
+    selection: Option<Selection>,
+) -> Result<Value, Failure> {
+    if state.stopping {
+        return Err(unavailable());
+    }
+    let owner = sid.clone();
+    let admission = host
+        .read(move |db| {
+            read::require_session(db, &owner)?;
+            if let Some(selected) = selection {
+                let session = db
+                    .session(&owner)
+                    .map_err(|_| unavailable())?
+                    .ok_or_else(invalid)?;
+                let current = &session["model"];
+                if selected.agent.is_some_and(|id| session["agent"] != id)
+                    || selected.model.is_some_and(|model| {
+                        current["id"] != model.id
+                            || current["providerID"] != model.provider
+                            || model.variant.is_some_and(|variant| variant != "default")
+                    })
+                {
+                    return Err(super::failure(
+                        StatusCode::CONFLICT,
+                        "ConflictError",
+                        "Session selection changed",
+                    ));
+                }
+            }
+            db.admit_native(&owner, &mid, &text, &delivery)
+                .map_err(|_| unavailable())?
+                .ok_or_else(|| {
+                    super::failure(
+                        StatusCode::CONFLICT,
+                        "ConflictError",
+                        "Message already belongs to another session",
+                    )
+                })
+        })
+        .await?;
+    if let Some(record) = admission.enqueued {
+        host.feed.committed(&sid,record,json!({"sessionID":sid,"inboxID":admission.item["id"],"item":{"type":"user","payload":admission.item["payload"],"delivery":admission.item["delivery"]}}));
+        wake(state, host, sid);
+    }
+    Ok(admission.item)
 }
 
 /// Adds a message the user did not write, and lets the model answer it unless the server is stopping.
@@ -223,19 +283,23 @@ pub async fn notify(host: &Shared, sid: String, payload: Value) -> Result<(), Fa
                 .map_err(|_| unavailable())
         })
         .await?;
+    noticed(host, &sid, admission);
+    if resume {
+        wake(&mut state, host, sid);
+    }
+    Ok(())
+}
+
+fn noticed(host: &Shared, sid: &str, admission: Admission) {
     if let Some(record) = admission.enqueued {
         let item = admission.item;
         host.feed.committed(
-            &sid,
+            sid,
             record,
             json!({"sessionID":sid,"inboxID":item["id"],
             "item":{"type":"synthetic","payload":item["payload"],"delivery":item["delivery"]}}),
         );
     }
-    if resume {
-        wake(&mut state, host, sid);
-    }
-    Ok(())
 }
 
 pub fn wake(state: &mut StateMap, host: &Shared, sid: String) {
@@ -286,10 +350,6 @@ async fn drain(host: &Shared, sid: &str, mut stop: watch::Receiver<bool>) -> Res
                 return Ok(());
             };
             publish(host, sid, &mut step);
-            for (delivery, mid) in step.delivered.drain(..) {
-                host.feed
-                    .committed(sid, delivery, json!({"sessionID":sid,"inboxID":mid}));
-            }
             if let Some(started) = step.started.take() {
                 host.feed.committed(sid, started, json!({"sessionID":sid}));
             }
@@ -315,16 +375,6 @@ async fn drain(host: &Shared, sid: &str, mut stop: watch::Receiver<bool>) -> Res
             Some(Ok(answer)) => ("succeeded", Some(answer)),
             Some(Err(_)) => ("failed", None),
         };
-        let owner = sid.to_owned();
-        let (record, completed) = host
-            .persist(move |db| {
-                db.finish_native(&owner, outcome, text)
-                    .map_err(|_| unavailable())
-            })
-            .await?;
-        if let Some((ended, body)) = completed {
-            host.feed.committed(sid, ended, body);
-        }
         let body = match outcome {
             "interrupted" => {
                 json!({"sessionID":sid,"reason":if state.stopping{"shutdown"}else{"user"}})
@@ -338,7 +388,31 @@ async fn drain(host: &Shared, sid: &str, mut stop: watch::Receiver<bool>) -> Res
             }
             _ => json!({"sessionID":sid}),
         };
-        host.feed.committed(sid, record, body);
+        let said = match &text {
+            Some((_, text)) => text.as_str(),
+            None => body["error"]["message"].as_str().unwrap_or_default(),
+        };
+        let report = super::agents::report(host, &state, sid, outcome, said).await?;
+        let (owner, resume) = (
+            sid.to_owned(),
+            report.as_ref().is_some_and(|told| told.resume),
+        );
+        let finished = host
+            .persist(move |db| {
+                db.finish_native(&owner, outcome, text, report.as_ref())
+                    .map_err(|_| unavailable())
+            })
+            .await?;
+        if let Some((ended, body)) = finished.answer {
+            host.feed.committed(sid, ended, body);
+        }
+        host.feed.committed(sid, finished.ended, body);
+        if let Some((parent, notice)) = finished.told {
+            noticed(host, &parent, notice);
+            if resume {
+                wake(&mut state, host, parent);
+            }
+        }
         if let Some(sender) = state.running.get(sid) {
             sender.send_replace(false);
         }
@@ -349,6 +423,10 @@ async fn drain(host: &Shared, sid: &str, mut stop: watch::Receiver<bool>) -> Res
 fn publish(host: &Shared, sid: &str, step: &mut Step) {
     for (record, body) in step.noted.drain(..) {
         host.feed.committed(sid, record, body);
+    }
+    for (delivery, mid) in step.delivered.drain(..) {
+        host.feed
+            .committed(sid, delivery, json!({"sessionID":sid,"inboxID":mid}));
     }
 }
 
@@ -432,7 +510,11 @@ async fn run(host: &Shared, sid: &str, mut step: Step) -> Result<(String, String
         tools.definitions.extend(arccode_tools::definitions());
         tools.definitions.push(arccode_tools::shell::definition());
     }
+    let agent = super::agents::find(&step.agent).ok_or_else(invalid)?;
     let prompt = builtin.map(|_| {
+        if let Some(system) = agent.system {
+            return system.to_owned();
+        }
         let names = tools.definitions.iter();
         let names = names.filter_map(|tool| tool["function"]["name"].as_str());
         super::guidance::prompt(&selected.id, &names.collect::<Vec<_>>())
@@ -456,6 +538,9 @@ async fn run(host: &Shared, sid: &str, mut step: Step) -> Result<(String, String
         tools.definitions.extend(offer.definitions());
         if builtin.is_some() {
             let access = super::access::access(host, sid).await?;
+            tools
+                .definitions
+                .extend(super::agents::definition(&access)?);
             let mut kept = Vec::with_capacity(tools.definitions.len());
             for tool in tools.definitions.drain(..) {
                 let name = tool["function"]["name"].as_str().unwrap_or_default();
@@ -492,7 +577,9 @@ async fn run(host: &Shared, sid: &str, mut step: Step) -> Result<(String, String
             // Every call needs a result, or the provider rejects the stored history.
             let state = match &stopped {
                 Some(_) => skipped(&call.input, "Not run because an earlier call stopped"),
-                None => match perform(host, sid, &mid, builtin, (&tools, &offer), call).await {
+                None => match perform(host, sid, &mid, builtin, (&tools, &offer, agent.id), call)
+                    .await
+                {
                     Ok(state) => state,
                     Err(error) => {
                         let state = skipped(&call.input, "Tool call failed or was not approved");
@@ -514,6 +601,7 @@ async fn run(host: &Shared, sid: &str, mut step: Step) -> Result<(String, String
             parts,
             replay: turn.replay,
             notice,
+            open: stopped.is_none(),
         };
         step = host
             .persist(move |db| {
@@ -634,12 +722,15 @@ async fn perform(
     sid: &str,
     mid: &str,
     builtin: Option<&arccode_tools::Root>,
-    (tools, offer): (&Tools, &Offer),
+    (tools, offer, agent): (&Tools, &Offer, &str),
     call: &Call,
 ) -> Result<Value, Failure> {
     if let Some(root) = builtin {
         if arccode_tools::NAMES.contains(&call.name.as_str()) {
             return super::builtin::execute(host, sid, mid, root, call).await;
+        }
+        if call.name == super::agents::NAME {
+            return super::agents::execute(host, sid, mid, call).await;
         }
         if let Some(state) = super::mcp::execute(host, sid, mid, offer, call).await {
             return state;
@@ -650,7 +741,7 @@ async fn perform(
             return Ok(skipped(&call.input, &reason));
         }
     }
-    let text = execute(host, sid, mid, tools, call).await?;
+    let text = execute(host, sid, mid, tools, agent, call).await?;
     Ok(json!({"status":"completed","input":call.input,"content":[{"type":"text","text":text}]}))
 }
 
@@ -660,6 +751,7 @@ async fn execute(
     sid: &str,
     mid: &str,
     tools: &Tools,
+    agent: &str,
     call: &Call,
 ) -> Result<String, Failure> {
     let Call {
@@ -681,7 +773,7 @@ async fn execute(
                 super::failure(StatusCode::FORBIDDEN, "PermissionDenied", &reason)
             }
         })?;
-    let context = json!({"sessionID":sid,"messageID":mid,"id":call_id,"agent":"build"});
+    let context = json!({"sessionID":sid,"messageID":mid,"id":call_id,"agent":agent});
     tools
         .call(name, input, context)
         .await
@@ -757,7 +849,9 @@ mod tests {
             accounts: Default::default(),
             project: "global".into(),
             projects: Default::default(),
-            models: Arc::new(generate::Models::new(vec![], Default::default()).unwrap()),
+            models: Arc::new(
+                generate::Models::new(vec![], Default::default(), Default::default()).unwrap(),
+            ),
             interactive: Some(Default::default()),
             feed: crate::events::Feed::new(Default::default()),
             terminals: Default::default(),

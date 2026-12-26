@@ -2,6 +2,7 @@
 #![forbid(unsafe_code)]
 mod access;
 mod accounts;
+mod agents;
 mod auth;
 mod blobs;
 mod builtin;
@@ -20,6 +21,7 @@ mod mcp;
 mod media;
 mod message;
 mod permissions;
+mod policies;
 mod projects;
 mod read;
 mod remote;
@@ -283,8 +285,8 @@ fn router(host: Shared) -> Router {
             .route("/api/model", get(desktop::models))
             .route("/api/model/default", get(desktop::preferred))
             .route("/api/config", get(desktop::config))
-            .route("/api/agent", get(desktop::agents))
-            .route("/api/agent/{id}", get(desktop::agent))
+            .route("/api/agent", get(agents::list))
+            .route("/api/agent/{id}", get(agents::one))
             .route("/api/mcp", get(mcp::list))
             .route("/api/mcp/resource", get(mcp::catalog))
             .route(
@@ -475,7 +477,16 @@ async fn run() -> Result<(), &'static str> {
         .catalog
         .filter(|_| live)
         .map(|launch| catalog::Catalog::open(&launch, &start.data_dir));
-    let models = generate::Models::new(start.local_models, listed.unwrap_or_default())?;
+    let policies = start
+        .interactive
+        .as_mut()
+        .map(|profile| std::mem::take(&mut profile.policies));
+    let policies = policies::Policies::new(policies.unwrap_or_default())?;
+    let models = generate::Models::new(
+        start.local_models,
+        listed.unwrap_or_default(),
+        policies.clone(),
+    )?;
     if !live
         && models
             .entries
@@ -507,7 +518,7 @@ async fn run() -> Result<(), &'static str> {
         }
         if !inspect {
             settings = profile.mcp;
-            sources = extensions::sources(&profile.extensions)?;
+            sources = extensions::sources(&profile.extensions, &policies)?;
         }
         if (!profile.extensions.is_empty()
             || profile
@@ -528,9 +539,10 @@ async fn run() -> Result<(), &'static str> {
             &directory,
             &start.data_dir,
             control.as_ref(),
+            &policies,
             inspect,
         )?;
-        access = access::Settings::new(profile.permissions, control)?;
+        access = access::Settings::new(profile.permissions, control, policies.clone())?;
         projects::open(
             &group,
             &start.database,
@@ -565,7 +577,7 @@ async fn run() -> Result<(), &'static str> {
     getrandom::fill(&mut epoch).map_err(|_| "space epoch")?;
     let feed = events::Feed::new(directory);
     let home = tools.as_ref().map(|root| root.home.clone());
-    let mcp = home.map(|home| mcp::Servers::new(settings, feed.clone(), home));
+    let mcp = home.map(|home| mcp::Servers::new(settings, &policies, feed.clone(), home));
     let mut host = Host {
         project: "global".into(),
         projects: Default::default(),

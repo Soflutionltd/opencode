@@ -26,7 +26,10 @@ use std::{
     },
     path::PathBuf,
     process::{ExitStatus, Stdio},
-    sync::{Arc, Mutex, PoisonError},
+    sync::{
+        Arc, Mutex, PoisonError,
+        atomic::{AtomicBool, Ordering},
+    },
     time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
 use tokio::{sync::watch, task::JoinSet};
@@ -77,6 +80,8 @@ struct Run {
     started: u64,
     info: Value,
     reason: Mutex<Option<Reason>>,
+    /// Nobody waits for it in a call.
+    detached: AtomicBool,
     end: watch::Sender<Option<End>>,
 }
 
@@ -295,6 +300,18 @@ impl Shells {
         running.map(|run| run.describe()).collect()
     }
 
+    /// The session, name and script of the commands that run in the background.
+    pub fn detached(&self) -> Vec<(String, String, String)> {
+        let runs = locked(&self.runs);
+        let going = |run: &&Arc<Run>| run.done().is_none() && run.detached.load(Ordering::Relaxed);
+        let named = runs.values().filter(going).map(|run| {
+            let owner = run.info["metadata"]["sessionID"].as_str();
+            let owner = owner.unwrap_or_default().to_owned();
+            (owner, run.id.clone(), run.command.clone())
+        });
+        named.collect()
+    }
+
     fn get(&self, key: &str) -> Result<Arc<Run>, Failure> {
         locked(&self.runs).get(key).cloned().ok_or_else(|| {
             let mut missing = failure(
@@ -443,6 +460,7 @@ fn start(
         pid: child.id(),
         started,
         reason: Mutex::default(),
+        detached: AtomicBool::default(),
         end: watch::Sender::new(None),
     });
     shells.keep(run.clone());
@@ -502,6 +520,7 @@ pub async fn execute(host: &Shared, sid: &str, mid: &str, call: &Call, request: 
         }
         Some(limit)
     };
+    run.detached.store(true, Ordering::Relaxed);
     let limit = request.timeout.filter(|_| request.background);
     {
         let mut following = locked(&host.shells.following);

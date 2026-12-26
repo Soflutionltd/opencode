@@ -3,6 +3,7 @@ use super::{
     Store,
     instructions::{self, Guidance},
     recovery,
+    subagents::{self, Report},
 };
 use rusqlite::{Connection, OpenFlags, OptionalExtension, Result, params};
 use serde_json::{Value, json};
@@ -73,6 +74,15 @@ pub(super) fn message(
     Ok(())
 }
 
+/// The agent and model a reply is recorded with.
+fn speaker(db: &Connection, sid: &str) -> Result<(String, Value)> {
+    let (agent, model) = db
+        .prepare_cached("SELECT coalesce(agent,'build'),model FROM session_v2 WHERE id=?")?
+        .query_row([sid], |r| Ok((r.get(0)?, r.get::<_, String>(1)?)))?;
+    let model = serde_json::from_str(&model).map_err(|_| rusqlite::Error::InvalidQuery)?;
+    Ok((agent, model))
+}
+
 /// Every text of a tool result. Clients draw them apart, such as an output and its exit code.
 fn result_text(part: &Value) -> String {
     let content = part["state"]["content"].as_array();
@@ -92,6 +102,7 @@ pub struct Step {
     /// What the model is told before the conversation.
     pub guidance: String,
     pub model: Value,
+    pub agent: String,
     pub messages: Vec<Value>,
     /// Provider-native assistant messages by index in `messages`.
     pub replay: std::collections::BTreeMap<usize, Value>,
@@ -104,6 +115,16 @@ pub struct Settled {
     pub replay: Option<Value>,
     /// A message about what the calls read.
     pub notice: Option<Value>,
+    /// Whether the model goes on, and can be given what arrived meanwhile.
+    pub open: bool,
+}
+
+/// What ended with an execution, with the public form of each fact.
+pub struct Finished {
+    pub ended: Recorded,
+    pub answer: Option<(Recorded, Value)>,
+    /// The session this one works for, and what it was told.
+    pub told: Option<(String, Admission)>,
 }
 
 pub struct Admission {
@@ -111,7 +132,7 @@ pub struct Admission {
     pub enqueued: Option<Recorded>,
 }
 
-fn enqueue(
+pub(super) fn enqueue(
     db: &Connection,
     sid: &str,
     mid: &str,
@@ -128,6 +149,28 @@ fn enqueue(
         item,
         enqueued: Some(recorded),
     })
+}
+
+/// Moves a waiting message to the conversation.
+fn deliver(
+    db: &Connection,
+    sid: &str,
+    (mid, payload, created, kind): (String, String, i64, String),
+    at: i64,
+) -> Result<(Recorded, String)> {
+    let mut body: Value =
+        serde_json::from_str(&payload).map_err(|_| rusqlite::Error::InvalidQuery)?;
+    body["time"] = json!({"created":created});
+    let recorded = event(db, sid, "session.inbox.delivered", at, &json!({"id":mid}))?;
+    message(db, sid, &mid, &kind, recorded.seq, at, body)?;
+    db.execute("DELETE FROM session_inbox WHERE id=?", [&mid])?;
+    Ok((recorded, mid))
+}
+
+fn waiting(db: &Connection, query: &str, sid: &str) -> Result<Vec<(String, String, i64, String)>> {
+    db.prepare_cached(query)?
+        .query_map([sid], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)))?
+        .collect()
 }
 
 fn idle(db: &Connection, sid: &str, outcome: &str, at: i64) -> Result<Recorded> {
@@ -280,6 +323,7 @@ impl Store {
         // A crashed request may already have reached a provider. Don't spend or act twice.
         for sid in interrupted {
             idle(&tx, &sid, "interrupted", now())?;
+            subagents::report(&tx, &sid, &Report::stopped())?;
         }
         let waiting = tx
             .prepare("SELECT DISTINCT session_id FROM session_inbox WHERE wake_on_restart=1")?
@@ -316,7 +360,7 @@ impl Store {
         body["model"] = model.clone();
         body["projectID"] = json!(project);
         let recorded = event(&tx, sid, "session.created", at, &body)?;
-        if tx.execute("INSERT INTO session_v2(id,project_id,slug,directory,title,model,agent,version,time_created,time_updated) SELECT ?1,id,?1,worktree,?2,?3,'build',?4,?5,?5 FROM project WHERE id=?6",params![sid,title,model.to_string(),env!("CARGO_PKG_VERSION"),at,project])? != 1 {
+        if tx.execute("INSERT INTO session_v2(id,project_id,slug,directory,title,model,agent,version,time_created,time_updated,parent_id) SELECT ?1,id,?1,worktree,?2,?3,?7,?4,?5,?5,?8 FROM project WHERE id=?6",params![sid,title,model.to_string(),env!("CARGO_PKG_VERSION"),at,project,attributes["agent"].as_str().unwrap_or("build"),attributes["parentID"].as_str()])? != 1 {
             return Err(rusqlite::Error::InvalidQuery);
         }
         if attributes.get("metadata").is_some() || attributes.get("permissions").is_some() {
@@ -457,17 +501,7 @@ impl Store {
         let tx = self.0.transaction()?;
         // Notices come with the prompt that follows them, instead of costing a model call each.
         let ordering = "SELECT id,payload,time_created,type FROM session_inbox WHERE session_id=?1 ORDER BY type='synthetic' DESC,delivery='steer' DESC,enqueued_seq";
-        let waiting = tx
-            .prepare_cached(ordering)?
-            .query_map([sid], |r| {
-                Ok((
-                    r.get::<_, String>(0)?,
-                    r.get::<_, String>(1)?,
-                    r.get::<_, i64>(2)?,
-                    r.get::<_, String>(3)?,
-                ))
-            })?
-            .collect::<Result<Vec<_>>>()?;
+        let waiting = waiting(&tx, ordering, sid)?;
         if waiting.is_empty() {
             return Ok(None);
         }
@@ -477,15 +511,10 @@ impl Store {
         };
         let at = now();
         let mut delivered = Vec::new();
-        for (mid, payload, created, kind) in waiting {
-            let mut body: Value =
-                serde_json::from_str(&payload).map_err(|_| rusqlite::Error::InvalidQuery)?;
-            body["time"] = json!({"created":created});
-            let recorded = event(&tx, sid, "session.inbox.delivered", at, &json!({"id":mid}))?;
-            message(&tx, sid, &mid, &kind, recorded.seq, at, body)?;
-            tx.execute("DELETE FROM session_inbox WHERE id=?", [&mid])?;
-            delivered.push((recorded, mid));
-            if kind == "user" {
+        for item in waiting {
+            let last = item.3 == "user";
+            delivered.push(deliver(&tx, sid, item, at)?);
+            if last {
                 break;
             }
         }
@@ -508,10 +537,11 @@ impl Store {
     }
 
     fn native_history(&self, sid: &str, guidance: Option<&Guidance>) -> Result<Step> {
-        let model = self
+        let mut session = self
             .session(sid)?
-            .ok_or(rusqlite::Error::QueryReturnedNoRows)?["model"]
-            .take();
+            .ok_or(rusqlite::Error::QueryReturnedNoRows)?;
+        let model = session["model"].take();
+        let agent = session["agent"].as_str().unwrap_or("build").to_owned();
         let mut messages = Vec::new();
         let mut replay = std::collections::BTreeMap::new();
         let mut history=self.0.prepare_cached("SELECT type,data FROM session_message WHERE session_id=? AND type IN ('user','synthetic','system','assistant') ORDER BY seq")?;
@@ -548,6 +578,7 @@ impl Store {
             started: None,
             noted: vec![],
             model,
+            agent,
             messages,
             replay,
             guidance: guidance.map_or(Ok(String::new()), |guidance| {
@@ -557,7 +588,7 @@ impl Store {
     }
 
     /// Commit one settled tool step: optional text, then every call with its result, then the
-    /// instructions that apply to what the calls read.
+    /// instructions that apply to what the calls read, and what arrived meanwhile.
     pub fn native_tools(
         &mut self,
         sid: &str,
@@ -570,6 +601,7 @@ impl Store {
             mut parts,
             replay,
             notice,
+            open,
         } = settled;
         let tx = self.0.transaction()?;
         let at = now();
@@ -578,11 +610,7 @@ impl Store {
             let body = json!({"sessionID":sid,"assistantMessageID":mid,"ordinal":0,"text":text});
             noted.push((event(&tx, sid, "session.text.ended", at, &body)?, body));
         }
-        let model = tx.query_row("SELECT model FROM session_v2 WHERE id=?", [sid], |r| {
-            r.get::<_, String>(0)
-        })?;
-        let model: Value =
-            serde_json::from_str(&model).map_err(|_| rusqlite::Error::InvalidQuery)?;
+        let (agent, model) = speaker(&tx, sid)?;
         let mut seq = None;
         for part in &mut parts {
             let recorded = event(
@@ -598,7 +626,7 @@ impl Store {
         if let Some(text) = text {
             parts.insert(0, json!({"type":"text","text":text}));
         }
-        let mut body = json!({"agent":"build","model":model,"time":{"created":at,"completed":at},"content":parts,"finish":"tool-calls"});
+        let mut body = json!({"agent":agent,"model":model,"time":{"created":at,"completed":at},"content":parts,"finish":"tool-calls"});
         if let Some(native) = replay {
             body["replay"] = native;
         }
@@ -622,9 +650,17 @@ impl Store {
         if let Some(guidance) = guidance {
             noted.extend(instructions::sync(&tx, sid, guidance)?);
         }
+        let mut delivered = Vec::new();
+        if open {
+            let steers = "SELECT id,payload,time_created,type FROM session_inbox WHERE session_id=?1 AND delivery='steer' ORDER BY enqueued_seq";
+            for item in waiting(&tx, steers, sid)? {
+                delivered.push(deliver(&tx, sid, item, at)?);
+            }
+        }
         tx.commit()?;
         let mut step = self.native_history(sid, guidance)?;
         step.noted = noted;
+        step.delivered = delivered;
         Ok(step)
     }
 
@@ -633,16 +669,13 @@ impl Store {
         sid: &str,
         outcome: &str,
         answer: Option<(String, String)>,
-    ) -> Result<(Recorded, Option<(Recorded, Value)>)> {
+        report: Option<&Report>,
+    ) -> Result<Finished> {
         let tx = self.0.transaction()?;
         let at = now();
         let mut completed = None;
         if let Some((mid, text)) = answer {
-            let model = tx.query_row("SELECT model FROM session_v2 WHERE id=?", [sid], |r| {
-                r.get::<_, String>(0)
-            })?;
-            let model: Value =
-                serde_json::from_str(&model).map_err(|_| rusqlite::Error::InvalidQuery)?;
+            let (agent, model) = speaker(&tx, sid)?;
             let body = json!({"sessionID":sid,"assistantMessageID":mid,"ordinal":0,"text":text});
             let recorded = event(&tx, sid, "session.text.ended", at, &body)?;
             message(
@@ -652,13 +685,21 @@ impl Store {
                 "assistant",
                 recorded.seq,
                 at,
-                json!({"agent":"build","model":model,"time":{"created":at,"completed":at},"content":[{"type":"text","text":text}],"finish":"stop"}),
+                json!({"agent":agent,"model":model,"time":{"created":at,"completed":at},"content":[{"type":"text","text":text}],"finish":"stop"}),
             )?;
             completed = Some((recorded, body));
         }
-        let record = idle(&tx, sid, outcome, at)?;
+        let ended = idle(&tx, sid, outcome, at)?;
+        let told = match report {
+            Some(report) => subagents::report(&tx, sid, report)?,
+            None => None,
+        };
         tx.commit()?;
-        Ok((record, completed))
+        Ok(Finished {
+            ended,
+            answer: completed,
+            told,
+        })
     }
 }
 
@@ -695,7 +736,12 @@ mod tests {
         assert_eq!(step.messages.len(), 2);
         assert_eq!(step.messages[1]["content"], "gamma");
         reopened
-            .finish_native(sid, "succeeded", Some((id("msg").unwrap(), "ok".into())))
+            .finish_native(
+                sid,
+                "succeeded",
+                Some((id("msg").unwrap(), "ok".into())),
+                None,
+            )
             .unwrap();
         let step = reopened.next_native(sid, None).unwrap().unwrap();
         assert_eq!(step.messages[3]["content"], "beta");

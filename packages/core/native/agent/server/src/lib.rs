@@ -12,6 +12,7 @@ pub mod messages;
 pub mod permissions;
 mod recovery;
 mod spaces;
+pub mod subagents;
 pub use spaces::{Page as SpacePage, Query as SpaceQuery};
 #[cfg(test)]
 mod tests;

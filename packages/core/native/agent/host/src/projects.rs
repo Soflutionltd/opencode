@@ -2,7 +2,9 @@
 use super::{
     Failure, Host, Shared, Store,
     access::{Control, Settings},
-    extensions, failure, invalid, terminal, unavailable,
+    extensions, failure, invalid,
+    policies::Policies,
+    terminal, unavailable,
 };
 use axum::http::StatusCode;
 use serde::Deserialize;
@@ -42,6 +44,7 @@ pub fn prepare(
     main: &Path,
     storage: &Path,
     control: Option<&Control>,
+    policies: &Policies,
     inspect: bool,
 ) -> Result<BTreeMap<String, Prepared>, &'static str> {
     if projects.is_empty() {
@@ -76,7 +79,7 @@ pub fn prepare(
         let sources = if inspect {
             vec![]
         } else {
-            extensions::sources(&project.extensions)?
+            extensions::sources(&project.extensions, policies)?
         };
         group.insert(
             project.id,
@@ -85,7 +88,7 @@ pub fn prepare(
                 terminal: project.terminal && !inspect,
                 sources,
                 tools: project.tools,
-                access: Settings::new(project.permissions, control.cloned())?,
+                access: Settings::new(project.permissions, control.cloned(), policies.clone())?,
                 mcp: if inspect {
                     Default::default()
                 } else {
@@ -123,7 +126,9 @@ impl Host {
                 .then(|| super::builtin::root(&item.directory, data, outputs.clone()));
             let feed = self.feed.scoped(item.directory);
             let home = tools.as_ref().map(|root| root.home.clone());
-            let mcp = home.map(|home| super::mcp::Servers::new(item.mcp, feed.clone(), home));
+            let mcp = home.map(|home| {
+                super::mcp::Servers::new(item.mcp, &self.models.policies, feed.clone(), home)
+            });
             let child = Self {
                 project: key.clone(),
                 projects: Default::default(),

@@ -1,4 +1,9 @@
-use super::{Failure, Reply, Shared, catalog::Catalog, failure, invalid};
+use super::{
+    Failure, Reply, Shared,
+    catalog::Catalog,
+    failure, invalid,
+    policies::{Action, Policies},
+};
 use arccode_agent_runtime::local;
 use axum::{
     Json,
@@ -7,7 +12,10 @@ use axum::{
 };
 use serde::Deserialize;
 use serde_json::json;
-use std::{collections::HashSet, sync::Arc};
+use std::{
+    collections::{BTreeMap, HashSet},
+    sync::Arc,
+};
 use tokio::sync::Semaphore;
 
 #[derive(Deserialize)]
@@ -52,11 +60,16 @@ pub struct Models {
     /// Those of the launch configuration.
     pub(super) entries: Vec<Arc<Endpoint>>,
     pub(super) catalog: Catalog,
+    pub(super) policies: Policies,
     pub(super) slots: Semaphore,
     pub(super) workers: Semaphore,
 }
 impl Models {
-    pub fn new(entries: Vec<Endpoint>, catalog: Catalog) -> Result<Self, &'static str> {
+    pub fn new(
+        entries: Vec<Endpoint>,
+        catalog: Catalog,
+        policies: Policies,
+    ) -> Result<Self, &'static str> {
         let mut keys = HashSet::new();
         let mut profiles = HashSet::new();
         let mut external = HashSet::new();
@@ -103,9 +116,20 @@ impl Models {
                 return Err("invalid local model");
             }
         }
+        // A model without an account of its own is known by its provider.
+        let open = |entry: &Endpoint| {
+            let account = entry
+                .remote
+                .as_ref()
+                .and_then(|own| own.integration.as_ref());
+            !policies.denies(Action::Provider, &entry.provider)
+                && (account.is_some() || !policies.integration(&entry.provider, None))
+        };
+        let entries = entries.into_iter().filter(open).map(Arc::new).collect();
         Ok(Self {
-            entries: entries.into_iter().map(Arc::new).collect(),
+            entries,
             catalog,
+            policies,
             slots: Semaphore::new(4),
             workers: Semaphore::new(4),
         })
@@ -118,7 +142,18 @@ impl Models {
             let same = |own: &Arc<Endpoint>| own.provider == entry.provider && own.id == entry.id;
             !self.entries.iter().any(same)
         };
-        let listed = listed.models.iter().filter(own);
+        let mut denied = BTreeMap::new();
+        let mut open = |entry: &&Arc<Endpoint>| {
+            let provider = &entry.provider;
+            let denied = denied
+                .entry(provider.clone())
+                .or_insert_with(|| self.policies.denies(Action::Provider, provider));
+            !*denied
+        };
+        let listed = listed
+            .models
+            .iter()
+            .filter(|entry| open(entry) && own(entry));
         self.entries.iter().chain(listed).cloned().collect()
     }
 }
@@ -227,7 +262,9 @@ mod tests {
                 serde_json::json!({"id":"default","providerID":id,"port":9001}),
             )
             .unwrap();
-            assert!(super::Models::new(vec![model], Default::default()).is_err());
+            assert!(
+                super::Models::new(vec![model], Default::default(), Default::default()).is_err()
+            );
         }
     }
 }

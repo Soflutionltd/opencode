@@ -2,6 +2,11 @@
 
 Release notes for OpenCode V2, newest first.
 
+## Soflution Desktop 0.0.75 (2026-12-26)
+
+- Run subagents in the isolated Rust service: the model can start an `explore` or `general` agent beside the conversation, continue it, and is told when it is done. Messages sent during a run now join it after the current tool step.
+- Apply the configuration's `policies` in the isolated Rust service, so forbidden tools, MCP servers, extensions, models and accounts stay out of reach. The standard service is unchanged.
+
 ## Soflution Desktop 0.0.74 (2026-12-26)
 
 - Keep permissions in the isolated Rust service: "always allow" lasts for the project and can be changed or removed, ArcCode's access settings and the access chosen for a conversation apply, including Full access, and a refusal can tell the model what to do instead. Tools that rules deny entirely are no longer offered to the model. The standard service is unchanged.

@@ -250,6 +250,38 @@ impl Server {
         );
         request
     }
+    /// The first session that works for this one, once there is one.
+    async fn child(&self, sid: &str) -> String {
+        let path = format!("session?parentID={sid}");
+        for _ in 0..500 {
+            if let Some(id) = self.get(&path).await[0]["id"].as_str() {
+                return id.to_owned();
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        panic!("no subagent");
+    }
+    async fn reports_waiting(&self, sid: &str) -> usize {
+        let inbox = self.get(&format!("session/{sid}/inbox")).await;
+        inbox.as_array().unwrap().len()
+    }
+    /// What subagents told this session, once it answered `count` times.
+    async fn reports(&self, sid: &str, count: usize) -> Vec<Value> {
+        for _ in 0..500 {
+            let messages = self.settle(sid).await;
+            let messages = messages.as_array().unwrap();
+            let told = messages
+                .iter()
+                .filter(|item| item["metadata"]["source"] == "subagent");
+            let told = told.cloned().collect::<Vec<_>>();
+            if told.len() >= count && messages.last().unwrap()["type"] == "idle" {
+                assert_eq!(told.len(), count, "{messages:?}");
+                return told;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        panic!("{}", self.settle(sid).await);
+    }
     async fn send(&self, method: &str, path: &str, body: Value) -> (StatusCode, Value) {
         let method = method.parse().unwrap();
         let request = self.http.request(method, format!("{}/{path}", self.base));
@@ -474,10 +506,18 @@ async fn every_api_uses_its_own_route_and_credential_header() {
 
 type Script = Arc<Mutex<std::collections::VecDeque<(&'static str, Value)>>>;
 
-/// Answers with the next scripted call, then with text once the script is over.
+/// Answers with the next scripted call, then with text once the script is over. A subagent takes
+/// the calls whose name starts with `child:`.
 async fn scripted(State((script, log)): State<(Script, Log)>, Json(body): Json<Value>) -> Response {
+    let child = body["messages"].to_string().contains(SPAWNED);
     log.lock().unwrap().push(body);
-    let next = script.lock().unwrap().pop_front();
+    let next = {
+        let mut script = script.lock().unwrap();
+        let mine = |(name, _): &(&str, Value)| name.starts_with("child:") == child;
+        let index = script.iter().position(mine);
+        index.and_then(|index| script.remove(index))
+    };
+    let next = next.map(|(name, input)| (name.trim_start_matches("child:"), input));
     let Some((name, input)) = next else {
         return reply(&[text("done")], "end_turn");
     };
@@ -554,7 +594,9 @@ async fn built_in_tools_ask_before_changes_and_survive_mistakes() {
         .collect::<Vec<_>>();
     assert_eq!(
         names,
-        ["read", "glob", "grep", "write", "edit", "patch", "shell"]
+        [
+            "read", "glob", "grep", "write", "edit", "patch", "shell", "subagent"
+        ]
     );
 
     // A refusal ends the execution and writes nothing.
@@ -923,6 +965,8 @@ struct Scripted {
     _dirs: [tempfile::TempDir; 2],
 }
 
+const SPAWNED: &str = "You are a subagent spawned by another session.";
+
 /// A project with the built-in tools and a model that makes the calls it is given.
 async fn scripted_project() -> Scripted {
     let (script, log) = (Script::default(), Log::default());
@@ -1091,6 +1135,21 @@ async fn access_settings_decide_as_in_the_main_server() {
     server.settle("ses_ask").await;
     assert_eq!(server.get("permission/saved").await, json!([]));
 
+    // A subagent works under the full access of the conversation that started it, and no other.
+    choose("ses_custom", "ask");
+    for (sid, review) in [("ses_full", json!("5:shell")), ("ses_custom", Value::Null)] {
+        let agent = json!({"agent":"general","description":"Look","prompt":"go"});
+        fixture.run(vec![
+            ("subagent", agent),
+            ("child:shell", json!({"command":"printf 2"})),
+        ]);
+        server.prompt(sid, "delegate").await;
+        let child = server.child(sid).await;
+        let request = server.answer(&child, json!({"decision":"once"})).await;
+        assert_eq!(request["metadata"]["arcReview"], review, "{request}");
+        server.reports(sid, 1).await;
+    }
+
     // A rule allows, and settings that cannot be read allow nothing.
     settings(json!([{"action":"shell","effect":"allow","match":"printf"}]));
     fixture.run(vec![shell("printf 3")]);
@@ -1122,7 +1181,258 @@ async fn access_settings_decide_as_in_the_main_server() {
             "deny global",
             "deny protected",
             "ask builtin",
+            "allow engine",
+            "ask conversation",
+            "allow engine",
+            "ask builtin",
             "allow global"
         ]
     );
+}
+
+fn delegate(agent: &str, prompt: &str, session: &str) -> (&'static str, Value) {
+    let input = json!({"agent":agent,"description":"Short label","prompt":prompt,"model":"","sessionID":session});
+    ("subagent", input)
+}
+
+/// A command that ends once the project has a file of this name.
+fn until(file: &str) -> Value {
+    json!({"command":format!("while [ ! -e {file} ]; do sleep 0.05; done; echo {file}")})
+}
+
+#[tokio::test]
+async fn a_subagent_works_beside_the_conversation_and_reports_to_it() {
+    let mut fixture = scripted_project().await;
+    fixture.config["interactive"]["permissions"] =
+        json!([{"action":"shell","resource":"*","effect":"allow"}]);
+    let server = Server::open(&fixture.home, &fixture.config);
+
+    // The start is approved, and the conversation can end while the subagent works.
+    fixture.run(vec![
+        delegate("nobody", "x", ""),
+        delegate("build", "x", ""),
+        delegate("general", "x", "ses_missing"),
+        delegate("explore", "find it", ""),
+        ("child:shell", until("first")),
+        ("child:write", json!({"path":"made","content":"x"})),
+    ]);
+    server.prompt("ses_main", "go").await;
+    server.decide("ses_main", "once").await;
+    let request = server
+        .answer("ses_main", json!({"decision":"always"}))
+        .await;
+    assert_eq!(request["action"], "subagent");
+    assert_eq!(request["resources"], json!(["explore"]));
+    let messages = server.settle("ses_main").await;
+    assert_eq!(result(&messages[1]), "Unknown agent: nobody");
+    assert!(result(&messages[2]).contains("cannot run as a subagent"));
+    assert_eq!(
+        result(&messages[3]),
+        "Subagent session not found: ses_missing"
+    );
+    let child = server.child("ses_main").await;
+    let started = &messages[4]["content"][0]["state"];
+    assert_eq!(started["metadata"]["sessionID"], child.as_str());
+    let (_, session) = server
+        .send("GET", &format!("session/{child}"), json!({}))
+        .await;
+    assert_eq!(session["data"]["agent"], "explore");
+    assert_eq!(session["data"]["title"], "Short label");
+
+    std::fs::write(fixture.project.join("first"), "").unwrap();
+    let told = server.reports("ses_main", 1).await;
+    let text = format!(
+        "<background-result kind=\"subagent\" sessionID=\"{child}\" state=\"completed\" description=\"Short label\">\ndone\n</background-result>"
+    );
+    assert_eq!(told[0]["text"], text);
+    let messages = server.settle(&child).await;
+    assert_eq!(messages[0]["text"], format!("{SPAWNED}\nfind it"));
+    assert_eq!(messages[1]["agent"], "explore");
+    // It can only look, whatever it tries.
+    assert!(
+        result(&messages[2]).contains("blocks edit on made"),
+        "{messages}"
+    );
+    let asked = fixture.log.lock().unwrap().clone();
+    let asked = asked
+        .iter()
+        .find(|body| body["messages"].to_string().contains(SPAWNED))
+        .unwrap();
+    assert!(
+        asked["system"]
+            .to_string()
+            .contains("file search specialist")
+    );
+    let tools = asked["tools"].as_array().unwrap().iter();
+    let tools = tools
+        .map(|tool| tool["name"].as_str().unwrap())
+        .collect::<Vec<_>>();
+    assert_eq!(tools, ["read", "glob", "grep", "shell"]);
+
+    // Continued as another agent, whose own work is listed until it ends.
+    fixture.run(vec![
+        delegate("general", "more", &child),
+        (
+            "child:shell",
+            json!({"command":until("second")["command"],"background":true}),
+        ),
+    ]);
+    server.prompt("ses_main", "again").await;
+    server.decide("ses_main", "once").await;
+    let told = server.reports("ses_main", 2).await;
+    let text = told[1]["text"].as_str().unwrap();
+    assert!(text.contains("state=\"running\"") && text.contains("still running:\n- shell (sh_"));
+    std::fs::write(fixture.project.join("second"), "").unwrap();
+    let told = server.reports("ses_main", 3).await;
+    assert!(
+        told[2]["text"]
+            .as_str()
+            .unwrap()
+            .contains("state=\"completed\"")
+    );
+    let messages = server.settle(&child).await.to_string();
+    assert!(messages.contains("agent-switched") && messages.contains("\"agent\":\"general\""));
+
+    // Subagents can have their own, and no further.
+    let depth = json!({"agent":"explore","description":"Deep","prompt":"x"});
+    fixture.run(vec![
+        delegate("general", "deeper", ""),
+        ("child:subagent", depth.clone()),
+    ]);
+    server.prompt("ses_deep", "go").await;
+    server.decide("ses_deep", "always").await;
+    let child = server.child("ses_deep").await;
+    let below = server.child(&child).await;
+    server.reports(&child, 1).await;
+    fixture.run(vec![("child:subagent", depth)]);
+    server.prompt(&below, "go on").await;
+    let messages = server.settle(&below).await;
+    assert!(
+        messages
+            .to_string()
+            .contains("Subagent depth limit reached (2)")
+    );
+}
+
+#[tokio::test]
+async fn a_message_joins_the_work_and_a_stop_is_reported() {
+    let mut fixture = scripted_project().await;
+    fixture.config["interactive"]["permissions"] = json!([
+        {"action":"shell","resource":"*","effect":"allow"},
+        {"action":"subagent","resource":"*","effect":"allow"},
+        {"action":"subagent","resource":"explore","effect":"deny"}
+    ]);
+    let server = Server::open(&fixture.home, &fixture.config);
+    fixture.run(vec![
+        delegate("general", "work", ""),
+        ("child:shell", until("go")),
+    ]);
+    server.prompt("ses_main", "go").await;
+    let child = server.child("ses_main").await;
+    server.settle("ses_main").await;
+    let offered = fixture.log.lock().unwrap()[0]["tools"].to_string();
+    assert!(offered.contains("- general:") && !offered.contains("- explore:"));
+
+    // Both sessions get what arrives between two steps, without another execution.
+    fixture.run(vec![delegate("general", "one more thing", &child)]);
+    server.prompt("ses_main", "tell it").await;
+    server.settle("ses_main").await;
+    std::fs::write(fixture.project.join("go"), "").unwrap();
+    server.reports("ses_main", 1).await;
+    let messages = server.settle(&child).await;
+    let kinds = messages.as_array().unwrap().iter();
+    let kinds = kinds
+        .map(|item| item["type"].as_str().unwrap())
+        .collect::<Vec<_>>();
+    assert_eq!(
+        kinds,
+        ["user", "assistant", "user", "assistant", "idle"],
+        "{messages}"
+    );
+    assert_eq!(messages[2]["text"], "one more thing");
+
+    // The user stops one, and the conversation hears of it.
+    fixture.run(vec![
+        delegate("general", "long", &child),
+        ("child:shell", until("never")),
+    ]);
+    server.prompt("ses_main", "go").await;
+    let active = format!("session/{child}/interrupt");
+    loop {
+        let (_, stopped) = server.send("POST", &active, json!({})).await;
+        if stopped["interrupted"] == true {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    let told = server.reports("ses_main", 2).await;
+    assert_eq!(told[1]["metadata"]["state"], "cancelled");
+    fixture.script.lock().unwrap().clear();
+
+    // So does the one whose subagent was cut off by a crash, with its next prompt.
+    fixture.run(vec![
+        delegate("general", "long", &child),
+        ("child:shell", until("never")),
+    ]);
+    server.prompt("ses_main", "go").await;
+    server.settle("ses_main").await;
+    drop(server);
+    let server = Server::open(&fixture.home, &fixture.config);
+    assert_eq!(server.reports_waiting("ses_main").await, 1);
+    server.prompt("ses_main", "and now").await;
+    let told = server.reports("ses_main", 3).await;
+    assert!(
+        told[2]["text"]
+            .as_str()
+            .unwrap()
+            .contains("service stopped")
+    );
+}
+
+#[tokio::test]
+async fn policies_forbid_whatever_the_user_and_the_rules_allow() {
+    let mut fixture = scripted_project().await;
+    let local = json!({"type":"local","command":["/bin/cat"]});
+    fixture.config["interactive"]["mcp"] = json!({"servers":{"other":local}});
+    fixture.config["interactive"]["extensions"] = json!([fixture.project.join("missing.js")]);
+    fixture.config["interactive"]["permissions"] =
+        json!([{"action":"*","resource":"*","effect":"allow"}]);
+    fixture.config["interactive"]["policies"] = json!([
+        {"action":"mcp.use","resource":"*","effect":"deny"},
+        {"action":"mcp.use","resource":"McpHub","effect":"allow"},
+        {"action":"skill.use","resource":"*","effect":"deny"},
+        {"action":"websearch.use","resource":"*","effect":"deny"},
+        {"action":"plugin.use","resource":"*","effect":"deny"},
+        {"action":"integration.connect","resource":"exa","effect":"deny"},
+        {"action":"tool.use","resource":"shell:printf no*","effect":"deny"},
+        {"action":"experimental.tool.auto","resource":"edit:*","effect":"deny"}
+    ]);
+    let server = Server::open(&fixture.home, &fixture.config);
+    assert_eq!(server.get("mcp").await, json!([]));
+    let put = "experimental/mcp/other";
+    let (status, _) = server.send("PUT", put, json!({"config":local})).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    let account = json!({"integrationID":"exa","value":{"type":"key","key":"fixture"}});
+    let (status, body) = server.send("POST", "credential", account).await;
+    assert_eq!(
+        (status, &body["kind"]),
+        (StatusCode::BAD_REQUEST, &json!("integration_policy"))
+    );
+
+    fixture.run(vec![
+        ("shell", json!({"command":"printf yes"})),
+        ("shell", json!({"command":"printf no"})),
+        ("write", json!({"path":"a","content":"x"})),
+    ]);
+    server.prompt("ses_policy", "go").await;
+    let request = server
+        .answer("ses_policy", json!({"decision":"always"}))
+        .await;
+    assert_eq!(request["action"], "edit");
+    assert_eq!(request["metadata"]["required"], true);
+    assert!(request["save"].is_null());
+    let messages = server.settle("ses_policy").await;
+    assert_eq!(result(&messages[1]), "yes");
+    assert_eq!(result(&messages[2]), "Blocked by configuration policy");
+    assert_eq!(server.get("permission/saved").await, json!([]));
 }

@@ -2,7 +2,7 @@
 use super::{Reply, Shared, terminal::Scope};
 use axum::{
     Json,
-    extract::{Path, Query, State},
+    extract::{Query, State},
 };
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -105,35 +105,6 @@ pub async fn preferred(State(host): State<Shared>, Query(scope): Query<Scope>) -
         reply["data"] = model(&host, &entry)?;
     }
     Ok(Json(reply))
-}
-
-fn build() -> Value {
-    json!({"id":"build","name":"Build","mode":"primary","hidden":false,
-        "request":{"settings":{},"headers":{},"body":{}},"permissions":[]})
-}
-
-pub async fn agents(State(host): State<Shared>, Query(scope): Query<Scope>) -> Reply {
-    let host = scope.select(&host)?;
-    Ok(Json(
-        json!({"location":{"directory":host.feed.directory},"data":[build()]}),
-    ))
-}
-pub async fn agent(
-    State(host): State<Shared>,
-    Path(id): Path<String>,
-    Query(scope): Query<Scope>,
-) -> Reply {
-    let host = scope.select(&host)?;
-    if id != "build" {
-        return Err(super::failure(
-            axum::http::StatusCode::NOT_FOUND,
-            "AgentNotFoundError",
-            "Unknown agent",
-        ));
-    }
-    Ok(Json(
-        json!({"location":{"directory":host.feed.directory},"data":build()}),
-    ))
 }
 
 pub async fn config(State(host): State<Shared>, Query(scope): Query<Scope>) -> Reply {

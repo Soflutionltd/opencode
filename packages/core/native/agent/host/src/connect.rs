@@ -5,6 +5,7 @@ use super::{
     failure,
     generate::Endpoint,
     invalid,
+    policies::{Action, BLOCKED},
     remote::Remote,
     terminal::Scope,
     unavailable,
@@ -221,8 +222,10 @@ fn describe(host: &Host, integration: &str, chatgpt: bool, saved: &[Credential])
 pub async fn list(State(host): State<Shared>, Query(scope): Query<Scope>) -> Reply {
     let host = scope.select(&host)?;
     let saved = saved(&host).await?;
+    let policies = &host.models.policies;
     let mut data = offered(&host)
         .into_iter()
+        .filter(|(id, _)| !policies.denies(Action::Connect, id))
         .map(|(id, chatgpt)| describe(&host, &id, chatgpt, &saved))
         .collect::<Vec<_>>();
     data.sort_by_key(|item| item["name"].as_str().unwrap_or_default().to_lowercase());
@@ -336,6 +339,7 @@ pub async fn key(
 ) -> Result<StatusCode, Failure> {
     scope.select(&host)?;
     known(&host, &integration)?;
+    host.models.policies.connect(&integration)?;
     if !input.answer.is_empty() {
         return Err(refused("Key method does not accept a form answer"));
     }
@@ -367,6 +371,7 @@ pub async fn sign_in(
 ) -> Reply {
     let directory = scope.select(&host)?.feed.directory.clone();
     let chatgpt = known(&host, &integration)?;
+    host.models.policies.connect(&integration)?;
     let method = Method::find(&input.method)
         .filter(|_| chatgpt)
         .ok_or_else(|| refused("Unknown sign-in method"))?;
@@ -599,6 +604,7 @@ pub async fn create(State(host): State<Shared>, Json(input): Json<Create>) -> Re
     if input.integration.trim().is_empty() || !well_formed(&input.value) {
         return Err(invalid());
     }
+    host.models.policies.connect(&input.integration)?;
     let key = super::interactive::key(input.id, "cred")?;
     let activate = input.activate.unwrap_or(true);
     let added = host
@@ -728,10 +734,14 @@ pub async fn access(
         return Ok(ready(key.expose(), None));
     };
     let saved = saved(host).await?;
-    let Some(account) = saved
+    let account = saved
         .into_iter()
-        .rfind(|item| item.integration == *integration)
-    else {
+        .rfind(|item| item.integration == *integration);
+    let value = account.as_ref().map(|item| &item.value);
+    if host.models.policies.integration(integration, value) {
+        return Err(fail(BLOCKED));
+    }
+    let Some(account) = account else {
         return host
             .variables(integration)
             .iter()
@@ -848,6 +858,10 @@ pub async fn ready(host: &Host) -> Result<Vec<Arc<Endpoint>>, Failure> {
     let active = |id: &str| saved.iter().rfind(|item| item.integration == id);
     let connected = offered
         .into_keys()
+        .filter(|id| {
+            let value = active(id).map(|item| &item.value);
+            !host.models.policies.integration(id, value)
+        })
         .filter(|id| {
             active(id).map_or_else(
                 || host.variables(id).iter().any(|name| set(name).is_some()),

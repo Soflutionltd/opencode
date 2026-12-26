@@ -124,15 +124,6 @@ impl Store {
             .query_map([archived], row_value)?
             .collect()
     }
-    pub fn session_permissions(&self, sid: &str) -> Result<Option<Value>> {
-        self.0
-            .prepare_cached("SELECT permission FROM session_v2 WHERE id=?")?
-            .query_row([sid], |row| match row.get::<_, Option<String>>(0)? {
-                None => Ok(Value::Null),
-                Some(value) => serde_json::from_str(&value).map_err(|_| Error::InvalidQuery),
-            })
-            .optional()
-    }
     pub fn session_project(&self, id: &str) -> Result<Option<String>> {
         self.0.prepare_cached("SELECT s.project_id FROM session_v2 s JOIN project p ON s.project_id=p.id AND s.directory=p.worktree WHERE s.id=?")?.query_row([id],|row|row.get(0)).optional()
     }

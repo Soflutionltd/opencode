@@ -72,6 +72,7 @@ impl Tools {
         for tool in registered["tools"].as_array().ok_or("Missing tools")? {
             let name = tool["name"].as_str().ok_or("Invalid tool")?;
             if arccode_tools::NAMES.contains(&name)
+                || name == super::agents::NAME
                 || self.routes.contains_key(name)
                 || entries.insert(name, tool).is_some()
             {
@@ -113,12 +114,13 @@ impl Tools {
     }
 }
 
-pub fn sources(files: &[PathBuf]) -> Result<Vec<Source>> {
+pub fn sources(files: &[PathBuf], policies: &super::policies::Policies) -> Result<Vec<Source>> {
     if files.len() > 8 {
         return Err("Too many extensions");
     }
     Ok(files
         .iter()
+        .filter(|path| !policies.plugin(path))
         .map(|path| Source {
             path: path.clone(),
             bundle: package::source(path),

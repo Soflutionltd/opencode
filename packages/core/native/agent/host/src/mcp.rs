@@ -1,6 +1,13 @@
 //! The MCP servers of one project: their connections, what they offer to models, and their routes.
 //! Behaves as `packages/core/src/mcp` does, for servers that run on this computer.
-use super::{Failure, Reply, Shared, events::Feed, invalid, terminal::Scope, unavailable};
+use super::{
+    Failure, Reply, Shared,
+    events::Feed,
+    failure, invalid,
+    policies::{Action, BLOCKED, Policies},
+    terminal::Scope,
+    unavailable,
+};
 use arccode_server::instructions::Seen;
 use axum::{
     Json,
@@ -253,8 +260,14 @@ fn tool(server: &str, listed: &Value) -> Option<Tool> {
 }
 
 impl Servers {
-    pub fn new(settings: Settings, feed: Feed, home: Option<PathBuf>) -> Arc<Self> {
+    pub fn new(
+        settings: Settings,
+        policies: &Policies,
+        feed: Feed,
+        home: Option<PathBuf>,
+    ) -> Arc<Self> {
         let servers = settings.servers.into_iter();
+        let servers = servers.filter(|(name, _)| !policies.denies(Action::Mcp, name));
         let servers = servers.map(|(name, config)| (name.clone(), Server::new(name, config)));
         Arc::new(Self {
             feed,
@@ -742,6 +755,13 @@ pub async fn add(
     let servers = servers(&host, &scope)?;
     if name.is_empty() || name.len() > 128 {
         return Err(invalid());
+    }
+    if host.models.policies.denies(Action::Mcp, &name) {
+        return Err(failure(
+            StatusCode::BAD_REQUEST,
+            "InvalidRequestError",
+            BLOCKED,
+        ));
     }
     whole(async move {
         let server = Server::new(name.clone(), addition.config);

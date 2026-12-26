@@ -147,7 +147,7 @@ run concurrently. Without the list, generation is unavailable.
 
 ### Interactive mode (isolated profiles only)
 
-Set `interactive` in the private launch object to `{ directory, extensions?, terminal?, tools?, mcp?, permissions?, control?, projects? }`.
+Set `interactive` in the private launch object to `{ directory, extensions?, terminal?, tools?, mcp?, permissions?, control?, policies?, projects? }`.
 Supply an absolute existing project directory, an existing private `dataDir`,
 and `database` equal to `<dataDir>/interactive.sqlite`. This opens a single-owner
 database and returns `readOnly: false`. Use a new directory
@@ -174,8 +174,9 @@ At least one `localModels` entry or `catalog` is required. Create a session with
 `POST /api/session` and an optional `model` selected from the allowlist.
 Submit `{ text, id?, delivery? }` to `POST /api/session/{session}/prompt`.
 Admission is durable and duplicate user message IDs preserve the first input.
-Each prompt is delivered in a separate transaction. Steered prompts precede
-queued prompts between runs. Read messages after
+Each prompt is delivered in a separate transaction. A steered prompt joins a run
+under way after its current tool step. Otherwise steered prompts precede queued
+prompts between runs. Read messages after
 `POST /api/experimental/session/{session}/wait`, or interrupt with
 `POST /api/session/{session}/interrupt`. On restart, pending prompts resume
 and in-flight work is marked interrupted to avoid duplicate calls.
@@ -225,8 +226,7 @@ answers it. `GET /api/shell`, `GET /api/shell/{id}`,
 them.
 
 Compared with the main server, commands stop with the service instead of
-surviving a restart, a notice waits for the current execution to end, and
-Windows is not supported.
+surviving a restart, and Windows is not supported.
 
 ### Permissions
 
@@ -255,8 +255,36 @@ execution, or tells the model `message` and lets it go on.
 `GET /api/permission/saved`, `PATCH` and `DELETE /api/permission/saved/{id}` manage
 what is kept.
 
-Compared with the main server, `policies` of the configuration and plugin hooks do
-not take part, and there are no rules per agent.
+`policies` takes the statements of the main configuration,
+`{ action, resource, effect }`, for the whole profile. The last match decides, and
+nothing else can allow what they deny. `tool.use`, `experimental.tool.auto` and
+`experimental.permission.save` limit actions. `mcp.use`, `plugin.use`,
+`provider.use`, `integration.use` and `integration.connect` withhold servers,
+extensions, models and accounts. Statements about skills, web search and pairing are
+accepted and have nothing to act on, since this service has none of them.
+
+Compared with the main server, plugin hooks do not take part.
+
+### Subagents
+
+With `tools: true`, `subagent` starts a session that works beside the conversation
+and is listed by `GET /api/session?parentID=`. `explore` can only read, search and run
+commands, with its own prompt. `general` can do what the conversation can. Both keep
+the approvals of these actions, and the rules and metadata of the conversation. A
+subagent also works under the full access chosen for the conversation, never under a
+narrower choice. Subagents can start their own, two levels below the user's
+conversation.
+
+The call returns at once. Each time the subagent has nothing left to do, the
+conversation receives a `synthetic` message with its last answer, its error or its
+cancellation, and the background work it left running. That message is stored in the
+transaction that ends the work. Calling again with the `sessionID` continues a
+subagent, also while it runs. When the service stops or crashes, work under way is
+not repeated: the conversation is told with its next prompt.
+
+Compared with the main server, interrupted subagents do not resume by themselves,
+`agents` and `experimental.subagent_depth` of the configuration are not read, and
+the job list, the `cancel` tool and Code Mode agents do not exist.
 
 ### Local MCP servers
 
