@@ -37,6 +37,7 @@ mod mcp;
 mod media;
 mod message;
 mod moves;
+mod nearby;
 mod operations;
 mod peers;
 mod permissions;
@@ -1018,6 +1019,7 @@ async fn run() -> Result<(), &'static str> {
     }
     if host.models.catalog.enabled() && !inspect {
         following.push(tokio::spawn(catalog::follow(host.clone())));
+        following.push(tokio::spawn(nearby::follow(host.clone())));
     }
     let app = router(host.clone());
     let mut registered = None;

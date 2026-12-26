@@ -1119,7 +1119,7 @@ impl Opened {
 
 /// Models that can answer now: those without an account of their own, and those connected.
 pub async fn ready(host: &Host) -> Result<Vec<Arc<Endpoint>>, Failure> {
-    let mut entries = host.models.all(&host.setup.policies);
+    let mut entries = host.models.all(&host.setup);
     if offered(host).is_empty() {
         return Ok(entries);
     }

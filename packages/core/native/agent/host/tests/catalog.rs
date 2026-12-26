@@ -42,7 +42,7 @@ struct Server {
 impl Server {
     fn open(home: &Path, port: u16, variable: Option<&str>) -> Self {
         let config = json!({"database":home.join("interactive.sqlite"),"dataDir":home,"password":PASSWORD,
-            "catalog":{"port":port},"interactive":{"directory":home,"tools":true}});
+            "catalog":{"port":port},"interactive":{"directory":home,"tools":true,"config":{}}});
         let mut command = Command::new(env!("CARGO_BIN_EXE_arccode-server"));
         command.env_clear().env("HOME", home).current_dir(home);
         if let Some(name) = variable {
@@ -230,6 +230,68 @@ async fn a_conversation_thinks_as_hard_as_asked() {
     let request = request.json(&json!({"model":model}));
     let reply = request.basic_auth("opencode", Some(PASSWORD)).send();
     assert_eq!(reply.await.unwrap().status().as_u16(), 422);
+    drop(server);
+    task.abort();
+}
+
+#[tokio::test]
+async fn models_of_this_computer_need_no_account() {
+    let log = Arc::new(Mutex::new(Vec::<Value>::new()));
+    let details = |family: &str| json!({"format":"gguf","family":family});
+    let tags = json!({"models":[
+        {"name":"small:4b","model":"small:4b","digest":"1","details":details("gemma")},
+        {"name":"words","model":"words","digest":"2","details":details("bert")}]});
+    let show = |Json(body): Json<Value>| async move {
+        let chats = body["model"] == "small:4b";
+        let can = if chats {
+            json!(["completion", "tools"])
+        } else {
+            json!(["embedding"])
+        };
+        Json(json!({"capabilities":can,"model_info":{"gemma.context_length":131072}}))
+    };
+    let heard = log.clone();
+    let refuse = move |Json(body): Json<Value>| async move {
+        heard.lock().unwrap().push(body);
+        StatusCode::BAD_REQUEST
+    };
+    let app = Router::new()
+        .route("/own/api/tags", get(|| async { Json(tags) }))
+        .route("/own/api/show", post(show))
+        .route("/own/v1/chat/completions", post(refuse));
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let task = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+    let home = tempfile::tempdir().unwrap();
+    let home = home.path().canonicalize().unwrap();
+    let base = format!("http://127.0.0.1:{port}/own/v1");
+    let config = json!({"snapshot":false,"providers":{"ollama":{"settings":{"baseURL":base}}}});
+    std::fs::create_dir_all(home.join(".config/opencode")).unwrap();
+    std::fs::write(
+        home.join(".config/opencode/opencode.json"),
+        config.to_string(),
+    )
+    .unwrap();
+    let server = Server::open(&home, port, None);
+    while server.models().await.is_empty() {
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    assert_eq!(server.models().await, ["small:4b"]);
+    let own = server.get("model").await[0].take();
+    assert_eq!(own["limit"], json!({"context":131072,"output":32000}));
+    assert_eq!(own["capabilities"]["tools"], true);
+    assert_eq!(server.get("provider").await[0]["name"], "Ollama");
+
+    let model = json!({"providerID":"ollama","id":"small:4b"});
+    let session = json!({"id":"ses_near","title":"Mine","model":model});
+    server.post("session", session).await;
+    server
+        .post("session/ses_near/prompt", json!({"text":"go"}))
+        .await;
+    server
+        .post("experimental/session/ses_near/wait", json!({}))
+        .await;
+    assert_eq!(log.lock().unwrap()[0]["model"], "small:4b");
     drop(server);
     task.abort();
 }

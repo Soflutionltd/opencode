@@ -14,6 +14,7 @@ use arccode_settings::store;
 use document::{Document, Made};
 use serde::Deserialize;
 use std::{
+    collections::BTreeMap,
     env, fs,
     num::NonZeroU32,
     path::{Path, PathBuf},
@@ -71,6 +72,13 @@ impl From<Option<Made>> for Making {
     }
 }
 
+/// Where a provider answers, when the user says.
+#[derive(Default, Clone)]
+pub struct Address {
+    pub base: Option<String>,
+    pub key: Option<String>,
+}
+
 /// What one project works with.
 #[derive(Default)]
 pub struct Setup {
@@ -93,6 +101,7 @@ pub struct Setup {
     pub timezone: Option<String>,
     /// Of new terminals.
     pub shell: Option<String>,
+    pub addresses: BTreeMap<String, Address>,
 }
 
 /// What the launch object says for one project. It comes after the files.
@@ -154,7 +163,13 @@ pub fn load(project: &Path, given: Given) -> Result<Loaded, &'static str> {
     let mut shell = None;
     let (mut images, mut videos) = (None, None);
     let (mut flags, mut every) = (Flags::default(), false);
+    let mut addresses = BTreeMap::<String, Address>::new();
     for document in documents {
+        for (id, own) in document.addresses {
+            let known = addresses.entry(id).or_default();
+            known.base = own.base.or(known.base.take());
+            known.key = own.key.or(known.key.take());
+        }
         permissions.extend(document.permissions);
         settings = document.mcp.over(settings);
         compaction = document.compaction.over(compaction);
@@ -219,6 +234,7 @@ pub fn load(project: &Path, given: Given) -> Result<Loaded, &'static str> {
             automations,
             timezone,
             shell,
+            addresses,
             skills: Skills::new(skills),
             commands: Commands::new(commands),
             model: model.map(|own| (own.provider, own.model)),

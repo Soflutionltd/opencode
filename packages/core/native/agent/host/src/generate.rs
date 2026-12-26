@@ -1,7 +1,9 @@
 use super::{
     Failure, Host, Reply, Shared,
     catalog::Catalog,
+    config::Setup,
     failure, invalid,
+    nearby::Nearby,
     policies::{Action, Policies},
 };
 use arccode_agent_runtime::local;
@@ -85,6 +87,27 @@ impl Endpoint {
         }
     }
 
+    /// A model of this computer, which needs no account.
+    pub(super) fn nearby(
+        provider: &str,
+        id: &str,
+        remote: super::remote::Remote,
+        catalog: super::desktop::Catalog,
+    ) -> Self {
+        Self {
+            provider: provider.into(),
+            id: id.into(),
+            stream: false,
+            port: None,
+            client: None,
+            remote: Some(remote),
+            catalog: Some(catalog),
+            claude: false,
+            variants: vec![],
+            preferred: None,
+        }
+    }
+
     pub(super) fn has(&self, variant: &str) -> bool {
         variant == "default" || self.variant(variant).is_some()
     }
@@ -109,6 +132,7 @@ pub struct Models {
     /// Those of the launch configuration.
     pub(super) entries: Vec<Arc<Endpoint>>,
     pub(super) catalog: Catalog,
+    pub(super) nearby: Nearby,
     pub(super) slots: Semaphore,
     pub(super) workers: Semaphore,
     /// Set when Claude subscriptions can be used.
@@ -167,6 +191,7 @@ impl Models {
         }
         Ok(Self {
             entries: entries.into_iter().map(Arc::new).collect(),
+            nearby: Nearby::new(catalog.real()),
             catalog,
             slots: Semaphore::new(64),
             workers: Semaphore::new(4),
@@ -189,7 +214,8 @@ impl Models {
     }
 
     /// Every model these policies leave. A configured one hides its catalog entry.
-    pub fn all(&self, policies: &Policies) -> Vec<Arc<Endpoint>> {
+    pub fn all(&self, setup: &Setup) -> Vec<Arc<Endpoint>> {
+        let policies = &setup.policies;
         let listed = self.catalog.current();
         let own = |entry: &&Arc<Endpoint>| {
             let same = |own: &Arc<Endpoint>| own.provider == entry.provider && own.id == entry.id;
@@ -214,6 +240,13 @@ impl Models {
         {
             known.extend(claude.models());
         }
+        let mut near = self.nearby.models(setup);
+        near.retain(|entry| {
+            !policies.denies(Action::Provider, &entry.provider)
+                && !policies.integration(&entry.provider, None)
+                && own(&entry)
+        });
+        known.extend(near);
         known
     }
 }
@@ -240,7 +273,7 @@ fn unavailable() -> Failure {
     )
 }
 pub(super) fn select(host: &Host, requested: Option<Model>) -> Result<Arc<Endpoint>, Failure> {
-    let known = host.models.all(&host.setup.policies);
+    let known = host.models.all(&host.setup);
     let default = known.first().ok_or_else(unavailable)?;
     let entry = if let Some(model) = requested {
         let error = |tag: &str, status: StatusCode| {

@@ -153,6 +153,11 @@ impl Catalog {
         }
     }
 
+    /// Whether it follows the real source.
+    pub fn real(&self) -> bool {
+        self.enabled() && !self.local
+    }
+
     pub fn enabled(&self) -> bool {
         self.source.is_some()
     }
@@ -235,7 +240,7 @@ pub async fn follow(host: Shared) {
 }
 
 impl Host {
-    fn listed(&self) {
+    pub(super) fn listed(&self) {
         let others = self.others();
         for feed in std::iter::once(&self.feed).chain(others.iter().map(|host| &host.feed)) {
             for kind in ["integration.updated", "provider.updated", "model.updated"] {

@@ -153,6 +153,16 @@ impl Remote {
         }
     }
 
+    /// A server of the user, which may want a key.
+    pub fn open(base: String, key: Secret) -> Self {
+        Self {
+            api: Api::OpenaiCompatible,
+            base: Some(base),
+            key: Some(key),
+            integration: None,
+        }
+    }
+
     /// Speaks OpenAI's own API, the only one a ChatGPT account opens.
     pub fn responses(&self) -> bool {
         self.api == Api::Openai

@@ -914,6 +914,12 @@ for with the least thought. Models of launch entries have no variants. OpenAI's 
 short answers, as on the main server. Changing the level in the middle of a conversation is not told to models that
 could keep their prompt cache through it.
 
+Models served by Ollama, LM Studio and vLLM are found without an account, as on the main server: their usual addresses
+on this computer are asked every 30 seconds what they have, and `providers.<id>.settings` (`baseURL`, `apiKey`) names
+another address or a key. The rest of `providers` is not read yet. A server that stops answering keeps its models until it answers again. Unlike the main
+server, an Ollama model that cannot use tools is not given any, since Ollama refuses them; decision models of LM Studio
+are not listed, and a key is only read from the configuration. With `catalog.port` only written addresses are asked.
+
 The free models of OpenCode need no account. Only those whose every price is zero are listed: the main server also
 shows its paid image and video models as free, and they fail. A new conversation prefers a model of an account to a
 free one. `OPENCODE_DISABLE_FREE_MODELS=1` hides them.

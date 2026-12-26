@@ -2,6 +2,10 @@
 
 Release notes for OpenCode V2, newest first.
 
+## Soflution Desktop 0.0.108 (2026-12-26)
+
+- The Rust service finds the models served by Ollama, LM Studio and vLLM on this computer, or at the address the configuration gives. The installed app still uses the main server.
+
 ## Soflution Desktop 0.0.107 (2026-12-26)
 
 - The Rust service asks models to think as hard as the conversation, agent or command says, for OpenAI, Claude, Gemini and compatible providers, and asks recent GPT models for short answers. Conversations that chose a level no longer fail there. The installed app still uses the main server.

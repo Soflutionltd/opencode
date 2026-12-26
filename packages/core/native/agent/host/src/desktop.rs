@@ -36,6 +36,29 @@ pub struct Catalog {
 }
 
 impl Catalog {
+    /// A model of this computer. It costs nothing, but it is not one given away.
+    pub(super) fn nearby(
+        name: String,
+        family: Option<String>,
+        context: u32,
+        tools: bool,
+        sees: bool,
+    ) -> Self {
+        Self {
+            released: 0,
+            context: context.try_into().unwrap_or(std::num::NonZeroU32::MIN),
+            output: 32_000,
+            input: 0,
+            media: sees.then(|| "image".into()).into_iter().collect(),
+            name: Some(name),
+            family,
+            status: None,
+            cost: vec![],
+            tools,
+            free: false,
+        }
+    }
+
     /// A model of Claude Code, which does not tell how much it can write.
     pub(super) fn claude(
         name: String,

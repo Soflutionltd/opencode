@@ -1,5 +1,6 @@
 //! One configuration file. A setting that cannot be read is left out and the others still count,
 //! and the names of the first version are translated, as `packages/core/src/config/normalize.ts` does.
+use super::Address;
 use crate::{
     commands::{Source, legacy},
     compaction::{self, Buffer},
@@ -45,6 +46,7 @@ pub struct Document {
     pub automations: Option<bool>,
     pub timezone: Option<String>,
     pub shell: Option<String>,
+    pub addresses: Vec<(String, Address)>,
 }
 
 /// Behavior clients adapt to.
@@ -611,6 +613,24 @@ impl Reader<'_> {
         }
     }
 
+    /// Only where providers answer and with which key.
+    fn addresses(&mut self, fields: &Fields) -> Vec<(String, Address)> {
+        let mut found = Vec::new();
+        for (part, inside) in [("provider", "options"), ("providers", "settings")] {
+            for (path, id, raw) in self.map(fields, part) {
+                let own = self.value::<Fields>(&path, &raw).unwrap_or_default();
+                let own = self.field::<Value>(&own, inside).unwrap_or_default();
+                let text = |name: &str| own[name].as_str().map(str::to_owned);
+                let own = Address {
+                    base: text("baseURL"),
+                    key: text("apiKey"),
+                };
+                found.push((id, own));
+            }
+        }
+        found
+    }
+
     fn compaction(&mut self, fields: &Fields) -> compaction::Settings {
         let Some(own) = self.field::<Fields>(fields, "compaction") else {
             return Default::default();
@@ -757,6 +777,7 @@ impl Document {
             automations: reader.field(&fields, "automations"),
             timezone: reader.field(&fields, "timezone"),
             shell: reader.field(&fields, "shell"),
+            addresses: reader.addresses(&fields),
             flags,
             every_flag: reader.field(&experimental, "all_flags"),
             images: reader.field(&experimental, "image_generate"),
