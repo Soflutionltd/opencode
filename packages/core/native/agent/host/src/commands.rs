@@ -219,9 +219,9 @@ pub async fn all(host: &Shared) -> Result<Vec<Value>, Failure> {
 }
 
 pub async fn list(State(host): State<Shared>, Query(scope): Query<Scope>) -> Reply {
-    let host = scope.select(&host)?;
+    let host = scope.select(&host).await?;
     Ok(Json(
-        json!({"location":{"directory":host.feed.directory},"data":all(&host).await?}),
+        json!({"location":host.location(),"data":all(&host).await?}),
     ))
 }
 

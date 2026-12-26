@@ -158,14 +158,14 @@ pub struct Scope {
     ticket: Option<String>,
 }
 impl Scope {
-    pub(super) fn select(&self, host: &Shared) -> Result<Shared, Failure> {
+    pub(super) async fn select(&self, host: &Shared) -> Result<Shared, Failure> {
         if self.cursor.is_some_and(|n| n < -1) {
             return Err(invalid());
         }
-        host.at(self.directory.as_deref())
+        host.at(self.directory.as_deref()).await
     }
-    fn terminal(&self, host: &Shared) -> Result<Shared, Failure> {
-        let target = self.select(host)?;
+    async fn terminal(&self, host: &Shared) -> Result<Shared, Failure> {
+        let target = self.select(host).await?;
         if !target.terminals.enabled {
             return Err(denied());
         }
@@ -173,12 +173,10 @@ impl Scope {
     }
 }
 pub(super) fn reply(host: &Shared, value: Value) -> Reply {
-    Ok(Json(
-        json!({"location":{"directory":host.feed.directory},"data":value}),
-    ))
+    Ok(Json(json!({"location":host.location(),"data":value})))
 }
 pub async fn list(State(host): State<Shared>, Query(scope): Query<Scope>) -> Reply {
-    let host = scope.terminal(&host)?;
+    let host = scope.terminal(&host).await?;
     let sessions = host.terminals.sessions.lock().map_err(|_| unavailable())?;
     reply(
         &host,
@@ -195,7 +193,7 @@ pub async fn get(
     Path(key): Path<String>,
     Query(scope): Query<Scope>,
 ) -> Reply {
-    let host = scope.terminal(&host)?;
+    let host = scope.terminal(&host).await?;
     let sessions = host.terminals.sessions.lock().map_err(|_| unavailable())?;
     reply(
         &host,
@@ -224,7 +222,7 @@ pub async fn create(
     Query(scope): Query<Scope>,
     Json(input): Json<Create>,
 ) -> Reply {
-    let host = scope.terminal(&host)?;
+    let host = scope.terminal(&host).await?;
     tokio::task::spawn_blocking(move || spawn(host, input))
         .await
         .map_err(|_| unavailable())?
@@ -374,7 +372,7 @@ pub async fn update(
     Query(scope): Query<Scope>,
     Json(input): Json<Update>,
 ) -> Reply {
-    let host = scope.terminal(&host)?;
+    let host = scope.terminal(&host).await?;
     let mut sessions = host.terminals.sessions.lock().map_err(|_| unavailable())?;
     let session = sessions.get_mut(&key).ok_or_else(|| missing(&key))?;
     if input.title.as_ref().is_some_and(|title| title.len() > 512) {
@@ -404,7 +402,7 @@ pub async fn remove(
     Path(key): Path<String>,
     Query(scope): Query<Scope>,
 ) -> Result<StatusCode, Failure> {
-    let host = scope.terminal(&host)?;
+    let host = scope.terminal(&host).await?;
     let mut sessions = host.terminals.sessions.lock().map_err(|_| unavailable())?;
     sessions.remove(&key).ok_or_else(|| missing(&key))?;
     host.feed.send("pty.deleted", &json!({"id":key}));
@@ -417,7 +415,7 @@ pub async fn token(
     Query(scope): Query<Scope>,
     headers: HeaderMap,
 ) -> Reply {
-    let host = scope.terminal(&host)?;
+    let host = scope.terminal(&host).await?;
     if headers
         .get("x-opencode-ticket")
         .is_none_or(|value| value != "1")
@@ -459,7 +457,9 @@ pub fn ticket_request(host: &Shared, req: &Request) -> Option<bool> {
     let Ok(Query(scope)) = Query::<Scope>::try_from_uri(req.uri()) else {
         return Some(false);
     };
-    let Ok(host) = scope.terminal(host) else {
+    // Nothing is opened for someone who has not shown who they are.
+    let host = host.opened(scope.directory.as_deref());
+    let Some(host) = host.filter(|host| host.terminals.enabled) else {
         return Some(false);
     };
     let ticket = scope.ticket?;
@@ -479,7 +479,7 @@ pub async fn connect(
     Query(scope): Query<Scope>,
     ws: WebSocketUpgrade,
 ) -> Result<Response, Failure> {
-    let host = scope.terminal(&host)?;
+    let host = scope.terminal(&host).await?;
     let sessions = host.terminals.sessions.lock().map_err(|_| unavailable())?;
     let session = sessions.get(&key).ok_or_else(|| missing(&key))?;
     let mut stop = host.feed.stop.subscribe();

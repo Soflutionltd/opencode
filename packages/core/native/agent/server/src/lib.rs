@@ -13,6 +13,7 @@ pub mod media;
 pub mod messages;
 pub mod operations;
 pub mod permissions;
+pub mod places;
 mod recovery;
 pub mod revert;
 mod spaces;

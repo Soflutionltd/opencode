@@ -79,7 +79,7 @@ impl Timeouts {
 }
 
 /// Fields of the main server's configuration that change nothing here, such as `codemode`, are accepted.
-#[derive(Deserialize)]
+#[derive(Deserialize, Clone)]
 #[serde(tag = "type", rename_all = "lowercase")]
 pub enum Config {
     Local {
@@ -110,7 +110,7 @@ pub enum Config {
 }
 
 /// How a remote server signs in. `false` stands for never.
-#[derive(Deserialize)]
+#[derive(Deserialize, Clone)]
 #[serde(untagged)]
 pub enum Accounts {
     Offered(bool),
@@ -126,7 +126,7 @@ impl Config {
 }
 
 /// The `mcp` part of the configuration.
-#[derive(Deserialize, Default)]
+#[derive(Deserialize, Default, Clone)]
 #[serde(deny_unknown_fields)]
 pub struct Settings {
     #[serde(default)]
@@ -966,12 +966,12 @@ impl Offer {
     }
 }
 
-fn servers(host: &Shared, scope: &Scope) -> Result<Arc<Servers>, Failure> {
-    scope.select(host)?.mcp.clone().ok_or_else(invalid)
+async fn servers(host: &Shared, scope: &Scope) -> Result<Arc<Servers>, Failure> {
+    scope.select(host).await?.mcp.clone().ok_or_else(invalid)
 }
 
 pub async fn list(Extract(host): Extract<Shared>, Query(scope): Query<Scope>) -> Reply {
-    let host = scope.select(&host)?;
+    let host = scope.select(&host).await?;
     let servers = host.mcp.as_ref().map(|servers| servers.all());
     let servers = servers.iter().flatten().map(|server| {
         let mut title = None;
@@ -995,20 +995,16 @@ pub async fn list(Extract(host): Extract<Shared>, Query(scope): Query<Scope>) ->
         item
     });
     let data = servers.collect::<Vec<_>>();
-    Ok(Json(
-        json!({"location":{"directory":host.feed.directory},"data":data}),
-    ))
+    Ok(Json(json!({"location":host.location(),"data":data})))
 }
 
 pub async fn catalog(Extract(host): Extract<Shared>, Query(scope): Query<Scope>) -> Reply {
-    let host = scope.select(&host)?;
+    let host = scope.select(&host).await?;
     let data = match &host.mcp {
         Some(servers) => servers.catalog(None).await.map_err(|_| unavailable())?,
         None => json!({"resources":[],"templates":[]}),
     };
-    Ok(Json(
-        json!({"location":{"directory":host.feed.directory},"data":data}),
-    ))
+    Ok(Json(json!({"location":host.location(),"data":data})))
 }
 
 /// Finishes what a request asked for even when its client goes away, which would leave a server halfway.
@@ -1031,7 +1027,7 @@ pub async fn add(
     Query(scope): Query<Scope>,
     Json(addition): Json<Addition>,
 ) -> Result<StatusCode, Failure> {
-    let servers = servers(&host, &scope)?;
+    let servers = servers(&host, &scope).await?;
     if name.is_empty() || name.len() > 128 {
         return Err(invalid());
     }
@@ -1071,7 +1067,7 @@ pub async fn remove(
     Path(name): Path<String>,
     Query(scope): Query<Scope>,
 ) -> Result<StatusCode, Failure> {
-    let servers = servers(&host, &scope)?;
+    let servers = servers(&host, &scope).await?;
     whole(async move {
         let (server, _guard) = servers.locked(&name).await.ok_or_else(|| missing(&name))?;
         servers
@@ -1093,7 +1089,7 @@ pub async fn connect(
     Path(name): Path<String>,
     Query(scope): Query<Scope>,
 ) -> Result<StatusCode, Failure> {
-    let servers = servers(&host, &scope)?;
+    let servers = servers(&host, &scope).await?;
     whole(async move {
         let (server, _guard) = servers.locked(&name).await.ok_or_else(|| missing(&name))?;
         // A new start, with the patience of one.
@@ -1112,7 +1108,7 @@ pub async fn disconnect(
     Path(name): Path<String>,
     Query(scope): Query<Scope>,
 ) -> Result<StatusCode, Failure> {
-    let servers = servers(&host, &scope)?;
+    let servers = servers(&host, &scope).await?;
     whole(async move {
         let (server, _guard) = servers.locked(&name).await.ok_or_else(|| missing(&name))?;
         servers.halt(&server, Phase::Disabled).await;

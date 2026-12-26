@@ -107,7 +107,7 @@ fn now() -> u64 {
     elapsed.unwrap_or_default().as_millis() as u64
 }
 
-fn locked<T>(mutex: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
+pub fn locked<T>(mutex: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
     mutex.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
@@ -773,13 +773,11 @@ pub async fn background(
 }
 
 fn reply(host: &Shared, data: Value) -> Reply {
-    Ok(Json(
-        json!({"location":{"directory":host.feed.directory},"data":data}),
-    ))
+    Ok(Json(json!({"location":host.location(),"data":data})))
 }
 
 pub async fn list(State(host): State<Shared>, Query(scope): Query<Scope>) -> Reply {
-    let host = scope.select(&host)?;
+    let host = scope.select(&host).await?;
     reply(&host, json!(host.shells.list()))
 }
 
@@ -788,7 +786,7 @@ pub async fn get(
     Path(key): Path<String>,
     Query(scope): Query<Scope>,
 ) -> Reply {
-    let host = scope.select(&host)?;
+    let host = scope.select(&host).await?;
     reply(&host, host.shells.get(&key)?.describe())
 }
 
@@ -807,7 +805,7 @@ pub async fn output(
     Path(key): Path<String>,
     Query(range): Query<Range>,
 ) -> Reply {
-    let host = host.at(range.directory.as_deref())?;
+    let host = host.at(range.directory.as_deref()).await?;
     let file = host.shells.get(&key)?.file.clone();
     let limit = range.limit.unwrap_or(65536).min(16 * 1024 * 1024);
     let (output, cursor, size) =
@@ -826,7 +824,7 @@ pub async fn remove(
     Path(key): Path<String>,
     Query(scope): Query<Scope>,
 ) -> Result<StatusCode, Failure> {
-    let host = scope.select(&host)?;
+    let host = scope.select(&host).await?;
     let run = host.shells.get(&key)?;
     run.stop(Reason::Killed);
     locked(&host.shells.runs).remove(&key);

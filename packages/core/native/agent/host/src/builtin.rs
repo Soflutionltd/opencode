@@ -197,10 +197,9 @@ pub async fn approve(
             Verdict::Deny(reason) => return Err(Halt::Refused(reason)),
             asked => super::permissions::request(&key, sid, wanted, asked, Some(source)),
         };
-        let project = &host.project;
         state
             .permissions
-            .ask(sid, project, request.clone(), Some(send))?;
+            .ask(sid, host, request.clone(), Some(send))?;
         host.feed.send("permission.asked", &request);
     }
     match receive.await.map_err(|_| unavailable())? {

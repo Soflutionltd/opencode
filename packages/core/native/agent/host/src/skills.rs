@@ -669,11 +669,11 @@ pub async fn attach(host: &Shared, wanted: Vec<Named>) -> Result<Vec<Value>, Fai
 }
 
 pub async fn list(State(host): State<Shared>, Query(scope): Query<Scope>) -> Reply {
-    let host = scope.select(&host)?;
+    let host = scope.select(&host).await?;
     let found = all(&host).await?;
     let found = found.iter().map(|skill| skill.describe());
     Ok(Json(
-        json!({"location":{"directory":host.feed.directory},"data":found.collect::<Vec<_>>()}),
+        json!({"location":host.location(),"data":found.collect::<Vec<_>>()}),
     ))
 }
 
@@ -682,7 +682,7 @@ pub async fn file(
     Path((id, file)): Path<(String, String)>,
     Query(scope): Query<Scope>,
 ) -> Result<Response, Failure> {
-    let host = scope.select(&host)?;
+    let host = scope.select(&host).await?;
     let skill = find(&host, &id).await?.ok_or_else(|| missing(&id))?;
     if let Some(served) = skill.origin.as_ref().filter(|served| served.has(&file)) {
         let bytes = fetch(&host, &skill.id, served, &file).await;

@@ -71,7 +71,20 @@ static PROGRAM: LazyLock<PathBuf> = LazyLock::new(|| {
 });
 
 pub fn command(directory: &Path) -> Command {
-    let mut command = Command::new(&*PROGRAM);
+    prepared(Command::new(&*PROGRAM), directory)
+}
+
+/// Another one of the user's programs.
+pub fn tool(name: &str, directory: &Path) -> Command {
+    let mut found = env::split_paths(&*PLACES).map(|place| place.join(name));
+    let found = found.find(|file| file.is_file());
+    prepared(
+        Command::new(found.unwrap_or_else(|| name.into())),
+        directory,
+    )
+}
+
+fn prepared(mut command: Command, directory: &Path) -> Command {
     command
         .current_dir(directory)
         .env("PATH", &*PLACES)

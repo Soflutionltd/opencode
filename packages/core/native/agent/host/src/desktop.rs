@@ -124,7 +124,7 @@ fn model(host: &Shared, entry: &super::generate::Endpoint) -> Result<Value, supe
 }
 
 pub async fn models(State(host): State<Shared>, Query(filter): Query<Filter>) -> Reply {
-    let host = host.at(filter.directory.as_deref())?;
+    let host = host.at(filter.directory.as_deref()).await?;
     let entries = super::connect::ready(&host)
         .await?
         .into_iter()
@@ -136,14 +136,12 @@ pub async fn models(State(host): State<Shared>, Query(filter): Query<Filter>) ->
         })
         .map(|entry| model(&host, &entry))
         .collect::<Result<Vec<_>, _>>()?;
-    Ok(Json(
-        json!({"location":{"directory":host.feed.directory},"data":entries}),
-    ))
+    Ok(Json(json!({"location":host.location(),"data":entries})))
 }
 
 pub async fn preferred(State(host): State<Shared>, Query(scope): Query<Scope>) -> Reply {
-    let host = scope.select(&host)?;
-    let mut reply = json!({"location":{"directory":host.feed.directory}});
+    let host = scope.select(&host).await?;
+    let mut reply = json!({"location":host.location()});
     if let Some(entry) = super::connect::usual(&host).await? {
         reply["data"] = model(&host, &entry)?;
     }
@@ -151,9 +149,7 @@ pub async fn preferred(State(host): State<Shared>, Query(scope): Query<Scope>) -
 }
 
 pub async fn config(State(host): State<Shared>, Query(scope): Query<Scope>) -> Reply {
-    let host = scope.select(&host)?;
+    let host = scope.select(&host).await?;
     // The launcher provides endpoints over stdin. There are no editable config documents.
-    Ok(Json(
-        json!({"location":{"directory":host.feed.directory},"data":[]}),
-    ))
+    Ok(Json(json!({"location":host.location(),"data":[]})))
 }

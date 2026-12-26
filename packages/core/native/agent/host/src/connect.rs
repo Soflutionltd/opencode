@@ -276,7 +276,7 @@ fn describe(host: &Host, integration: &str, kind: &Kind, saved: &[Credential]) -
 }
 
 pub async fn list(State(host): State<Shared>, Query(scope): Query<Scope>) -> Reply {
-    let host = scope.select(&host)?;
+    let host = scope.select(&host).await?;
     let saved = saved(&host).await?;
     let policies = &host.setup.policies;
     let logins = host.mcp.iter().flat_map(|servers| servers.logins());
@@ -289,9 +289,7 @@ pub async fn list(State(host): State<Shared>, Query(scope): Query<Scope>) -> Rep
         .map(|(id, kind)| describe(&host, &id, &kind, &saved))
         .collect::<Vec<_>>();
     data.sort_by_key(|item| item["name"].as_str().unwrap_or_default().to_lowercase());
-    Ok(Json(
-        json!({"location":{"directory":host.feed.directory},"data":data}),
-    ))
+    Ok(Json(json!({"location":host.location(),"data":data})))
 }
 
 pub async fn one(
@@ -299,12 +297,10 @@ pub async fn one(
     Path(integration): Path<String>,
     Query(scope): Query<Scope>,
 ) -> Reply {
-    let host = scope.select(&host)?;
+    let host = scope.select(&host).await?;
     let kind = known(&host, &integration)?;
     let data = describe(&host, &integration, &kind, &saved(&host).await?);
-    Ok(Json(
-        json!({"location":{"directory":host.feed.directory},"data":data}),
-    ))
+    Ok(Json(json!({"location":host.location(),"data":data})))
 }
 
 impl Host {
@@ -320,8 +316,9 @@ impl Host {
     fn switched(&self, integration: &str, next: Option<&str>) {
         let body = json!({"integrationID":integration,"credentialID":next});
         self.feed.send("credential.switched", &body);
-        let projects = self.projects.values().map(|project| &**project);
-        for host in std::iter::once(self).chain(projects) {
+        let others = self.others();
+        let others = others.iter().map(|host| &**host);
+        for host in std::iter::once(self).chain(others) {
             if integration.starts_with("mcp_") {
                 if let Some(servers) = &host.mcp {
                     servers.switched(integration);
@@ -405,7 +402,7 @@ pub async fn key(
     Query(scope): Query<Scope>,
     Json(input): Json<KeyInput>,
 ) -> Result<StatusCode, Failure> {
-    if let Kind::Mcp(_) = known(&*scope.select(&host)?, &integration)? {
+    if let Kind::Mcp(_) = known(&*scope.select(&host).await?, &integration)? {
         return Err(refused("This server does not take a key"));
     }
     host.setup.policies.connect(&integration)?;
@@ -439,7 +436,7 @@ pub async fn sign_in(
     Query(scope): Query<Scope>,
     Json(input): Json<SignInInput>,
 ) -> Reply {
-    let project = scope.select(&host)?;
+    let project = scope.select(&host).await?;
     let directory = project.feed.directory.clone();
     let kind = known(&project, &integration)?;
     project.setup.policies.connect(&integration)?;
@@ -610,7 +607,7 @@ pub async fn status(
     Path((integration, key)): Path<(String, String)>,
     Query(scope): Query<Scope>,
 ) -> Reply {
-    let directory = scope.select(&host)?.feed.directory.clone();
+    let directory = scope.select(&host).await?.feed.directory.clone();
     let attempts = lock(&host.accounts.attempts);
     let found = attempts
         .get(&key)
@@ -643,7 +640,7 @@ pub async fn complete(
     Query(scope): Query<Scope>,
     Json(input): Json<Paste>,
 ) -> Result<StatusCode, Failure> {
-    scope.select(&host)?;
+    scope.select(&host).await?;
     let attempts = lock(&host.accounts.attempts);
     let found = attempts
         .get(&key)
@@ -666,7 +663,7 @@ pub async fn cancel(
     Path((integration, key)): Path<(String, String)>,
     Query(scope): Query<Scope>,
 ) -> Result<StatusCode, Failure> {
-    scope.select(&host)?;
+    scope.select(&host).await?;
     let mut attempts = lock(&host.accounts.attempts);
     let pending = attempts
         .get(&key)

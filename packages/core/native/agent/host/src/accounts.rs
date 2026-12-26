@@ -55,9 +55,9 @@ async fn catalog(host: &Shared) -> Result<BTreeMap<String, Value>, Failure> {
     Ok(providers)
 }
 pub async fn list(State(host): State<Shared>, Query(scope): Query<Scope>) -> Reply {
-    let host = scope.select(&host)?;
+    let host = scope.select(&host).await?;
     Ok(Json(
-        json!({"location":{"directory":host.feed.directory},"data":catalog(&host).await?.into_values().collect::<Vec<_>>()}),
+        json!({"location":host.location(),"data":catalog(&host).await?.into_values().collect::<Vec<_>>()}),
     ))
 }
 pub async fn one(
@@ -65,7 +65,7 @@ pub async fn one(
     Path(provider): Path<String>,
     Query(scope): Query<Scope>,
 ) -> Reply {
-    let host = scope.select(&host)?;
+    let host = scope.select(&host).await?;
     let info = catalog(&host)
         .await?
         .remove(provider.as_str())
@@ -76,7 +76,5 @@ pub async fn one(
                 "Unknown provider",
             )
         })?;
-    Ok(Json(
-        json!({"location":{"directory":host.feed.directory},"data":info}),
-    ))
+    Ok(Json(json!({"location":host.location(),"data":info})))
 }

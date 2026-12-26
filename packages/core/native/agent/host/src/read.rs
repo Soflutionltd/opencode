@@ -38,7 +38,7 @@ pub(super) fn compact(mut value: Value) -> Value {
     }
     value
 }
-fn project(row: Value) -> Value {
+pub(super) fn project(row: Value) -> Value {
     let icon = compact(
         json!({"url":row["icon_url"],"override":row["icon_url_override"],"color":row["icon_color"]}),
     );
@@ -284,14 +284,13 @@ pub async fn update_project(
     Json(patch): Json<ProjectPatch>,
 ) -> Reply {
     let host = host.by_id(&key)?;
-    if patch
-        .canonical
+    let open = host.checkout.is_some();
+    if patch.canonical.as_ref().is_some_and(|path| {
+        *path != host.feed.directory && !(open && path.is_absolute() && path.is_dir())
+    }) || patch
+        .name
         .as_ref()
-        .is_some_and(|path| *path != host.feed.directory)
-        || patch
-            .name
-            .as_ref()
-            .is_some_and(|s| s.len() > 512 || s.chars().any(char::is_control))
+        .is_some_and(|s| s.len() > 512 || s.chars().any(char::is_control))
         || patch.icon.iter().flatten().any(|(key, value)| {
             !matches!(key.as_str(), "url" | "override" | "color")
                 || value.len() > 8192

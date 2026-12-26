@@ -57,6 +57,10 @@ pub struct Profile {
     pub policies: Vec<super::policies::Statement>,
     #[serde(default)]
     pub projects: Vec<super::projects::Project>,
+    /// Let clients open any folder, with what this profile gives. Projects then have the names the main
+    /// server gives them.
+    #[serde(default)]
+    pub open: bool,
 }
 
 #[derive(Default)]
@@ -138,10 +142,12 @@ pub(super) fn key(candidate: Option<String>, prefix: &str) -> Result<String, Fai
 
 pub async fn create(State(host): State<Shared>, Json(input): Json<Session>) -> Reply {
     host.live()?;
-    let host = host.at(input
-        .location
-        .as_ref()
-        .map(|location| location.directory.as_path()))?;
+    let host = host
+        .at(input
+            .location
+            .as_ref()
+            .map(|location| location.directory.as_path()))
+        .await?;
     let agents = &host.setup.agents;
     let agent = match &input.agent {
         Some(id) => agents.find(id),
@@ -183,14 +189,18 @@ pub async fn open(
     attributes: Value,
 ) -> Result<Value, Failure> {
     let feed = host.feed.clone();
-    let project = host.project.clone();
+    let (project, path) = (host.project.clone(), host.path());
+    let open = host.checkout.is_some();
+    host.active().await;
     host.persist(move |db| {
+        let home = conversation::Home {project:&project,directory:&feed.directory,path:path.as_deref()};
         let (row,created) = db
-            .create_in_project(&project,&sid, &title, &model,&attributes)
+            .create_in_project(home,&sid, &title, &model,&attributes)
             .map_err(|_| unavailable())?;
-        if row["project_id"]!=project {return Err(super::failure(StatusCode::CONFLICT,"ConflictError","Session belongs to another project"))}
+        if !open && row["project_id"]!=project {return Err(super::failure(StatusCode::CONFLICT,"ConflictError","Session belongs to another project"))}
         if let Some(record)=created{
             let mut body=json!({"sessionID":sid,"projectID":project,"location":{"directory":feed.directory},"slug":sid,"title":title,"model":model,"agent":"build","version":env!("CARGO_PKG_VERSION")});
+            if let Some(path)=&path {body["subpath"]=json!(path);}
             if let Some(fields)=attributes.as_object(){for (name,value) in fields{body[name]=value.clone();}}
             feed.committed(&sid,record,body);
         }
@@ -255,6 +265,7 @@ pub async fn prompt(
     {
         return Err(invalid());
     }
+    host.active().await;
     let payload = compose(&host, input.text, input.files, input.agents, input.skills).await?;
     // Once an admission starts, losing the HTTP client must not lose the wake.
     tokio::spawn(async move {
@@ -1398,7 +1409,8 @@ mod tests {
             auth: Arc::new(Auth::new(&"a".repeat(32))),
             accounts: Default::default(),
             project: "global".into(),
-            projects: Default::default(),
+            places: Default::default(),
+            checkout: None,
             models: Arc::new(generate::Models::new(vec![], Default::default()).unwrap()),
             interactive: Some(Default::default()),
             feed: crate::events::Feed::new(Default::default()),

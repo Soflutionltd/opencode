@@ -50,7 +50,7 @@ fn refused(message: String) -> Failure {
 }
 
 pub async fn info(State(host): State<Shared>, Query(scope): Query<Scope>) -> Reply {
-    let host = scope.select(&host)?;
+    let host = scope.select(&host).await?;
     let Some(git) = repository(&host) else {
         return reply(&host, json!({"branch":{}}));
     };
@@ -76,7 +76,7 @@ pub struct Branches {
 }
 
 pub async fn branches(State(host): State<Shared>, Query(query): Query<Branches>) -> Reply {
-    let host = host.at(query.directory.as_deref())?;
+    let host = host.at(query.directory.as_deref()).await?;
     let limit = query.limit.map_or(50, |limit| limit.get().min(100));
     let found = match repository(&host) {
         Some(git) => git.branches(&query.search, limit).await,
@@ -108,7 +108,7 @@ async fn review_base(git: &Git) -> Result<Value, &'static str> {
 }
 
 pub async fn base(State(host): State<Shared>, Query(scope): Query<Scope>) -> Reply {
-    let host = scope.select(&host)?;
+    let host = scope.select(&host).await?;
     let found = match repository(&host) {
         Some(git) => review_base(&git).await,
         None => Ok(Value::Null),
@@ -117,7 +117,7 @@ pub async fn base(State(host): State<Shared>, Query(scope): Query<Scope>) -> Rep
 }
 
 pub async fn status(State(host): State<Shared>, Query(scope): Query<Scope>) -> Reply {
-    let host = scope.select(&host)?;
+    let host = scope.select(&host).await?;
     let Some(git) = repository(&host) else {
         return reply(&host, json!([]));
     };
@@ -252,7 +252,7 @@ pub struct Compare {
 }
 
 pub async fn diff(State(host): State<Shared>, Query(query): Query<Compare>) -> Reply {
-    let host = host.at(query.directory.as_deref())?;
+    let host = host.at(query.directory.as_deref()).await?;
     let Some(git) = repository(&host) else {
         return reply(&host, json!([]));
     };
@@ -416,7 +416,7 @@ pub async fn init(
     State(host): State<Shared>,
     Query(query): Query<Creation>,
 ) -> Result<StatusCode, Failure> {
-    let host = host.at(query.directory.as_deref())?;
+    let host = host.at(query.directory.as_deref()).await?;
     let directory = &host.feed.directory;
     let bad = |message, field: &str| {
         let mut bad = failure(StatusCode::BAD_REQUEST, "InvalidRequestError", message);

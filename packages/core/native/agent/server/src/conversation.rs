@@ -17,6 +17,80 @@ use std::{
 const PROFILE: i32 = 0x41524331;
 // A legacy single-folder executable must never resume another folder's work.
 const GROUP_PROFILE: i32 = 0x41524332;
+/// Its projects are those of the folders the user opened, by their usual names.
+const OPEN_PROFILE: i32 = 0x41524333;
+
+/// Creates or opens the database of a profile, and lets `set` complete it in the same transaction.
+fn profile(
+    path: &Path,
+    dir: &Path,
+    kinds: &[i32],
+    bindings: &[(&str, Vec<u8>)],
+    set: impl FnOnce(&Connection, bool) -> Result<()>,
+) -> Result<Store> {
+    let invalid = || rusqlite::Error::InvalidQuery;
+    let compatible = |db: &Connection| {
+        let kind = db.pragma_query_value(None, "application_id", |row| row.get::<_, i32>(0))?;
+        if kinds.contains(&kind) {
+            return Ok(());
+        }
+        Err(invalid())
+    };
+    if !dir.is_dir()
+        || !path.is_absolute()
+        || path.parent() != Some(dir)
+        || path.file_name() != Some(std::ffi::OsStr::new("interactive.sqlite"))
+    {
+        return Err(invalid());
+    }
+    let fresh = match std::fs::File::create_new(path) {
+        Ok(file) => {
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::PermissionsExt;
+                file.set_permissions(std::fs::Permissions::from_mode(0o600))
+                    .map_err(|_| invalid())?;
+            }
+            true
+        }
+        Err(err)
+            if err.kind() == std::io::ErrorKind::AlreadyExists
+                && !path.is_symlink()
+                && path.is_file() =>
+        {
+            false
+        }
+        _ => return Err(invalid()),
+    };
+    if !fresh {
+        compatible(&Connection::open_with_flags(
+            path,
+            OpenFlags::SQLITE_OPEN_READ_ONLY,
+        )?)?;
+    }
+    let mut db = Connection::open_with_flags(path, OpenFlags::SQLITE_OPEN_READ_WRITE)?;
+    db.execute_batch("PRAGMA trusted_schema=OFF; PRAGMA foreign_keys=ON; PRAGMA locking_mode=EXCLUSIVE; PRAGMA synchronous=FULL;")?;
+    let tx = db.transaction_with_behavior(rusqlite::TransactionBehavior::Exclusive)?;
+    if fresh {
+        let schema = include_str!("../../../../src/database/schema.gen.ts");
+        for section in schema.split("CREATE TABLE ").skip(1) {
+            let (definition, _) = section.split_once(");").ok_or_else(invalid)?;
+            tx.execute_batch(&format!(
+                "CREATE TABLE {});",
+                definition.replace("\\`", "`")
+            ))?;
+        }
+        tx.execute_batch("CREATE INDEX native_history ON session_message(session_id,seq); CREATE INDEX native_inbox ON session_inbox(session_id,enqueued_seq); CREATE UNIQUE INDEX native_events ON event(aggregate_id,seq);")?;
+        tx.pragma_update(None, "application_id", kinds[0])?;
+    }
+    compatible(&tx)?;
+    set(&tx, fresh)?;
+    tx.execute_batch("CREATE UNIQUE INDEX IF NOT EXISTS permission_project_action_resource_idx ON permission(project_id,action,resource);")?;
+    tx.execute_batch("CREATE TABLE IF NOT EXISTS native_session_identity (session_id TEXT PRIMARY KEY REFERENCES session_v2(id) ON DELETE CASCADE, provider TEXT NOT NULL, signature BLOB NOT NULL)")?;
+    Store::verify_accounts(&tx, bindings)?;
+    tx.commit()?;
+    Ok(Store(db, Some(dir.join("blobs"))))
+}
 
 pub(super) fn now() -> i64 {
     SystemTime::now()
@@ -140,6 +214,15 @@ pub struct Step {
     pub compaction: Option<String>,
     /// Provider-native assistant messages by index in `messages`.
     pub replay: std::collections::BTreeMap<usize, Value>,
+}
+
+/// Where a new conversation works.
+#[derive(Clone, Copy)]
+pub struct Home<'a> {
+    pub project: &'a str,
+    pub directory: &'a Path,
+    /// From the top of its checkout, when that is known.
+    pub path: Option<&'a str>,
 }
 
 /// What one tool step produced.
@@ -267,69 +350,29 @@ impl Store {
         bindings: &[(&str, Vec<u8>)],
     ) -> Result<Self> {
         let invalid = || rusqlite::Error::InvalidQuery;
-        let compatible =
-            |kind: i32| kind == PROFILE || (kind == GROUP_PROFILE && !projects.is_empty());
-        if !project.is_absolute()
-            || !project.is_dir()
-            || !dir.is_dir()
-            || !path.is_absolute()
-            || path.parent() != Some(dir)
-            || path.file_name() != Some(std::ffi::OsStr::new("interactive.sqlite"))
-        {
+        if !project.is_absolute() || !project.is_dir() {
             return Err(invalid());
         }
         let directory = project.canonicalize().map_err(|_| invalid())?;
-        let fresh = match std::fs::File::create_new(path) {
-            Ok(file) => {
-                #[cfg(unix)]
-                {
-                    use std::os::unix::fs::PermissionsExt;
-                    file.set_permissions(std::fs::Permissions::from_mode(0o600))
-                        .map_err(|_| invalid())?;
-                }
-                true
-            }
-            Err(err)
-                if err.kind() == std::io::ErrorKind::AlreadyExists
-                    && !path.is_symlink()
-                    && path.is_file() =>
-            {
-                false
-            }
-            _ => return Err(invalid()),
+        let kinds: &[i32] = if projects.is_empty() {
+            &[PROFILE]
+        } else {
+            &[PROFILE, GROUP_PROFILE]
         };
-        if !fresh {
-            let check = Connection::open_with_flags(path, OpenFlags::SQLITE_OPEN_READ_ONLY)?;
-            if !compatible(
-                check.pragma_query_value(None, "application_id", |r| r.get::<_, i32>(0))?,
-            ) {
+        profile(path, dir, kinds, bindings, |tx, fresh| {
+            let main = directory.to_str().ok_or_else(invalid)?;
+            if fresh {
+                tx.execute("INSERT INTO project(id,worktree,time_created,time_updated,sandboxes) VALUES('global',?1,?2,?2,'[]')",params![main,now()])?;
+            }
+            if tx.query_row("SELECT worktree FROM project WHERE id='global'", [], |r| {
+                r.get::<_, String>(0)
+            })? != main
+            {
                 return Err(invalid());
             }
-        }
-        let mut db = Connection::open_with_flags(path, OpenFlags::SQLITE_OPEN_READ_WRITE)?;
-        db.execute_batch("PRAGMA trusted_schema=OFF; PRAGMA foreign_keys=ON; PRAGMA locking_mode=EXCLUSIVE; PRAGMA synchronous=FULL;")?;
-        let tx = db.transaction_with_behavior(rusqlite::TransactionBehavior::Exclusive)?;
-        if fresh {
-            let schema = include_str!("../../../../src/database/schema.gen.ts");
-            for section in schema.split("CREATE TABLE ").skip(1) {
-                let (definition, _) = section.split_once(");").ok_or_else(invalid)?;
-                tx.execute_batch(&format!(
-                    "CREATE TABLE {});",
-                    definition.replace("\\`", "`")
-                ))?;
+            if projects.is_empty() {
+                return Ok(());
             }
-            tx.execute_batch("CREATE INDEX native_history ON session_message(session_id,seq); CREATE INDEX native_inbox ON session_inbox(session_id,enqueued_seq); CREATE UNIQUE INDEX native_events ON event(aggregate_id,seq);")?;
-            tx.pragma_update(None, "application_id", PROFILE)?;
-            tx.execute("INSERT INTO project(id,worktree,time_created,time_updated,sandboxes) VALUES('global',?1,?2,?2,'[]')",params![directory.to_str().ok_or_else(invalid)?,now()])?;
-        }
-        if !compatible(tx.pragma_query_value(None, "application_id", |r| r.get::<_, i32>(0))?)
-            || tx.query_row("SELECT worktree FROM project WHERE id='global'", [], |r| {
-                r.get::<_, String>(0)
-            })? != directory.to_str().ok_or_else(invalid)?
-        {
-            return Err(invalid());
-        }
-        if !projects.is_empty() {
             let mut used = std::collections::BTreeSet::from([directory.as_path()]);
             for (key, root) in projects {
                 if !key.starts_with("prj_")
@@ -355,13 +398,13 @@ impl Store {
             {
                 return Err(invalid());
             }
-            tx.pragma_update(None, "application_id", GROUP_PROFILE)?;
-        }
-        tx.execute_batch("CREATE UNIQUE INDEX IF NOT EXISTS permission_project_action_resource_idx ON permission(project_id,action,resource);")?;
-        tx.execute_batch("CREATE TABLE IF NOT EXISTS native_session_identity (session_id TEXT PRIMARY KEY REFERENCES session_v2(id) ON DELETE CASCADE, provider TEXT NOT NULL, signature BLOB NOT NULL)")?;
-        Self::verify_accounts(&tx, bindings)?;
-        tx.commit()?;
-        Ok(Self(db, Some(dir.join("blobs"))))
+            tx.pragma_update(None, "application_id", GROUP_PROFILE)
+        })
+    }
+
+    /// A profile where any folder can be opened.
+    pub fn interactive_open(path: &Path, dir: &Path, bindings: &[(&str, Vec<u8>)]) -> Result<Self> {
+        profile(path, dir, &[OPEN_PROFILE], bindings, |_, _| Ok(()))
     }
 
     pub fn recover_native(&mut self) -> Result<Vec<String>> {
@@ -391,12 +434,22 @@ impl Store {
         title: &str,
         model: &Value,
     ) -> Result<(Value, Option<Recorded>)> {
-        self.create_in_project("global", sid, title, model, &json!({}))
+        let directory =
+            self.0
+                .query_row("SELECT worktree FROM project WHERE id='global'", [], |r| {
+                    r.get::<_, String>(0)
+                })?;
+        let home = Home {
+            project: "global",
+            directory: Path::new(&directory),
+            path: None,
+        };
+        self.create_in_project(home, sid, title, model, &json!({}))
     }
 
     pub fn create_in_project(
         &mut self,
-        project: &str,
+        home: Home,
         sid: &str,
         title: &str,
         model: &Value,
@@ -410,11 +463,15 @@ impl Store {
         let mut body = attributes.clone();
         body["title"] = json!(title);
         body["model"] = model.clone();
-        body["projectID"] = json!(project);
-        let recorded = event(&tx, sid, "session.created", at, &body)?;
-        if tx.execute("INSERT INTO session_v2(id,project_id,slug,directory,title,model,agent,version,time_created,time_updated,parent_id) SELECT ?1,id,?1,worktree,?2,?3,?7,?4,?5,?5,?8 FROM project WHERE id=?6",params![sid,title,model.to_string(),env!("CARGO_PKG_VERSION"),at,project,attributes["agent"].as_str().unwrap_or("build"),attributes["parentID"].as_str()])? != 1 {
-            return Err(rusqlite::Error::InvalidQuery);
+        body["projectID"] = json!(home.project);
+        body["location"] = json!({"directory":home.directory});
+        if let Some(path) = home.path {
+            body["subpath"] = json!(path);
         }
+        let recorded = event(&tx, sid, "session.created", at, &body)?;
+        let directory = home.directory.to_str();
+        let directory = directory.ok_or(rusqlite::Error::InvalidQuery)?;
+        tx.execute("INSERT INTO session_v2(id,project_id,slug,directory,path,title,model,agent,version,time_created,time_updated,parent_id) VALUES(?1,?2,?1,?3,?4,?5,?6,?7,?8,?9,?9,?10)",params![sid,home.project,directory,home.path,title,model.to_string(),attributes["agent"].as_str().unwrap_or("build"),env!("CARGO_PKG_VERSION"),at,attributes["parentID"].as_str()])?;
         if attributes.get("metadata").is_some() || attributes.get("permissions").is_some() {
             tx.execute(
                 "UPDATE session_v2 SET metadata=?1,permission=?2 WHERE id=?3",

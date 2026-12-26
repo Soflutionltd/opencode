@@ -1,5 +1,5 @@
 use super::{
-    Failure, Reply, Shared,
+    Failure, Host, Reply, Shared,
     access::{Verdict, Wanted, access},
     failure,
     interactive::key,
@@ -16,7 +16,7 @@ use axum::{
 };
 use serde::Deserialize;
 use serde_json::{Value, json};
-use std::collections::BTreeMap;
+use std::{collections::BTreeMap, path::PathBuf};
 use tokio::sync::oneshot;
 
 /// What the user decided about a request a tool waits for.
@@ -31,6 +31,7 @@ pub enum Answer {
 struct Pending {
     request: Value,
     project: String,
+    directory: PathBuf,
     sender: Option<oneshot::Sender<Answer>>,
 }
 
@@ -88,7 +89,7 @@ impl Approvals {
     pub fn ask(
         &mut self,
         sid: &str,
-        project: &str,
+        host: &Host,
         request: Value,
         sender: Option<oneshot::Sender<Answer>>,
     ) -> Result<String, Failure> {
@@ -108,10 +109,10 @@ impl Approvals {
                 "Request already exists",
             ));
         }
-        let project = project.to_owned();
         let pending = Pending {
             request,
-            project,
+            project: host.project.clone(),
+            directory: host.feed.directory.clone(),
             sender,
         };
         self.entries.insert(key.clone(), pending);
@@ -207,26 +208,22 @@ pub async fn create(
             verdict,
             ask.source.map(|source| json!(source)),
         );
-        state
-            .permissions
-            .ask(&sid, &host.project, request.clone(), None)?;
+        state.permissions.ask(&sid, &host, request.clone(), None)?;
         host.feed.send("permission.asked", &request);
     }
     Ok(Json(json!({"data":{"id":key,"effect":effect}})))
 }
 
-/// Every request waiting in a project.
+/// Every request waiting in a folder.
 pub async fn waiting(State(host): State<Shared>, Query(scope): Query<Scope>) -> Reply {
-    let host = scope.select(&host)?;
+    let host = scope.select(&host).await?;
     let live = host.live()?.lock().await;
     let entries = live.permissions.entries.values();
     let entries = entries
-        .filter(|item| item.project == host.project)
+        .filter(|item| item.directory == host.feed.directory)
         .map(|item| &item.request)
         .collect::<Vec<_>>();
-    Ok(Json(
-        json!({"location":{"directory":host.feed.directory},"data":entries}),
-    ))
+    Ok(Json(json!({"location":host.location(),"data":entries})))
 }
 pub async fn list(State(host): State<Shared>, Path(sid): Path<String>) -> Reply {
     let owner = sid.clone();

@@ -24,7 +24,7 @@ const MAX_REPLY: usize = 1024 * 1024;
 const REDIRECTS: usize = 5;
 
 /// An empty value counts as missing, as a variable that is not set leaves one.
-#[derive(Deserialize, Default)]
+#[derive(Deserialize, Default, Clone)]
 #[serde(default)]
 pub struct Settings {
     client_id: String,

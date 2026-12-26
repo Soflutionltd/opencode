@@ -319,6 +319,26 @@ if the client leaves. The model reads the result with the next prompt. A command
 is shown as killed. `POST /api/session/{session}/background` moves the commands the model waits for to the
 background and tells it so.
 
+### Opening folders
+
+With `open: true` in the interactive launch object, a client can work in any folder, as with the main server:
+`location[directory]` names it in requests, and a new session takes it as its location. The folder is opened
+the first time it is needed, with the tools, extensions, servers and rules of the launch object and its own
+configuration files, and stays open. `directory` is only the folder used when none is named. A folder that does not
+exist answers 404. `projects` cannot be given with it, and such a profile has a database of its own kind.
+
+A project has the name the main server gives it: from the address of its `origin`, else the name left in the
+repository, else its first commit, else the folder. Linked worktrees and copies share it, along with what the user
+always allows there. When a folder becomes a repository its conversations follow. A project whose folders are all gone
+is archived within an hour and comes back when it is opened again.
+
+Locations and project lists were compared with the main server on 17 folders: repositories with web, SSH, file and no
+remotes, worktrees, subfolders, one without a commit, a broken one, a Mercurial one and plain folders. They are the same.
+Opening a folder took 1 to 26 ms, 94 to 475 ms there, in one run with an empty configuration.
+
+A folder turned into a repository gets its new name when the service starts again. Project icons are not looked for,
+and waiting messages of a folder that is not there wait for the next start.
+
 ### Changes and going back
 
 With `tools: true`, in a Git repository, the state of the project's files is kept before and after each step,

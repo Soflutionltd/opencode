@@ -93,9 +93,14 @@ async fn alone<T: Send + 'static>(
         }
         let done = tokio::spawn(work).await;
         let mut state = host.live()?.lock().await;
+        let owner = sid.clone();
+        let ready = host.persist(move |db| db.can_resume(&owner).map_err(|_| unavailable()));
+        let ready = ready.await.unwrap_or(true);
         state.free(&sid);
-        // What arrived meanwhile, unless something is still taken back.
-        interactive::wake(&mut state, &host, sid);
+        // Looking for work in vain would refuse what the user does next.
+        if ready {
+            interactive::wake(&mut state, &host, sid);
+        }
         done.map_err(|_| unavailable())?
     };
     tokio::spawn(task).await.map_err(|_| unavailable())?

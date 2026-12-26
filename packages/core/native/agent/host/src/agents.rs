@@ -351,7 +351,7 @@ async fn start(host: &Shared, sid: &str, mid: &str, call: &Call) -> Result<Strin
             return Err(refused(format!("Subagent session not found: {key}")));
         }
         (Some(key), Some(child)) => {
-            if child["parent_id"] != sid || child["project_id"] != host.project.as_str() {
+            if child["parent_id"] != sid || child["project_id"] != parent["project_id"] {
                 return Err(refused(format!(
                     "Session {key} is not a child of the current session"
                 )));
@@ -548,7 +548,7 @@ pub async fn report(
 }
 
 pub async fn list(State(host): State<Shared>, Query(scope): Query<Scope>) -> Reply {
-    let host = scope.select(&host)?;
+    let host = scope.select(&host).await?;
     let agents = &host.setup.agents;
     // The one new conversations get comes first.
     let first = agents.usual();
@@ -556,9 +556,7 @@ pub async fn list(State(host): State<Shared>, Query(scope): Query<Scope>) -> Rep
     let rest = agents.list.iter().filter(|agent| !same(agent));
     let known = first.iter().chain(rest);
     let known = known.map(|agent| agent.describe()).collect::<Vec<_>>();
-    Ok(Json(
-        json!({"location":{"directory":host.feed.directory},"data":known}),
-    ))
+    Ok(Json(json!({"location":host.location(),"data":known})))
 }
 
 fn missing() -> Failure {
@@ -570,10 +568,10 @@ pub async fn one(
     Path(key): Path<String>,
     Query(scope): Query<Scope>,
 ) -> Reply {
-    let host = scope.select(&host)?;
+    let host = scope.select(&host).await?;
     let agent = host.setup.agents.find(&key).ok_or_else(missing)?;
     Ok(Json(
-        json!({"location":{"directory":host.feed.directory},"data":agent.describe()}),
+        json!({"location":host.location(),"data":agent.describe()}),
     ))
 }
 

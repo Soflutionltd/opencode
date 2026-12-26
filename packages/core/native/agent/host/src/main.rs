@@ -22,6 +22,7 @@ mod files;
 mod forms;
 mod generate;
 mod guidance;
+mod identity;
 mod interactive;
 mod loopback;
 mod mcp;
@@ -56,6 +57,7 @@ use axum::{
 };
 use serde::Deserialize;
 use serde_json::{Value, json};
+use shell::locked;
 use std::{
     io::{self, BufRead, Read, Write},
     path::PathBuf,
@@ -72,7 +74,10 @@ type Task = Box<dyn FnOnce(&mut Store) + Send>;
 struct Host {
     auth: Arc<Auth>,
     project: String,
-    projects: std::collections::BTreeMap<String, Shared>,
+    /// Where the folder is in its project, when any folder can be opened.
+    checkout: Option<projects::Checkout>,
+    /// The other folders. Only the first one has them.
+    places: projects::Places,
     feed: events::Feed,
     forms: forms::Forms,
     terminals: terminal::Terminals,
@@ -287,7 +292,7 @@ fn terminal_routes() -> Router<Shared> {
 
 fn router(host: Shared) -> Router {
     let router =
-        if host.terminals.enabled || host.projects.values().any(|item| item.terminals.enabled) {
+        if host.terminals.enabled || host.others().iter().any(|item| item.terminals.enabled) {
             terminal_routes()
         } else {
             Router::new()
@@ -577,6 +582,8 @@ async fn run() -> Result<(), &'static str> {
     let mut outputs = PathBuf::new();
     let mut directory = PathBuf::new();
     let mut terminals = terminal::Terminals::default();
+    let mut opener = None;
+    let mut place = None;
     let mut store = if let Some(profile) = start.interactive {
         if models.entries.is_empty() && !models.catalog.enabled() {
             return Err("no configured models");
@@ -590,14 +597,17 @@ async fn run() -> Result<(), &'static str> {
         if !profile.tools && !profile.mcp.is_empty() {
             return Err("MCP servers require the built-in tools");
         }
-        let control = profile.control;
+        if profile.open && !profile.projects.is_empty() {
+            return Err("projects are either listed or opened");
+        }
         let shared = projects::Common {
-            launch: profile.config.as_ref(),
-            control: control.as_ref(),
-            policies: &profile.policies,
+            launch: profile.config,
+            control: profile.control,
+            policies: profile.policies,
             inspect,
         };
-        let loaded = shared.load(&directory, profile.permissions, profile.mcp)?;
+        let (permissions, servers) = (profile.permissions.clone(), profile.mcp.clone());
+        let loaded = shared.load(&directory, permissions, servers)?;
         setup = loaded.setup;
         if !inspect {
             settings = loaded.mcp;
@@ -618,14 +628,38 @@ async fn run() -> Result<(), &'static str> {
         }
         group = projects::prepare(profile.projects, &directory, &start.data_dir, &shared)?;
         let policies = setup.policies.clone();
-        access = access::Settings::new(loaded.permissions, control.clone(), policies)?;
-        projects::open(
-            &group,
-            &start.database,
-            &start.data_dir,
-            &profile.directory,
-            &accounts::bindings(&models),
-        )?
+        access = access::Settings::new(loaded.permissions, shared.control.clone(), policies)?;
+        let bindings = accounts::bindings(&models);
+        if profile.open {
+            let data = &start.data_dir;
+            let store = Store::interactive_open(&start.database, data, &bindings);
+            let mut store = store.map_err(|_| "native project database or account binding")?;
+            let real = data.canonicalize().map_err(|_| "project storage")?;
+            let found = identity::find(&directory, &real).await;
+            // Nobody listens yet to what this changes.
+            store.resolve_project(&found).map_err(|_| "project")?;
+            let checkout = projects::Checkout::new(&directory, &found);
+            place = Some((found.id, checkout));
+            opener = Some(Arc::new(projects::Opener {
+                common: shared,
+                extensions: profile.extensions,
+                terminal: profile.terminal,
+                tools: profile.tools,
+                mcp: profile.mcp,
+                permissions: profile.permissions,
+                data: real,
+                outputs: outputs.clone(),
+            }));
+            store
+        } else {
+            projects::open(
+                &group,
+                &start.database,
+                &start.data_dir,
+                &profile.directory,
+                &bindings,
+            )?
+        }
     } else {
         Store::reader(&start.database, &start.data_dir).map_err(|_| "database")?
     };
@@ -658,10 +692,19 @@ async fn run() -> Result<(), &'static str> {
         mcp::Servers::new(settings, &setup.policies, forms.clone(), feed.clone(), home)
     });
     let snapshots = tools.is_some() && setup.snapshots;
-    let snapshots = snapshots::Snapshots::new(snapshots, start.data_dir.clone(), "global");
+    let open = opener.is_some();
+    let (project, checkout) = match place {
+        Some((project, checkout)) => (project, Some(checkout)),
+        None => ("global".into(), None),
+    };
+    if let Some(root) = &mut tools {
+        // Where its commands write.
+        root.outputs = Some(outputs.join(&project));
+    }
+    let snapshots = snapshots::Snapshots::new(snapshots, start.data_dir.clone(), &project);
     let mut host = Host {
-        project: "global".into(),
-        projects: Default::default(),
+        places: projects::Places::new(opener),
+        checkout,
         interactive: live.then(Default::default),
         terminals,
         feed,
@@ -671,7 +714,8 @@ async fn run() -> Result<(), &'static str> {
         access,
         setup,
         mcp,
-        shells: shell::Shells::new(outputs.join("global")),
+        shells: shell::Shells::new(outputs.join(&project)),
+        project,
         snapshots,
         names: Default::default(),
         plugins: Default::default(),
@@ -684,15 +728,17 @@ async fn run() -> Result<(), &'static str> {
     };
     host.attach(group, &start.data_dir, &outputs);
     let host = Arc::new(host);
-    let mut servers = Vec::new();
-    for item in std::iter::once(&host).chain(host.projects.values()) {
-        if let Some(project) = &item.mcp {
-            // Accounts are kept by the main one, which knows every project.
-            project.start(&host);
-            servers.push(project.clone());
-        }
+    host.active().await;
+    host.begin(&host);
+    for item in host.others() {
+        item.begin(&host);
     }
-    if let Some(lock) = &host.interactive {
+    let mut following = Vec::new();
+    if open {
+        // The folders of these conversations are opened again, which must not hold up the others.
+        following.push(tokio::spawn(resume(host.clone(), waiting)));
+        following.push(tokio::spawn(projects::sweep(host.clone())));
+    } else if let Some(lock) = &host.interactive {
         let mut recovery = Vec::with_capacity(waiting.len());
         for sid in waiting {
             let owner = host
@@ -706,13 +752,9 @@ async fn run() -> Result<(), &'static str> {
             interactive::wake(&mut state, &owner, sid);
         }
     }
-    let inventory = std::iter::once(&host)
-        .chain(host.projects.values())
-        .filter(|item| !item.sources.is_empty())
-        .map(|item| tokio::spawn(extensions::inventory(item.clone())))
-        .collect::<Vec<_>>();
-    let following = (host.models.catalog.enabled() && !inspect)
-        .then(|| tokio::spawn(catalog::follow(host.clone())));
+    if host.models.catalog.enabled() && !inspect {
+        following.push(tokio::spawn(catalog::follow(host.clone())));
+    }
     let app = router(host.clone());
     writeln!(
         io::stdout(),
@@ -723,18 +765,20 @@ async fn run() -> Result<(), &'static str> {
     io::stdout().flush().map_err(|_| "flush")?;
     let (draining, drain) = oneshot::channel();
     {
-        let (stopping, leaving) = (host.clone(), servers.clone());
+        let stopping = host.clone();
         let serving = std::future::IntoFuture::into_future(
             axum::serve(listener, app).with_graceful_shutdown(async move {
                 let _ = shutdown.await;
                 stopping.feed.stop.send_replace(true);
                 stopping.terminals.stop();
-                for child in stopping.projects.values() {
+                let others = stopping.others();
+                for child in &others {
                     child.terminals.stop();
                 }
                 interactive::stop(&stopping).await;
-                for project in leaving {
-                    project.close();
+                let servers = others.iter().chain([&stopping]);
+                for servers in servers.filter_map(|item| item.mcp.as_ref()) {
+                    servers.close();
                 }
                 let _ = draining.send(());
             }),
@@ -748,21 +792,41 @@ async fn run() -> Result<(), &'static str> {
     if let Some(lock) = &host.interactive {
         interactive::drained(lock).await;
     }
-    if let Some(task) = following {
+    for task in following {
         task.abort();
         let _ = task.await;
     }
     host.accounts.stop().await;
-    futures_util::future::join_all(servers.iter().map(|project| project.stop())).await;
-    for item in std::iter::once(&host).chain(host.projects.values()) {
+    let mut all = host.others();
+    all.push(host.clone());
+    let servers = all.iter().filter_map(|item| item.mcp.as_ref());
+    futures_util::future::join_all(servers.map(|servers| servers.stop())).await;
+    for item in &all {
         item.shells.stop().await;
     }
-    for task in inventory {
-        task.await.map_err(|_| "plugin inventory")?;
-    }
+    host.dismiss().await?;
+    drop(all);
     drop(host);
     worker.join().map_err(|_| "catalog shutdown")?;
     Ok(())
+}
+
+/// Goes on with what waited when the service stopped.
+async fn resume(host: Shared, waiting: Vec<String>) {
+    for sid in waiting {
+        match host.owner(&sid).await {
+            Ok(owner) => {
+                if let Some(lock) = &host.interactive {
+                    interactive::wake(&mut *lock.lock().await, &owner, sid);
+                }
+            }
+            // Its folder may be on a disk that is not connected. The message goes on waiting.
+            Err(Failure(_, reason)) => eprintln!(
+                "ArcCode cannot go on with a conversation: {}",
+                reason["message"].as_str().unwrap_or_default()
+            ),
+        }
+    }
 }
 
 fn supervisor_shutdown() -> Result<oneshot::Receiver<()>, &'static str> {

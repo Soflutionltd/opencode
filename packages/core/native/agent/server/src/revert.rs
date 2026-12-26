@@ -74,6 +74,17 @@ pub enum Range {
 }
 
 impl Store {
+    /// Whether something waits that the session may go on with.
+    pub fn can_resume(&self, sid: &str) -> Result<bool> {
+        Ok(staged(&self.0, sid)?.is_none()
+            && self
+                .0
+                .prepare_cached(
+                    "SELECT 1 FROM session_inbox WHERE session_id=? AND wake_on_restart=1",
+                )?
+                .exists([sid])?)
+    }
+
     pub fn staged_revert(&self, sid: &str) -> Result<Option<Value>> {
         staged(&self.0, sid)
     }

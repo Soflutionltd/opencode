@@ -2727,3 +2727,140 @@ async fn changes_are_shown_and_taken_back_with_the_messages() {
     let staged = String::from_utf8(objects.stdout).unwrap();
     assert_eq!(staged, ".gitignore\ngone\nkept\n");
 }
+
+#[tokio::test]
+async fn any_folder_can_be_opened_while_the_service_runs() {
+    let mut fixture = scripted_project().await;
+    fixture.config["interactive"]["open"] = json!(true);
+    let around = tempfile::tempdir().unwrap();
+    let around = around.path().canonicalize().unwrap();
+    let [main, linked, plain] = ["main", "linked", "plain"].map(|name| around.join(name));
+    std::fs::create_dir_all(main.join("sub")).unwrap();
+    std::fs::create_dir(&plain).unwrap();
+    std::fs::write(main.join("sub/file"), "x").unwrap();
+    git(&main, &["init", "-q"]);
+    git(&main, &["add", "."]);
+    git(&main, &["commit", "-qm", "first"]);
+    git(&main, &["worktree", "add", "-q", linked.to_str().unwrap()]);
+    let first = Command::new("git")
+        .args(["rev-parse", "HEAD"])
+        .current_dir(&main)
+        .output()
+        .unwrap();
+    let first = String::from_utf8(first.stdout).unwrap();
+    let first = first.trim();
+
+    let server = Server::open(&fixture.home, &fixture.config);
+    let location = async |server: &Server, folder: &Path| {
+        let path = format!("location?location[directory]={}", folder.display());
+        server.send("GET", &path, json!(null)).await
+    };
+    for (folder, top, canonical) in [
+        (&main, &main, &main),
+        (&main.join("sub"), &main, &main),
+        (&linked, &linked, &main),
+    ] {
+        let (status, found) = location(&server, folder).await;
+        assert_eq!(status, StatusCode::OK, "{found}");
+        assert_eq!(found["directory"], json!(folder));
+        let project = json!({"id":first,"directory":top,"canonical":canonical});
+        assert_eq!(found["project"], project);
+    }
+    let (_, found) = location(&server, &plain).await;
+    let before = found["project"]["id"].as_str().unwrap().to_owned();
+    assert_eq!(before.len(), 40);
+    let (status, error) = location(&server, &around.join("absent")).await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+    assert_eq!(error["_tag"], "LocationNotFoundError");
+    let (status, _) = location(&server, Path::new("main")).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+
+    // Each conversation works in its folder, and what is allowed holds for the whole project.
+    let create = async |server: &Server, sid: &str, folder: &Path| {
+        let body = json!({"id":sid,"location":{"directory":folder}});
+        let created = server.post("session", body).await;
+        assert_eq!(created.status(), StatusCode::OK);
+        created.json::<Value>().await.unwrap()["data"].take()
+    };
+    let inner = create(&server, "ses_sub", &main.join("sub")).await;
+    assert_eq!(inner["subpath"], "sub");
+    assert_eq!(inner["projectID"], first);
+    create(&server, "ses_linked", &linked).await;
+    create(&server, "ses_plain", &plain).await;
+    fixture.run(vec![("shell", json!({"command":"pwd"}))]);
+    server.prompt("ses_sub", "go").await;
+    let folder = format!(
+        "permission/request?location[directory]={}",
+        linked.display()
+    );
+    server.asked("ses_sub").await;
+    assert_eq!(server.get(&folder).await, json!([]));
+    server.decide("ses_sub", "always").await;
+    let messages = server.settle("ses_sub").await;
+    let sub = main.join("sub");
+    assert_eq!(result(&messages[1]).trim(), sub.to_str().unwrap());
+    fixture.run(vec![("shell", json!({"command":"pwd"}))]);
+    server.prompt("ses_linked", "go").await;
+    let messages = server.settle("ses_linked").await;
+    assert_eq!(result(&messages[1]).trim(), linked.to_str().unwrap());
+
+    let (_, projects) = server.send("GET", "project", json!(null)).await;
+    let projects = projects.as_array().unwrap();
+    assert_eq!(projects.len(), 3);
+    assert_eq!(
+        projects.iter().filter(|item| item["id"] == first).count(),
+        1
+    );
+    let patch = json!({"name":"Mine","canonical":linked});
+    let (status, renamed) = server
+        .send("PATCH", &format!("project/{first}"), patch)
+        .await;
+    assert_eq!(status, StatusCode::OK, "{renamed}");
+    assert_eq!(renamed["name"], "Mine");
+    assert_eq!(renamed["canonical"], json!(linked));
+
+    // After a restart the folders open again as they are needed, one of them as a repository.
+    fixture.run(vec![("shell", json!({"command":"pwd; sleep 60"}))]);
+    server.prompt("ses_linked", "go").await;
+    server
+        .answer("ses_linked", json!({"decision":"once"}))
+        .await;
+    let later = json!({"id":"msg_later","text":"later","delivery":"queue"});
+    server.post("session/ses_linked/prompt", later).await;
+    drop(server);
+    git(&plain, &["init", "-q"]);
+    git(&plain, &["commit", "-q", "--allow-empty", "-m", "own"]);
+    std::fs::remove_dir_all(&sub).unwrap();
+    let server = Server::open(&fixture.home, &fixture.config);
+    tokio::time::timeout(Duration::from_secs(10), async {
+        loop {
+            let messages = server.settle("ses_linked").await;
+            let messages = messages.as_array().unwrap();
+            let later = messages.iter().position(|item| item["id"] == "msg_later");
+            if later.is_some_and(|at| messages.len() > at + 2) {
+                return;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .unwrap();
+    let (_, found) = location(&server, &plain).await;
+    assert_ne!(found["project"]["id"], *before);
+    let moved = server.get("session/ses_plain").await;
+    assert_eq!(moved["projectID"], found["project"]["id"]);
+    let (status, error) = server
+        .send("POST", "session/ses_sub/prompt", json!({"text":"gone"}))
+        .await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+    assert_eq!(error["_tag"], "LocationNotFoundError");
+    assert_eq!(
+        server
+            .get("session/ses_sub/message")
+            .await
+            .as_array()
+            .unwrap()
+            .len(),
+        4
+    );
+}

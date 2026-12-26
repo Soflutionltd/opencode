@@ -124,9 +124,6 @@ impl Store {
             .query_map([archived], row_value)?
             .collect()
     }
-    pub fn session_project(&self, id: &str) -> Result<Option<String>> {
-        self.0.prepare_cached("SELECT s.project_id FROM session_v2 s JOIN project p ON s.project_id=p.id AND s.directory=p.worktree WHERE s.id=?")?.query_row([id],|row|row.get(0)).optional()
-    }
     /// The model of the last conversation used, leaving out subagents and archived ones.
     pub fn recent_model(&self) -> Result<Option<Value>> {
         self.0
@@ -231,7 +228,7 @@ impl Store {
     }
 }
 
-const PROJECTS:&str="SELECT id,worktree,vcs,name,icon_url,icon_url_override,icon_color,time_created,time_updated,
+pub(super) const PROJECTS:&str="SELECT id,worktree,vcs,name,icon_url,icon_url_override,icon_color,time_created,time_updated,
     time_initialized,time_active,time_archived,sandboxes,commands FROM project
     WHERE id NOT LIKE 'scratch-%' AND (? OR time_archived IS NULL) ORDER BY time_active DESC,id ASC";
 
@@ -299,11 +296,12 @@ impl Store {
         let tx = self.0.transaction()?;
         let updated = tx.execute(
             "UPDATE project SET
-            name=coalesce(json_extract(?1,'$.name'),name),
-            icon_color=coalesce(json_extract(?1,'$.icon.color'),icon_color),
-            icon_url=coalesce(json_extract(?1,'$.icon.url'),icon_url),
-            icon_url_override=coalesce(json_extract(?1,'$.icon.override'),icon_url_override),
-            commands=coalesce(json_extract(?1,'$.commands'),commands),
+            worktree=coalesce(json_extract(?1,'$.canonical'),worktree),
+            name=nullif(coalesce(json_extract(?1,'$.name'),name),''),
+            icon_color=nullif(coalesce(json_extract(?1,'$.icon.color'),icon_color),''),
+            icon_url=nullif(coalesce(json_extract(?1,'$.icon.url'),icon_url),''),
+            icon_url_override=nullif(coalesce(json_extract(?1,'$.icon.override'),icon_url_override),''),
+            commands=CASE WHEN json_extract(?1,'$.commands.start')='' THEN NULL ELSE coalesce(json_extract(?1,'$.commands'),commands) END,
             time_updated=max(time_updated+1,cast(unixepoch('subsec')*1000 as integer))
             WHERE id=?2",
             rusqlite::params![patch.to_string(), id],

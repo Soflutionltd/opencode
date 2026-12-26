@@ -522,7 +522,7 @@ fn unsettled(entry: &Entry, id: &str) -> Result<(), Failure> {
 
 /// Every form waiting in a project.
 pub async fn waiting(State(host): State<Shared>, Query(scope): Query<Scope>) -> Reply {
-    let host = scope.select(&host)?;
+    let host = scope.select(&host).await?;
     let directory = &host.feed.directory;
     let found = host
         .forms

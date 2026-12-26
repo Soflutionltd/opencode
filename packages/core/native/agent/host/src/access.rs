@@ -465,7 +465,7 @@ pub struct Scope {
 }
 
 pub async fn list(State(host): State<Shared>, Query(scope): Query<Scope>) -> Reply {
-    let host = host.at(scope.directory.as_deref())?;
+    let host = host.at(scope.directory.as_deref()).await?;
     let project = scope.project.unwrap_or_else(|| host.project.clone());
     let saved = host
         .read(move |db| db.saved_permissions(&project).map_err(|_| unavailable()))

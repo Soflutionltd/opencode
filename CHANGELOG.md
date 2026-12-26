@@ -2,6 +2,10 @@
 
 Release notes for OpenCode V2, newest first.
 
+## Soflution Desktop 0.0.88 (2026-12-26)
+
+- The Rust service opens any folder while it runs and gives projects the same names as the current server.
+
 ## Soflution Desktop 0.0.87 (2026-12-26)
 
 - The Rust service keeps the project's files at each step, shows what the model changed and can go back to an earlier message.

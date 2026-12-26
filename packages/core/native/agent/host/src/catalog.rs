@@ -215,7 +215,8 @@ pub async fn follow(host: Shared) {
 
 impl Host {
     fn listed(&self) {
-        for feed in std::iter::once(&self.feed).chain(self.projects.values().map(|p| &p.feed)) {
+        let others = self.others();
+        for feed in std::iter::once(&self.feed).chain(others.iter().map(|host| &host.feed)) {
             for kind in ["integration.updated", "provider.updated", "model.updated"] {
                 feed.send(kind, &json!({}));
             }

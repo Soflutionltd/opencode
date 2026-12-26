@@ -55,8 +55,12 @@ pub fn order(name: &str) -> (Vec<(usize, char)>, Vec<bool>, String) {
 
 /// The absolute path, with `.` and `..` worked out without looking at the disk.
 fn resolve(host: &Shared, typed: &str) -> PathBuf {
+    clean(&host.feed.directory.join(typed))
+}
+
+pub fn clean(path: &Folder) -> PathBuf {
     let mut clean = PathBuf::new();
-    for part in host.feed.directory.join(typed).components() {
+    for part in path.components() {
         match part {
             Component::CurDir => {}
             Component::ParentDir => {
@@ -100,12 +104,8 @@ fn absent(error: &std::io::Error) -> bool {
 }
 
 pub async fn location(State(host): State<Shared>, Query(scope): Query<Scope>) -> Reply {
-    let host = scope.select(&host)?;
-    let directory = &host.feed.directory;
-    let root = repository(directory).unwrap_or(directory);
-    // The project is known by its directory, which `/api/project` lists too.
-    Ok(Json(json!({"directory":directory,
-        "project":{"id":host.project,"directory":root,"canonical":directory}})))
+    let host = scope.select(&host).await?;
+    Ok(Json(host.location()))
 }
 
 #[derive(Deserialize)]
@@ -117,7 +117,7 @@ pub struct Listing {
 }
 
 pub async fn list(State(host): State<Shared>, Query(query): Query<Listing>) -> Reply {
-    let host = host.at(query.directory.as_deref())?;
+    let host = host.at(query.directory.as_deref()).await?;
     let shown = query.path.unwrap_or_else(|| ".".into());
     let folder = resolve(&host, &shown);
     let from = host.feed.directory.clone();
@@ -165,7 +165,7 @@ pub struct Wanted {
 }
 
 pub async fn find(State(host): State<Shared>, Query(wanted): Query<Wanted>) -> Reply {
-    let host = host.at(wanted.directory.as_deref())?;
+    let host = host.at(wanted.directory.as_deref()).await?;
     let limit = wanted.limit.map_or(50, NonZeroUsize::get);
     let found = search::find(&host, wanted.query, wanted.kind, limit).await?;
     let entries = found.iter().map(|path| entry(path, !path.ends_with('/')));
@@ -214,7 +214,7 @@ pub async fn read(
     method: Method,
     headers: HeaderMap,
 ) -> Result<Response, Failure> {
-    let host = scope.select(&host)?;
+    let host = scope.select(&host).await?;
     let absolute = resolve(&host, &path);
     if path.contains('\0') || !absolute.starts_with(&host.feed.directory) {
         return Err(missing("File", &path));
@@ -326,7 +326,7 @@ async fn save(target: PathBuf, body: Body) -> std::io::Result<()> {
 }
 
 pub async fn write(State(host): State<Shared>, Query(query): Query<Listing>, body: Body) -> Reply {
-    let host = host.at(query.directory.as_deref())?;
+    let host = host.at(query.directory.as_deref()).await?;
     let path = query.path.filter(|path| !path.contains('\0'));
     let target = resolve(&host, &path.ok_or_else(invalid)?);
     save(target.clone(), body).await.map_err(failed)?;

@@ -179,7 +179,8 @@ impl Repository {
         let text = String::from_utf8_lossy(&done.stdout).into_owned();
         let mut lines = text.lines().map(|line| root.join(line));
         let (own, common) = lines.next().zip(lines.next()).ok_or("git rev-parse")?;
-        let name = Sha256::digest(root.as_os_str().as_encoded_bytes());
+        // Two folders of one repository are kept apart: each writes on its own.
+        let name = Sha256::digest(directory.as_os_str().as_encoded_bytes());
         let name = name.iter().take(10).map(|byte| format!("{byte:02x}"));
         Ok(Self {
             store: folder.join(name.collect::<String>()),
