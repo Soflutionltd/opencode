@@ -697,6 +697,7 @@ async fn run(
     if builtin.is_some() {
         tools.definitions.extend(arccode_tools::definitions());
         tools.definitions.push(arccode_tools::shell::definition());
+        tools.definitions.push(super::question::definition());
     }
     let agent = host.setup.agents.find(&step.agent).ok_or_else(invalid)?;
     let prompt = builtin.map(|_| {
@@ -823,7 +824,11 @@ async fn run(
                 {
                     Ok(state) => state,
                     Err(error) => {
-                        let state = skipped(&call.input, "Tool call failed or was not approved");
+                        let text = match error.1["message"].as_str() {
+                            Some(text) if error.1["_tag"] == super::question::DISMISSED => text,
+                            _ => "Tool call failed or was not approved",
+                        };
+                        let state = skipped(&call.input, text);
                         stopped = Some(error);
                         state
                     }
@@ -988,6 +993,9 @@ async fn perform(
         if arccode_tools::NAMES.contains(&call.name.as_str()) {
             return super::builtin::execute(host, sid, mid, root, call).await;
         }
+        if call.name == super::question::NAME {
+            return super::question::execute(host, sid, mid, call).await;
+        }
         if call.name == super::agents::NAME {
             return super::agents::execute(host, sid, mid, call).await;
         }
@@ -1114,6 +1122,7 @@ mod tests {
             models: Arc::new(generate::Models::new(vec![], Default::default()).unwrap()),
             interactive: Some(Default::default()),
             feed: crate::events::Feed::new(Default::default()),
+            forms: crate::forms::Forms::new(crate::events::Feed::new(Default::default())),
             terminals: Default::default(),
             sources: vec![],
             setup: Default::default(),

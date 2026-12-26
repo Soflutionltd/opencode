@@ -3,13 +3,16 @@
 use super::{
     Failure, Host, Reply, Shared,
     events::Feed,
-    failure, invalid,
+    failure,
+    forms::Forms,
+    invalid,
     policies::{Action, BLOCKED, Policies},
     terminal::Scope,
     unavailable,
 };
 use access::Access;
 use arccode_server::instructions::Seen;
+use ask::Desk;
 use axum::{
     Json,
     extract::{Path, Query, State as Extract},
@@ -32,6 +35,7 @@ use tokio::{
 };
 
 mod access;
+mod ask;
 mod client;
 mod content;
 pub mod guidance;
@@ -286,6 +290,7 @@ impl Server {
 
 pub struct Servers {
     feed: Feed,
+    forms: Forms,
     home: Option<PathBuf>,
     timeout: Timeouts,
     entries: Mutex<BTreeMap<String, Arc<Server>>>,
@@ -342,6 +347,7 @@ impl Servers {
     pub fn new(
         settings: Settings,
         policies: &Policies,
+        forms: Forms,
         feed: Feed,
         home: Option<PathBuf>,
     ) -> Arc<Self> {
@@ -350,6 +356,7 @@ impl Servers {
         let servers = servers.map(|(name, config)| (name.clone(), Server::new(name, config)));
         Arc::new(Self {
             feed,
+            forms,
             home,
             timeout: settings.timeout,
             entries: Mutex::new(servers.collect()),
@@ -432,9 +439,10 @@ impl Servers {
         let root = url::Url::from_directory_path(&self.feed.directory)
             .map_err(|()| Refused::Failed("Invalid project folder".into()))?;
         let root = root.as_str().trim_end_matches('/').to_owned();
+        let desk = Arc::new(Desk::new(server.name.clone(), root, self.forms.clone()));
         let opened = match &server.config {
             Config::Local { .. } => {
-                let launch = self.launch(&server.config, root)?;
+                let launch = self.launch(&server.config, desk)?;
                 timeout(limit, client::open(&launch)).await
             }
             Config::Remote {
@@ -458,7 +466,7 @@ impl Servers {
                     plain: codemode.unwrap_or(true),
                     headers: target.headers.clone(),
                     protocol: protocol.unwrap_or(Protocol::Auto),
-                    root,
+                    desk,
                     access: access.map(Arc::new),
                 };
                 timeout(limit, web::open(&site, limit)).await
@@ -479,7 +487,7 @@ impl Servers {
         }
     }
 
-    fn launch(&self, config: &Config, root: String) -> Result<Launch, Refused> {
+    fn launch(&self, config: &Config, desk: Arc<Desk>) -> Result<Launch, Refused> {
         let Config::Local {
             command,
             cwd,
@@ -505,7 +513,7 @@ impl Servers {
             directory,
             environment: environment.clone(),
             protocol: protocol.unwrap_or(Protocol::Auto),
-            root,
+            desk,
         })
     }
 

@@ -1,11 +1,13 @@
 //! The connection to an MCP server, and the servers run as child processes.
-use super::{access::Access, web};
+use super::{access::Access, ask::Desk, web};
+use futures_util::future::try_join_all;
 use rmcp::{
     ClientServiceExt, Peer, RoleClient, Service,
     model::{
-        CallToolRequestParams, CallToolResult, ClientConfig, ClientRequest, ClientResult,
-        CustomRequest, CustomResult, ErrorCode, ErrorData, ProtocolVersion,
-        ReadResourceRequestParams, ServerNotification, ServerRequest, SubscriptionFilter,
+        CallToolRequestParams, CallToolResponse, CallToolResult, ClientConfig, ClientRequest,
+        ClientResult, CustomRequest, CustomResult, ErrorData, InputRequiredResult, InputResponses,
+        ProtocolVersion, ReadResourceRequestParams, ReadResourceResponse, ServerNotification,
+        ServerRequest, SubscriptionFilter,
     },
     service::{
         ClientLifecycleMode, NotificationContext, PeerRequestOptions, QuitReason, RequestContext,
@@ -38,6 +40,9 @@ const EXIT_WAIT: Duration = Duration::from_secs(1);
 const LAST_WORDS: Duration = Duration::from_millis(200);
 const STDERR_TAIL: usize = 1000;
 const PAGES: usize = 100;
+/// How often a server can ask for more before it answers.
+const ROUNDS: usize = 10;
+const TOO_MANY: &str = "The server kept asking for input";
 const REOPEN: Duration = Duration::from_secs(30);
 
 #[derive(Clone, Copy, PartialEq, Deserialize)]
@@ -64,8 +69,7 @@ pub struct Launch {
     pub directory: PathBuf,
     pub environment: BTreeMap<String, String>,
     pub protocol: Protocol,
-    /// The project's folder, as a URL.
-    pub root: String,
+    pub desk: Arc<Desk>,
 }
 
 pub enum Refused {
@@ -97,11 +101,12 @@ pub struct Client {
     pub instructions: Option<String>,
     pub resources: bool,
     tools: bool,
+    desk: Arc<Desk>,
 }
 
 pub struct Handler {
     config: ClientConfig,
-    root: String,
+    desk: Arc<Desk>,
     changed: mpsc::UnboundedSender<Kind>,
 }
 
@@ -109,19 +114,15 @@ impl Service<RoleClient> for Handler {
     async fn handle_request(
         &self,
         request: ServerRequest,
-        _: RequestContext<RoleClient>,
+        context: RequestContext<RoleClient>,
     ) -> Result<ClientResult, ErrorData> {
-        match request.method() {
-            "ping" => Ok(ClientResult::empty(())),
-            "roots/list" => Ok(ClientResult::CustomResult(CustomResult::new(
-                json!({"roots":[{"uri":self.root}]}),
-            ))),
-            method => Err(ErrorData::new(
-                ErrorCode::METHOD_NOT_FOUND,
-                format!("Not supported by this client: {method}"),
-                None,
-            )),
-        }
+        let sent = serde_json::to_value(&request).unwrap_or_default();
+        let answer = tokio::select! {
+            answer = self.desk.answer(request.method(), &sent["params"]) => answer?,
+            // The server no longer waits, so neither does the user's form.
+            _ = context.ct.cancelled() => json!({"action":"cancel"}),
+        };
+        Ok(ClientResult::CustomResult(CustomResult::new(answer)))
     }
 
     async fn handle_notification(
@@ -131,6 +132,11 @@ impl Service<RoleClient> for Handler {
     ) -> Result<(), ErrorData> {
         if let Some(kind) = kind(&notification) {
             let _ = self.changed.send(kind);
+        } else if notification.method() == "notifications/elicitation/complete" {
+            let told = serde_json::to_value(&notification).unwrap_or_default();
+            if let Some(own) = told["params"]["elicitationId"].as_str() {
+                self.desk.finished(own);
+            }
         }
         Ok(())
     }
@@ -249,7 +255,7 @@ type Served = (
 /// Introduces this client and agrees on a protocol.
 pub async fn serve<T, E, A>(
     transport: T,
-    root: String,
+    desk: Arc<Desk>,
     mode: ClientLifecycleMode,
 ) -> Result<Served, String>
 where
@@ -257,12 +263,12 @@ where
     E: std::error::Error + Send + Sync + 'static,
 {
     let config = serde_json::from_value(json!({"protocolVersion":ProtocolVersion::LATEST_WITH_INITIALIZE,
-        "capabilities":{"roots":{}},"clientInfo":{"name":"opencode","version":env!("CARGO_PKG_VERSION")}}))
+        "capabilities":{"roots":{},"elicitation":{"form":{},"url":{}}},"clientInfo":{"name":"opencode","version":env!("CARGO_PKG_VERSION")}}))
     .map_err(|_| "Invalid client description")?;
     let (changed, changes) = mpsc::unbounded_channel();
     let handler = Handler {
         config,
-        root,
+        desk,
         changed: changed.clone(),
     };
     let served = handler.serve_with_lifecycle(transport, mode).await;
@@ -299,6 +305,7 @@ pub fn adopt(
         resources: abilities.resources.is_some(),
         tools: abilities.tools.is_some(),
         peer: peer.clone(),
+        desk: service.service().desk.clone(),
     };
     if !info.protocol_version.has_initialize() {
         let mut filter = SubscriptionFilter::new();
@@ -355,7 +362,7 @@ async fn attempt(
         }
     });
     let served = tokio::select! {
-        served = serve((output, input), launch.root.clone(), mode) => served,
+        served = serve((output, input), launch.desk.clone(), mode) => served,
         _ = gone(&mut child) => Err(String::new()),
     };
     let (service, changed, changes) = match served {
@@ -549,19 +556,68 @@ impl Client {
         };
         let mut request = CallToolRequestParams::new(name.to_owned()).with_arguments(input);
         request.meta = serde_json::from_value(json!({"ai.opencode/sessionID":sid})).ok();
-        match timeout(limit, self.peer.call_tool(request)).await {
-            Ok(Ok(result)) => Ok(result),
-            Ok(Err(error)) => Err(self.explain(error).await),
-            Err(_) => Err(format!("Timed out after {} ms", limit.as_millis())),
-        }
+        let work = async {
+            for round in 0..ROUNDS {
+                let reply = self.peer.call_tool_once(request.clone()).await;
+                let needed = match reply {
+                    Ok(CallToolResponse::Complete(result)) => return Ok(result),
+                    Ok(CallToolResponse::InputRequired(needed)) => needed,
+                    Ok(_) => return Err("Unexpected answer".into()),
+                    Err(error) => return Err(self.explain(error).await),
+                };
+                (request.input_responses, request.request_state) =
+                    self.supply(needed, round).await?;
+            }
+            Err(TOO_MANY.into())
+        };
+        let late = || Err(format!("Timed out after {} ms", limit.as_millis()));
+        timeout(limit, work).await.unwrap_or_else(|_| late())
     }
 
     pub async fn read(&self, uri: &str, limit: Duration) -> Result<Value, String> {
-        let request = ReadResourceRequestParams::new(uri);
-        match timeout(limit, self.peer.read_resource(request)).await {
-            Ok(Ok(result)) => serde_json::to_value(result).map_err(|error| error.to_string()),
-            Ok(Err(error)) => Err(self.explain(error).await),
-            Err(_) => Err(format!("Timed out after {} ms", limit.as_millis())),
+        let mut request = ReadResourceRequestParams::new(uri);
+        let work = async {
+            for round in 0..ROUNDS {
+                let reply = self.peer.read_resource_once(request.clone()).await;
+                let needed = match reply {
+                    Ok(ReadResourceResponse::Complete(result)) => {
+                        return serde_json::to_value(result).map_err(|error| error.to_string());
+                    }
+                    Ok(ReadResourceResponse::InputRequired(needed)) => needed,
+                    Ok(_) => return Err("Unexpected answer".into()),
+                    Err(error) => return Err(self.explain(error).await),
+                };
+                (request.input_responses, request.request_state) =
+                    self.supply(needed, round).await?;
+            }
+            Err(TOO_MANY.into())
+        };
+        let late = || Err(format!("Timed out after {} ms", limit.as_millis()));
+        timeout(limit, work).await.unwrap_or_else(|_| late())
+    }
+
+    /// Servers of the newer protocol answer a request with what they need first. It is then sent
+    /// again with that.
+    async fn supply(
+        &self,
+        needed: InputRequiredResult,
+        round: usize,
+    ) -> Result<(Option<InputResponses>, Option<String>), String> {
+        let requests = needed.input_requests.unwrap_or_default();
+        if requests.is_empty() {
+            if needed.request_state.is_none() {
+                return Err("The server asked for nothing".into());
+            }
+            sleep(Duration::from_millis(50 << round.min(3))).await;
+            return Ok((None, needed.request_state));
         }
+        let answers = requests.into_iter().map(async |(key, request)| {
+            let request = serde_json::to_value(request).map_err(|error| error.to_string())?;
+            let method = request["method"].as_str().unwrap_or_default();
+            let answer = self.desk.answer(method, &request["params"]).await;
+            Ok::<_, String>((key, answer.map_err(|error| error.message.into_owned())?))
+        });
+        let answers = try_join_all(answers).await?;
+        Ok((Some(answers.into_iter().collect()), needed.request_state))
     }
 }

@@ -1,6 +1,7 @@
 //! Remote MCP servers: requests over HTTP with the user's token, and what their failures mean.
 use super::{
     access::{Access, Denied},
+    ask::Desk,
     client::{self, Client, End, Kind, Refused},
     oauth::{Challenge, at_home},
 };
@@ -44,7 +45,7 @@ pub struct Site {
     pub plain: bool,
     pub headers: HeaderMap,
     pub protocol: client::Protocol,
-    pub root: String,
+    pub desk: Arc<Desk>,
     pub access: Option<Arc<Access>>,
 }
 
@@ -393,7 +394,7 @@ async fn attempt(
         trouble: web.trouble(),
         text: text.chars().take(1000).collect(),
     };
-    let served = client::serve(transport, site.root.clone(), mode).await;
+    let served = client::serve(transport, site.desk.clone(), mode).await;
     let (service, changed, changes) = served.map_err(failed)?;
     let (over, ended) = watch::channel(None);
     let client = client::adopt(&service, changed, ended, web.access.clone()).map_err(failed)?;

@@ -291,6 +291,17 @@ accepted and have nothing to act on, since this service has none of them.
 
 Compared with the main server, plugin hooks do not take part.
 
+### Questions and forms
+
+The model can ask with the `question` tool, and a run waits until the form is answered.
+Closing the form ends the run, unless the client gives a reason with `?message=`, which the
+model is told. Stopping a run takes its form back. The `general` agent cannot ask.
+
+`GET /api/form` lists what waits in a project, `GET` and `POST /api/session/{session}/form`
+those of a conversation, and `/form/{form}` reads, `DELETE`s or answers one (`/reply`), with
+the main server's checks. `form.created`, `form.replied` and `form.cancelled` follow them.
+A settled form can be read for ten minutes. Forms do not survive a restart.
+
 ### Subagents
 
 With `tools: true`, `subagent` starts a session that works beside the conversation
@@ -372,6 +383,10 @@ cancels its call on the server. Long results are shortened as command output is,
 with the whole text in a file. When a server has resources,
 `opencode_list_mcp_resources` and `opencode_read_mcp_resource` are offered too.
 
+A server can ask the user for input or send them to a page, in both protocols. The form
+belongs to the `global` session, since the protocol names no conversation, and its fields are
+in alphabetical order.
+
 `GET /api/mcp` and `GET /api/mcp/resource` list servers and resources.
 `PUT` and `DELETE /api/experimental/mcp/{server}`, and `POST` to its `connect`
 and `disconnect`, change servers until the restart. `mcp.status.changed`,
@@ -379,7 +394,7 @@ and `disconnect`, change servers until the restart. `mcp.status.changed`,
 
 Compared with the main server, `identity` is refused with a message, `codemode`
 and `pool` change nothing (tools are always offered directly, one connection per
-project), and servers cannot ask the user for input. Prompts, skills, events,
+project). Prompts, skills, events,
 apps and servers hosted by a client are not supported. Images and other media
 are saved to a file instead of shown to the model. Tool lists are not kept
 between two starts.

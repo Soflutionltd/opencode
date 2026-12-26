@@ -211,7 +211,8 @@ impl Access {
         let name = name.to_lowercase();
         let secret =
             (name.ends_with(".env") || name.contains(".env.")) && !name.ends_with(".env.example");
-        let open = self.control.is_some() || matches!(action, "read" | "glob" | "grep");
+        let open =
+            self.control.is_some() || matches!(action, "read" | "glob" | "grep" | "question");
         if open && !(action == "read" && secret) {
             Effect::Allow
         } else {

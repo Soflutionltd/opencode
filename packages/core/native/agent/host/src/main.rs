@@ -16,6 +16,7 @@ mod desktop;
 mod edits;
 mod events;
 mod extensions;
+mod forms;
 mod generate;
 mod guidance;
 mod interactive;
@@ -26,6 +27,7 @@ mod message;
 mod permissions;
 mod policies;
 mod projects;
+mod question;
 mod read;
 mod remote;
 mod shell;
@@ -64,6 +66,7 @@ struct Host {
     project: String,
     projects: std::collections::BTreeMap<String, Shared>,
     feed: events::Feed,
+    forms: forms::Forms,
     terminals: terminal::Terminals,
     models: Arc<generate::Models>,
     accounts: Arc<connect::Accounts>,
@@ -307,6 +310,19 @@ fn router(host: Shared) -> Router {
             )
             .route("/api/permission/request", get(permissions::waiting))
             .route("/api/permission/saved", get(access::list))
+            .route("/api/form", get(forms::waiting))
+            .route(
+                "/api/session/{session}/form",
+                get(forms::list).post(forms::create),
+            )
+            .route(
+                "/api/session/{session}/form/{form}",
+                get(forms::get).delete(forms::cancel),
+            )
+            .route(
+                "/api/session/{session}/form/{form}/reply",
+                post(forms::reply),
+            )
             .route(
                 "/api/permission/saved/{id}",
                 axum::routing::patch(access::update).delete(access::remove),
@@ -581,13 +597,17 @@ async fn run() -> Result<(), &'static str> {
     getrandom::fill(&mut epoch).map_err(|_| "space epoch")?;
     let feed = events::Feed::new(directory);
     let home = tools.as_ref().map(|root| root.home.clone());
-    let mcp = home.map(|home| mcp::Servers::new(settings, &setup.policies, feed.clone(), home));
+    let forms = forms::Forms::new(feed.clone());
+    let mcp = home.map(|home| {
+        mcp::Servers::new(settings, &setup.policies, forms.clone(), feed.clone(), home)
+    });
     let mut host = Host {
         project: "global".into(),
         projects: Default::default(),
         interactive: live.then(Default::default),
         terminals,
         feed,
+        forms,
         sources,
         tools,
         access,

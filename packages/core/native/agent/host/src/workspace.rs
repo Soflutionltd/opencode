@@ -298,12 +298,14 @@ pub async fn terminals(input: String) -> Result<()> {
     let address = listener.local_addr().map_err(|_| "address")?.to_string();
     let mut terminals = terminal::Terminals::default();
     terminals.enabled = true;
+    let feed = events::Feed::new(config.directory);
     let host = Arc::new(Host {
         accounts: Default::default(),
         auth: Arc::new(Auth::new(&config.password)),
         project: "global".into(),
         projects: Default::default(),
-        feed: events::Feed::new(config.directory),
+        forms: super::forms::Forms::new(feed.clone()),
+        feed,
         terminals,
         models: Arc::new(generate::Models::new(vec![], Default::default())?),
         sources: vec![],

@@ -2,6 +2,10 @@
 
 Release notes for OpenCode V2, newest first.
 
+## Soflution Desktop 0.0.80 (2026-12-26)
+
+- Ask the user from the isolated Rust service: the model can ask questions in a form, and MCP servers can request input or send the user to a page. The standard service is unchanged.
+
 ## Soflution Desktop 0.0.79 (2026-12-26)
 
 - Sum up long conversations in the isolated Rust service: before the model runs out of room, after a refusal for length, or when asked. The messages stay stored. The standard service is unchanged.

@@ -170,12 +170,20 @@ impl Agents {
                     "Read-only search agent for broad searches, when an answer means looking across many files, directories, or naming conventions and you only need the conclusion, not the file contents. It works from excerpts rather than whole files, so it finds code but doesn't review or audit it.",
                 )
             },
-            own(
-                "general",
-                "General",
-                Mode::Subagent,
-                "General-purpose agent for researching complex questions and executing multi-step tasks. Use this agent to execute multiple units of work in parallel.",
-            ),
+            Agent {
+                // It reports to the conversation that started it, not to the user.
+                rules: vec![Rule {
+                    action: super::question::NAME.into(),
+                    resource: "*".into(),
+                    effect: Effect::Deny,
+                }],
+                ..own(
+                    "general",
+                    "General",
+                    Mode::Subagent,
+                    "General-purpose agent for researching complex questions and executing multi-step tasks. Use this agent to execute multiple units of work in parallel.",
+                )
+            },
             Agent {
                 name: "Compaction".into(),
                 hidden: true,

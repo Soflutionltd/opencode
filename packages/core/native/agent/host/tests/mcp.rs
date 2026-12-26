@@ -44,6 +44,13 @@ while IFS= read -r line; do
     *'"method":"resources/list"'*) say "{\"jsonrpc\":\"2.0\",\"id\":$id,\"result\":{\"resources\":[{\"name\":\"Note\",\"uri\":\"note://1\"},{\"name\":\"View\",\"uri\":\"ui://1\"}]}}";;
     *'"method":"resources/templates/list"'*) say "{\"jsonrpc\":\"2.0\",\"id\":$id,\"error\":{\"code\":-32601,\"message\":\"unknown\"}}";;
     *'"method":"resources/read"'*) say "{\"jsonrpc\":\"2.0\",\"id\":$id,\"result\":{\"contents\":[{\"uri\":\"note://1\",\"text\":\"a note\"}]}}";;
+    1*'"inputResponses"'*) say "{\"jsonrpc\":\"2.0\",\"id\":$id,\"result\":{\"resultType\":\"complete\",\"content\":[{\"type\":\"text\",\"text\":\"thanks\"}]}}";;
+    1*'"text":"form"'*) say "{\"jsonrpc\":\"2.0\",\"id\":$id,\"result\":{\"resultType\":\"input_required\",\"requestState\":\"kept\",\"inputRequests\":{\"who\":{\"method\":\"elicitation/create\",\"params\":{\"mode\":\"form\",\"message\":\"Who?\",\"requestedSchema\":$FORM}}}}}";;
+    *'"text":"form"'*) waits=$id; say "{\"jsonrpc\":\"2.0\",\"id\":\"q\",\"method\":\"elicitation/create\",\"params\":{\"message\":\"Who?\",\"requestedSchema\":$FORM}}";;
+    *'"text":"page"'*) waits=$id; say "{\"jsonrpc\":\"2.0\",\"id\":\"q\",\"method\":\"elicitation/create\",\"params\":{\"mode\":\"url\",\"message\":\"Go\",\"url\":\"https://a.test/\",\"elicitationId\":\"e1\"}}"
+      while [ ! -f finished ]; do sleep 0.05; done
+      say '{"jsonrpc":"2.0","method":"notifications/elicitation/complete","params":{"elicitationId":"e1"}}';;
+    *'"id":"q"'*) say "{\"jsonrpc\":\"2.0\",\"id\":$waits,\"result\":{\"content\":[{\"type\":\"text\",\"text\":\"thanks\"}]}}";;
     *'"text":"die"'*) echo "out of cheese" >&2; exit 7;;
     *'"text":"fail"'*) say "{\"jsonrpc\":\"2.0\",\"id\":$id,\"result\":{\"isError\":true,\"content\":[{\"type\":\"text\",\"text\":\"it failed\"}]}}";;
     *'"text":"hang"'*) ;;
@@ -473,4 +480,95 @@ async fn servers_of_the_newer_protocol_announce_their_changes_on_a_stream() {
     .await;
     let requests = fs::read_to_string(fixture.project.join("requests")).unwrap();
     assert!(!requests.contains(r#""method":"initialize""#));
+}
+
+const FORM: &str = r#"{"type":"object","properties":{"name":{"type":"string","minLength":2}},"required":["name"]}"#;
+
+impl Server {
+    async fn form(&self, path: &str) -> Value {
+        until(async || {
+            let forms = self.get(path).await;
+            forms[0]["id"].is_string().then(|| forms[0].clone())
+        })
+        .await
+    }
+}
+
+#[tokio::test]
+async fn servers_of_both_protocols_can_ask_the_user() {
+    for (environment, protocol) in [
+        (json!({"FORM":FORM}), "legacy"),
+        (json!({"FORM":FORM,"MODERN":"1"}), "2026-07-28"),
+    ] {
+        let fixture = fixture(environment, protocol).await;
+        let server = Server::open(&fixture.home, &fixture.config);
+        fixture.call("form");
+        server.ask("ses_form").await;
+        server.decide("ses_form", "once").await;
+        let form = server.form("form").await;
+        assert_eq!(form["sessionID"], "global");
+        assert_eq!(form["title"], "My fixture is requesting input");
+        assert_eq!(form["metadata"]["message"], "Who?");
+        let field =
+            json!({"key":"name","title":"name","type":"string","minLength":2,"required":true});
+        assert_eq!(form["fields"], json!([field]));
+        let path = format!("session/global/form/{}", form["id"].as_str().unwrap());
+        let reply = format!("{path}/reply");
+        let short = server
+            .send("POST", &reply, json!({"answer":{"name":"A"}}))
+            .await;
+        assert_eq!(short, StatusCode::BAD_REQUEST);
+        let sent = server
+            .send("POST", &reply, json!({"answer":{"name":"Ada"}}))
+            .await;
+        assert_eq!(sent, StatusCode::NO_CONTENT);
+        let messages = server.settle("ses_form").await;
+        assert_eq!(
+            state(&messages, 1)["content"][0]["text"],
+            "thanks",
+            "{messages}"
+        );
+        assert_eq!(server.get(&path).await["state"]["status"], "answered");
+        let requests = fs::read_to_string(fixture.project.join("requests")).unwrap();
+        assert!(requests.contains(r#""elicitation":{"form":{},"url":{}}"#));
+        assert!(
+            requests.contains(r#"{"action":"accept","content":{"name":"Ada"}}"#),
+            "{requests}"
+        );
+        assert_eq!(
+            requests.contains(r#""requestState":"kept""#),
+            protocol != "legacy"
+        );
+    }
+}
+
+#[tokio::test]
+async fn a_page_is_done_when_the_server_says_so_and_a_stop_takes_the_form_back() {
+    let fixture = fixture(json!({"FORM":FORM}), "legacy").await;
+    let server = Server::open(&fixture.home, &fixture.config);
+    fixture.call("page");
+    server.ask("ses_page").await;
+    server.decide("ses_page", "once").await;
+    let form = server.form("session/global/form").await;
+    let field = json!({"key":"elicitation","type":"external","url":"https://a.test/"});
+    assert_eq!(form["fields"], json!([field]));
+    fs::write(fixture.project.join("finished"), "").unwrap();
+    let messages = server.settle("ses_page").await;
+    assert_eq!(
+        state(&messages, 1)["content"][0]["text"],
+        "thanks",
+        "{messages}"
+    );
+
+    // The user closes the next one, and the server is told.
+    fixture.call("form");
+    server.ask("ses_page").await;
+    server.decide("ses_page", "once").await;
+    let form = server.form("form").await;
+    let path = format!("session/global/form/{}", form["id"].as_str().unwrap());
+    let closed = server.send("DELETE", &path, json!({})).await;
+    assert_eq!(closed, StatusCode::NO_CONTENT);
+    server.settle("ses_page").await;
+    let requests = fs::read_to_string(fixture.project.join("requests")).unwrap();
+    assert!(requests.contains(r#"{"action":"cancel"}"#), "{requests}");
 }

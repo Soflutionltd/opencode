@@ -602,7 +602,7 @@ async fn built_in_tools_ask_before_changes_and_survive_mistakes() {
     assert_eq!(
         names,
         [
-            "read", "glob", "grep", "write", "edit", "patch", "shell", "subagent"
+            "read", "glob", "grep", "write", "edit", "patch", "shell", "question", "subagent"
         ]
     );
 
@@ -1801,4 +1801,98 @@ async fn long_conversations_are_summed_up() {
     );
     assert!(count() >= before + 3);
     assert!(last().contains("last question"));
+}
+
+#[tokio::test]
+async fn the_model_can_ask_the_user() {
+    let fixture = scripted_project().await;
+    let server = Server::open(&fixture.home, &fixture.config);
+    let asked = json!({"questions":[
+        {"question":"Which color?","header":"Color","options":[{"label":"Red","description":"warm"}]},
+        {"question":"Which sizes?","header":"Sizes","multiple":true,"options":[{"label":"S","description":"small"}]},
+        {"question":"Why?","header":"Why","options":[]}]});
+    let waiting = async |sid: &str| {
+        let path = format!("session/{sid}/form");
+        for _ in 0..500 {
+            let forms = server.get(&path).await;
+            if forms[0]["id"].is_string() {
+                return forms[0].clone();
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        panic!("no form")
+    };
+    let last = |messages: &Value| {
+        let calls = messages.as_array().unwrap().iter().rev();
+        let mut calls = calls.filter(|item| item["content"][0]["type"] == "tool");
+        calls.next().unwrap()["content"][0]["state"].clone()
+    };
+
+    fixture.run(vec![("question", asked.clone())]);
+    server.prompt("ses_ask", "go").await;
+    let form = waiting("ses_ask").await;
+    assert_eq!(form["metadata"]["kind"], "question");
+    assert_eq!(form["metadata"]["tool"]["id"], "call_question");
+    assert_eq!(form["fields"][0]["title"], "Color");
+    assert_eq!(form["fields"][1]["type"], "multiselect");
+    assert_eq!(server.get("form").await[0], form);
+    let path = format!("session/ses_ask/form/{}", form["id"].as_str().unwrap());
+    let answer = json!({"answer":{"q0":"Blue","q1":["S","XL"]}});
+    let (status, _) = server
+        .send("POST", &format!("{path}/reply"), answer.clone())
+        .await;
+    assert_eq!(status, StatusCode::NO_CONTENT);
+    let messages = server.settle("ses_ask").await;
+    let state = last(&messages);
+    assert_eq!(
+        state["metadata"]["answers"],
+        json!([["Blue"], ["S", "XL"], []])
+    );
+    assert_eq!(
+        state["content"][0]["text"],
+        "User has answered your questions: \"Which color?\"=\"Blue\", \"Which sizes?\"=\"S, XL\", \"Why?\"=\"Unanswered\". You can now continue with the user's answers in mind."
+    );
+    let (status, body) = server.send("POST", &format!("{path}/reply"), answer).await;
+    assert_eq!(
+        (status, &body["_tag"]),
+        (StatusCode::CONFLICT, &json!("FormAlreadySettledError"))
+    );
+
+    // Closing the form ends the work. A client that cannot ask says why, and the model goes on.
+    for (query, told, asked_again) in [
+        ("", "The user dismissed this question", 0),
+        ("?message=Nobody%20is%20here", "Nobody is here", 1),
+    ] {
+        let before = fixture.log.lock().unwrap().len();
+        fixture.run(vec![("question", asked.clone())]);
+        server.prompt("ses_ask", "again").await;
+        let form = waiting("ses_ask").await;
+        let path = format!(
+            "session/ses_ask/form/{}{query}",
+            form["id"].as_str().unwrap()
+        );
+        let (status, _) = server.send("DELETE", &path, json!({})).await;
+        assert_eq!(status, StatusCode::NO_CONTENT);
+        let messages = server.settle("ses_ask").await;
+        assert_eq!(last(&messages)["error"]["message"], told, "{messages}");
+        assert_eq!(fixture.log.lock().unwrap().len(), before + 1 + asked_again);
+    }
+
+    // Stopping the work takes the form back.
+    fixture.run(vec![("question", asked)]);
+    server.prompt("ses_ask", "stop").await;
+    let form = waiting("ses_ask").await;
+    server.post("session/ses_ask/interrupt", json!({})).await;
+    server.settle("ses_ask").await;
+    let path = format!("session/ses_ask/form/{}", form["id"].as_str().unwrap());
+    assert_eq!(server.get(&path).await["state"]["status"], "cancelled");
+
+    // Clients and extensions can show their own.
+    let own = json!({"id":"frm_own","title":"Mine","fields":[{"key":"a","type":"boolean"}]});
+    for wanted in [StatusCode::OK, StatusCode::CONFLICT] {
+        let (status, _) = server
+            .send("POST", "session/ses_ask/form", own.clone())
+            .await;
+        assert_eq!(status, wanted);
+    }
 }

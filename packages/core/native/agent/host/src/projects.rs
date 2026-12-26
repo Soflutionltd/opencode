@@ -156,9 +156,16 @@ impl Host {
                 .tools
                 .then(|| super::builtin::root(&item.directory, data, outputs.clone()));
             let feed = self.feed.scoped(item.directory);
+            let forms = self.forms.scoped(feed.clone());
             let home = tools.as_ref().map(|root| root.home.clone());
             let mcp = home.map(|home| {
-                super::mcp::Servers::new(item.mcp, &item.setup.policies, feed.clone(), home)
+                super::mcp::Servers::new(
+                    item.mcp,
+                    &item.setup.policies,
+                    forms.clone(),
+                    feed.clone(),
+                    home,
+                )
             });
             let child = Self {
                 project: key.clone(),
@@ -166,6 +173,7 @@ impl Host {
                 auth: self.auth.clone(),
                 accounts: self.accounts.clone(),
                 feed,
+                forms,
                 mcp,
                 terminals,
                 sources: item.sources,
