@@ -221,7 +221,7 @@ pub fn load(project: &Path, given: Given) -> Result<Loaded, &'static str> {
             shell,
             skills: Skills::new(skills),
             commands: Commands::new(commands),
-            model: model.map(|Selection { provider, model }| (provider, model)),
+            model: model.map(|own| (own.provider, own.model)),
         },
         permissions,
         mcp: given.mcp.over(settings),

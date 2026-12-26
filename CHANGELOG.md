@@ -2,6 +2,10 @@
 
 Release notes for OpenCode V2, newest first.
 
+## Soflution Desktop 0.0.107 (2026-12-26)
+
+- The Rust service asks models to think as hard as the conversation, agent or command says, for OpenAI, Claude, Gemini and compatible providers, and asks recent GPT models for short answers. Conversations that chose a level no longer fail there. The installed app still uses the main server.
+
 ## Soflution Desktop 0.0.106 (2026-12-26)
 
 - The Rust service repairs small mistakes in the calls of models, such as a number written as text or the name of a tool from another program, and says exactly what is wrong with the others. GPT models get the patch tool alone, and the others edit and write. The installed app still uses the main server.

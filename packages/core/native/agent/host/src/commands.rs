@@ -52,6 +52,7 @@ struct Older {
     description: Option<String>,
     agent: Option<String>,
     model: Option<String>,
+    variant: Option<String>,
     subtask: Option<bool>,
 }
 
@@ -61,7 +62,9 @@ pub fn legacy(text: &str) -> Option<Command> {
         template: older.template,
         description: older.description,
         agent: older.agent,
-        model: older.model.and_then(|model| Selection::named(&model)),
+        model: older
+            .model
+            .and_then(|model| Selection::named(&model, older.variant)),
         subagent: older.subtask,
         subtask: None,
     })

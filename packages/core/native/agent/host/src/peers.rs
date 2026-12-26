@@ -838,7 +838,12 @@ async fn models(host: &Shared, sid: &str, call: &Call) -> Result<Value, Halt> {
                 Some(_) => super::desktop::model(host, &entry)?,
                 None => json!({"name":entry.id,"cost":[],"status":"active"}),
             };
-            check(&entry.provider, &entry.id, entry.efforts.clone(), model);
+            check(
+                &entry.provider,
+                &entry.id,
+                entry.variants.iter().map(|own| own.id.clone()).collect(),
+                model,
+            );
         }
     }
     let released = |model: &Value| model["time"]["released"].as_i64().unwrap_or_default();

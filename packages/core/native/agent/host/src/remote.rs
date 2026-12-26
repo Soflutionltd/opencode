@@ -7,7 +7,7 @@ use super::{
     generate,
     interactive::{Frame, Kind, kind, refusal},
     live::{Kind as Block, Piece},
-    usage,
+    usage, variants,
 };
 use arccode_agent_engine::provider::{self, Decision, Reconnect};
 use arccode_server::{
@@ -205,9 +205,11 @@ impl Remote {
         endpoint: &generate::Endpoint,
         access: &Access,
         prompt: String,
+        variant: Option<&str>,
     ) -> Result<String, Failure> {
         let request = Request::prompt(self.model(access, &endpoint.provider, &endpoint.id), prompt);
-        let request = self.send(endpoint, access, request, None, |_| {});
+        let asked = variant.unwrap_or("default");
+        let request = self.send(endpoint, access, request, asked, None, |_| {});
         Ok(request.await?.0.text())
     }
 
@@ -232,7 +234,8 @@ impl Remote {
         )
         .system_parts(system)
         .tools(frame.tools.definitions.iter().map(definition));
-        self.send(endpoint, access, request, Some(frame), emit)
+        let asked = step.model["variant"].as_str().unwrap_or("default");
+        self.send(endpoint, access, request, asked, Some(frame), emit)
             .await
     }
 
@@ -242,6 +245,7 @@ impl Remote {
         endpoint: &generate::Endpoint,
         access: &Access,
         request: Request,
+        asked: &str,
         frame: Option<&Frame<'_>>,
         mut emit: impl FnMut(Piece),
     ) -> Result<(AssistantMessage, Usage), Failure> {
@@ -265,6 +269,22 @@ impl Remote {
             }
             options.body = (!extra.body.is_empty()).then(|| extra.body.clone().into());
         }
+        let variant = endpoint.variant(asked);
+        let mut settings = variant.map_or_else(Default::default, |own| own.settings.clone());
+        if self.responses() && frame.is_some() && variants::concise(&endpoint.id) {
+            settings.insert("textVerbosity".into(), json!("low"));
+        }
+        let request = variants::apply(request, self.api, &settings)
+            .map_err(|_| rejected(endpoint, "invalid_request"))?;
+        // What an agent adds comes over it.
+        let request = match variant.filter(|own| !own.body.is_empty()) {
+            Some(own) => {
+                let mut extra = HttpOptions::default();
+                extra.body = Some(own.body.clone().into());
+                request.http(extra)
+            }
+            None => request,
+        };
         for (name, value) in access.headers(&endpoint.provider) {
             options = options.header(name, value);
         }

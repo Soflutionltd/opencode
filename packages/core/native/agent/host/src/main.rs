@@ -58,6 +58,7 @@ mod terminal;
 mod titles;
 mod transcripts;
 mod usage;
+mod variants;
 mod vcs;
 mod workspace;
 mod worktrees;

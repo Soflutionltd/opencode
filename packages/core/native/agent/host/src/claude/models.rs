@@ -122,7 +122,7 @@ impl Model {
             self.context_window.unwrap_or(UNKNOWN),
             cost,
         );
-        Endpoint::claude(ID, &self.id, self.efforts.clone(), catalog)
+        Endpoint::claude(ID, &self.id, &self.efforts, catalog)
     }
 }
 

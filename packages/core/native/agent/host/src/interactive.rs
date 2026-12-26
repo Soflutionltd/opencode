@@ -812,7 +812,7 @@ pub async fn spend(
 pub async fn ask(
     host: &Shared,
     sid: &str,
-    endpoint: &generate::Endpoint,
+    (endpoint, variant): (&generate::Endpoint, Option<&str>),
     agent: &Agent,
     question: &str,
 ) -> Result<(String, Usage), Failure> {
@@ -824,6 +824,7 @@ pub async fn ask(
     };
     let step = Step {
         agent: agent.id.clone(),
+        model: endpoint.named(variant),
         messages: vec![json!({"role":"user","content":text})],
         ..Step::default()
     };

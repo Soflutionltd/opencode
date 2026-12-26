@@ -1,5 +1,7 @@
 //! Names conversations. Behaves as `packages/core/src/session/title.ts` does.
-use super::{Failure, Host, Shared, connect, generate::Endpoint, interactive, unavailable};
+use super::{
+    Failure, Host, Shared, connect, generate::Endpoint, interactive, unavailable, variants,
+};
 use arccode_server::titles::Subject;
 use serde_json::Value;
 use std::sync::Arc;
@@ -66,8 +68,11 @@ fn question(subject: &Subject) -> String {
     frame(&format!("{start}{recent}"))
 }
 
-/// The models to ask, in order: a small one of the same provider, then the one of the session.
-async fn models(host: &Host, subject: &Subject) -> Result<Vec<Arc<Endpoint>>, Failure> {
+type Asked = (Arc<Endpoint>, Option<String>);
+
+/// The models to ask, in order: a small one of the same provider, then the one of the session. A
+/// name needs little thought.
+async fn models(host: &Host, subject: &Subject) -> Result<Vec<Asked>, Failure> {
     let ready = connect::ready(host).await?;
     let find = |provider: &str, id: &str| {
         let mut same = ready
@@ -94,11 +99,28 @@ async fn models(host: &Host, subject: &Subject) -> Result<Vec<Arc<Endpoint>>, Fa
             SMALL.iter().find_map(family)
         }),
     };
-    let mut asked = Vec::from_iter(chosen);
-    if let Some(primary) = primary
-        && !asked.iter().any(|entry| Arc::ptr_eq(entry, &primary))
+    let selected = subject.model["variant"].as_str().unwrap_or("default");
+    let mut asked = Vec::new();
+    if let Some(chosen) = chosen {
+        let named = own.and_then(|own| own.variant.as_deref());
+        let variant = named.or_else(|| variants::least(&chosen.variants));
+        let variant = variant.map(str::to_owned);
+        asked.push((chosen, variant));
+    } else if let Some(primary) = &primary
+        && let Some(variant) = variants::less(&primary.variants, selected)
     {
-        asked.push(primary);
+        asked.push((primary.clone(), Some(variant.to_owned())));
+    }
+    if let Some(primary) = primary {
+        // Never the thinking that goes on between the answers.
+        let selected = Some(selected).filter(|own| *own != "persistent");
+        let last = (primary, selected.map(str::to_owned));
+        if !asked
+            .iter()
+            .any(|(entry, own)| Arc::ptr_eq(entry, &last.0) && *own == last.1)
+        {
+            asked.push(last);
+        }
     }
     Ok(asked)
 }
@@ -114,8 +136,15 @@ pub async fn generate(host: &Shared, sid: &str) -> Result<(), Failure> {
         return Ok(());
     };
     let question = question(&subject);
-    for endpoint in models(host, &subject).await? {
-        let asked = interactive::ask(host, sid, &endpoint, &agent, &question).await;
+    for (endpoint, variant) in models(host, &subject).await? {
+        let asked = interactive::ask(
+            host,
+            sid,
+            (&endpoint, variant.as_deref()),
+            &agent,
+            &question,
+        )
+        .await;
         // The next model may do better. A conversation without a name still works.
         let Ok((text, usage)) = asked else {
             continue;

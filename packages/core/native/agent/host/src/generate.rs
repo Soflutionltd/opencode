@@ -36,7 +36,10 @@ pub struct Endpoint {
     pub(super) claude: bool,
     /// How hard the model can be asked to think, from the least to the most.
     #[serde(skip)]
-    pub(super) efforts: Vec<String>,
+    pub(super) variants: Vec<super::variants::Variant>,
+    /// The one its provider uses when none is asked.
+    #[serde(skip)]
+    pub(super) preferred: Option<String>,
 }
 impl Endpoint {
     /// A model of the catalog, used through the account of its provider.
@@ -52,16 +55,17 @@ impl Endpoint {
                 model.base.clone(),
                 provider,
             )),
+            variants: model.variants.clone(),
+            preferred: model.preferred.clone(),
             catalog: Some(model.into()),
             claude: false,
-            efforts: vec![],
         }
     }
 
     pub(super) fn claude(
         provider: &str,
         id: &str,
-        efforts: Vec<String>,
+        efforts: &[String],
         catalog: super::desktop::Catalog,
     ) -> Self {
         Self {
@@ -73,12 +77,20 @@ impl Endpoint {
             remote: None,
             catalog: Some(catalog),
             claude: true,
-            efforts,
+            variants: efforts
+                .iter()
+                .map(|own| super::variants::Variant::new(own, json!({"effort":own})))
+                .collect(),
+            preferred: None,
         }
     }
 
     pub(super) fn has(&self, variant: &str) -> bool {
-        variant == "default" || self.efforts.iter().any(|effort| effort == variant)
+        variant == "default" || self.variant(variant).is_some()
+    }
+
+    pub(super) fn variant(&self, id: &str) -> Option<&super::variants::Variant> {
+        self.variants.iter().find(|own| own.id == id)
     }
 
     /// As a session keeps the model it uses.
@@ -263,6 +275,7 @@ pub(super) fn select(host: &Host, requested: Option<Model>) -> Result<Arc<Endpoi
 pub async fn text(State(host): State<Shared>, input: Result<Json<Input>, JsonRejection>) -> Reply {
     let Json(input) = input.map_err(|_| invalid())?;
     let models = &host.models;
+    let variant = input.model.as_ref().and_then(|own| own.variant.clone());
     let entry = match input.model {
         None if host.interactive.is_some() => super::connect::preferred(&host).await?,
         chosen => select(&host, chosen)?,
@@ -271,6 +284,7 @@ pub async fn text(State(host): State<Shared>, input: Result<Json<Input>, JsonRej
     if entry.claude {
         let step = Step {
             messages: vec![json!({"role":"user","content":input.prompt})],
+            model: entry.named(variant.as_deref()),
             ..Step::default()
         };
         let text = super::interactive::alone(&host, "", &entry, &step, None).await?;
@@ -278,7 +292,9 @@ pub async fn text(State(host): State<Shared>, input: Result<Json<Input>, JsonRej
     }
     if let Some(remote) = &entry.remote {
         let access = super::connect::access(&host, &entry, remote, None).await?;
-        let text = remote.text(&entry, &access, input.prompt).await?;
+        let text = remote
+            .text(&entry, &access, input.prompt, variant.as_deref())
+            .await?;
         return Ok(Json(json!({"data":{"text":text}})));
     }
     let text = local::generate(

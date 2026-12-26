@@ -201,7 +201,7 @@ pub async fn infer(
         }
     };
     let effort = step.model["variant"].as_str();
-    let effort = effort.filter(|own| endpoint.efforts.iter().any(|known| known == own));
+    let effort = effort.filter(|own| endpoint.variant(own).is_some());
     let request = Request {
         kind: frame.kind,
         sid: sid.into(),

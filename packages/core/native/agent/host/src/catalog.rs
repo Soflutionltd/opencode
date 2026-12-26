@@ -4,6 +4,7 @@ use super::{
     generate::Endpoint,
     remote::Api,
     studio::{Kind, Maker, Sdk},
+    variants::{Reasoning, Subject, Variant},
 };
 use indexmap::IndexMap;
 use serde::{Deserialize, Serialize};
@@ -81,6 +82,9 @@ pub struct Model {
     pub cost: Vec<Value>,
     /// Whether nothing about it has a price.
     pub free: bool,
+    pub variants: Vec<Variant>,
+    /// The variant its provider uses when none is asked.
+    pub preferred: Option<String>,
 }
 
 #[derive(Default)]
@@ -286,6 +290,8 @@ struct Modalities {
 #[derive(Deserialize)]
 struct Capabilities {
     tools: Supported,
+    #[serde(default)]
+    reasoning: Value,
 }
 #[derive(Deserialize)]
 struct Supported {
@@ -388,7 +394,7 @@ fn reduce(body: &[u8], local: bool) -> Option<Saved> {
                 continue;
             };
             if source.kind == "chat" {
-                models.extend(model(source, raw, local));
+                models.extend(model(&provider.id, source, raw, local));
             } else {
                 saved.makers.extend(maker(&provider.id, source, raw, local));
             }
@@ -410,15 +416,16 @@ fn reach<T>(
     source: &SourceModel,
     local: bool,
     known: impl Fn(&str) -> Option<T>,
-) -> Option<(T, String)> {
-    let speaks = |entry: &Value| {
+) -> Option<(T, String, &Value)> {
+    let speaks = |entry| {
+        let entry: &Value = entry;
         let api = known(entry["sdk"]["opencodeai"].as_str()?)?;
         // An address to complete needs settings this service does not ask for yet.
         let base = entry["base_url"].as_str()?;
         let near = local && base.starts_with("http://127.0.0.1:");
         let plain =
             (base.starts_with("https://") || near) && !base.contains(['$', '{', '?', '#', '@']);
-        plain.then(|| (api, base.to_owned()))
+        plain.then(|| (api, base.to_owned(), entry))
     };
     let recommended = source.recommended_api.as_ref();
     let recommended = recommended.and_then(|name| source.api.get(name));
@@ -468,7 +475,7 @@ fn maker(provider: &str, source: SourceModel, raw: &RawValue, local: bool) -> Op
         return None;
     }
     let kind = Kind::named(&source.kind)?;
-    let (sdk, base) = reach(&source, local, |name| Sdk::named(name, kind))?;
+    let (sdk, base, _) = reach(&source, local, |name| Sdk::named(name, kind))?;
     Some(Maker {
         provider: provider.into(),
         kind,
@@ -489,7 +496,7 @@ fn maker(provider: &str, source: SourceModel, raw: &RawValue, local: bool) -> Op
     })
 }
 
-fn model(source: SourceModel, raw: &RawValue, local: bool) -> Option<Model> {
+fn model(provider: &str, source: SourceModel, raw: &RawValue, local: bool) -> Option<Model> {
     let text = |kinds: &[String]| kinds.is_empty() || kinds.iter().any(|k| k.starts_with("text"));
     if source.status.as_deref() == Some("deprecated")
         || !text(&source.modalities.input)
@@ -497,7 +504,7 @@ fn model(source: SourceModel, raw: &RawValue, local: bool) -> Option<Model> {
     {
         return None;
     }
-    let (api, base) = reach(&source, local, |name| {
+    let (api, base, entry) = reach(&source, local, |name| {
         Some(match name {
             "@opencode/ai/providers/openai/responses" => Api::Openai,
             "@opencode/ai/providers/anthropic" => Api::Anthropic,
@@ -513,7 +520,23 @@ fn model(source: SourceModel, raw: &RawValue, local: bool) -> Option<Model> {
     };
     let media = kinds.filter(accepted).map(String::from).collect();
     let context = source.limit.context.filter(|size| *size >= 1.0)? as u32;
+    let output = (source.limit.output.unwrap_or_default() as u32).min(context);
+    let own = &entry["capabilities"]["reasoning"];
+    let own = if own.is_null() {
+        &source.capabilities.reasoning
+    } else {
+        own
+    };
+    let reasoning = Reasoning::deserialize(own).unwrap_or_default();
+    let variants = reasoning.variants(&Subject {
+        api,
+        provider,
+        id: &source.id,
+        output: output.into(),
+    });
     Some(Model {
+        preferred: reasoning.preferred(&variants),
+        variants,
         free: free(raw),
         released: released(&source.release_date),
         status: status(&source),
@@ -525,7 +548,7 @@ fn model(source: SourceModel, raw: &RawValue, local: bool) -> Option<Model> {
         context,
         input: source.limit.input.unwrap_or_default() as u32,
         media,
-        output: (source.limit.output.unwrap_or_default() as u32).min(context),
+        output,
         tools: source.capabilities.tools.supported,
         cost: cost(source.cost.and_then(|cost| cost.text)),
     })

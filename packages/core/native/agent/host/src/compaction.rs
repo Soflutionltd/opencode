@@ -330,6 +330,7 @@ struct Work<'a> {
     sid: &'a str,
     endpoint: &'a Endpoint,
     step: &'a Step,
+    model: Value,
     frame: &'a Frame<'a>,
     prompt: String,
     spent: Usage,
@@ -360,7 +361,7 @@ impl Work<'_> {
             } else {
                 BTreeMap::new()
             },
-            model: self.step.model.clone(),
+            model: self.model.clone(),
             agent: self.step.agent.clone(),
             messages,
             ..Step::default()
@@ -522,7 +523,12 @@ pub async fn compact(
         }
         None => None,
     };
+    let variant = match (&other, own) {
+        (Some(_), Some(own)) => own.variant.as_deref(),
+        _ => step.model["variant"].as_str(),
+    };
     let endpoint = other.as_deref().unwrap_or(endpoint);
+    let model = endpoint.named(variant);
     let settings = host.setup.compaction;
     let window = endpoint.catalog.as_ref().map(|limits| limits.window());
     // In a small window the kept part must not fill what the summary frees.
@@ -541,6 +547,7 @@ pub async fn compact(
         sid,
         endpoint,
         step,
+        model: model.clone(),
         frame,
         prompt: format!("{first}\n\n{TEMPLATE}"),
         spent: Usage::default(),
@@ -555,7 +562,6 @@ pub async fn compact(
     let spent = work.spent;
     let (outcome, failed) = match done {
         Ok(summary) => {
-            let model = endpoint.named(step.model["variant"].as_str());
             let outcome = Outcome::Completed {
                 summary,
                 keep: kept.flatten(),

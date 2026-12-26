@@ -109,19 +109,26 @@ impl Mode {
     }
 }
 
-/// A model. This service has no variants, so one that is named is not kept.
+/// A model, and how hard it is asked to think.
 #[derive(Deserialize, Clone)]
 #[serde(try_from = "Written")]
 pub struct Selection {
     pub provider: String,
     pub model: String,
+    pub variant: Option<String>,
 }
 
 impl Selection {
-    /// One written as `provider/model`.
-    pub fn named(text: &str) -> Option<Self> {
-        Written::Short(text.to_owned()).try_into().ok()
+    /// One written as `provider/model#variant`, or whose variant is apart.
+    pub fn named(text: &str, variant: Option<String>) -> Option<Self> {
+        let mut own: Self = Written::Short(text.to_owned()).try_into().ok()?;
+        own.variant = own.variant.or(variant.filter(|own| spelled(own)));
+        Some(own)
     }
+}
+
+fn spelled(variant: &str) -> bool {
+    !variant.is_empty() && !variant.contains('#')
 }
 
 #[derive(Deserialize)]
@@ -132,18 +139,26 @@ enum Written {
         #[serde(rename = "providerID")]
         provider: String,
         model: String,
+        variant: Option<String>,
     },
 }
 
 impl TryFrom<Written> for Selection {
     type Error = &'static str;
     fn try_from(written: Written) -> Result<Self, Self::Error> {
-        let (provider, model) = match written {
-            Written::Full { provider, model } => (provider, model),
+        let (provider, model, variant) = match written {
+            Written::Full {
+                provider,
+                model,
+                variant,
+            } => (provider, model, variant),
             Written::Short(text) => {
-                let path = text.split_once('#').map_or(text.as_str(), |(path, _)| path);
+                let (path, variant) = match text.split_once('#') {
+                    Some((path, variant)) => (path, Some(variant.to_owned())),
+                    None => (text.as_str(), None),
+                };
                 let (provider, model) = path.split_once('/').ok_or("model")?;
-                (provider.to_owned(), model.to_owned())
+                (provider.to_owned(), model.to_owned(), variant)
             }
         };
         if provider.is_empty() || provider.contains(['/', '#']) || model.is_empty() {
@@ -154,7 +169,12 @@ impl TryFrom<Written> for Selection {
             "google-vertex-anthropic" => "google-vertex".into(),
             _ => provider,
         };
-        Ok(Self { provider, model })
+        let variant = variant.filter(|own| spelled(own));
+        Ok(Self {
+            provider,
+            model,
+            variant,
+        })
     }
 }
 
@@ -252,6 +272,7 @@ enum OlderRules {
 #[derive(Deserialize)]
 struct OlderAgent {
     model: Option<String>,
+    variant: Option<String>,
     temperature: Option<f64>,
     top_p: Option<f64>,
     prompt: Option<String>,
@@ -277,9 +298,7 @@ pub fn legacy_agent(text: &str) -> Option<Entry> {
     let agent = serde_json::from_str::<OlderAgent>(text).ok()?;
     let mut body = agent.options;
     body.extend(agent.rest);
-    for name in ["name", "variant"] {
-        body.remove(name);
-    }
+    body.remove("name");
     for (name, value) in [("temperature", agent.temperature), ("top_p", agent.top_p)] {
         if let Some(value) = value {
             body.insert(name.into(), json!(value));
@@ -311,7 +330,9 @@ pub fn legacy_agent(text: &str) -> Option<Entry> {
         }
     });
     Some(Entry {
-        model: agent.model.and_then(|model| Selection::named(&model)),
+        model: agent
+            .model
+            .and_then(|model| Selection::named(&model, agent.variant)),
         request: (!body.is_empty()).then(|| Request {
             body,
             ..Request::default()

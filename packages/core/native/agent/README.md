@@ -292,7 +292,7 @@ script writes, run in the project folder without asking, as in the main server: 
 of the project that the user chose to start. `agent` and `model` switch the conversation. With `subagent: true`,
 or an agent that only works for others, a subagent does the work and reports back.
 
-Compared with the main server, the `shell` setting and model variants are not used, a command
+Compared with the main server, the `shell` setting is not used, a command
 that fills in to more than 1 MiB or to nothing is refused, and one whose model is not available
 says so instead of failing later. `command.updated` is sent when servers change their prompts, and
 otherwise when something asks for the list.
@@ -721,7 +721,7 @@ An agent has its own prompt, rules, model, request headers and body, and a numbe
 what a conversation uses from its next prompt on.
 
 Compared with the main server, a change of these files needs a reload or a restart, except for
-the instructions. Model variants, organization accounts, `config/project/<id>` and
+the instructions. Organization accounts, `config/project/<id>` and
 `OPENCODE_CONFIG_CONTENT` are not used. `providers`, `plugins`,
 `references`, `formatter`, `lsp`, `shell`, `tool_output`,
 `websearch`, `warming` and the agent `summary` are accepted
@@ -903,9 +903,16 @@ main server ships a snapshot for that case, this one does not yet.
 Only models reached through OpenAI Responses, Anthropic, Google or OpenAI
 compatible APIs at a complete HTTPS address are kept. Providers with their own
 request code (OpenRouter, Amazon Bedrock, Azure, Vertex, Mistral and others),
-GitHub Copilot, speeds and modes such as `-fast`, promotions, reasoning variants and the list ChatGPT
+GitHub Copilot, speeds and modes such as `-fast`, promotions and the list ChatGPT
 returns for one account are not supported yet. `catalog.port` replaces
 models.dev with a loopback port, for fixtures.
+
+Each model lists how hard it can be asked to think as its `variants`, with the names and the settings of the main
+server, and the one its provider uses by default as `experimental.defaultVariant`. A conversation, an agent and a
+command choose one with `variant` or `provider/model#variant`; one the model does not have is refused. Names are asked
+for with the least thought. Models of launch entries have no variants. OpenAI's GPT-5 and later models are asked for
+short answers, as on the main server. Changing the level in the middle of a conversation is not told to models that
+could keep their prompt cache through it.
 
 The free models of OpenCode need no account. Only those whose every price is zero are listed: the main server also
 shows its paid image and video models as free, and they fail. A new conversation prefers a model of an account to a

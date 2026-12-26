@@ -120,6 +120,9 @@ impl Agent {
         }
         if let Some(model) = &self.model {
             info["model"] = json!({"providerID":model.provider,"id":model.model});
+            if let Some(variant) = &model.variant {
+                info["model"]["variant"] = json!(variant);
+            }
         }
         info
     }
@@ -442,7 +445,15 @@ pub async fn choose(
     named: Option<String>,
     own: Option<&Selection>,
 ) -> Result<Option<Value>, Halt> {
-    let own = own.map(|own| format!("{}/{}", own.provider, own.model));
+    let own = own.map(|own| {
+        let variant = own.variant.as_ref().map(|own| format!("#{own}"));
+        format!(
+            "{}/{}{}",
+            own.provider,
+            own.model,
+            variant.unwrap_or_default()
+        )
+    });
     Ok(match named.or(own) {
         None => None,
         Some(name) => Some(model(host, &name).await?.map_err(Halt::Refused)?),
@@ -492,10 +503,11 @@ async fn model(host: &Shared, name: &str) -> Result<Result<Value, String>, Failu
         )));
     };
     if let Some(variant) = variant.filter(|variant| !entry.has(variant)) {
-        return Ok(Err(if entry.efforts.is_empty() {
+        return Ok(Err(if entry.variants.is_empty() {
             format!("Model \"{path}\" has no variants. Omit the variant.")
         } else {
-            let known = entry.efforts.join(", ");
+            let known = entry.variants.iter().map(|own| own.id.as_str());
+            let known = known.collect::<Vec<_>>().join(", ");
             format!("Variant \"{variant}\" is not available for \"{path}\". Available: {known}.")
         }));
     }

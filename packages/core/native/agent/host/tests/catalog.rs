@@ -1,10 +1,15 @@
 //! The model catalog against a local stand-in for models.dev.
-use axum::{Json, Router, http::header, routing::get};
+use axum::{
+    Json, Router,
+    http::{StatusCode, header},
+    routing::{get, post},
+};
 use serde_json::{Value, json};
 use std::{
     io::{BufRead, BufReader, Write},
     path::Path,
     process::{Child, Command, Stdio},
+    sync::{Arc, Mutex},
     time::Duration,
 };
 
@@ -172,4 +177,59 @@ async fn models_follow_the_catalog_and_the_accounts() {
     std::fs::write(other.join("models.json"), "{").unwrap();
     let server = Server::open(&other, port, Some("EXAMPLE_KEY"));
     assert!(server.models().await.is_empty());
+}
+
+#[tokio::test]
+async fn a_conversation_thinks_as_hard_as_asked() {
+    let log = Arc::new(Mutex::new(Vec::<Value>::new()));
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let mut own = model("gpt-6-a", "2026-09-01", "openai/responses");
+    own["api"]["main"]["base_url"] = json!(format!("http://127.0.0.1:{port}/v1"));
+    own["capabilities"]["reasoning"] = json!({"supported":true,"effort":["low","medium","high"],
+        "default":{"type":"effort","value":"medium"}});
+    let catalog = json!({"example":{"id":"example","name":"Example AI","env":["EXAMPLE_KEY"],"models":{"gpt-6-a":own}}});
+    let heard = log.clone();
+    let refuse = move |Json(body): Json<Value>| async move {
+        heard.lock().unwrap().push(body);
+        StatusCode::BAD_REQUEST
+    };
+    let app = Router::new()
+        .route(
+            "/experimental/v2.0/api.json",
+            get(|| async { Json(catalog) }),
+        )
+        .route("/v1/responses", post(refuse));
+    let task = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+    let home = tempfile::tempdir().unwrap();
+    let home = home.path().canonicalize().unwrap();
+    let server = Server::open(&home, port, Some("EXAMPLE_KEY"));
+    while server.models().await.is_empty() {
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    let shown = server.get("model").await[0].take();
+    assert_eq!(shown["variants"][2]["id"], "high");
+    assert_eq!(shown["experimental"]["defaultVariant"], "medium");
+
+    let model = json!({"providerID":"example","id":"gpt-6-a","variant":"high"});
+    let session = json!({"id":"ses_hard","title":"Mine","model":model});
+    server.post("session", session).await;
+    server
+        .post("session/ses_hard/prompt", json!({"text":"go"}))
+        .await;
+    server
+        .post("experimental/session/ses_hard/wait", json!({}))
+        .await;
+    let asked = log.lock().unwrap()[0].clone();
+    assert_eq!(asked["reasoning"]["effort"], "high", "{asked}");
+    assert_eq!(asked["text"]["verbosity"], "low");
+
+    // One the model does not have is refused before anything is sent.
+    let model = json!({"providerID":"example","id":"gpt-6-a","variant":"max"});
+    let request = server.http.post(format!("{}/session", server.base));
+    let request = request.json(&json!({"model":model}));
+    let reply = request.basic_auth("opencode", Some(PASSWORD)).send();
+    assert_eq!(reply.await.unwrap().status().as_u16(), 422);
+    drop(server);
+    task.abort();
 }

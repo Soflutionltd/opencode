@@ -132,12 +132,10 @@ pub fn model(host: &Shared, entry: &super::generate::Endpoint) -> Result<Value, 
     let mut info = json!({"id":entry.id,"modelID":entry.id,"providerID":entry.provider,
         "time":{"released":catalog.released},"limit":{"context":catalog.context,"output":catalog.output},"cost":catalog.cost,
         "type":"chat","name":name,"enabled":true,"status":catalog.status.as_deref().unwrap_or("active"),
-        "variants":[{"id":"default"}],
+        "variants":entry.variants,
         "capabilities":{"tools":(!host.sources.is_empty() || host.tools.is_some()) && entry.callable(),"input":inputs,"output":["text"]}});
-    if !entry.efforts.is_empty() {
-        let levels = entry.efforts.iter();
-        let levels = levels.map(|effort| json!({"id":effort,"settings":{"effort":effort}}));
-        info["variants"] = levels.collect();
+    if let Some(preferred) = &entry.preferred {
+        info["experimental"] = json!({"defaultVariant":preferred});
     }
     if catalog.input > 0 {
         info["limit"]["input"] = json!(catalog.input);
