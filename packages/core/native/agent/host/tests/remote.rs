@@ -2401,3 +2401,153 @@ async fn clients_see_the_files_and_the_git_state_of_a_project() {
     let (_, place) = server.send("GET", "location", json!({})).await;
     assert_eq!(place["project"]["directory"], json!(project));
 }
+
+#[tokio::test]
+async fn a_conversation_is_copied_and_the_user_acts_beside_the_model() {
+    let mut fixture = scripted_project().await;
+    fixture.config["interactive"]["permissions"] =
+        json!([{"action":"*","resource":"*","effect":"allow"}]);
+    let project = fixture.project.clone();
+    let server = Server::open(&fixture.home, &fixture.config);
+    let last = || fixture.log.lock().unwrap().last().unwrap().clone();
+
+    // Nothing to copy yet.
+    server.post("session", json!({"id":"ses_own"})).await;
+    let (status, error) = server.send("POST", "session/ses_own/fork", json!({})).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    assert_eq!(error["kind"], "empty_session");
+
+    // The user moves the command the model waits for to the background.
+    std::fs::write(project.join("AGENTS.md"), "Be brief.").unwrap();
+    fixture.run(vec![(
+        "shell",
+        json!({"command":"touch begun; while [ ! -e go ]; do sleep 0.05; done; echo end"}),
+    )]);
+    server.prompt("ses_own", "first").await;
+    while !project.join("begun").exists() {
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    // What waits can be steered, queued and taken back.
+    let waiting = json!({"id":"msg_wait","text":"never said","delivery":"queue"});
+    server.post("session/ses_own/prompt", waiting).await;
+    let path = "session/ses_own/inbox/msg_wait";
+    for (delivery, status) in [
+        ("queue", StatusCode::CONFLICT),
+        ("steer", StatusCode::NO_CONTENT),
+        ("queue", StatusCode::NO_CONTENT),
+    ] {
+        let (found, error) = server
+            .send("PATCH", path, json!({"delivery":delivery}))
+            .await;
+        assert_eq!(found, status, "{error}");
+    }
+    assert_eq!(server.reports_waiting("ses_own").await, 1);
+    for _ in 0..2 {
+        let (status, _) = server.send("DELETE", path, json!({})).await;
+        assert_eq!(status, StatusCode::NO_CONTENT);
+    }
+    assert_eq!(server.reports_waiting("ses_own").await, 0);
+    let (status, _) = server
+        .send("POST", "session/ses_own/background", json!({}))
+        .await;
+    assert_eq!(status, StatusCode::NO_CONTENT);
+    let messages = server.settle("ses_own").await;
+    assert!(result(&messages[1]).starts_with("Command moved to the background"));
+    assert!(!result(&messages[1]).contains("timeout"));
+    assert!(last().to_string().contains("- shell: touch begun"));
+    std::fs::write(project.join("go"), "").unwrap();
+    while !server
+        .settle("ses_own")
+        .await
+        .to_string()
+        .contains("end\\n")
+    {
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+
+    // A command of the user runs without the model, which reads it with the next prompt.
+    let asked = fixture.log.lock().unwrap().len();
+    let own = json!({"id":"msg_own","command":"echo mine; pwd; exit 4"});
+    for status in [StatusCode::NO_CONTENT, StatusCode::CONFLICT] {
+        let (found, error) = server
+            .send("POST", "session/ses_own/shell", own.clone())
+            .await;
+        assert_eq!(found, status, "{error}");
+    }
+    let shown = server.get("session/ses_own/message/msg_own").await;
+    let said = format!("mine\n{}\n", project.display());
+    assert_eq!(shown["type"], "shell");
+    assert_eq!(shown["status"], "exited");
+    assert_eq!(shown["exit"], 4);
+    assert_eq!(shown["output"]["output"], *said);
+    assert_eq!(server.reports_waiting("ses_own").await, 1);
+    assert_eq!(fixture.log.lock().unwrap().len(), asked);
+    std::fs::write(project.join("AGENTS.md"), "Be long.").unwrap();
+    let second = json!({"id":"msg_second","text":"second"});
+    server.post("session/ses_own/prompt", second).await;
+    server.settle("ses_own").await;
+    let sent = last();
+    assert!(
+        sent["messages"]
+            .to_string()
+            .contains("executed by the user")
+    );
+    assert!(sent["messages"].to_string().contains("Exit code: 4"));
+
+    // A copy goes on from the same request, so the provider's cache still serves it.
+    let patch = json!({"title":"Plan (fork #1)"});
+    server.send("PATCH", "session/ses_own", patch).await;
+    let (_, copy) = server.send("POST", "session/ses_own/fork", json!({})).await;
+    let copy = &copy["data"];
+    assert_eq!(copy["title"], "Plan (fork #2)");
+    assert_eq!(copy["fork"]["sessionID"], "ses_own");
+    assert_eq!(copy["fork"]["boundary"]["type"], "through");
+    assert!(copy["parentID"].is_null());
+    let sid = copy["id"].as_str().unwrap();
+    let kinds = |messages: Value| {
+        let messages = messages.as_array().unwrap().iter();
+        messages
+            .map(|item| item["type"].clone())
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(
+        kinds(server.settle(sid).await),
+        kinds(server.settle("ses_own").await)
+    );
+    server.prompt(sid, "third").await;
+    server.settle(sid).await;
+    let next = last();
+    assert_eq!(next["system"], sent["system"]);
+    let before = sent["messages"].as_array().unwrap();
+    let strip = |value: &Value| {
+        value
+            .to_string()
+            .replace(",\"cache_control\":{\"type\":\"ephemeral\"}", "")
+            .replace("\"cache_control\":{\"type\":\"ephemeral\"},", "")
+    };
+    for (index, message) in before.iter().enumerate() {
+        assert_eq!(strip(&next["messages"][index]), strip(message));
+    }
+    // The original does not know.
+    assert!(!server.settle("ses_own").await.to_string().contains("third"));
+
+    // Before a message: neither it nor what the model was told with it.
+    let (_, copy) = server
+        .send(
+            "POST",
+            "session/ses_own/fork",
+            json!({"before":"msg_second"}),
+        )
+        .await;
+    let sid = copy["data"]["id"].as_str().unwrap();
+    assert!(!server.settle(sid).await.to_string().contains("second"));
+    let (status, error) = server
+        .send("POST", "session/ses_own/fork", json!({"before":"msg_none"}))
+        .await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+    assert_eq!(error["_tag"], "MessageNotFoundError");
+    server.prompt(sid, "other").await;
+    server.settle(sid).await;
+    assert!(last()["messages"].to_string().contains("other"));
+    assert!(last().to_string().contains("Be long."));
+}

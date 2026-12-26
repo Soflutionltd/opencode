@@ -11,6 +11,7 @@ pub mod instructions;
 mod kv;
 pub mod media;
 pub mod messages;
+pub mod operations;
 pub mod permissions;
 mod recovery;
 mod spaces;

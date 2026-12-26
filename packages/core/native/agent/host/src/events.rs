@@ -63,10 +63,9 @@ impl Feed {
             return;
         }
         // The main server's version of each event.
-        let version = if record.kind == "session.instructions.updated" {
-            2
-        } else {
-            1
+        let version = match record.kind {
+            "session.instructions.updated" | "session.forked" => 2,
+            _ => 1,
         };
         let frame = json!({"id":record.id,"created":record.created,"type":record.kind,
             "location":{"directory":self.directory},"durable":{"aggregateID":sid,"version":version,"seq":record.seq},"data":body});

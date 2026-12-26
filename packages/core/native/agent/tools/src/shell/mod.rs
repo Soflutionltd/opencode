@@ -164,6 +164,19 @@ pub fn open(root: &Root, input: &Value) -> Result<Request, Failure> {
 }
 
 impl Request {
+    /// What the user runs: without approval, for as long as it takes.
+    pub fn own(command: String, directory: PathBuf) -> Self {
+        Self {
+            command,
+            directory,
+            program: Program::find(),
+            timeout: None,
+            background: true,
+            asks: vec![],
+            opaque: None,
+        }
+    }
+
     /// Checked after the approvals, so an unapproved path is not told apart from a missing one.
     pub fn check(&self) -> Result<(), Failure> {
         let place = shown(&self.directory);

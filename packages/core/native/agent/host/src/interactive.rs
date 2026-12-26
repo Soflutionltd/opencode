@@ -377,11 +377,17 @@ pub async fn compact(
     tokio::spawn(work).await.map_err(|_| unavailable())?
 }
 
-/// Adds a message the user did not write, and lets the model answer it unless the server is stopping.
-pub async fn notify(host: &Shared, sid: String, payload: Value) -> Result<(), Failure> {
+/// Adds a message the user did not write. The model answers it now, or with the next prompt when not
+/// `resume` or when the server is stopping.
+pub async fn notify(
+    host: &Shared,
+    sid: String,
+    payload: Value,
+    resume: bool,
+) -> Result<(), Failure> {
     let mut state = host.live()?.lock().await;
     let mid = key(None, "msg")?;
-    let (owner, resume) = (sid.clone(), !state.stopping);
+    let (owner, resume) = (sid.clone(), resume && !state.stopping);
     let admission = host
         .persist(move |db| {
             db.admit_notice(&owner, &mid, &payload, resume)

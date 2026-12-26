@@ -2,6 +2,10 @@
 
 Release notes for OpenCode V2, newest first.
 
+## Soflution Desktop 0.0.86 (2026-12-26)
+
+- The Rust service can cancel or steer waiting messages, copy a conversation, run the user's shell commands and move the model's to the background.
+
 ## Soflution Desktop 0.0.85 (2026-12-26)
 
 - The Rust service lists, finds, reads and writes the files of a project, and shows its Git state: branches, changes and differences, the same as the standard server on the repositories compared

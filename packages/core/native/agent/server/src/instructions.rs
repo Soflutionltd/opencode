@@ -146,6 +146,67 @@ pub(super) fn restart(db: &Connection, sid: &str, seq: i64) -> Result<()> {
     Ok(())
 }
 
+/// The hashes of what the model was last told.
+pub(super) fn current(db: &Connection, sid: &str) -> Result<Option<Map<String, Value>>> {
+    stored(db, sid, "current_values")
+}
+
+/// Where the baseline starts. Messages before it that told a change are part of it.
+pub(super) fn epoch(db: &Connection, sid: &str) -> Result<i64> {
+    let found = db
+        .prepare_cached("SELECT epoch_start FROM instruction_state WHERE session_id=?")?
+        .query_row([sid], |row| row.get(0))
+        .optional()?;
+    Ok(found.unwrap_or_default())
+}
+
+/// Gives a copy what its original had been told at `copied`, so that its requests start the same and
+/// stay cached. Before the last summary that is gone, and the newest values start over at `seq`.
+pub(super) fn fork(
+    db: &Connection,
+    sid: &str,
+    child: &str,
+    copied: Option<i64>,
+    seq: i64,
+) -> Result<()> {
+    let Some(newest) = current(db, sid)? else {
+        return Ok(());
+    };
+    let start = epoch(db, sid)?;
+    let (from, through, initial, values) = match copied.filter(|copied| *copied >= start) {
+        None => {
+            let from = seq.max(copied.unwrap_or_default() + 1);
+            (from, from, newest.clone(), newest)
+        }
+        Some(copied) => {
+            let initial = stored(db, sid, "initial_values")?.unwrap_or_default();
+            let mut values = initial.clone();
+            let mut through = start;
+            let mut query = db.prepare_cached("SELECT seq,json_extract(data,'$.metadata.instructionDelta') FROM session_message WHERE session_id=? AND type='system' AND seq BETWEEN ? AND ? AND json_extract(data,'$.metadata.notice')='instructions' ORDER BY seq")?;
+            let notices = query
+                .query_map(params![sid, start, copied], |row| {
+                    Ok((row.get::<_, i64>(0)?, row.get::<_, String>(1)?))
+                })?
+                .collect::<Result<Vec<_>>>()?;
+            for (seq, delta) in notices {
+                let delta: Map<String, Value> =
+                    serde_json::from_str(&delta).map_err(|_| rusqlite::Error::InvalidQuery)?;
+                for (key, hash) in delta {
+                    if hash == "removed" {
+                        values.remove(&key);
+                    } else {
+                        values.insert(key, hash);
+                    }
+                }
+                through = seq;
+            }
+            (start, through, initial, values)
+        }
+    };
+    db.execute("INSERT INTO instruction_state(session_id,epoch_start,through_seq,initial_values,current_values) VALUES(?,?,?,?,?)",params![child,from,through,Value::Object(initial).to_string(),Value::Object(values).to_string()])?;
+    Ok(())
+}
+
 /// The baseline this session, or the part since its last summary, started with.
 pub(super) fn baseline(db: &Connection, sid: &str, guidance: &Guidance) -> Result<String> {
     let values = stored(db, sid, "initial_values")?.unwrap_or_default();

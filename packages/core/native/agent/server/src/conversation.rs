@@ -3,7 +3,7 @@ use super::{
     Store, attached,
     compaction::{self, Checkpoint},
     instructions::{self, Guidance},
-    recovery,
+    operations, recovery,
     subagents::{self, Report},
     usage::{self, Usage},
 };
@@ -45,7 +45,17 @@ pub(super) fn event(
     created: i64,
     body: &Value,
 ) -> Result<Recorded> {
-    let key = id("evt")?;
+    event_as(db, sid, id("evt")?, kind, created, body)
+}
+
+pub(super) fn event_as(
+    db: &Connection,
+    sid: &str,
+    key: String,
+    kind: &'static str,
+    created: i64,
+    body: &Value,
+) -> Result<Recorded> {
     let seq:i64=db.query_row("INSERT INTO event_sequence(aggregate_id,seq) VALUES(?1,1) ON CONFLICT(aggregate_id) DO UPDATE SET seq=seq+1 RETURNING seq",[sid],|row|row.get(0))?;
     db.execute(
         "INSERT INTO event(id,aggregate_id,seq,created,type,data) VALUES(?,?,?,?,?,?)",
@@ -363,6 +373,7 @@ impl Store {
             idle(&tx, &sid, "interrupted", now())?;
             subagents::report(&tx, &sid, &Report::stopped())?;
         }
+        operations::abandon_shells(&tx)?;
         let waiting = tx
             .prepare("SELECT DISTINCT session_id FROM session_inbox WHERE wake_on_restart=1")?
             .query_map([], |r| r.get(0))?
@@ -512,7 +523,7 @@ impl Store {
             if owner != sid || kind != "user" {
                 return Ok(None);
             }
-            let raw=tx.query_row("SELECT data FROM event WHERE aggregate_id=? AND type='session.inbox.enqueued' AND json_extract(data,'$.id')=?",params![sid,mid],|r|r.get::<_,String>(0))?;
+            let raw=tx.query_row("SELECT data FROM event WHERE aggregate_id=? AND type='session.inbox.enqueued' AND json_extract(data,'$.id')=? ORDER BY seq DESC LIMIT 1",params![sid,mid],|r|r.get::<_,String>(0))?;
             let item = serde_json::from_str(&raw).map_err(|_| rusqlite::Error::InvalidQuery)?;
             return Ok(Some(Admission {
                 item,
@@ -617,6 +628,7 @@ impl Store {
             ..Step::default()
         };
         let from = compaction::start(&self.0, sid)?;
+        let told = instructions::epoch(&self.0, sid)?;
         for mut row in compaction::rows(&self.0, sid, from, i64::MAX)? {
             if row.kind == "compaction" {
                 if row.seq == from {
@@ -627,6 +639,10 @@ impl Store {
                     step.checkpoint = Some(found);
                     step.fresh = true;
                 }
+                continue;
+            }
+            // The baseline already says so.
+            if row.kind == "system" && row.seq < told {
                 continue;
             }
             step.fresh = false;

@@ -27,6 +27,7 @@ mod loopback;
 mod mcp;
 mod media;
 mod message;
+mod operations;
 mod permissions;
 mod policies;
 mod projects;
@@ -408,6 +409,13 @@ fn router(host: Shared) -> Router {
                 post(commands::run).layer(DefaultBodyLimit::max(attach::BODY)),
             )
             .route("/api/session/{session}/compact", post(interactive::compact))
+            .route("/api/session/{session}/fork", post(operations::fork))
+            .route("/api/session/{session}/shell", post(shell::typed))
+            .route("/api/session/{session}/background", post(shell::background))
+            .route(
+                "/api/session/{session}/inbox/{message}",
+                axum::routing::patch(operations::redeliver).delete(operations::cancel),
+            )
             .route(
                 "/api/session/{session}/interrupt",
                 post(interactive::interrupt),

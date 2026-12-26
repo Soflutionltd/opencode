@@ -3,10 +3,12 @@
 use super::{
     Failure, Reply, Shared, failure, interactive,
     interactive::{Call, skipped},
+    invalid,
+    read::require_session,
     terminal::Scope,
     unavailable,
 };
-use arccode_server::conversation::id;
+use arccode_server::{conversation::id, operations::lost};
 use arccode_tools::shell::{Request, Shown, fits, page, show};
 use axum::{
     Json,
@@ -32,7 +34,10 @@ use std::{
     },
     time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
-use tokio::{sync::watch, task::JoinSet};
+use tokio::{
+    sync::{Notify, oneshot, watch},
+    task::JoinSet,
+};
 
 /// Between asking a command to stop and killing it.
 const GRACE: Duration = Duration::from_secs(3);
@@ -82,6 +87,8 @@ struct Run {
     reason: Mutex<Option<Reason>>,
     /// Nobody waits for it in a call.
     detached: AtomicBool,
+    /// Asks the call that waits for it to stop waiting.
+    released: Notify,
     end: watch::Sender<Option<End>>,
 }
 
@@ -412,13 +419,7 @@ impl Drop for Waiting<'_> {
     }
 }
 
-fn start(
-    host: &Shared,
-    sid: &str,
-    mid: &str,
-    call: &Call,
-    request: &Request,
-) -> Result<Arc<Run>, String> {
+fn start(host: &Shared, sid: &str, request: &Request, about: Value) -> Result<Arc<Run>, String> {
     let shells = &host.shells;
     shells.sweep();
     let failed =
@@ -446,7 +447,8 @@ fn start(
         .spawn()
         .map_err(failed)?;
     let started = now();
-    let mut metadata = json!({"sessionID":sid,"messageID":mid,"callID":call.id});
+    let mut metadata = about;
+    metadata["sessionID"] = json!(sid);
     if request.background {
         metadata["background"] = json!(true);
     }
@@ -461,6 +463,7 @@ fn start(
         started,
         reason: Mutex::default(),
         detached: AtomicBool::default(),
+        released: Notify::default(),
         end: watch::Sender::new(None),
     });
     shells.keep(run.clone());
@@ -495,21 +498,29 @@ fn state(input: &Value, texts: Vec<String>, metadata: Value) -> Value {
 
 /// The recorded state of one approved command.
 pub async fn execute(host: &Shared, sid: &str, mid: &str, call: &Call, request: Request) -> Value {
+    let about = json!({"messageID":mid,"callID":call.id});
     let run = match request
         .check()
-        .and_then(|()| start(host, sid, mid, call, &request))
+        .and_then(|()| start(host, sid, &request, about))
     {
         Ok(run) => run,
         Err(reason) => return skipped(&call.input, &reason),
     };
-    let elapsed = if request.background {
-        None
-    } else {
+    let mut elapsed = None;
+    if !request.background {
         let limit = request.timeout.unwrap_or_default();
         let mut waiting = Waiting(Some(&run));
-        let ended = tokio::time::timeout(Duration::from_millis(limit), run.wait()).await;
+        let ended = tokio::select! {
+            biased;
+            end = run.wait() => Some(end),
+            () = run.released.notified() => None,
+            () = tokio::time::sleep(Duration::from_millis(limit)) => {
+                elapsed = Some(limit);
+                None
+            }
+        };
         waiting.0 = None;
-        if let Ok(end) = ended {
+        if let Some(end) = ended {
             let (text, notice, mut facts) = run.report(end, None).await;
             facts["shellID"] = json!(run.id);
             return state(
@@ -518,8 +529,7 @@ pub async fn execute(host: &Shared, sid: &str, mid: &str, call: &Call, request: 
                 facts,
             );
         }
-        Some(limit)
-    };
+    }
     run.detached.store(true, Ordering::Relaxed);
     let limit = request.timeout.filter(|_| request.background);
     {
@@ -563,9 +573,189 @@ async fn follow(host: Shared, sid: String, run: Arc<Run>, limit: Option<u64>) {
         run.id, run.command
     );
     let payload = json!({"text":message,"description":run.command,"metadata":facts});
-    if interactive::notify(&host, sid, payload).await.is_err() {
+    if interactive::notify(&host, sid, payload, true)
+        .await
+        .is_err()
+    {
         eprintln!("ArcCode could not record how a background command ended.");
     }
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Typed {
+    id: Option<String>,
+    command: String,
+}
+
+/// Runs a command for the user and answers once it ended. The model is told with the next prompt.
+pub async fn typed(
+    State(host): State<Shared>,
+    Path(sid): Path<String>,
+    Json(input): Json<Typed>,
+) -> Result<StatusCode, Failure> {
+    host.live()?;
+    let host = host.owner(&sid).await?;
+    if host.tools.is_none() && !host.terminals.enabled {
+        return Err(unavailable());
+    }
+    let mid = input
+        .id
+        .map(|id| interactive::key(Some(id), "msg"))
+        .transpose()?;
+    if input.command.contains('\0') || input.command.len() > 128 * 1024 {
+        return Err(invalid());
+    }
+    let (owner, wanted) = (sid.clone(), mid.clone());
+    host.read(move |db| {
+        require_session(db, &owner)?;
+        match wanted {
+            Some(mid) if db.taken(&mid).map_err(|_| unavailable())? => Err(failure(
+                StatusCode::CONFLICT,
+                "ConflictError",
+                "Message ID conflicts with an existing durable record",
+            )),
+            _ => Ok(()),
+        }
+    })
+    .await?;
+    let request = Request::own(input.command, host.feed.directory.clone());
+    let started = {
+        // A server that stops waits for the commands it knows.
+        let state = host.live()?.lock().await;
+        if state.stopping() {
+            return Err(unavailable());
+        }
+        request
+            .check()
+            .and_then(|()| start(&host, &sid, &request, json!({})))
+            .map(|run| {
+                let (done, ended) = oneshot::channel();
+                let (shared, sid) = (host.clone(), sid.clone());
+                let mut following = locked(&host.shells.following);
+                while following.try_join_next().is_some() {}
+                following.spawn(async move {
+                    let _ = done.send(record(&shared, sid, mid, &run).await);
+                });
+                ended
+            })
+    };
+    match started {
+        // The command goes on without its client.
+        Ok(ended) => ended.await.map_err(|_| unavailable())??,
+        Err(reason) => {
+            let command = request.command;
+            let payload = json!({"text":format!("User shell command failed to start:\n{command}\n\n{reason}"),
+                "description":command,"metadata":{"source":"shell","state":"error"}});
+            interactive::notify(&host, sid, payload, false).await?;
+            let mut error = failure(
+                StatusCode::SERVICE_UNAVAILABLE,
+                "ServiceUnavailableError",
+                &reason,
+            );
+            error.1["service"] = json!("shell");
+            return Err(error);
+        }
+    }
+    Ok(StatusCode::NO_CONTENT)
+}
+
+/// Shows a command of the user in the conversation, from its start to its end.
+async fn record(
+    host: &Shared,
+    sid: String,
+    mid: Option<String>,
+    run: &Arc<Run>,
+) -> Result<(), Failure> {
+    let (owner, info) = (sid.clone(), run.describe());
+    let opened = host.persist(move |db| {
+        db.open_shell(&owner, mid.as_deref(), &info)
+            .map_err(|_| unavailable())
+    });
+    let (recorded, body) = match opened.await {
+        Ok(opened) => opened,
+        Err(error) => {
+            run.stop(Reason::Killed);
+            return Err(error);
+        }
+    };
+    host.feed.committed(&sid, recorded, body);
+    let end = run.wait().await;
+    let file = run.file.clone();
+    let output = tokio::task::spawn_blocking(move || page(&file, 0, 1024 * 1024)).await;
+    let output = match output {
+        Ok(Ok((output, cursor, size))) => {
+            json!({"output":output,"cursor":cursor,"size":size,"truncated":false})
+        }
+        _ => lost(),
+    };
+    let (owner, info) = (sid.clone(), run.describe());
+    let closed = host.persist(move |db| {
+        db.close_shell(&owner, &info, &output)
+            .map_err(|_| unavailable())
+    });
+    if let Some((recorded, body)) = closed.await? {
+        host.feed.committed(&sid, recorded, body);
+    }
+    let (text, notice, mut facts) = run.report(end, None).await;
+    let stopped = end.reason == Some(Reason::Killed);
+    let notice = if stopped {
+        Some("Cancelled".into())
+    } else {
+        notice
+    };
+    let outcome = if stopped { "cancelled" } else { "completed" };
+    if let Some(fields) = facts.as_object_mut() {
+        fields.remove("status");
+    }
+    facts["source"] = json!("shell");
+    facts["shellID"] = json!(run.id);
+    facts["state"] = json!(outcome);
+    let body = std::iter::once(text)
+        .chain(notice)
+        .collect::<Vec<_>>()
+        .join("\n\n");
+    let text = format!(
+        "The following shell command was executed by the user:\n<background-result kind=\"shell\" id=\"{}\" state=\"{outcome}\" command=\"{}\">\n{body}\n</background-result>",
+        run.id, run.command
+    );
+    interactive::notify(host, sid, json!({"text":text,"metadata":facts}), false).await
+}
+
+/// Lets the model go on without the commands it waits for.
+pub async fn background(
+    State(host): State<Shared>,
+    Path(sid): Path<String>,
+) -> Result<StatusCode, Failure> {
+    host.live()?;
+    let owner = sid.clone();
+    host.read(move |db| require_session(db, &owner)).await?;
+    let host = host.owner(&sid).await?;
+    let moved = {
+        let runs = locked(&host.shells.runs);
+        let waited = runs.values().filter(|run| {
+            let about = &run.info["metadata"];
+            run.done().is_none()
+                && !run.detached.load(Ordering::Relaxed)
+                && about["sessionID"] == *sid
+                && about["background"].is_null()
+        });
+        waited
+            .map(|run| {
+                run.released.notify_one();
+                format!("- shell: {}", run.command)
+            })
+            .collect::<Vec<_>>()
+    };
+    if moved.is_empty() {
+        return Ok(StatusCode::NO_CONTENT);
+    }
+    let text = format!(
+        "User requested that active blocking work be moved to the background.\n\nBackgrounded work:\n{}\n\nThe backgrounded work is still unfinished. Move on to other work if you can. If there is nothing else useful to do, finish your response. Do not wait, sleep, poll, or report the backgrounded work as complete until a later completion notification is added to the conversation.",
+        moved.join("\n")
+    );
+    interactive::notify(&host, sid, json!({"text":text}), true).await?;
+    Ok(StatusCode::NO_CONTENT)
 }
 
 fn reply(host: &Shared, data: Value) -> Reply {

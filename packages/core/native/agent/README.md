@@ -302,6 +302,23 @@ them.
 Compared with the main server, commands stop with the service instead of
 surviving a restart, and Windows is not supported.
 
+### Acting on a conversation
+
+`PATCH /api/session/{session}/inbox/{message}` with `{ delivery }` lets a waiting message join the
+work under way (`steer`) or wait for its end (`queue`), and `DELETE` takes it back. A message that was
+already delivered stays: the first answers 409, the second changes nothing.
+
+`POST /api/session/{session}/fork` with `{ before? }` copies the history before a message, or all of it,
+into a new session. The copy sends the provider the same request as the original up to that point, so
+its cache still serves it. Replies, commands and summaries under way stay with the original, as do its
+waiting messages. A copy is bound to the same account of the Codex or Claude program.
+
+`POST /api/session/{session}/shell` with `{ command, id? }` runs a command for the user, without approval,
+in the project's folder. It needs `tools` or `terminal`. The request ends with the command, which goes on
+if the client leaves. The model reads the result with the next prompt. A command cut off with the service
+is shown as killed. `POST /api/session/{session}/background` moves the commands the model waits for to the
+background and tells it so.
+
 ### Files and Git
 
 `GET /api/location` gives the folder of a project and the root of its repository.
