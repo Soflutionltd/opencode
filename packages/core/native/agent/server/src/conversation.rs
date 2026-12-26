@@ -819,9 +819,7 @@ impl Store {
         let agent = session["agent"].as_str().unwrap_or("build").to_owned();
         let sources = guidance.map(|guidance| instructions::baseline(&self.0, sid, guidance));
         let sources = sources.transpose()?.unwrap_or_default();
-        let sent = guidance.map(|_| peers::told(&self.0, sid)).transpose()?;
         let texts = sources.iter().map(|(_, text)| text.as_str());
-        let texts = texts.chain(sent.as_deref());
         let mut step = Step {
             guidance: texts.collect::<Vec<_>>().join("\n\n"),
             sources,

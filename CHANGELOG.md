@@ -2,6 +2,10 @@
 
 Release notes for OpenCode V2, newest first.
 
+## Soflution Desktop 0.0.103 (2026-12-26)
+
+- The Rust service reminds each conversation of who else works in its folder, of the last decisions of the user there and of what became of the messages it sent. This is read once per prompt, so an agent that starts or stops elsewhere no longer makes the provider read the whole conversation again. The installed app still uses the main server.
+
 ## Soflution Desktop 0.0.102 (2026-12-26)
 
 - The Rust service lets agents write to other conversations of their folder and to other projects, with the user's approval, one answer per message and a receipt. They can also stop a conversation, rename their own and search the available models. The installed app still uses the main server.

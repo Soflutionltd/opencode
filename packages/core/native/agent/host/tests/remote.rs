@@ -4423,8 +4423,8 @@ async fn conversations_and_projects_write_to_each_other() {
     }));
     assert!(
         log.iter().any(|body| {
-            let system = body["system"].to_string();
-            system.contains("Recent outgoing receipts: [{") && system.contains("\\\"delivered\\\"")
+            let told = body["messages"].to_string();
+            told.contains("Recent outgoing receipts: [{") && told.contains("\\\"delivered\\\"")
         }),
         "{last}"
     );
@@ -4482,4 +4482,70 @@ async fn conversations_and_projects_write_to_each_other() {
         .get(&format!("session/{}", made["sessionID"].as_str().unwrap()))
         .await;
     assert_eq!(made["permissions"], rules["permissions"]);
+}
+
+#[tokio::test]
+async fn decisions_of_the_user_are_told_to_the_other_conversations_of_the_folder() {
+    let mut fixture = scripted_project().await;
+    let folder = fixture.home.join("access");
+    std::fs::create_dir_all(&folder).unwrap();
+    fixture.config["interactive"]["control"] = json!({"folder":folder,"internal":true});
+    let server = Server::open(&fixture.home, &fixture.config);
+    let told = async |sid: &str, text: &str| {
+        server.prompt(sid, text).await;
+        server.settle(sid).await;
+        let log = fixture.log.lock().unwrap();
+        log.last().unwrap()["messages"].clone()
+    };
+    let decision = "Décision : garder SQLite pour le cache.";
+    let first = told("ses_decides", decision).await;
+    assert!(!first.to_string().contains("project context"), "{first}");
+    let kept = server.settle("ses_decides").await;
+    let mark = kept[0]["metadata"]["arcDecision"].as_str().unwrap();
+    assert_eq!(mark.len(), 64);
+    told("ses_decides", "Décision : on verra si le test passe.").await;
+
+    // Told before the prompt, for this answer only.
+    let other = told("ses_other", "Continue").await;
+    let context = other[0]["content"][0]["text"].as_str().unwrap();
+    assert!(context.starts_with("ArcCode project context (reference only)."));
+    assert!(context.contains(decision) && !context.contains("on verra"));
+    assert_eq!(other[1]["content"][0]["text"], "Continue");
+    let kept = server.settle("ses_other").await;
+    assert_eq!(kept[0]["text"], "Continue");
+    let next = told("ses_other", "And now").await.to_string();
+    assert_eq!(next.matches("project context").count(), 1);
+
+    // A conversation at work is named, once, and does not change what was already said.
+    fixture.run(vec![("shell", json!({"command":"sleep 30"}))]);
+    server.prompt("ses_decides", "wait").await;
+    server.asked("ses_decides").await;
+    fixture.run(vec![("read", json!({"path":"missing"}))]);
+    let beside = told("ses_third", "Go").await;
+    assert!(beside.to_string().contains("ses_decides"), "{beside}");
+    let log = fixture.log.lock().unwrap().clone();
+    let [before, after] = &log[log.len() - 2..] else {
+        unreachable!()
+    };
+    assert_eq!(before["system"], after["system"]);
+    assert_eq!(
+        before["messages"][0]["content"][0]["text"],
+        after["messages"][0]["content"][0]["text"]
+    );
+    server
+        .post("session/ses_decides/interrupt", json!({}))
+        .await;
+    server.settle("ses_decides").await;
+
+    // The user can turn it off for a folder.
+    let key =
+        <sha2::Sha256 as sha2::Digest>::digest(fixture.project.as_os_str().as_encoded_bytes());
+    let own = folder.join("folders").join(format!("{key:x}"));
+    std::fs::create_dir_all(&own).unwrap();
+    let off = json!({"items":[],"rules":[],"instructions":"","memory":false,"preferences":""});
+    std::fs::write(own.join("settings.json"), off.to_string()).unwrap();
+    let quiet = told("ses_fourth", decision).await.to_string();
+    assert!(!quiet.contains("project context"), "{quiet}");
+    let kept = server.settle("ses_fourth").await;
+    assert!(kept[0]["metadata"].is_null());
 }

@@ -487,8 +487,18 @@ main server does in ArcCode, where a conversation only reaches those in use in i
   `project.reply` answers the latest message there, once.
 - `models` searches the models that can be used. Only those that chat are known: other types give an empty list.
 
-The model is told before such a message who wrote it, and that it is not the user's order. It is also told what became of
-the last messages it sent. Moving a conversation and managing worktrees stay with the user, as in ArcCode.
+The model is told before such a message who wrote it, and that it is not the user's order. Moving a conversation and
+managing worktrees stay with the user, as in ArcCode.
+
+Before each prompt the model is also reminded of who else works in the folder, of the last three decisions of the user in
+its other conversations, and of what became of the messages it sent. A decision is a short sentence that says so, such as
+"Je valide SQLite pour le cache" or "We decided to use Rust". Questions, conditions, refusals and anything that looks like
+a secret are left out. Decisions need `control`, and `memory: false` in its settings, for all folders or one, turns them
+off. Nothing of this is stored with the conversation.
+
+The main server reads this again at each step and puts its rules in the system prompt. Here it is read once per prompt and
+goes with it, so another agent that starts or ends does not make the provider read the whole conversation again.
+`session.search` and `session.read` are not offered, as in the internal profile, where McpHub keeps the memory.
 
 ### Automations
 

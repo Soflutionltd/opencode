@@ -71,6 +71,8 @@ struct Request {
     system: System,
     tools: Vec<Value>,
     messages: Vec<sync::Message>,
+    /// What is told with a new prompt only.
+    beside: Option<String>,
 }
 
 struct Refusal {
@@ -212,6 +214,11 @@ pub async fn infer(
             _ => frame.tools.definitions.clone(),
         },
         messages: sync::messages(step),
+        beside: step
+            .messages
+            .iter()
+            .find_map(|own| own[crate::recall::KEY].as_str())
+            .map(str::to_owned),
     };
     let (say, mut said) = mpsc::unbounded_channel::<Piece>();
     let (_asking, open) = oneshot::channel::<()>();
@@ -507,6 +514,12 @@ impl Claude {
         if content.is_empty() && plan.going.is_none() {
             // It answered everything, but its answer was lost.
             content.push(json!({"type":"text","text":"Continue."}));
+        }
+        // Not part of what is compared later: it is only true now.
+        if let Some(text) = &request.beside
+            && plan.going.is_none()
+        {
+            content.insert(0, json!({"type":"text","text":text}));
         }
         let mut heard = Heard::new(&request.tools);
         if !content.is_empty() {

@@ -11,6 +11,7 @@ use super::{
     mcp::Offer,
     permissions::Approvals,
     read,
+    recall::{self, Beside},
     remote::Trouble,
     titles, unavailable, usage,
 };
@@ -325,7 +326,15 @@ pub async fn prompt(
         return Err(invalid());
     }
     host.active().await;
-    let payload = compose(&host, input.text, input.files, input.agents, input.skills).await?;
+    let alone = input.files.is_empty() && input.agents.is_empty() && input.skills.is_empty();
+    let mark = match alone {
+        true => super::recall::mark(&host, &input.text).await,
+        false => None,
+    };
+    let mut payload = compose(&host, input.text, input.files, input.agents, input.skills).await?;
+    if let Some(mark) = mark {
+        payload["metadata"] = mark;
+    }
     // Once an admission starts, losing the HTTP client must not lose the wake.
     tokio::spawn(async move {
         let mut state = host.live()?.lock().await;
@@ -1063,6 +1072,7 @@ async fn run(
     let mut too_long = None;
     // Since the last whole reply.
     let mut again = Reconnect::default();
+    let mut beside = Beside::default();
     'steps: while number <= limit {
         tools.definitions.clone_from(&own);
         let offer = match (&host.mcp, builtin) {
@@ -1152,6 +1162,10 @@ async fn run(
             }
             answering = true;
             let size = compaction::size(&step, &plain);
+            let put = match builtin {
+                Some(_) => beside.put(host, sid, &mut step).await?,
+                None => None,
+            };
             let said = step.messages.len();
             if last {
                 let text = "This is your last step: tools won't run. Reply with what you did, what's left, and what to do next.";
@@ -1176,6 +1190,9 @@ async fn run(
                 infer(host, sid, &selected, &step, &frame(Some(size)), emit).await
             };
             step.messages.truncate(said);
+            if let Some(own) = put.and_then(|at| step.messages[at].as_object_mut()) {
+                own.remove(recall::KEY);
+            }
             live.since(begun.await.ok().flatten());
             match turn {
                 Err(failure)
@@ -1402,32 +1419,41 @@ fn plain(step: &Step, prompt: Option<&str>) -> Vec<Value> {
         let text = format!("{prompt}\n\n{}", step.guidance);
         json!({"role":"system","content":text.trim_end()})
     });
-    let rest = step.messages.iter().map(|message| {
-        if message["role"] != "system" {
-            let mut own = json!({"role":message["role"],"content":message["content"]});
-            for name in ["tool_calls", "tool_call_id"] {
-                if !message[name].is_null() {
-                    own[name] = message[name].clone();
-                }
-            }
-            // These connections carry text only.
-            let media = message["media"].as_array().into_iter().flatten();
-            let missing = media.map(|item| refusal(item, false).unwrap_or_default());
-            let missing = missing.collect::<Vec<_>>().join("\n");
-            if !missing.is_empty() {
-                let text = message["content"].as_str().unwrap_or_default();
-                own["content"] = format!("{text}\n\n{missing}").trim_start().into();
-            }
-            return own;
-        }
-        let text = message["content"].as_str().unwrap_or_default();
-        let text = text
-            .replace('&', "&amp;")
-            .replace('<', "&lt;")
-            .replace('>', "&gt;");
-        json!({"role":"user","content":format!("<system-update>\n{text}\n</system-update>")})
+    let beside = |message: &Value| {
+        let text = message[recall::KEY].as_str();
+        text.map(|text| json!({"role":"user","content":text}))
+    };
+    let rest = step.messages.iter().flat_map(|message| {
+        let own = own(message);
+        beside(message).into_iter().chain([own])
     });
     start.into_iter().chain(rest).collect()
+}
+
+fn own(message: &Value) -> Value {
+    if message["role"] != "system" {
+        let mut own = json!({"role":message["role"],"content":message["content"]});
+        for name in ["tool_calls", "tool_call_id"] {
+            if !message[name].is_null() {
+                own[name] = message[name].clone();
+            }
+        }
+        // These connections carry text only.
+        let media = message["media"].as_array().into_iter().flatten();
+        let missing = media.map(|item| refusal(item, false).unwrap_or_default());
+        let missing = missing.collect::<Vec<_>>().join("\n");
+        if !missing.is_empty() {
+            let text = message["content"].as_str().unwrap_or_default();
+            own["content"] = format!("{text}\n\n{missing}").trim_start().into();
+        }
+        return own;
+    }
+    let text = message["content"].as_str().unwrap_or_default();
+    let text = text
+        .replace('&', "&amp;")
+        .replace('<', "&lt;")
+        .replace('>', "&gt;");
+    json!({"role":"user","content":format!("<system-update>\n{text}\n</system-update>")})
 }
 
 /// What a model call is for.

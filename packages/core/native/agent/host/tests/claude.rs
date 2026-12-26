@@ -456,3 +456,32 @@ async fn a_stop_is_told_to_the_program_and_a_limit_to_the_user() {
     }
     assert!(seen.contains("(five hour). Resets at"), "{seen}");
 }
+
+#[tokio::test]
+async fn who_else_works_in_the_folder_is_told_without_starting_again() {
+    let fixture = Fixture::new();
+    let server = fixture.connected("ses_a").await;
+    server.ask("ses_a", "one").await;
+    let model = json!({"providerID":"claude-agent","id":"opus"});
+    let other = json!({"id":"ses_b","title":"Beside","model":model});
+    server.send("POST", "session", other).await;
+    server.prompt("ses_b", "slow").await;
+    fixture.heard();
+    server.ask("ses_a", "two").await;
+    let heard = fixture.heard();
+    let (_, said) = told(&heard);
+    let own = said.iter().find(|text| text.ends_with("|two")).unwrap();
+    assert!(own.starts_with("ArcCode project context") && own.contains("Beside"));
+
+    // What was only true then does not make the program read everything again.
+    server
+        .send("POST", "session/ses_b/interrupt", json!({}))
+        .await;
+    server.settle("ses_b").await;
+    fixture.heard();
+    server.ask("ses_a", "three").await;
+    let heard = fixture.heard();
+    let (starts, said) = told(&heard);
+    assert!(starts.is_empty(), "{starts:?}");
+    assert_eq!(said, ["three"]);
+}

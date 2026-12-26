@@ -7,7 +7,6 @@ use serde_json::{Value, json};
 
 /// Marks the one conversation where a project receives messages from the others.
 pub const INBOX: &str = "projectInbox";
-const RULE: &str = "Only report a session message as delivered with a matching delivered receipt. Queued is pending. Delivery means the destination transcript contains it, not that anyone read or acted on it. Check session.receipt instead of resending. Recent outgoing receipts: ";
 /// The conversations of the folder of `?1`, without that one.
 const NEAR: &str = "s.id<>?1 AND EXISTS (SELECT 1 FROM session_v2 own WHERE own.id=?1 AND own.directory<>'' AND own.project_id=s.project_id AND own.directory=s.directory AND own.workspace_id IS s.workspace_id)";
 
@@ -59,14 +58,15 @@ pub(super) fn notice(metadata: &Value) -> Option<String> {
     })
 }
 
+/// A conversation that changed folder only shows what came after.
+fn since(owner: &str) -> String {
+    format!(
+        "coalesce((SELECT max(seq) FROM session_message WHERE session_id={owner} AND type='location-switched'),-1)"
+    )
+}
+
 /// The last messages this conversation sent to others of its folder, or that one.
 fn receipts(db: &Connection, sid: &str, mid: Option<&str>) -> Result<Vec<Receipt>> {
-    // A conversation that changed folder only shows what came after.
-    let since = |owner: &str| {
-        format!(
-            "coalesce((SELECT max(seq) FROM session_message WHERE session_id={owner} AND type='location-switched'),-1)"
-        )
-    };
     // One snapshot of both places, as a message goes from one to the other.
     let query = format!(
         "SELECT owner,mid,status FROM (
@@ -95,21 +95,49 @@ fn receipts(db: &Connection, sid: &str, mid: Option<&str>) -> Result<Vec<Receipt
         .collect()
 }
 
-/// What the model is told about the messages it sent.
-pub(super) fn told(db: &Connection, sid: &str) -> Result<String> {
-    let safe = |id: &str, prefix: &str| {
-        id.strip_prefix(prefix).is_some_and(|rest| {
-            let known = |c: u8| c.is_ascii_alphanumeric() || matches!(c, b'_' | b'-');
-            (1..=100).contains(&rest.len()) && rest.bytes().all(known)
-        })
-    };
-    let mut recent = receipts(db, sid, None)?;
-    recent.retain(|own| safe(&own.session, "ses_") && safe(&own.message, "msg_"));
-    let recent = serde_json::to_string(&recent).map_err(|_| rusqlite::Error::InvalidQuery)?;
-    Ok(format!("{RULE}{recent}"))
-}
-
 impl Store {
+    /// The last messages this conversation sent, those whose names can be told as they are.
+    pub fn receipts(&self, sid: &str) -> Result<Vec<Receipt>> {
+        let safe = |id: &str, prefix: &str| {
+            id.strip_prefix(prefix).is_some_and(|rest| {
+                let known = |c: u8| c.is_ascii_alphanumeric() || matches!(c, b'_' | b'-');
+                (1..=100).contains(&rest.len()) && rest.bytes().all(known)
+            })
+        };
+        let mut recent = receipts(&self.0, sid, None)?;
+        recent.retain(|own| safe(&own.session, "ses_") && safe(&own.message, "msg_"));
+        Ok(recent)
+    }
+
+    /// Whether a message was not written by the user here.
+    pub fn foreign(&self, sid: &str, mid: &str) -> Result<bool> {
+        self.0
+            .prepare_cached("SELECT 1 FROM session_message WHERE session_id=? AND id=? AND json_extract(data,'$.metadata.sessionOrigin') IS NOT NULL")?
+            .exists([sid, mid])
+    }
+
+    /// What the user decided in the other conversations of the folder, the last first. `scope` was
+    /// given to each when it was written.
+    pub fn decisions(&self, sid: &str, scope: &str) -> Result<Vec<Value>> {
+        let query = format!(
+            "SELECT m.session_id,m.id,json_extract(m.data,'$.text')
+            FROM session_v2 s CROSS JOIN session_message m ON s.id=m.session_id
+            WHERE {NEAR} AND s.parent_id IS NULL AND s.revert IS NULL AND m.type='user'
+              AND instr(m.data,'\"arcDecision\"')>0
+              AND json_extract(m.data,'$.metadata.arcDecision')=?2
+              AND json_extract(m.data,'$.metadata.sessionOrigin') IS NULL AND m.seq>{}
+            ORDER BY m.time_created DESC,m.id DESC LIMIT 16",
+            since("m.session_id")
+        );
+        self.0
+            .prepare_cached(&query)?
+            .query_map([sid, scope], |row| {
+                let text = |at| row.get::<_, Option<String>>(at);
+                Ok(json!({"sessionID":text(0)?,"messageID":text(1)?,"text":text(2)?}))
+            })?
+            .collect()
+    }
+
     pub fn receipt(&self, sid: &str, mid: &str) -> Result<Option<Receipt>> {
         Ok(receipts(&self.0, sid, Some(mid))?.pop())
     }

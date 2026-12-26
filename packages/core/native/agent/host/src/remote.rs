@@ -509,6 +509,9 @@ fn history(step: &Step, takes: impl Fn(&str) -> bool) -> Option<Vec<Message>> {
     for (index, message) in step.messages.iter().enumerate() {
         match message["role"].as_str()? {
             "user" => {
+                if let Some(text) = message[super::recall::KEY].as_str() {
+                    messages.push(Message::user(text));
+                }
                 let text = message["content"].as_str()?;
                 let mut parts = Vec::new();
                 let files = media(message);

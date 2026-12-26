@@ -66,6 +66,25 @@ impl Settings {
             policies,
         })
     }
+
+    /// Whether the user lets ArcCode remember things in this folder. Settings that cannot be read say no.
+    pub async fn remembers(&self, directory: &Folder) -> bool {
+        let Some(control) = self.control.clone() else {
+            return false;
+        };
+        let project = store::folder(&control.folder, directory);
+        let read = move || {
+            let global = store::rules(&control.folder)?;
+            Ok::<_, io::Error>(global.memory && store::rules(&project)?.memory)
+        };
+        match tokio::task::spawn_blocking(read).await {
+            Ok(Ok(on)) => on,
+            _ => {
+                eprintln!("ArcCode could not read its memory settings");
+                false
+            }
+        }
+    }
 }
 
 /// Writes out the home folder in a rule about files. Commands are left as typed.
