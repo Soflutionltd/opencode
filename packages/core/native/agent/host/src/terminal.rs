@@ -22,7 +22,7 @@ use std::{
 };
 use tokio::sync::broadcast;
 
-const TTL: u64 = 60;
+pub const TTL: u64 = 60;
 const HISTORY: usize = 2 * 1024 * 1024;
 
 #[derive(Default)]

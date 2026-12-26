@@ -795,3 +795,167 @@ async fn a_folder_read_again_changes_servers_between_two_steps() {
         assert_eq!(state(&messages, index)["content"][0]["text"], "heard");
     }
 }
+
+/// An application that runs a server itself: it offers tools under `name` and answers each call with its
+/// own label, except when asked to hang. Dropping it closes the connection.
+struct App {
+    log: Log,
+    work: tokio::task::JoinHandle<()>,
+}
+
+impl Drop for App {
+    fn drop(&mut self) {
+        self.work.abort();
+    }
+}
+
+impl App {
+    async fn open(address: String, password: bool, label: &'static str) -> Self {
+        use base64::Engine;
+        use futures_util::{SinkExt, StreamExt};
+        use tokio_tungstenite::{
+            connect_async,
+            tungstenite::{Message, client::IntoClientRequest},
+        };
+        let address = address.replace("http://", "ws://");
+        let mut request = address.into_client_request().unwrap();
+        if password {
+            let secret = base64::prelude::BASE64_STANDARD.encode(format!("opencode:{PASSWORD}"));
+            let secret = format!("Basic {secret}").parse().unwrap();
+            request.headers_mut().insert("authorization", secret);
+        }
+        let (mut socket, _) = connect_async(request).await.unwrap();
+        let log = Log::default();
+        let seen = log.clone();
+        let work = tokio::spawn(async move {
+            let mut tools = vec!["look"];
+            socket.send(Message::text("not json")).await.unwrap();
+            while let Some(Ok(frame)) = socket.next().await {
+                let Ok(text) = frame.to_text() else { continue };
+                let Ok(asked) = serde_json::from_str::<Value>(text) else {
+                    continue;
+                };
+                seen.lock().unwrap().push(asked.clone());
+                let wanted = &asked["params"]["arguments"]["text"];
+                let result = match asked["method"].as_str() {
+                    Some("initialize") => {
+                        json!({"protocolVersion":asked["params"]["protocolVersion"],"capabilities":{"tools":{"listChanged":true}},
+                        "serverInfo":{"name":label,"version":"1"},"instructions":format!("Ask {label}")})
+                    }
+                    Some("tools/list") => {
+                        let tools = tools.iter();
+                        let tools =
+                            tools.map(|name| json!({"name":name,"inputSchema":{"type":"object"}}));
+                        json!({"tools":tools.collect::<Vec<_>>()})
+                    }
+                    Some("tools/call") if wanted == "hang" => continue,
+                    Some("tools/call") => {
+                        json!({"content":[{"type":"text","text":format!("{label} saw it")}]})
+                    }
+                    _ => continue,
+                };
+                let reply = json!({"jsonrpc":"2.0","id":asked["id"],"result":result});
+                socket.send(Message::text(reply.to_string())).await.unwrap();
+                if wanted == "grow" {
+                    tools.push("tap");
+                    let told = json!({"jsonrpc":"2.0","method":"notifications/tools/list_changed"});
+                    socket.send(Message::text(told.to_string())).await.unwrap();
+                }
+            }
+        });
+        Self { log, work }
+    }
+
+    async fn heard(&self, wanted: &str) -> Value {
+        until(async || {
+            let log = self.log.lock().unwrap();
+            let mut found = log.iter();
+            found
+                .find(|asked| asked.to_string().contains(wanted))
+                .cloned()
+        })
+        .await
+    }
+}
+
+#[tokio::test]
+async fn applications_offer_their_own_tools_while_they_are_connected() {
+    let mut fixture = fixture(json!({}), "legacy").await;
+    fixture.config["interactive"]["open"] = json!(true);
+    let server = Server::open(&fixture.home, &fixture.config);
+    let path = format!("{}/experimental/client-mcp", server.base);
+    let offered = async |wanted: &[&str]| {
+        until(async || {
+            server.ask("ses_offer").await;
+            server.settle("ses_offer").await;
+            let log = fixture.log.lock().unwrap();
+            let tools = log.last().unwrap()["tools"].as_array().unwrap().iter();
+            let names = tools.filter_map(|tool| tool["name"].as_str());
+            let names = names.filter(|name| name.starts_with("rune_"));
+            (names.collect::<Vec<_>>() == wanted).then_some(())
+        })
+        .await;
+    };
+    let call = async |sid: &str, text: &str| {
+        let asked = ("rune_look", json!({"text":text}));
+        fixture.script.lock().unwrap().push_back(asked);
+        server.ask(sid).await;
+        server.decide(sid, "once").await
+    };
+
+    let app = App::open(format!("{path}?name=rune"), true, "first").await;
+    offered(&["rune_look"]).await;
+    let system = fixture.log.lock().unwrap().last().unwrap()["system"].to_string();
+    let told = fixture.log.lock().unwrap().last().unwrap()["messages"].to_string();
+    assert!(format!("{system}{told}").contains("Ask first"), "{system}");
+    let request = call("ses_app", "grow").await;
+    assert_eq!(request["action"], "rune_look");
+    assert_eq!(request["metadata"]["arcMcp"], "rune.look");
+    let messages = server.settle("ses_app").await;
+    assert_eq!(
+        state(&messages, 1)["content"][0]["text"],
+        "first saw it",
+        "{messages}"
+    );
+    let asked = app.heard("tools/call").await;
+    assert_eq!(asked["params"]["_meta"]["ai.opencode/sessionID"], "ses_app");
+    offered(&["rune_look", "rune_tap"]).await;
+    // It is not one of the servers the user manages.
+    assert_eq!(server.get("mcp").await.as_array().unwrap().len(), 1);
+
+    // It stays when the folder is read again.
+    let reloaded = server.send("POST", "location/reload", json!(null)).await;
+    assert_eq!(reloaded, StatusCode::NO_CONTENT);
+    offered(&["rune_look", "rune_tap"]).await;
+
+    // A browser comes with a ticket, once. The last one to come serves the name until it leaves.
+    let url = format!("{path}/token?name=rune");
+    let ask = server
+        .http
+        .post(&url)
+        .basic_auth("opencode", Some(PASSWORD));
+    let bare = ask.try_clone().unwrap().send().await.unwrap();
+    assert_eq!(bare.status(), StatusCode::FORBIDDEN);
+    let reply = ask.header("x-opencode-ticket", "1").send().await.unwrap();
+    let reply = reply.json::<Value>().await.unwrap();
+    let ticket = reply["data"]["ticket"].as_str().unwrap();
+    let second = App::open(format!("{path}?name=rune&ticket={ticket}"), false, "second").await;
+    let again = server.http.get(format!("{path}?name=rune&ticket={ticket}"));
+    assert_eq!(
+        again.send().await.unwrap().status(),
+        StatusCode::UNAUTHORIZED
+    );
+    offered(&["rune_look"]).await;
+    call("ses_second", "hang").await;
+    second.heard(r#""hang""#).await;
+    drop(second);
+    let messages = server.settle("ses_second").await;
+    let error = state(&messages, 1)["content"][0]["text"].as_str().unwrap();
+    assert_eq!(
+        error,
+        "MCP tool \"look\" on client \"rune\" failed: Connection closed: the client left"
+    );
+    offered(&["rune_look", "rune_tap"]).await;
+    drop(app);
+    offered(&[]).await;
+}

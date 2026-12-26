@@ -375,6 +375,14 @@ gives `no_project` and `sidebar_multi_select` as the `experimental` part of the 
 Extensions have no windows, updates or methods, and `/api/plugin/gui`, `check`, `update` and `/api/rpc` say so as the
 main server does for plugins it does not have. A request that cannot be read answers 400 `InvalidRequestError`.
 
+### Servers run by applications
+
+An application opens `/api/experimental/client-mcp?name=…` as a WebSocket and answers MCP requests on it, one message
+for each frame. Models get its tools as those of any server, for as long as it is connected. This is how the desktop
+offers its browser and its own controls. The last connection to come serves a name until it leaves. A tool goes before
+one of a configured server with the same name, and `/api/mcp` does not list these servers. They stay when a folder is
+read again, where the main server makes them connect once more. Browsers ask for a ticket first, on `…/token`.
+
 ### Automations
 
 `/api/experimental/automation` creates, lists, changes, pauses, resumes, runs and deletes work that starts by itself:

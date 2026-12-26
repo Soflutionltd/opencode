@@ -2,6 +2,7 @@
 use super::{
     Offer, Servers,
     content::{self, Part},
+    hosted,
 };
 use crate::{
     Failure, Shared,
@@ -115,12 +116,18 @@ async fn run(
         metadata: &about,
     };
     approve(host, sid, mid, call, &wanted).await?;
-    let (entry, client) = servers.ready(server).await.map_err(Halt::Refused)?;
-    let limit = servers.limits(&entry).execution();
+    let configured = servers.find(server).is_some();
+    let (owner, client, limit) = match servers.clients.owner(server, tool, configured) {
+        Some(client) => ("client", client, hosted::EXECUTION),
+        None => {
+            let (entry, client) = servers.ready(server).await.map_err(Halt::Refused)?;
+            ("server", client, servers.limits(&entry).execution())
+        }
+    };
     let result = client.call(tool, &call.input, sid, limit).await;
     let result = result.map_err(|error| {
         Halt::Refused(format!(
-            "MCP tool \"{tool}\" on server \"{server}\" failed: {error}"
+            "MCP tool \"{tool}\" on {owner} \"{server}\" failed: {error}"
         ))
     })?;
     let structured = result.structured_content.as_ref();

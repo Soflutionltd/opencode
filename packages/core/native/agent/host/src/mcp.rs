@@ -40,6 +40,7 @@ mod ask;
 mod client;
 mod content;
 pub mod guidance;
+pub mod hosted;
 pub mod oauth;
 mod run;
 pub mod skills;
@@ -329,6 +330,8 @@ pub struct Servers {
     feed: Feed,
     forms: Forms,
     home: Option<PathBuf>,
+    /// Those that clients run.
+    pub clients: Arc<hosted::Clients>,
     timeout: Timeouts,
     entries: Mutex<BTreeMap<String, Arc<Server>>>,
     closing: watch::Sender<bool>,
@@ -397,6 +400,7 @@ impl Servers {
         forms: Forms,
         feed: Feed,
         home: Option<PathBuf>,
+        clients: Arc<hosted::Clients>,
     ) -> Arc<Self> {
         let servers = settings.servers.into_iter();
         let servers = servers.filter(|(name, _)| !policies.denies(Action::Mcp, name));
@@ -405,6 +409,7 @@ impl Servers {
             feed,
             forms,
             home,
+            clients,
             timeout: settings.timeout,
             entries: Mutex::new(servers.collect()),
             closing: watch::Sender::new(false),
@@ -490,16 +495,26 @@ impl Servers {
         join_all(stopping).await;
     }
 
+    /// The project's folder, as servers are told.
+    fn root(&self) -> String {
+        let root = url::Url::from_directory_path(&self.feed.directory);
+        root.map_or_else(
+            |()| String::new(),
+            |root| root.as_str().trim_end_matches('/').to_owned(),
+        )
+    }
+
     async fn open(
         &self,
         server: &Server,
     ) -> Result<(Client, mpsc::UnboundedReceiver<Kind>, Vec<Tool>), Refused> {
         let limits = self.limits(server);
         let limit = limits.startup();
-        let root = url::Url::from_directory_path(&self.feed.directory)
-            .map_err(|()| Refused::Failed("Invalid project folder".into()))?;
-        let root = root.as_str().trim_end_matches('/').to_owned();
-        let desk = Arc::new(Desk::new(server.name.clone(), root, self.forms.clone()));
+        let desk = Arc::new(Desk::new(
+            server.name.clone(),
+            self.root(),
+            self.forms.clone(),
+        ));
         let opened = match &server.config {
             Config::Local { .. } => {
                 let launch = self.launch(&server.config, desk)?;
@@ -876,11 +891,20 @@ impl Servers {
     /// What a model can call now.
     pub fn offer(&self, taken: &[&str]) -> Offer {
         let (mut names, mut tools, mut resources) = (BTreeSet::new(), Vec::new(), false);
+        // The tool of a client goes before one of the same name.
+        let clients = self.clients.offered().into_iter();
+        let mut offered = clients
+            .map(|client| (client.server, client.tools))
+            .collect::<Vec<_>>();
         for server in self.all() {
             resources |= server.client().is_some_and(|client| client.resources);
             let listed = server.state.borrow().tools.clone();
-            let mut listed = (0..listed.as_ref().map_or(0, |listed| listed.len()))
-                .filter_map(|index| Some((server.name.clone(), listed.clone()?, index)))
+            offered.extend(listed.map(|listed| (server.name.clone(), listed)));
+        }
+        offered.sort_by_cached_key(|(server, _)| (server.to_lowercase(), server.clone()));
+        for (server, listed) in offered {
+            let mut listed = (0..listed.len())
+                .map(|index| (server.clone(), listed.clone(), index))
                 .collect::<Vec<_>>();
             listed.sort_by(|a, b| a.1[a.2].own.cmp(&b.1[b.2].own));
             for item in listed {
@@ -895,7 +919,15 @@ impl Servers {
 
     /// The instructions of the servers a model can reach.
     pub fn guidance(&self) -> Seen {
-        let mut shown = Vec::new();
+        let clients = self.clients.offered();
+        let own =
+            |name: &str, text: &str| json!({"server":name,"instructions":text,"codemode":false});
+        let mut shown = clients
+            .iter()
+            .filter(|client| !client.tools.is_empty())
+            .filter_map(|client| Some(own(&client.server, client.instructions.as_ref()?)))
+            .collect::<Vec<_>>();
+        let spoken = shown.len();
         for server in self.all() {
             let state = server.state.borrow();
             let Some(tools) = &state.tools else {
@@ -909,10 +941,20 @@ impl Servers {
                 .instructions
                 .as_ref()
                 .filter(|_| !tools.is_empty() && !matches!(state.phase, Phase::Disabled))
+                // A client speaks for its name.
+                .filter(|_| {
+                    !shown[..spoken]
+                        .iter()
+                        .any(|own| own["server"] == server.name)
+                })
             {
-                shown.push(json!({"server":server.name,"instructions":text,"codemode":false}));
+                shown.push(own(&server.name, text));
             }
         }
+        shown.sort_by_cached_key(|own| {
+            let name = own["server"].as_str().unwrap_or_default();
+            (name.to_lowercase(), name.to_owned())
+        });
         if shown.is_empty() {
             return Seen::Nothing;
         }

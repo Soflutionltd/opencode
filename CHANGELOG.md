@@ -2,6 +2,10 @@
 
 Release notes for OpenCode V2, newest first.
 
+## Soflution Desktop 0.0.93 (2026-12-26)
+
+- The Rust service lets agents use the tools of the application, such as its browser.
+
 ## Soflution Desktop 0.0.92 (2026-12-26)
 
 - The Rust service runs automations: prompts and commands at a time, at an interval or on a cron.

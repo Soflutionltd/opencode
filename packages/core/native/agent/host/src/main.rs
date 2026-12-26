@@ -202,13 +202,15 @@ async fn guard(State(host): State<Shared>, req: Request, next: Next) -> Response
         )
         .into_response()
     } else if !redeem
-        && !terminal::ticket_request(&host, &req).unwrap_or_else(|| {
-            host.auth.authorized(
-                headers,
-                host.interactive.is_none()
-                    && !req.uri().path().starts_with("/api/experimental/generate"),
-            )
-        })
+        && !terminal::ticket_request(&host, &req)
+            .or_else(|| mcp::hosted::admitted(&host, &req))
+            .unwrap_or_else(|| {
+                host.auth.authorized(
+                    headers,
+                    host.interactive.is_none()
+                        && !req.uri().path().starts_with("/api/experimental/generate"),
+                )
+            })
     {
         denied().into_response()
     } else {
@@ -396,6 +398,11 @@ fn router(host: Shared) -> Router {
             .route("/api/vcs/branch", get(vcs::branches))
             .route("/api/vcs/diff", get(vcs::diff))
             .route("/api/mcp", get(mcp::list))
+            .route(mcp::hosted::PATH, get(mcp::hosted::connect))
+            .route(
+                "/api/experimental/client-mcp/token",
+                post(mcp::hosted::token),
+            )
             .route("/api/mcp/resource", get(mcp::catalog))
             .route(
                 "/api/experimental/mcp/{server}",
@@ -749,7 +756,14 @@ async fn run() -> Result<(), &'static str> {
     let home = tools.as_ref().map(|root| root.home.clone());
     let forms = forms::Forms::new(feed.clone());
     let mcp = home.map(|home| {
-        mcp::Servers::new(settings, &setup.policies, forms.clone(), feed.clone(), home)
+        mcp::Servers::new(
+            settings,
+            &setup.policies,
+            forms.clone(),
+            feed.clone(),
+            home,
+            Default::default(),
+        )
     });
     let snapshots = tools.is_some() && setup.snapshots;
     let open = opener.is_some();

@@ -235,6 +235,8 @@ impl Host {
         let feed = self.feed.scoped(item.directory);
         let forms = self.forms.scoped(feed.clone());
         let home = tools.as_ref().map(|root| root.home.clone());
+        let clients = before.and_then(|before| before.mcp.as_ref());
+        let clients = clients.map_or_else(Default::default, |servers| servers.clients.clone());
         let mcp = home.map(|home| {
             super::mcp::Servers::new(
                 item.mcp,
@@ -242,6 +244,7 @@ impl Host {
                 forms.clone(),
                 feed.clone(),
                 home,
+                clients,
             )
         });
         let kept = tools.is_some() && item.setup.snapshots;
@@ -459,6 +462,9 @@ impl Host {
         for old in gone.iter().filter_map(|(_, cell)| cell.get()) {
             self.retire(old);
             old.terminals.stop();
+            if let Some(servers) = &old.mcp {
+                servers.clients.close();
+            }
             let shells = old.shells.clone();
             locked(&self.places.leaving).spawn(async move { shells.stop().await });
         }
