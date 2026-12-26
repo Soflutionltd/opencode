@@ -115,11 +115,13 @@ fn upgrade_compaction(item: &mut Value) -> Result<(), Failure> {
     Ok(())
 }
 
-fn render(db: &Store, row: Message) -> Result<Value, Failure> {
-    let mut item: Value = serde_json::from_str(row.data.get()).map_err(|_| unavailable())?;
-    let kind = row.r#type.as_str();
+/// Brings a message, its parts aside, to its present form. What no client knows is left out.
+pub fn shape(kind: &str, item: &mut Value) -> Result<(), Failure> {
     let fields = allowed(kind).ok_or_else(unavailable)?;
-    rename(&mut item, "providerState", "native");
+    rename(item, "providerState", "native");
+    if kind == "compaction" {
+        upgrade_compaction(item)?;
+    }
     item.as_object_mut()
         .ok_or_else(unavailable)?
         .retain(|key, _| {
@@ -128,6 +130,47 @@ fn render(db: &Store, row: Message) -> Result<Value, Failure> {
     if !item["time"]["created"].is_number() {
         return Err(unavailable());
     }
+    // How the model is told of a command is not for clients.
+    if kind == "shell"
+        && let Some(own) = item.get_mut("metadata").and_then(Value::as_object_mut)
+        && own.remove("imported").is_some()
+        && own.is_empty()
+    {
+        item.as_object_mut()
+            .ok_or_else(unavailable)?
+            .remove("metadata");
+    }
+    Ok(())
+}
+
+/// Brings a part of a reply to its present form.
+pub fn shape_part(part: &mut Value) -> Result<(), Failure> {
+    match part["type"].as_str() {
+        Some("text" | "reasoning") => rename(part, "state", "native"),
+        Some("tool") => {
+            rename(part, "providerState", "native");
+            if let Some(Value::Object(values)) = part
+                .as_object_mut()
+                .and_then(|fields| fields.remove("providerResultState"))
+            {
+                if !part["native"].is_object() {
+                    part["native"] = json!({});
+                }
+                part["native"]
+                    .as_object_mut()
+                    .ok_or_else(unavailable)?
+                    .extend(values);
+            }
+        }
+        _ => (),
+    }
+    Ok(())
+}
+
+pub fn render(db: &Store, row: Message) -> Result<Value, Failure> {
+    let mut item: Value = serde_json::from_str(row.data.get()).map_err(|_| unavailable())?;
+    let kind = row.r#type.as_str();
+    shape(kind, &mut item)?;
     item["id"] = row.id.into();
     item["type"] = kind.into();
     match kind {
@@ -154,45 +197,28 @@ fn render(db: &Store, row: Message) -> Result<Value, Failure> {
                 *content = parts;
             }
             for part in content {
-                match part["type"].as_str() {
-                    Some("text" | "reasoning") => rename(part, "state", "native"),
-                    Some("tool") => {
-                        rename(part, "providerState", "native");
-                        if let Some(Value::Object(values)) = part
-                            .as_object_mut()
-                            .and_then(|fields| fields.remove("providerResultState"))
-                        {
-                            if !part["native"].is_object() {
-                                part["native"] = json!({});
-                            }
-                            part["native"]
-                                .as_object_mut()
-                                .ok_or_else(unavailable)?
-                                .extend(values);
-                        }
-                        if matches!(
-                            part["state"]["status"].as_str(),
-                            Some("completed" | "error")
-                        ) && let Some(items) = part
-                            .pointer_mut("/state/content")
-                            .and_then(Value::as_array_mut)
-                        {
-                            for file in items.iter_mut().filter(|file| file["type"] == "file") {
-                                media::restore(db, file, true)?;
-                            }
-                        }
+                shape_part(part)?;
+                if part["type"] == "tool"
+                    && matches!(
+                        part["state"]["status"].as_str(),
+                        Some("completed" | "error")
+                    )
+                    && let Some(items) = part
+                        .pointer_mut("/state/content")
+                        .and_then(Value::as_array_mut)
+                {
+                    for file in items.iter_mut().filter(|file| file["type"] == "file") {
+                        media::restore(db, file, true)?;
                     }
-                    _ => (),
                 }
             }
         }
-        "compaction" => upgrade_compaction(&mut item)?,
         _ => (),
     }
     Ok(item)
 }
 
-fn rows(db: &mut Store, selection: Selection) -> Result<Vec<Message>, Failure> {
+pub fn rows(db: &mut Store, selection: Selection) -> Result<Vec<Message>, Failure> {
     db.message_rows(selection).map_err(|_| unavailable())
 }
 

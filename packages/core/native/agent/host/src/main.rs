@@ -51,6 +51,7 @@ mod skills;
 mod snapshots;
 mod terminal;
 mod titles;
+mod transcripts;
 mod usage;
 mod vcs;
 mod workspace;
@@ -544,6 +545,18 @@ fn router(host: Shared) -> Router {
             )
             .route("/api/session/{session}/compact", post(interactive::compact))
             .route("/api/session/{session}/fork", post(operations::fork))
+            .route(
+                "/api/experimental/session/import",
+                post(transcripts::import).layer(DefaultBodyLimit::max(transcripts::BODY)),
+            )
+            .route(
+                "/api/experimental/session/{session}/export",
+                get(transcripts::export),
+            )
+            .route(
+                "/api/experimental/session/{session}/asset",
+                get(transcripts::assets),
+            )
             .route("/api/session/{session}/move", post(moves::ask))
             .route("/api/session/{session}/diff", get(revert::diff))
             .route(

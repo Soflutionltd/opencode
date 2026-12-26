@@ -30,6 +30,7 @@ pub use spaces::{Page as SpacePage, Query as SpaceQuery};
 #[cfg(test)]
 mod tests;
 pub mod titles;
+pub mod transcripts;
 pub mod transfer;
 pub mod usage;
 pub mod worktrees;

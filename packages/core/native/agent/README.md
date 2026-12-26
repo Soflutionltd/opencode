@@ -441,6 +441,19 @@ offers its own controls. The last connection to come serves a name until it leav
 one of a configured server with the same name, and `/api/mcp` does not list these servers. They stay when a folder is
 read again, where the main server makes them connect once more. Browsers ask for a ticket first, on `…/token`.
 
+### Conversations as files
+
+`GET /api/experimental/session/{id}/export` gives a conversation with all its messages and files, and `?sanitize=true`
+only its form. `POST /api/experimental/session/import` takes one back, also one the main server exported, in any earlier
+format. What was under way is left out. It is refused whole when it is already here or when a message is not one, with
+the place of what is wrong. It can hold 512 MB. Compared with the main server on 31 exchanges.
+
+- A folder that does not exist is refused; the main server takes it.
+- What providers said in private (signed reasoning) is kept and exported, but not sent to them again.
+- A file that only names stored media does not get it.
+
+`GET /api/experimental/session/{id}/asset` answers that assets are off, as the main server does in releases.
+
 ### The browser of the app
 
 The desktop attaches its browser to a conversation with `POST /api/rpc/experimental.browser/attach`, which lasts as long

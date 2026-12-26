@@ -4128,3 +4128,88 @@ async fn the_browser_of_the_app_is_driven_while_it_is_attached() {
     assert!(!saved.exists());
     app.abort();
 }
+
+#[tokio::test]
+async fn a_conversation_leaves_as_a_file_and_comes_back() {
+    const PIXEL: &str = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==";
+    let fixture = scripted_project().await;
+    std::fs::write(fixture.project.join("note.txt"), "a note").unwrap();
+    let server = Server::open(&fixture.home, &fixture.config);
+    let picture = json!({"uri":format!("data:image/png;base64,{PIXEL}"),"name":"dot.png"});
+    fixture.run(vec![("read", json!({"path":"note.txt"}))]);
+    server
+        .post("session", json!({"id":"ses_web","title":"Mine"}))
+        .await;
+    let prompt = json!({"text":"private words","files":[picture]});
+    server.post("session/ses_web/prompt", prompt).await;
+    let before = server.settle("ses_web").await;
+    let path = "experimental/session/ses_web/export";
+    let whole = server.get(path).await;
+    assert_eq!(whole["messages"], before);
+    assert!(whole.to_string().contains(PIXEL));
+    let bare = server
+        .get(&format!("{path}?sanitize=true"))
+        .await
+        .to_string();
+    for word in ["private words", "a note", "note.txt", "dot.png", PIXEL] {
+        assert!(whole.to_string().contains(word), "{word}");
+        assert!(!bare.contains(word), "{word}");
+    }
+
+    let import = async |body: &Value| {
+        let path = "experimental/session/import";
+        server.send("POST", path, body.clone()).await
+    };
+    assert_eq!(import(&whole).await.0, StatusCode::CONFLICT);
+    let mut other = whole.clone();
+    other["info"]["id"] = json!("ses_other");
+    assert_eq!(import(&other).await.0, StatusCode::CONFLICT);
+    let hash = format!(
+        "{:x}",
+        <sha2::Sha256 as sha2::Digest>::digest(
+            base64::Engine::decode(&base64::prelude::BASE64_STANDARD, PIXEL).unwrap()
+        )
+    );
+
+    // A file that names what another conversation stored does not get to see it.
+    let time = json!({"created":1});
+    let called = json!({"type":"tool","id":"c","name":"read","time":time,"state":{"status":"completed","input":{},
+        "content":[{"type":"file","uri":format!("media:{hash}"),"mime":"image/png"}]}});
+    let reply = json!({"id":"msg_spy","type":"assistant","agent":"build","model":whole["info"]["model"],"finish":"stop",
+        "time":{"created":1,"completed":2},"content":[called]});
+    other["messages"] = json!([reply]);
+    assert_eq!(import(&other).await.0, StatusCode::OK);
+    let spied = server.get("session/ses_other/message").await;
+    assert!(!spied.to_string().contains(PIXEL));
+    assert!(spied.to_string().contains("no longer stored"), "{spied}");
+
+    let gone = server.send("DELETE", "session/ses_web", json!({})).await;
+    assert_eq!(gone.0, StatusCode::NO_CONTENT);
+    let mut broken = whole.clone();
+    broken["messages"][0]["files"][0]["data"] = json!("%");
+    let (status, error) = import(&broken).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    let reason = error["message"].as_str().unwrap();
+    assert!(reason.ends_with("/messages/0/files/0/data"), "{reason}");
+    assert_eq!(
+        server.send("GET", "session/ses_web", json!({})).await.0,
+        StatusCode::NOT_FOUND
+    );
+
+    assert_eq!(import(&whole).await.0, StatusCode::OK);
+    assert_eq!(
+        server.get("session/ses_web/message?order=asc").await,
+        before
+    );
+    let info = server.get("session/ses_web").await;
+    for name in ["title", "model", "cost", "tokens", "location", "projectID"] {
+        assert_eq!(info[name], whole["info"][name], "{name}");
+    }
+    server.prompt("ses_web", "and now").await;
+    server.settle("ses_web").await;
+    let told = fixture.log.lock().unwrap().last().unwrap().to_string();
+    assert!(
+        told.contains("private words") && told.contains("a note"),
+        "{told}"
+    );
+}

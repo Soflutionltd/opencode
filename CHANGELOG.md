@@ -2,6 +2,10 @@
 
 Release notes for OpenCode V2, newest first.
 
+## Soflution Desktop 0.0.101 (2026-12-26)
+
+- The Rust service saves conversations as files, with everything or only their form, and takes them back, also those of earlier versions. A damaged file is refused whole, with the place of what is wrong.
+
 ## Soflution Desktop 0.0.100 (2026-12-26)
 
 - The Rust service drives the browser of the app: its 43 tools, its skill, file exchange and connections to the pages, with the same commands and rules as before. What an attached browser allows now ends with it, also after a crash.

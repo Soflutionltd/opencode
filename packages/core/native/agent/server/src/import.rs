@@ -128,6 +128,22 @@ fn assemble(reply: &mut Value, stored: Vec<Value>) -> bool {
     changed
 }
 
+/// Makes a message of the main server one of these. Returns whether anything changed.
+pub(super) fn settle(kind: &str, own: &mut Value, stored: Vec<Value>) -> bool {
+    match kind {
+        "assistant" => assemble(own, stored),
+        "shell" if own["metadata"]["background"] != true => {
+            // Here the model is told of a command by a message beside it, which these do not have.
+            own["metadata"]["imported"] = json!(true);
+            if own["status"] == "running" {
+                own["status"] = json!("killed");
+            }
+            true
+        }
+        _ => false,
+    }
+}
+
 fn translate(db: &Connection) -> Result<()> {
     let mut stored = db.prepare(
         "SELECT data FROM session_part WHERE message_id=? AND session_id=? ORDER BY ordinal",
@@ -147,22 +163,11 @@ fn translate(db: &Connection) -> Result<()> {
     // Rows cannot change under a query that reads them.
     for (id, sid, kind, data) in messages.collect::<Result<Vec<_>>>()? {
         let mut own = decode(&data)?;
-        if kind == "assistant" {
-            let parts = stored
-                .query_map([&id, &sid], |row| row.get::<_, String>(0))?
-                .map(|part| decode(&part?));
-            if !assemble(&mut own, parts.collect::<Result<_>>()?) {
-                continue;
-            }
-        } else {
-            if own["metadata"]["background"] == true {
-                continue;
-            }
-            // Here the model is told of a command by a message beside it, which these do not have.
-            own["metadata"]["imported"] = json!(true);
-            if own["status"] == "running" {
-                own["status"] = json!("killed");
-            }
+        let parts = stored
+            .query_map([&id, &sid], |row| row.get::<_, String>(0))?
+            .map(|part| decode(&part?));
+        if !settle(&kind, &mut own, parts.collect::<Result<_>>()?) {
+            continue;
         }
         write.execute([own.to_string(), id])?;
     }
