@@ -2,6 +2,11 @@
 
 Release notes for OpenCode V2, newest first.
 
+## Soflution Desktop 0.0.71 (2026-12-26)
+
+- List the Codex browser sign-in first when connecting ChatGPT, so a new connection does not have to be named. "Sign in with ChatGPT" stays available below it.
+- Add the Codex browser and device code sign-ins to the isolated Rust service.
+
 ## Soflution Desktop 0.0.70 (2026-12-26)
 
 - Suggest the name ArcCode instead of OpenCode when a new ChatGPT connection is created.

@@ -278,24 +278,27 @@ usual environment variables.
 
 `GET /api/integration` lists the integrations of the configured models, their
 methods and connections. `POST /api/integration/{id}/connect/key` saves a key.
-`POST /api/integration/openai/connect/oauth` starts "Sign in with ChatGPT" and
-returns the page to open. The browser comes back to a temporary loopback port.
+`POST /api/integration/openai/connect/oauth` starts a ChatGPT sign-in and
+returns the page to open: "Codex browser" first, "Codex device code" for a
+browser on another device, or "Sign in with ChatGPT", which asks to name the
+connection. The browser comes back to a loopback port, 1455 or 1457 for Codex.
 Poll the attempt for the result, paste the final address with `/complete` when
 the browser runs elsewhere, or delete the attempt to cancel it. It lasts ten
 minutes. `/api/credential` lists, adds, renames, activates and removes
 accounts, with the main server's routes, shapes and events. Its list includes
 the secrets, as on the main server.
 
-The identity token's signature, issuer, client, nonce and expiry are checked
-before anything is saved. Accounts are stored like the main server's, in clear
+With "Sign in with ChatGPT", the identity token's signature, issuer, client,
+nonce and expiry are checked before anything is saved. Codex tokens go to
+ChatGPT's own endpoint unless `baseURL` is set. Accounts are stored like the main server's, in clear
 in the profile's database, readable by the user only. A token is renewed five
 minutes before it ends, once for all waiting conversations. An interrupted
 conversation or a shutdown does not abandon a renewal. A sign-in ended by
 OpenAI stays selected and asks to connect again, so another account never
-takes over unnoticed. Removing an account signs it out at OpenAI first.
+takes over unnoticed. Removing a "Sign in with ChatGPT" account signs it out at
+OpenAI first. A Codex account is only forgotten here, as on the main server.
 
-Compared with the main server, the older Codex sign-ins, Google and Claude
-subscriptions, other providers' own sign-ins, keys that need a form, command
+Compared with the main server, Google and Claude subscriptions, other providers' own sign-ins, keys that need a form, command
 and external methods and the managed connection policy are missing. Models come
 from the launch configuration instead of the catalog, so a model outside the
 ChatGPT plan is listed and fails when used.

@@ -1,6 +1,11 @@
 //! Direct provider connections. A key arrives over the private launch pipe and stays in memory, or
 //! comes from an account the user connected.
-use super::{Failure, connect::Access, extensions::Tools, generate};
+use super::{
+    Failure,
+    connect::{Access, Plan},
+    extensions::Tools,
+    generate,
+};
 use arccode_server::conversation::Step;
 use axum::http::StatusCode;
 use opencode_ai::transport::{TransportError, middleware_fn};
@@ -76,9 +81,11 @@ static COMPRESSED: LazyLock<Result<Client, ()>> = LazyLock::new(|| {
         .build()
         .map_err(|_| ())
 });
+const CODEX: &str = "https://chatgpt.com/backend-api/codex";
 /// Answers of a ChatGPT account that trying again cannot change.
-const SHARING: [&str; 7] = [
+const FINAL: [&str; 8] = [
     "usage_limit_exceeded",
+    "usage_limit_reached",
     "subscription_sharing_user_not_eligible",
     "subscription_sharing_unsupported_capability",
     "subscription_sharing_route_not_supported",
@@ -117,11 +124,13 @@ impl Remote {
     }
 
     fn model(&self, access: &Access, provider: &str, id: &str) -> Model {
+        let codex = matches!(access.plan, Some(Plan::Codex(_))).then_some(CODEX);
+        let base = self.base.as_deref().or(codex);
         macro_rules! build {
             ($handle:expr) => {{
                 let handle = $handle.api_key(access.key.clone());
-                match &self.base {
-                    Some(base) => handle.base_url(base.clone()),
+                match base {
+                    Some(base) => handle.base_url(base),
                     None => handle,
                 }
                 .model(id)
@@ -181,7 +190,11 @@ impl Remote {
         request: Request,
         mut emit: impl FnMut(&str),
     ) -> Result<AssistantMessage, Failure> {
-        let client = if access.chatgpt { &COMPRESSED } else { &CLIENT };
+        let client = if access.plan.is_some() {
+            &COMPRESSED
+        } else {
+            &CLIENT
+        };
         let client = client
             .as_ref()
             .map_err(|_| rejected(endpoint, "provider"))?;
@@ -190,10 +203,21 @@ impl Remote {
             headers: Some(Timeout::Duration(Duration::from_secs(120))),
             chunk: Some(Timeout::Duration(Duration::from_secs(300))),
         });
-        if let Some(sid) = access.session.as_ref().filter(|_| access.chatgpt) {
-            // ChatGPT finds its prompt cache with these, as with its own client.
-            for name in ["session-id", "thread-id", "x-client-request-id"] {
-                options = options.header(name, sid);
+        // ChatGPT finds its prompt cache with these, as with its own client.
+        let named: &[&str] = match &access.plan {
+            None => &[],
+            Some(Plan::Sharing) => &["session-id", "thread-id", "x-client-request-id"],
+            Some(Plan::Codex(workspace)) => {
+                options = options.header("originator", "opencode");
+                if let Some(workspace) = workspace {
+                    options = options.header("chatgpt-account-id", workspace);
+                }
+                &["session-id"]
+            }
+        };
+        for name in named {
+            if let Some(sid) = &access.session {
+                options = options.header(*name, sid);
             }
         }
         let mut request = request.http(options);
@@ -215,11 +239,11 @@ impl Remote {
                 Err(Stop::Provider(error)) => error,
             };
             let body = error.body().unwrap_or_default();
-            let sharing = SHARING
+            let refusal = FINAL
                 .iter()
-                .find(|code| access.chatgpt && body.contains(**code));
-            if let Some(code) = sharing {
-                let reason = if *code == SHARING[0] {
+                .find(|code| access.plan.is_some() && body.contains(**code));
+            if let Some(code) = refusal {
+                let reason = if code.starts_with("usage_limit") {
                     "quota_exceeded"
                 } else {
                     "invalid_request"

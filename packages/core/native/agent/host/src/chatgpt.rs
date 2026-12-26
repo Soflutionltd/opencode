@@ -1,4 +1,4 @@
-//! Sign in with ChatGPT: the browser sign-in, its tokens and their renewal.
+//! ChatGPT accounts: the Codex sign-ins, Sign in with ChatGPT, their tokens and renewal.
 use arccode_agent_runtime::auth::Exchange;
 use axum::{
     Router,
@@ -17,14 +17,60 @@ use std::{
 };
 use tokio::{net::TcpListener, sync::oneshot};
 
-pub const METHOD: &str = "chatgpt-token-sharing";
 pub const EXPIRED: &str = "This ChatGPT sign-in has expired or was revoked. Connect again.";
 const ISSUER: &str = "https://auth.openai.com";
 const RESOURCE: &str = "https://api.openai.com/v1";
 const SCOPE: &str = "chatgpt.tokens.use.direct";
 /// OpenAI issues a client of its own on the first sign-in and returns it on the callback.
 const REGISTRATION: &str = "dynamic_agent_client";
+/// The client of OpenAI's own Codex, known beforehand, so nobody has to name a connection.
+const CODEX: &str = "app_EMoamEEZ73f0CkXaXp7hrann";
+/// The only addresses OpenAI sends Codex sign-ins back to.
+const PORTS: [u16; 2] = [1455, 1457];
 const LIMIT: Duration = Duration::from_secs(30);
+
+/// How an account signed in, in the order they are offered.
+#[derive(Clone, Copy, PartialEq)]
+pub enum Method {
+    Browser,
+    Device,
+    Sharing,
+}
+
+impl Method {
+    pub const ALL: [Self; 3] = [Self::Browser, Self::Device, Self::Sharing];
+
+    pub fn id(self) -> &'static str {
+        match self {
+            Self::Browser => "chatgpt-browser",
+            Self::Device => "chatgpt-headless",
+            Self::Sharing => "chatgpt-token-sharing",
+        }
+    }
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Browser => "Codex browser",
+            Self::Device => "Codex device code",
+            Self::Sharing => "Sign in with ChatGPT",
+        }
+    }
+
+    pub fn find(id: &str) -> Option<Self> {
+        Self::ALL.into_iter().find(|method| method.id() == id)
+    }
+
+    pub fn of(account: &Value) -> Option<Self> {
+        Self::find(account["methodID"].as_str()?)
+    }
+
+    fn token(self) -> &'static str {
+        match self {
+            Self::Sharing => "/api/accounts/oauth/token",
+            _ => "/oauth/token",
+        }
+    }
+}
 
 pub fn now() -> i64 {
     chrono::Utc::now().timestamp_millis()
@@ -48,41 +94,66 @@ impl Issuer {
         }
     }
 
-    async fn post(&self, path: &str, form: &[(&str, &str)]) -> Result<(u16, Vec<u8>), String> {
+    async fn post(&self, path: &str, form: &[(&str, &str)]) -> Result<(u16, Value), String> {
         let body = url::form_urlencoded::Serializer::new(String::new())
             .extend_pairs(form)
             .finish();
+        self.send(path, "application/x-www-form-urlencoded", body)
+            .await
+    }
+
+    async fn send(&self, path: &str, kind: &str, body: String) -> Result<(u16, Value), String> {
         let agent = concat!("opencode/arccode/", env!("CARGO_PKG_VERSION"), "/arccode");
         let exchange = Exchange::default();
         let url = self.url(path);
-        let request = exchange.post(&url, agent, "application/x-www-form-urlencoded", body);
+        let request = exchange.post(&url, agent, kind, body);
         let reply = tokio::time::timeout(LIMIT, request)
             .await
             .map_err(|_| "Authorization request timed out")??;
-        Ok((reply.status, reply.body))
+        Ok((
+            reply.status,
+            serde_json::from_slice(&reply.body).unwrap_or_default(),
+        ))
     }
 }
 
-/// A sign-in the browser is about to finish.
+/// A sign-in waiting for the user.
 pub struct SignIn {
     pub url: String,
-    pub callback: Callback,
-    pub received: oneshot::Receiver<Received>,
-    listener: TcpListener,
-    issuer: Issuer,
-    client: Option<String>,
-    redirect: String,
-    verifier: String,
-    nonce: String,
+    pub instructions: String,
+    /// Takes the final address when the browser cannot reach this computer.
+    pub callback: Option<Callback>,
+    flow: Flow,
+}
+
+enum Flow {
+    Browser {
+        pending: Box<Pending>,
+        listener: TcpListener,
+        callback: Callback,
+        received: oneshot::Receiver<Received>,
+    },
+    Device {
+        issuer: Issuer,
+        id: String,
+        code: String,
+        interval: Duration,
+    },
+}
+
+pub enum Outcome {
+    Account(Value),
+    Failed(String),
+    Expired,
 }
 
 /// What the browser brought back, and where its page waits for the outcome.
-pub struct Received {
-    pub answer: Result<Grant, String>,
-    pub page: Option<oneshot::Sender<Result<(), String>>>,
+struct Received {
+    answer: Result<Grant, String>,
+    page: Option<oneshot::Sender<Result<(), String>>>,
 }
 
-pub struct Grant {
+struct Grant {
     code: String,
     client: Option<String>,
 }
@@ -185,91 +256,243 @@ fn page(error: Option<&str>) -> Response {
     (status, headers, Html(body)).into_response()
 }
 
+async fn bind(port: u16) -> Result<TcpListener, std::io::Error> {
+    TcpListener::bind((std::net::Ipv4Addr::LOCALHOST, port)).await
+}
+
+/// Another Codex sign-in may hold the port: it is asked to give up first, as Codex does.
+async fn codex_listener() -> Result<TcpListener, String> {
+    for port in PORTS {
+        for attempt in 0..10 {
+            match bind(port).await {
+                Ok(listener) => return Ok(listener),
+                Err(error) if error.kind() == std::io::ErrorKind::AddrInUse => {}
+                Err(_) => return Err("Cannot listen for the browser".into()),
+            }
+            if attempt == 0 && port == PORTS[0] {
+                let cancel = reqwest::Client::new()
+                    .get(format!("http://localhost:{port}/cancel"))
+                    .timeout(Duration::from_secs(2));
+                let _ = cancel.send().await;
+            }
+            tokio::time::sleep(Duration::from_millis(200)).await;
+        }
+    }
+    Err("OpenAI browser login needs local port 1455 or 1457, but both are already in use. Stop the processes using those ports or choose Codex device code, then try again.".into())
+}
+
 impl SignIn {
-    /// `expired` is the account to reconnect. Any other sign-in adds one, with a client of its own.
+    /// `expired` is the account to reconnect. Any other sign-in adds one.
     pub async fn start(
         issuer: Issuer,
+        method: Method,
         computer: &str,
         expired: Option<&Value>,
     ) -> Result<Self, String> {
-        let listener = TcpListener::bind((std::net::Ipv4Addr::LOCALHOST, 0))
-            .await
-            .map_err(|_| "Cannot listen for the browser")?;
+        if method == Method::Device {
+            return Self::device(issuer).await;
+        }
+        let codex = method == Method::Browser;
+        let listener = if codex && issuer.0.is_none() {
+            codex_listener().await?
+        } else {
+            bind(0).await.map_err(|_| "Cannot listen for the browser")?
+        };
         let port = listener.local_addr().map_err(|_| "Cannot listen")?.port();
-        let redirect = format!("http://127.0.0.1:{port}/auth/callback");
+        let name = if codex { "localhost" } else { "127.0.0.1" };
+        let redirect = format!("http://{name}:{port}/auth/callback");
         let (state, nonce, verifier) = (random()?, random()?, random()?);
         let challenge = URL_SAFE_NO_PAD.encode(Sha256::digest(&verifier));
+        let expired = expired.filter(|value| Method::of(value) == Some(method));
         let field = |name: &str| expired.and_then(|value| value["metadata"][name].as_str());
-        let client = field("clientID").map(str::to_owned);
-        let scope = format!("openid profile email offline_access resource.invoke {SCOPE}");
+        let client = if codex {
+            Some(CODEX.to_owned())
+        } else {
+            field("clientID").map(str::to_owned)
+        };
         let mut query = url::form_urlencoded::Serializer::new(String::new());
         query.append_pair("client_id", client.as_deref().unwrap_or(REGISTRATION));
-        if client.is_none() {
-            query.append_pair("agent_name_hint", "ArcCode");
-        }
-        query.append_pair("ext_agent_host_id", computer);
-        if let Some(email) = field("email") {
-            query.append_pair("login_hint", email);
-        }
-        for (name, value) in [
+        query.extend_pairs([
             ("response_type", "code"),
             ("redirect_uri", &redirect),
-            ("scope", &scope),
-            ("resource", RESOURCE),
             ("state", &state),
-            ("nonce", &nonce),
             ("code_challenge_method", "S256"),
             ("code_challenge", &challenge),
-        ] {
-            query.append_pair(name, value);
+        ]);
+        let identity = "openid profile email offline_access";
+        if codex {
+            query.extend_pairs([
+                ("scope", identity),
+                ("id_token_add_organizations", "true"),
+                ("codex_cli_simplified_flow", "true"),
+                ("originator", "opencode"),
+            ]);
+        } else {
+            let scope = format!("{identity} resource.invoke {SCOPE}");
+            query.extend_pairs([
+                ("scope", scope.as_str()),
+                ("resource", RESOURCE),
+                ("nonce", &nonce),
+                ("ext_agent_host_id", computer),
+            ]);
+            if client.is_none() {
+                query.append_pair("agent_name_hint", "ArcCode");
+            }
+            if let Some(email) = field("email") {
+                query.append_pair("login_hint", email);
+            }
         }
-        let path = format!("/api/accounts/authorize?{}", query.finish());
+        let path = if codex {
+            "/oauth/authorize"
+        } else {
+            "/api/accounts/authorize"
+        };
+        let url = issuer.url(&format!("{path}?{}", query.finish()));
         let (send, received) = oneshot::channel();
+        let callback = Callback {
+            state: state.into(),
+            send: Arc::new(Mutex::new(Some(send))),
+        };
         Ok(Self {
-            url: issuer.url(&path),
-            callback: Callback {
-                state: state.into(),
-                send: Arc::new(Mutex::new(Some(send))),
+            url,
+            instructions:
+                "Complete authorization in your browser. This window will close automatically."
+                    .into(),
+            callback: Some(callback.clone()),
+            flow: Flow::Browser {
+                pending: Box::new(Pending {
+                    issuer,
+                    method,
+                    client,
+                    redirect,
+                    verifier,
+                    nonce,
+                }),
+                listener,
+                callback,
+                received,
             },
-            received,
-            listener,
-            issuer,
-            client,
-            redirect,
-            verifier,
-            nonce,
         })
     }
 
-    /// Serves the browser until `finish` has settled the sign-in and its page is delivered.
-    pub async fn serve(self, finish: impl AsyncFnOnce(Pending, oneshot::Receiver<Received>)) {
-        let app = Router::new()
-            .route("/auth/callback", get(redirected))
-            .with_state(self.callback);
-        let (done, stop) = oneshot::channel::<()>();
-        let serving = std::future::IntoFuture::into_future(
-            axum::serve(self.listener, app).with_graceful_shutdown(async move {
-                let _ = stop.await;
-            }),
-        );
-        let pending = Pending {
-            issuer: self.issuer,
-            client: self.client,
-            redirect: self.redirect,
-            verifier: self.verifier,
-            nonce: self.nonce,
+    async fn device(issuer: Issuer) -> Result<Self, String> {
+        let body = json!({"client_id":CODEX}).to_string();
+        let path = "/api/accounts/deviceauth/usercode";
+        let (status, reply) = issuer.send(path, "application/json", body).await?;
+        if status != 200 {
+            return Err(format!("Request failed: {status}"));
+        }
+        let text = |name: &str| reply[name].as_str().map(str::to_owned);
+        let missing = "OpenAI did not return a device code";
+        let code = text("user_code").ok_or(missing)?;
+        let interval = &reply["interval"];
+        let seconds = interval
+            .as_u64()
+            .or_else(|| interval.as_str()?.parse().ok())
+            .unwrap_or(5);
+        Ok(Self {
+            url: issuer.url("/codex/device"),
+            instructions: format!("Enter code: {code}"),
+            callback: None,
+            flow: Flow::Device {
+                id: text("device_auth_id").ok_or(missing)?,
+                code,
+                interval: Duration::from_secs(seconds.clamp(1, 60)),
+                issuer,
+            },
+        })
+    }
+
+    /// Waits for the user, gives the account to `save` and shows its result in the browser.
+    pub async fn run(self, limit: Duration, save: impl AsyncFnOnce(Outcome) -> Result<(), String>) {
+        let judge = |result| match result {
+            Ok(value) => Outcome::Account(value),
+            Err(reason) => Outcome::Failed(reason),
         };
-        let settle = async move {
-            finish(pending, self.received).await;
-            let _ = done.send(());
-            tokio::time::sleep(Duration::from_secs(5)).await;
-        };
-        tokio::select! { _=serving=>{}, ()=settle=>{} }
+        match self.flow {
+            Flow::Device {
+                issuer,
+                id,
+                code,
+                interval,
+            } => {
+                let outcome = tokio::time::timeout(limit, poll(issuer, &id, &code, interval)).await;
+                let _ = save(outcome.map_or(Outcome::Expired, judge)).await;
+            }
+            Flow::Browser {
+                pending,
+                listener,
+                callback,
+                received,
+            } => {
+                let app = Router::new()
+                    .route("/auth/callback", get(redirected))
+                    .with_state(callback);
+                let (done, stop) = oneshot::channel::<()>();
+                let serving = std::future::IntoFuture::into_future(
+                    axum::serve(listener, app).with_graceful_shutdown(async move {
+                        let _ = stop.await;
+                    }),
+                );
+                let settle = async move {
+                    match tokio::time::timeout(limit, received).await {
+                        Ok(Ok(Received { answer, page })) => {
+                            let value = match answer {
+                                Ok(grant) => pending.exchange(grant).await,
+                                Err(reason) => Err(reason),
+                            };
+                            let result = save(judge(value)).await;
+                            if let Some(page) = page {
+                                let _ = page.send(result);
+                            }
+                        }
+                        Ok(Err(_)) => {
+                            let _ = save(Outcome::Failed("Authorization failed".into())).await;
+                        }
+                        Err(_) => {
+                            let _ = save(Outcome::Expired).await;
+                        }
+                    }
+                    let _ = done.send(());
+                    // Time for the page to reach the browser.
+                    tokio::time::sleep(Duration::from_secs(5)).await;
+                };
+                tokio::select! { _=serving=>{}, ()=settle=>{} }
+            }
+        }
     }
 }
 
-pub struct Pending {
+/// Asks until the user typed the code on OpenAI's page.
+async fn poll(issuer: Issuer, id: &str, code: &str, interval: Duration) -> Result<Value, String> {
+    let body = json!({"device_auth_id":id,"user_code":code}).to_string();
+    let path = "/api/accounts/deviceauth/token";
+    loop {
+        let (status, reply) = issuer.send(path, "application/json", body.clone()).await?;
+        match status {
+            200 => {
+                let text = |name: &str| reply[name].as_str().map(str::to_owned);
+                let missing = "OpenAI did not return an authorization";
+                let pending = Pending {
+                    redirect: issuer.url("/deviceauth/callback"),
+                    issuer,
+                    method: Method::Device,
+                    client: Some(CODEX.into()),
+                    verifier: text("code_verifier").ok_or(missing)?,
+                    nonce: String::new(),
+                };
+                let code = text("authorization_code").ok_or(missing)?;
+                return pending.exchange(Grant { code, client: None }).await;
+            }
+            403 | 404 => tokio::time::sleep(interval + Duration::from_secs(3)).await,
+            _ => return Err(format!("Device authorization failed: {status}")),
+        }
+    }
+}
+
+struct Pending {
     issuer: Issuer,
+    method: Method,
     client: Option<String>,
     redirect: String,
     verifier: String,
@@ -278,7 +501,7 @@ pub struct Pending {
 
 impl Pending {
     /// Trades what the browser brought back for an account.
-    pub async fn exchange(&self, grant: Grant) -> Result<Value, String> {
+    async fn exchange(&self, grant: Grant) -> Result<Value, String> {
         // A repeated consent may omit the client.
         if let (Some(saved), Some(returned)) = (&self.client, &grant.client)
             && saved != returned
@@ -292,20 +515,30 @@ impl Pending {
             .clone()
             .or(grant.client)
             .ok_or("ChatGPT sign-in did not return a client ID. Connect again.")?;
-        let form = [
+        let mut form = vec![
             ("grant_type", "authorization_code"),
             ("client_id", &client),
             ("code", &grant.code),
             ("code_verifier", &self.verifier),
             ("redirect_uri", &self.redirect),
-            ("resource", RESOURCE),
         ];
-        let (status, body) = self.issuer.post("/api/accounts/oauth/token", &form).await?;
+        if self.method == Method::Sharing {
+            form.push(("resource", RESOURCE));
+        }
+        let (status, tokens) = self.issuer.post(self.method.token(), &form).await?;
         if status != 200 {
             return Err(format!("Request failed: {status}"));
         }
-        let tokens: Value =
-            serde_json::from_slice(&body).map_err(|_| "ChatGPT sign-in was not understood")?;
+        let metadata = if self.method == Method::Sharing {
+            self.identity(&tokens, &client).await?
+        } else {
+            json!({})
+        };
+        account(&tokens, self.method, metadata, None)
+            .ok_or_else(|| "ChatGPT sign-in did not return its tokens.".into())
+    }
+
+    async fn identity(&self, tokens: &Value, client: &str) -> Result<Value, String> {
         let scopes = tokens["scope"].as_str().unwrap_or_default();
         if !scopes.split(' ').any(|scope| scope == SCOPE) {
             return Err("ChatGPT sign-in finished without token sharing. Sign in again and allow token sharing, or connect OpenAI with an API key.".into());
@@ -314,15 +547,14 @@ impl Pending {
             .as_str()
             .ok_or("ChatGPT sign-in did not return an ID token.")?;
         let email = self
-            .verify(token, &client)
+            .verify(token, client)
             .await
             .ok_or("ChatGPT sign-in returned an invalid ID token.")?;
         let mut metadata = json!({"clientID":client});
         if let Some(email) = email {
             metadata["email"] = json!(email);
         }
-        account(&tokens, metadata, None)
-            .ok_or_else(|| "ChatGPT sign-in did not return its tokens.".into())
+        Ok(metadata)
     }
 
     async fn verify(&self, token: &str, client: &str) -> Option<Option<String>> {
@@ -384,14 +616,38 @@ fn valid(claims: &Value, client: &str, nonce: &str, now: i64) -> bool {
         && (claims["nbf"].is_null() || claims["nbf"].as_f64().is_some_and(|at| at <= now as f64))
 }
 
-fn account(tokens: &Value, mut metadata: Value, previous: Option<&str>) -> Option<Value> {
+/// The ChatGPT workspace a Codex token is for. It only routes requests, so it is read unchecked.
+fn workspace(tokens: &Value) -> Option<String> {
+    ["id_token", "access_token"].iter().find_map(|name| {
+        let part = tokens[name].as_str()?.split('.').nth(1)?;
+        let claims: Value = serde_json::from_slice(&URL_SAFE_NO_PAD.decode(part).ok()?).ok()?;
+        [
+            &claims["chatgpt_account_id"],
+            &claims["https://api.openai.com/auth"]["chatgpt_account_id"],
+            &claims["organizations"][0]["id"],
+        ]
+        .into_iter()
+        .find_map(|id| id.as_str().map(str::to_owned))
+    })
+}
+
+fn account(
+    tokens: &Value,
+    method: Method,
+    mut metadata: Value,
+    previous: Option<&str>,
+) -> Option<Value> {
     let text = |name: &str| tokens[name].as_str().filter(|text| !text.is_empty());
     let lifetime = tokens["expires_in"].as_i64().unwrap_or(3600).max(0);
-    if let Some(scope) = tokens["scope"].as_str() {
+    if method != Method::Sharing {
+        if let Some(id) = workspace(tokens) {
+            metadata["accountID"] = json!(id);
+        }
+    } else if let Some(scope) = tokens["scope"].as_str() {
         metadata["scopes"] = scope.split(' ').filter(|item| !item.is_empty()).collect();
     }
     Some(
-        json!({"type":"oauth","methodID":METHOD,"access":text("access_token")?,
+        json!({"type":"oauth","methodID":method.id(),"access":text("access_token")?,
         "refresh":text("refresh_token").or(previous)?,"expires":now()+lifetime*1000,"metadata":metadata}),
     )
 }
@@ -403,31 +659,47 @@ pub enum Renewal {
     Failed(String),
 }
 
+/// Codex refuses a finished sign-in with one of these instead of `invalid_grant`.
+const ENDED: [&str; 3] = [
+    "refresh_token_expired",
+    "refresh_token_reused",
+    "refresh_token_invalidated",
+];
+
 /// Sends the renewal once: its token works a single time, so a lost answer is never asked again.
-pub async fn renew(issuer: &Issuer, value: &Value) -> Renewal {
+pub async fn renew(issuer: &Issuer, method: Method, value: &Value) -> Renewal {
     let refresh = value["refresh"].as_str().unwrap_or_default();
-    let Some(client) = value["metadata"]["clientID"].as_str() else {
+    let sharing = method == Method::Sharing;
+    let client = if sharing {
+        value["metadata"]["clientID"].as_str()
+    } else {
+        Some(CODEX)
+    };
+    let Some(client) = client else {
         return Renewal::Refused;
     };
-    let form = [
+    let mut form = vec![
         ("grant_type", "refresh_token"),
         ("client_id", client),
         ("refresh_token", refresh),
-        ("resource", RESOURCE),
     ];
-    let (status, body) = match issuer.post("/api/accounts/oauth/token", &form).await {
+    if sharing {
+        form.push(("resource", RESOURCE));
+    }
+    let (status, body) = match issuer.post(method.token(), &form).await {
         Ok(reply) => reply,
         Err(reason) => return Renewal::Failed(reason),
     };
-    let body: Value = serde_json::from_slice(&body).unwrap_or_default();
     if status != 200 {
-        return if body["error"] == "invalid_grant" {
+        let code = body["error"]["code"].as_str().unwrap_or_default();
+        return if body["error"] == "invalid_grant" || ENDED.contains(&code) {
             Renewal::Refused
         } else {
             Renewal::Failed(format!("Request failed: {status}"))
         };
     }
-    account(&body, value["metadata"].clone(), Some(refresh)).map_or_else(
+    let metadata = value["metadata"].as_object().cloned().unwrap_or_default();
+    account(&body, method, metadata.into(), Some(refresh)).map_or_else(
         || Renewal::Failed("ChatGPT did not return its tokens".into()),
         Renewal::Renewed,
     )
@@ -480,7 +752,7 @@ mod tests {
 
     #[tokio::test]
     async fn a_redirect_counts_once_and_only_for_its_own_sign_in() {
-        let sign_in = SignIn::start(Issuer::default(), "urn:uuid:a", None)
+        let sign_in = SignIn::start(Issuer::default(), Method::Sharing, "urn:uuid:a", None)
             .await
             .unwrap();
         let url = url::Url::parse(&sign_in.url).unwrap();
@@ -488,20 +760,19 @@ mod tests {
         assert_eq!(url.host_str(), Some("auth.openai.com"));
         assert_eq!(query["client_id"], REGISTRATION);
         let redirect = &query["redirect_uri"];
-        assert!(sign_in.callback.paste("code").is_err());
-        assert!(
-            sign_in
-                .callback
-                .paste(&format!("{redirect}?state=other&code=a"))
-                .is_err()
-        );
+        let callback = sign_in.callback.unwrap();
+        assert!(callback.paste("code").is_err());
+        let other = format!("{redirect}?state=other&code=a");
+        assert!(callback.paste(&other).is_err());
         let own = format!("{redirect}?state={}", query["state"]);
-        assert!(sign_in.callback.paste(&own).is_err());
-        sign_in
-            .callback
+        assert!(callback.paste(&own).is_err());
+        callback
             .paste(&format!("{own}&code=a&client_id=b"))
             .unwrap();
-        let grant = sign_in.received.await.unwrap().answer.unwrap();
+        let Flow::Browser { received, .. } = sign_in.flow else {
+            unreachable!()
+        };
+        let grant = received.await.unwrap().answer.ok().unwrap();
         assert_eq!((&*grant.code, grant.client.as_deref()), ("a", Some("b")));
     }
 }

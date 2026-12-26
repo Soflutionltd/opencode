@@ -1,7 +1,7 @@
 //! Connecting providers: keys, the ChatGPT sign-in and the accounts they save.
 use super::{
     Failure, Host, Reply, Shared,
-    chatgpt::{self, Issuer, Received, Renewal, SignIn},
+    chatgpt::{self, Issuer, Method, Outcome, Renewal, SignIn},
     failure,
     generate::Endpoint,
     invalid,
@@ -47,7 +47,7 @@ struct Attempt {
     integration: String,
     created: i64,
     status: Status,
-    callback: chatgpt::Callback,
+    callback: Option<chatgpt::Callback>,
     task: AbortHandle,
 }
 
@@ -144,7 +144,7 @@ fn rejected(value: &Value) -> bool {
 fn usable(value: &Value) -> bool {
     match value["type"].as_str() {
         Some("key") => true,
-        Some("oauth") => value["methodID"] == chatgpt::METHOD && !rejected(value),
+        Some("oauth") => Method::of(value).is_some() && !rejected(value),
         _ => false,
     }
 }
@@ -188,7 +188,8 @@ fn describe(integration: &str, chatgpt: bool, saved: &[Credential]) -> Value {
         methods.push(json!({"type":"env","names":names}));
     }
     if chatgpt {
-        methods.push(json!({"id":chatgpt::METHOD,"type":"oauth","label":"Sign in with ChatGPT"}));
+        let offered = Method::ALL.map(|m| json!({"id":m.id(),"type":"oauth","label":m.label()}));
+        methods.extend(offered);
     }
     let own = saved.iter().rev();
     let own = own.filter(|item| item.integration == integration);
@@ -354,9 +355,10 @@ pub async fn sign_in(
     Json(input): Json<SignInInput>,
 ) -> Reply {
     let directory = scope.select(&host)?.feed.directory.clone();
-    if !known(&host, &integration)? || input.method != chatgpt::METHOD {
-        return Err(refused("Unknown sign-in method"));
-    }
+    let chatgpt = known(&host, &integration)?;
+    let method = Method::find(&input.method)
+        .filter(|_| chatgpt)
+        .ok_or_else(|| refused("Unknown sign-in method"))?;
     let wanted = integration.clone();
     let mut bytes = [0; 16];
     getrandom::fill(&mut bytes).map_err(|_| unavailable())?;
@@ -381,14 +383,21 @@ pub async fn sign_in(
         })
         .await?;
     let expired = active.map(|item| item.value).filter(rejected);
-    let started = SignIn::start(host.accounts.issuer.clone(), &computer, expired.as_ref())
-        .await
-        .map_err(|reason| refused(&reason))?;
+    let started = SignIn::start(
+        host.accounts.issuer.clone(),
+        method,
+        &computer,
+        expired.as_ref(),
+    )
+    .await
+    .map_err(|reason| refused(&reason))?;
     let key = super::interactive::key(None, "con")?;
     let created = chatgpt::now();
-    let data = json!({"attemptID":key,"url":started.url,"mode":"auto","paste":true,
-        "instructions":"Complete authorization in your browser. This window will close automatically.",
+    let mut data = json!({"attemptID":key,"url":started.url,"mode":"auto","instructions":started.instructions,
         "time":{"created":created,"expires":created+LIFETIME}});
+    if started.callback.is_some() {
+        data["paste"] = json!(true);
+    }
     let callback = started.callback.clone();
     // The attempt is listed before its task can look for it.
     let mut attempts = lock(&host.accounts.attempts);
@@ -423,30 +432,27 @@ async fn attempt(
     started: SignIn,
 ) {
     let accounts = &host.accounts;
+    let limit = Duration::from_millis(LIFETIME as u64);
     started
-        .serve(async |pending, received| {
-            let limit = Duration::from_millis(LIFETIME as u64);
-            let Ok(received) = tokio::time::timeout(limit, received).await else {
-                return accounts.settle(&key, Status::Expired);
+        .run(limit, async |outcome| {
+            let result = match outcome {
+                Outcome::Account(value) => {
+                    accounts.settle(&key, Status::Saving);
+                    let saving = host.save(integration, label, value, true).await;
+                    saving.map_err(|_| "The account could not be saved".to_owned())
+                }
+                Outcome::Failed(reason) => Err(reason),
+                Outcome::Expired => {
+                    accounts.settle(&key, Status::Expired);
+                    return Err("The sign-in expired".into());
+                }
             };
-            let Ok(Received { answer, page }) = received else {
-                return accounts.settle(&key, Status::Failed("Authorization failed".into()));
-            };
-            let result = async {
-                let value = pending.exchange(answer?).await?;
-                accounts.settle(&key, Status::Saving);
-                let saving = host.save(integration, label, value, true).await;
-                saving.map_err(|_| "The account could not be saved".to_owned())
-            }
-            .await;
             let status = match &result {
                 Ok(()) => Status::Complete,
                 Err(reason) => Status::Failed(reason.clone()),
             };
             accounts.settle(&key, status);
-            if let Some(page) = page {
-                let _ = page.send(result);
-            }
+            result
         })
         .await;
     tokio::time::sleep(KEPT).await;
@@ -504,14 +510,14 @@ pub async fn complete(
         .get(&key)
         .filter(|item| item.integration == integration)
         .ok_or_else(|| attempt_missing(&integration, &key))?;
-    if found.status == Status::Pending {
+    if let (Status::Pending, Some(callback)) = (&found.status, &found.callback) {
         let text = input.code.ok_or_else(|| {
             Failure(
                 StatusCode::BAD_REQUEST,
                 json!({"_tag":"InvalidRequestError","message":"Authorization code is required","kind":"integration_code_required"}),
             )
         })?;
-        found.callback.paste(&text).map_err(refused)?;
+        callback.paste(&text).map_err(refused)?;
     }
     Ok(StatusCode::NO_CONTENT)
 }
@@ -658,7 +664,7 @@ pub async fn remove(
         let Some(found) = found else {
             return Ok(());
         };
-        if found.value["methodID"] == chatgpt::METHOD {
+        if Method::of(&found.value) == Some(Method::Sharing) {
             chatgpt::revoke(&owner.accounts.issuer, &found.value).await;
         }
         let id = key.clone();
@@ -674,11 +680,17 @@ pub async fn remove(
     Ok(StatusCode::NO_CONTENT)
 }
 
+pub enum Plan {
+    Sharing,
+    /// Codex requests name the workspace they are for.
+    Codex(Option<String>),
+}
+
 /// What a model request authenticates with.
 pub struct Access {
     pub key: Secret,
-    /// The key is a ChatGPT account's token rather than an API key.
-    pub chatgpt: bool,
+    /// Set when the key is a ChatGPT account's token rather than an API key.
+    pub plan: Option<Plan>,
     /// The conversation asking, unless the request stands alone.
     pub session: Option<String>,
 }
@@ -689,9 +701,9 @@ pub async fn access(
     remote: &Remote,
     session: Option<&str>,
 ) -> Result<Access, Failure> {
-    let ready = |key: &str, chatgpt| Access {
+    let ready = |key: &str, plan| Access {
         key: Secret::new(key),
-        chatgpt,
+        plan,
         session: session.map(str::to_owned),
     };
     let fail = |message: &str| {
@@ -702,7 +714,7 @@ pub async fn access(
     };
     let Some(integration) = &remote.integration else {
         let key = remote.key.as_ref().ok_or_else(unavailable)?;
-        return Ok(ready(key.expose(), false));
+        return Ok(ready(key.expose(), None));
     };
     let saved = saved(host).await?;
     let Some(account) = saved
@@ -712,13 +724,14 @@ pub async fn access(
         return variables(integration)
             .iter()
             .find_map(|name| set(name))
-            .map(|key| ready(&key, false))
+            .map(|key| ready(&key, None))
             .ok_or_else(|| fail(&format!("Connect {} first", name(integration))));
     };
     let value = &account.value;
-    match value["type"].as_str() {
-        Some("key") => Ok(ready(value["key"].as_str().unwrap_or_default(), false)),
-        Some("oauth") if value["methodID"] == chatgpt::METHOD && remote.responses() => {
+    let method = Method::of(value).filter(|_| remote.responses());
+    match (value["type"].as_str(), method) {
+        (Some("key"), _) => Ok(ready(value["key"].as_str().unwrap_or_default(), None)),
+        (Some("oauth"), Some(method)) => {
             let value = if due(value) {
                 let worker = host.clone();
                 let work = renew(worker, account.id);
@@ -730,7 +743,15 @@ pub async fn access(
             if rejected(&value) {
                 return Err(fail(chatgpt::EXPIRED));
             }
-            Ok(ready(value["access"].as_str().unwrap_or_default(), true))
+            let plan = if method == Method::Sharing {
+                Plan::Sharing
+            } else {
+                Plan::Codex(value["metadata"]["accountID"].as_str().map(str::to_owned))
+            };
+            Ok(ready(
+                value["access"].as_str().unwrap_or_default(),
+                Some(plan),
+            ))
         }
         _ => Err(fail("This kind of account is not supported yet")),
     }
@@ -757,7 +778,10 @@ async fn renew(host: Shared, key: String) -> Result<Result<Value, String>, Failu
     if !due(&before) {
         return Ok(Ok(before));
     }
-    let after = match chatgpt::renew(&host.accounts.issuer, &before).await {
+    let Some(method) = Method::of(&before) else {
+        return Ok(Err("This account changed. Send your message again.".into()));
+    };
+    let after = match chatgpt::renew(&host.accounts.issuer, method, &before).await {
         Renewal::Renewed(value) => value,
         // Kept without its tokens, so no other account takes over unnoticed.
         Renewal::Refused => {

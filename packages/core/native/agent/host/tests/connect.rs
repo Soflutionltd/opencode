@@ -21,6 +21,8 @@ use std::{
 
 const PASSWORD: &str = "fixture-launch-password-0123456789abcdef";
 
+const SHARING: &str = "chatgpt-token-sharing";
+
 struct Openai {
     signer: RsaKeyPair,
     nonce: Mutex<String>,
@@ -59,7 +61,8 @@ impl Openai {
             part(json!({"alg":"RS256","kid":"one"})),
             part(
                 json!({"iss":"https://auth.openai.com","aud":client,"sub":"user","exp":end,
-                "nonce":*self.nonce.lock().unwrap(),"email":"user@example.com"})
+                "nonce":*self.nonce.lock().unwrap(),"email":"user@example.com",
+                "https://api.openai.com/auth":{"chatgpt_account_id":"workspace"}})
             )
         );
         let mut signature = vec![0; self.signer.public().modulus_len()];
@@ -109,6 +112,19 @@ async fn token(State(openai): State<Shared>, body: String) -> Response {
     Json(reply).into_response()
 }
 
+async fn device_code(Json(body): Json<Value>) -> Json<Value> {
+    assert!(body["client_id"].is_string());
+    Json(json!({"device_auth_id":"device","user_code":"ABCD-1234","interval":"1"}))
+}
+
+async fn device_token(Json(body): Json<Value>) -> Json<Value> {
+    assert_eq!(
+        body,
+        json!({"device_auth_id":"device","user_code":"ABCD-1234"})
+    );
+    Json(json!({"authorization_code":"typed","code_verifier":"theirs"}))
+}
+
 async fn revoke(State(openai): State<Shared>, body: String) -> StatusCode {
     let form = url::form_urlencoded::parse(body.as_bytes()).into_owned();
     openai.grants.lock().unwrap().push(form.collect());
@@ -125,6 +141,9 @@ async fn responses(State(openai): State<Shared>, headers: HeaderMap, body: Bytes
     let mut body: Value = serde_json::from_slice(&body).unwrap();
     if let Some(session) = headers.get("session-id") {
         body["session"] = json!(session.to_str().unwrap());
+    }
+    if let Some(workspace) = headers.get("chatgpt-account-id") {
+        body["workspace"] = json!(workspace.to_str().unwrap());
     }
     let limited = body.to_string().contains("too much");
     let bearer = headers[header::AUTHORIZATION].to_str().unwrap().to_owned();
@@ -226,14 +245,18 @@ impl Server {
     }
 
     /// Starts a sign-in and returns it with the address the browser would be sent back to.
-    async fn sign_in(&self, openai: &Shared) -> (String, HashMap<String, String>, String) {
+    async fn sign_in(
+        &self,
+        openai: &Shared,
+        method: &str,
+    ) -> (String, HashMap<String, String>, String) {
         let path = "integration/openai/connect/oauth";
-        let input = json!({"methodID":"chatgpt-token-sharing"});
+        let input = json!({"methodID":method});
         let (status, body) = self.send("POST", path, input).await;
         assert_eq!(status, StatusCode::OK, "{body}");
         let url = url::Url::parse(body["data"]["url"].as_str().unwrap()).unwrap();
         let query: HashMap<_, _> = url.query_pairs().into_owned().collect();
-        *openai.nonce.lock().unwrap() = query["nonce"].clone();
+        *openai.nonce.lock().unwrap() = query.get("nonce").cloned().unwrap_or_default();
         let back = format!("{}?state={}", query["redirect_uri"], query["state"]);
         let key = body["data"]["attemptID"].as_str().unwrap();
         (format!("{path}/{key}"), query, back)
@@ -270,6 +293,9 @@ async fn accounts_connect_renew_expire_and_leave() {
         .route("/.well-known/jwks.json", get(keys))
         .route("/api/accounts/oauth/token", post(token))
         .route("/api/accounts/oauth/revoke", post(revoke))
+        .route("/oauth/token", post(token))
+        .route("/api/accounts/deviceauth/usercode", post(device_code))
+        .route("/api/accounts/deviceauth/token", post(device_token))
         .route("/v1/responses", post(responses))
         .with_state(openai.clone());
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -288,7 +314,10 @@ async fn accounts_connect_renew_expire_and_leave() {
     assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE);
     let info = server.get("integration/openai").await;
     assert_eq!(info["connections"], json!([]));
-    assert_eq!(info["methods"].as_array().unwrap().len(), 3);
+    let labels = info["methods"].as_array().unwrap().iter();
+    let labels: Vec<_> = labels.filter(|m| m["type"] == "oauth").collect();
+    assert_eq!(labels.len(), 3);
+    assert_eq!(labels[0]["label"], "Codex browser");
     let (status, _) = server.send("GET", "integration/unknown", Value::Null).await;
     assert_eq!(status, StatusCode::NOT_FOUND);
 
@@ -307,7 +336,7 @@ async fn accounts_connect_renew_expire_and_leave() {
 
     // A sign-in whose identity cannot be trusted saves nothing.
     *openai.forge.lock().unwrap() = true;
-    let (attempt, query, back) = server.sign_in(&openai).await;
+    let (attempt, query, back) = server.sign_in(&openai, SHARING).await;
     assert_eq!(query["client_id"], "dynamic_agent_client");
     assert_eq!(query["agent_name_hint"], "ArcCode");
     let stranger = format!("{}?state=other&code=a", query["redirect_uri"]);
@@ -328,7 +357,7 @@ async fn accounts_connect_renew_expire_and_leave() {
     *openai.forge.lock().unwrap() = false;
 
     // A cancelled one is forgotten, and its port closes.
-    let (attempt, _, back) = server.sign_in(&openai).await;
+    let (attempt, _, back) = server.sign_in(&openai, SHARING).await;
     server.send("DELETE", &attempt, Value::Null).await;
     let (status, _) = server.send("GET", &attempt, Value::Null).await;
     assert_eq!(status, StatusCode::NOT_FOUND);
@@ -336,7 +365,7 @@ async fn accounts_connect_renew_expire_and_leave() {
 
     // Two renewals wanted at once use the single-use token once.
     *openai.lifetime.lock().unwrap() = 60;
-    let (attempt, _, back) = server.sign_in(&openai).await;
+    let (attempt, _, back) = server.sign_in(&openai, SHARING).await;
     let page = server
         .http
         .get(format!("{back}&code=b&client_id=app"))
@@ -389,7 +418,7 @@ async fn accounts_connect_renew_expire_and_leave() {
     *openai.refuse.lock().unwrap() = false;
 
     // Signing in again, here with a pasted address, replaces it under the same name.
-    let (attempt, query, back) = server.sign_in(&openai).await;
+    let (attempt, query, back) = server.sign_in(&openai, SHARING).await;
     assert_eq!(query["client_id"], "app");
     assert_eq!(query["login_hint"], "user@example.com");
     let path = format!("{attempt}/complete");
@@ -424,8 +453,41 @@ async fn accounts_connect_renew_expire_and_leave() {
     assert_eq!(server.get("credential").await, json!([]));
     assert_eq!(server.get("model").await, json!([]));
 
+    // Codex sign-ins need no name, and their requests say which workspace they are for.
+    *openai.lifetime.lock().unwrap() = 60;
+    let (attempt, query, back) = server.sign_in(&openai, "chatgpt-browser").await;
+    assert_eq!(query["originator"], "opencode");
+    assert!(query["redirect_uri"].starts_with("http://localhost:"));
+    assert!(!query.contains_key("agent_name_hint"));
+    let page = server.http.get(format!("{back}&code=d")).send();
+    assert_eq!(page.await.unwrap().status(), StatusCode::OK);
+    assert_eq!(server.get(&attempt).await["status"], "complete");
+    assert_eq!(granted()["client_id"], query["client_id"]);
+    assert!(!granted().contains_key("resource"));
+    server.ask("ses_key", "hi").await;
+    assert_eq!(granted()["grant_type"], "refresh_token");
+    let (_, packed, body) = asked();
+    assert!(packed && body["session"] == "ses_key" && body["workspace"] == "workspace");
+    let account = server.get("credential").await[0]["id"].clone();
+    let path = format!("credential/{}", account.as_str().unwrap());
+    server.send("DELETE", &path, Value::Null).await;
+    assert_eq!(granted()["grant_type"], "refresh_token");
+
+    // With a code typed on another device, nothing comes back to this computer.
+    let input = json!({"methodID":"chatgpt-headless"});
+    let path = "integration/openai/connect/oauth";
+    let (_, body) = server.send("POST", path, input).await;
+    assert_eq!(body["data"]["instructions"], "Enter code: ABCD-1234");
+    assert!(body["data"]["paste"].is_null());
+    let attempt = format!("{path}/{}", body["data"]["attemptID"].as_str().unwrap());
+    while server.get(&attempt).await["status"] == "pending" {
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    assert_eq!(server.get(&attempt).await["status"], "complete");
+    assert_eq!(granted()["code_verifier"], "theirs");
+
     // Stopping does not wait for a browser that never comes back.
-    server.sign_in(&openai).await;
+    server.sign_in(&openai, SHARING).await;
     drop(server);
     task.abort();
 }
