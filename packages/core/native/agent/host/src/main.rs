@@ -10,6 +10,7 @@ mod blobs;
 mod builtin;
 mod catalog;
 mod chatgpt;
+mod claude;
 mod clients;
 mod commands;
 mod compaction;
@@ -439,6 +440,10 @@ fn router(host: Shared) -> Router {
                 post(connect::key),
             )
             .route(
+                "/api/integration/{integration}/connect/external",
+                post(connect::external),
+            )
+            .route(
                 "/api/integration/{integration}/connect/oauth",
                 post(connect::sign_in),
             )
@@ -560,6 +565,8 @@ struct Start {
     local_models: Vec<generate::Endpoint>,
     /// Adds the models of models.dev, used through the accounts the user connects.
     catalog: Option<catalog::Launch>,
+    /// Adds the models of the Claude Code program the user signed in to.
+    claude: Option<claude::Launch>,
     interactive: Option<interactive::Profile>,
     /// A port of this computer that stands in for OpenAI's sign-in, for fixtures.
     #[serde(rename = "signInPort")]
@@ -663,7 +670,14 @@ async fn run() -> Result<(), &'static str> {
         .catalog
         .filter(|_| live)
         .map(|launch| catalog::Catalog::open(&launch, &start.data_dir));
-    let models = generate::Models::new(start.local_models, listed.unwrap_or_default())?;
+    if start
+        .claude
+        .as_ref()
+        .is_some_and(|own| !live || !own.valid())
+    {
+        return Err("Claude Code");
+    }
+    let mut models = generate::Models::new(start.local_models, listed.unwrap_or_default())?;
     if !live
         && models
             .entries
@@ -684,7 +698,7 @@ async fn run() -> Result<(), &'static str> {
     let mut opener = None;
     let mut place = None;
     let mut store = if let Some(profile) = start.interactive {
-        if models.entries.is_empty() && !models.catalog.enabled() {
+        if models.entries.is_empty() && !models.catalog.enabled() && start.claude.is_none() {
             return Err("no configured models");
         }
         terminals.enabled = profile.terminal;
@@ -719,6 +733,7 @@ async fn run() -> Result<(), &'static str> {
                 .iter()
                 .any(|project| !project.extensions.is_empty()))
             && !models.catalog.enabled()
+            && start.claude.is_none()
             && !models
                 .entries
                 .iter()
@@ -768,6 +783,11 @@ async fn run() -> Result<(), &'static str> {
     } else {
         vec![]
     };
+    if let Some(launch) = start.claude {
+        let saved = store.setting(&arccode_server::claude::models());
+        let saved = saved.map_err(|_| "Claude Code models")?;
+        models.claude = Some(Arc::new(claude::Claude::new(launch, saved)));
+    }
     drop(start.password);
     let listener = TcpListener::bind((std::net::Ipv4Addr::LOCALHOST, 0))
         .await
@@ -839,6 +859,9 @@ async fn run() -> Result<(), &'static str> {
     if let Some(lock) = &host.interactive {
         lock.lock().await.main = Arc::downgrade(&host);
     }
+    if let Some(claude) = &host.models.claude {
+        claude.attach(&host);
+    }
     if open {
         let first = host.at(None).await;
         first.map_err(|_| "project")?;
@@ -870,6 +893,9 @@ async fn run() -> Result<(), &'static str> {
     }
     if live && !inspect {
         following.push(tokio::spawn(automations::follow(host.clone())));
+    }
+    if let Some(claude) = host.models.claude.as_ref().filter(|_| !inspect) {
+        claude.begin(&host).await;
     }
     if host.models.catalog.enabled() && !inspect {
         following.push(tokio::spawn(catalog::follow(host.clone())));
@@ -917,6 +943,9 @@ async fn run() -> Result<(), &'static str> {
         let _ = task.await;
     }
     host.accounts.stop().await;
+    if let Some(claude) = &host.models.claude {
+        claude.stop().await;
+    }
     let mut all = host.others();
     all.push(host.clone());
     let servers = all.iter().filter_map(|item| item.mcp.as_ref());

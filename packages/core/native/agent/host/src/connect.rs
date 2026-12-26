@@ -2,7 +2,7 @@
 use super::{
     Failure, Host, Reply, Shared,
     chatgpt::{self, Issuer, Method, Renewal, SignIn},
-    failure,
+    claude, failure,
     generate::Endpoint,
     invalid,
     loopback::{self, Outcome},
@@ -78,7 +78,7 @@ impl Accounts {
         }
     }
 
-    fn spawn(&self, task: impl Future<Output = ()> + Send + 'static) -> AbortHandle {
+    pub fn spawn(&self, task: impl Future<Output = ()> + Send + 'static) -> AbortHandle {
         let mut tasks = lock(&self.tasks);
         while tasks.try_join_next().is_some() {}
         tasks.spawn(task)
@@ -123,6 +123,7 @@ impl Host {
     pub(super) fn integration_name(&self, integration: &str) -> String {
         let listed = self.models.catalog.current();
         match integration {
+            claude::ID => claude::NAME,
             "openai" => "OpenAI",
             "anthropic" => "Anthropic",
             "google" => "Google",
@@ -182,6 +183,7 @@ fn usable(value: &Value) -> bool {
     match value["type"].as_str() {
         Some("key") => true,
         Some("oauth") => Method::of(value).is_some() && !rejected(value),
+        Some("external") => value["methodID"] == claude::METHOD,
         _ => false,
     }
 }
@@ -195,6 +197,9 @@ fn offered(host: &Host) -> BTreeMap<String, bool> {
         if let Some(id) = remote.integration.as_deref() {
             *found.entry(id.to_owned()).or_default() |= id == "openai" && remote.responses();
         }
+    }
+    if host.models.claude.is_some() {
+        found.insert(claude::ID.into(), false);
     }
     found
 }
@@ -238,7 +243,12 @@ fn describe(host: &Host, integration: &str, kind: &Kind, saved: &[Credential]) -
         Kind::Provider { chatgpt } => (*chatgpt, None),
         Kind::Mcp(target) => (false, Some(target)),
     };
+    let program = host.models.claude.as_ref();
+    let program = program.filter(|_| integration == claude::ID);
     let mut methods = match server {
+        _ if program.is_some() => {
+            vec![json!({"type":"external","id":claude::METHOD,"label":claude::NAME})]
+        }
         Some(server) => vec![json!({"type":"oauth","id":integration,"label":server.name})],
         None => vec![json!({"type":"key"})],
     };
@@ -257,6 +267,9 @@ fn describe(host: &Host, integration: &str, kind: &Kind, saved: &[Credential]) -
             let mut info = json!({"type":"credential","id":item.id,"label":item.label,"method":item.value["type"]});
             if rejected(&item.value) {
                 info["status"] = json!({"status":"needs_auth","message":server.map_or(chatgpt::EXPIRED, |_| EXPIRED)});
+            }
+            if let Some(problem) = program.and_then(|program| program.problem()) {
+                info["status"] = json!({"status":"needs_auth","message":problem});
             }
             info
         })
@@ -305,7 +318,12 @@ pub async fn one(
 
 impl Host {
     /// Tells clients an account changed, and that models may have come or gone with it.
-    pub fn connected(&self, integration: &str, key: &str, switched: Option<Option<&str>>) {
+    pub fn connected(
+        self: &Arc<Self>,
+        integration: &str,
+        key: &str,
+        switched: Option<Option<&str>>,
+    ) {
         let body = json!({"integrationID":integration,"credentialID":key});
         self.feed.send("credential.updated", &body);
         if let Some(next) = switched {
@@ -313,12 +331,18 @@ impl Host {
         }
     }
 
-    fn switched(&self, integration: &str, next: Option<&str>) {
+    fn switched(self: &Arc<Self>, integration: &str, next: Option<&str>) {
+        // The user may just have signed in to the program.
+        if integration == claude::ID
+            && next.is_some()
+            && let Some(claude) = &self.models.claude
+        {
+            claude.check(self);
+        }
         let body = json!({"integrationID":integration,"credentialID":next});
         self.feed.send("credential.switched", &body);
         let others = self.others();
-        let others = others.iter().map(|host| &**host);
-        for host in std::iter::once(self).chain(others) {
+        for host in std::iter::once(self).chain(&others) {
             if integration.starts_with("mcp_") {
                 if let Some(servers) = &host.mcp {
                     servers.switched(integration);
@@ -330,14 +354,14 @@ impl Host {
         }
     }
 
-    fn removed(&self, key: &str, removed: Removed) {
+    fn removed(self: &Arc<Self>, key: &str, removed: Removed) {
         let next = removed.switched.as_ref().map(Option::as_deref);
         self.connected(&removed.integration, key, next);
     }
 
     /// Saves an account. Without a label it takes the integration's name, numbered from the second on.
     async fn save(
-        &self,
+        self: &Arc<Self>,
         integration: String,
         name: Option<String>,
         label: Option<String>,
@@ -402,7 +426,8 @@ pub async fn key(
     Query(scope): Query<Scope>,
     Json(input): Json<KeyInput>,
 ) -> Result<StatusCode, Failure> {
-    if let Kind::Mcp(_) = known(&*scope.select(&host).await?, &integration)? {
+    let kind = known(&*scope.select(&host).await?, &integration)?;
+    if matches!(kind, Kind::Mcp(_)) || integration == claude::ID {
         return Err(refused("This server does not take a key"));
     }
     host.first().setup.policies.connect(&integration)?;
@@ -414,6 +439,26 @@ pub async fn key(
         return Err(refused("The key is empty or contains invalid characters"));
     }
     let value = json!({"type":"key","key":key});
+    host.save(integration, None, input.label, value, false)
+        .await?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+/// Uses the account of a program the user signed in to.
+pub async fn external(
+    State(host): State<Shared>,
+    Path(integration): Path<String>,
+    Query(scope): Query<Scope>,
+    Json(input): Json<SignInInput>,
+) -> Result<StatusCode, Failure> {
+    let project = scope.select(&host).await?;
+    known(&project, &integration)?;
+    project.setup.policies.connect(&integration)?;
+    if integration != claude::ID || input.method != claude::METHOD {
+        let message = format!("External method not found: {}", input.method);
+        return Err(refused(&message));
+    }
+    let value = json!({"type":"external","methodID":claude::METHOD});
     host.save(integration, None, input.label, value, false)
         .await?;
     Ok(StatusCode::NO_CONTENT)
@@ -998,6 +1043,9 @@ pub async fn ready(host: &Host) -> Result<Vec<Arc<Endpoint>>, Failure> {
     let mut position = 0;
     entries.retain(|entry| {
         position += 1;
+        if entry.claude {
+            return connected.contains(claude::ID);
+        }
         let remote = entry.remote.as_ref();
         let account = remote.and_then(|remote| remote.integration.as_deref());
         let allowed = position <= configured

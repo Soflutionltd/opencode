@@ -1,7 +1,7 @@
 //! What a client does to a conversation besides writing to it: change what waits, copy it, and
 //! record the commands the user runs in it.
 use super::{
-    Store, attached,
+    Store, attached, claude,
     conversation::{Recorded, event, event_as, id, message, now},
     instructions,
 };
@@ -112,6 +112,7 @@ impl Store {
             unused.extend(attached::release(&tx, "session_id=?", [&kin.id])?);
             tx.execute("DELETE FROM session_v2 WHERE id=?", [&kin.id])?;
             tx.execute("DELETE FROM event_sequence WHERE aggregate_id=?", [&kin.id])?;
+            claude::forget(&tx, &kin.id)?;
         }
         tx.commit()?;
         attached::discard(self.1.as_deref(), &unused);

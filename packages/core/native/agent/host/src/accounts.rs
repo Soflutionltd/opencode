@@ -35,6 +35,10 @@ async fn catalog(host: &Shared) -> Result<BTreeMap<String, Value>, Failure> {
             info["integrationID"] = json!(integration);
             info["name"] = json!(host.integration_name(integration));
         }
+        if entry.claude {
+            info["integrationID"] = json!(id);
+            info["name"] = json!(super::claude::NAME);
+        }
         if let Some(client) = &entry.client {
             let canonical = client.provider();
             let name = if canonical == "codex" {

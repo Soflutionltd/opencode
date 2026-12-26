@@ -241,15 +241,20 @@ pub(super) fn rewind(db: &Connection, sid: &str, boundary: i64) -> Result<()> {
 }
 
 /// The baseline this session, or the part since its last summary, started with.
-pub(super) fn baseline(db: &Connection, sid: &str, guidance: &Guidance) -> Result<String> {
+pub(super) fn baseline(
+    db: &Connection,
+    sid: &str,
+    guidance: &Guidance,
+) -> Result<Vec<(&'static str, String)>> {
     let values = stored(db, sid, "initial_values")?.unwrap_or_default();
     let mut texts = Vec::new();
     for (key, _) in &guidance.sources {
         if let Some(hash) = values.get(*key) {
-            texts.extend((guidance.render)(key, None, Some(&blob(db, hash)?)));
+            let text = (guidance.render)(key, None, Some(&blob(db, hash)?));
+            texts.extend(text.map(|text| (*key, text)));
         }
     }
-    Ok(texts.join("\n\n"))
+    Ok(texts)
 }
 
 /// Paths of the instruction files the model was given after a read and still has.

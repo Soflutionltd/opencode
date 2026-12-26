@@ -5,6 +5,7 @@ pub mod attached;
 pub mod automations;
 pub mod blobs;
 pub mod catalog;
+pub mod claude;
 pub mod compaction;
 pub mod conversation;
 pub mod credentials;

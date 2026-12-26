@@ -156,7 +156,8 @@ other tables, from an older or newer version, is refused, and so is a profile th
 Without `takeOver`, accounts, automations and waiting messages stay behind. Both servers must never use the same
 accounts, since a renewed token ends the other one. Work that was under way is closed as interrupted, and waiting
 messages go with the next prompt. Models get the text, calls and results of earlier replies, not their reasoning.
-Attached files and the kept states of files come too. Plugin data is copied but not used.
+Attached files and the kept states of files come too. Plugin data is copied but not used, except what is known of
+Claude Code's own records. Without `takeOver` that stays behind too, or a trial would write into them.
 
 ### Interactive mode (isolated profiles only)
 
@@ -471,7 +472,7 @@ meanwhile wins, and a failure leaves the conversation without a name.
 
 Each reply keeps its `tokens` and `cost`, and the session their totals, announced by
 `session.usage.updated`. A price the provider reports beats the catalog's. Calls that
-failed and those of the Codex and Claude programs are not counted.
+failed and those of the `client` models are not counted.
 
 ### Long conversations
 
@@ -699,11 +700,36 @@ OpenAI stays selected and asks to connect again, so another account never
 takes over unnoticed. Removing a "Sign in with ChatGPT" account signs it out at
 OpenAI first. A Codex account is only forgotten here, as on the main server.
 
-Compared with the main server, Google and Claude subscriptions, other
-providers' own sign-ins, keys that need a form, command and external methods
+Compared with the main server, Google subscriptions, other
+providers' own sign-ins, keys that need a form, command methods
 and the managed connection policy are missing.
 `signInPort` in the launch object replaces OpenAI's sign-in with a loopback
 port, for fixtures.
+
+### Claude subscriptions
+
+`claude: {}` in the launch object adds the provider `claude-agent`: the models of the Claude Code program the user
+installed and signed in to. `POST /api/integration/claude-agent/connect/external` with `methodID: "claude-login"`
+chooses it. The program keeps its sign-in, which this service never reads. `executable` names another program and
+`env` sets `CLAUDE_*` and `ANTHROPIC_*` variables. The program is otherwise looked for in `PATH`, then where its
+installers put it.
+
+- **Models.** Asked of the program when it is connected, with how much each one reads and how hard it can think
+  (`low` to `max`, the model's variants), then kept in the main server's place and form. No model is called for this. A model that is no
+  longer listed stays usable for the conversations that have it. A subscription shows no price.
+- **One program per conversation.** It waits between the steps while the tools run here, under the same permissions,
+  and is only sent what it does not know. It ends after five minutes without work, half a minute for a subagent, and
+  with the service. The next prompt starts it again from its own record.
+- **What it knows.** The records and hashes are the main server's, so its conversations go on. When messages were
+  taken back, when a conversation is a copy, and for summaries, the program goes on from a copy of its record up to
+  the last message both have. When it has no record any more, it is told the conversation as text.
+- **An interruption** is told to the program, which notes what it had said, before anything else is asked.
+- **Its own habits are off**: its tools, settings, hooks, memory, instruction files and summaries. It has its own main
+  prompt, date and environment, so ArcCode's are left out. Names are asked for in a run that is not recorded.
+- **A spent limit** fails the step with `quota_exceeded`, the reset time in the message and `retryAfterMs`.
+
+Missing compared with the main server: several `configDir` folders in turn, the provider's settings in the
+configuration files, Claude's web search, the output limit and the check of an account's e-mail address.
 
 ### Model catalog
 

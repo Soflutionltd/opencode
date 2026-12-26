@@ -33,6 +33,29 @@ pub struct Catalog {
 }
 
 impl Catalog {
+    /// A model of Claude Code, which does not tell how much it can write.
+    pub(super) fn claude(
+        name: String,
+        family: Option<String>,
+        hidden: bool,
+        context: u32,
+        cost: Vec<Value>,
+    ) -> Self {
+        Self {
+            released: 0,
+            context: context.try_into().unwrap_or(std::num::NonZeroU32::MIN),
+            output: 0,
+            input: 0,
+            media: vec!["image".into(), "pdf".into()],
+            name: Some(name),
+            family,
+            // Not offered any more, but conversations go on with it.
+            status: hidden.then(|| "deprecated".into()),
+            cost,
+            tools: true,
+        }
+    }
+
     pub(super) fn active(&self) -> bool {
         self.status
             .as_deref()
@@ -114,6 +137,11 @@ fn model(host: &Shared, entry: &super::generate::Endpoint) -> Result<Value, supe
         "type":"chat","name":name,"enabled":true,"status":catalog.status.as_deref().unwrap_or("active"),
         "variants":[{"id":"default"}],
         "capabilities":{"tools":(!host.sources.is_empty() || host.tools.is_some()) && entry.callable(),"input":inputs,"output":["text"]}});
+    if !entry.efforts.is_empty() {
+        let levels = entry.efforts.iter();
+        let levels = levels.map(|effort| json!({"id":effort,"settings":{"effort":effort}}));
+        info["variants"] = levels.collect();
+    }
     if catalog.input > 0 {
         info["limit"]["input"] = json!(catalog.input);
     }

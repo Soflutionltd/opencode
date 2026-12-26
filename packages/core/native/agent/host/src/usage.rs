@@ -55,6 +55,15 @@ pub fn local(endpoint: &Endpoint, reported: &Value) -> Usage {
     usage
 }
 
+/// Already told apart, without a price.
+pub fn counted(endpoint: &Endpoint, usage: Usage) -> Usage {
+    let context = usage.input + usage.read + usage.write;
+    Usage {
+        cost: price(endpoint, &usage, context),
+        ..usage
+    }
+}
+
 fn price(endpoint: &Endpoint, usage: &Usage, context: u64) -> f64 {
     let costs = endpoint.catalog.as_ref().map_or(&[][..], |own| &own.cost);
     // Long prompts can have their own prices. The highest limit passed applies.

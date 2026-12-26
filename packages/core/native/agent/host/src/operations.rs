@@ -187,6 +187,11 @@ async fn clear(
             state.permissions.leave(&kin.id);
             host.forms.leave(&kin.id);
         }
+        if let Some(claude) = &host.models.claude {
+            for kin in &family {
+                claude.remove(&kin.id).await;
+            }
+        }
         let owner = sid.to_owned();
         let removed = host.persist(move |db| db.remove_native(&owner).map_err(|_| unavailable()));
         for (recorded, body) in removed.await? {

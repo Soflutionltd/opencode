@@ -4,7 +4,7 @@ use super::{
     Failure, Shared, connect,
     extensions::Tools,
     generate::Endpoint,
-    interactive::{self, Frame},
+    interactive::{self, Frame, Kind},
     unavailable,
 };
 use arccode_server::{
@@ -352,6 +352,13 @@ impl Work<'_> {
                 BTreeMap::new()
             },
             guidance: self.step.guidance.clone(),
+            sources: self.step.sources.clone(),
+            stored: if whole {
+                let stored = self.step.stored.range(..known);
+                stored.map(|(at, own)| (*at, own.clone())).collect()
+            } else {
+                BTreeMap::new()
+            },
             model: self.step.model.clone(),
             agent: self.step.agent.clone(),
             messages,
@@ -363,6 +370,7 @@ impl Work<'_> {
                 .messages
                 .push(json!({"role":"user","content":question}));
             let frame = Frame {
+                kind: Kind::Branch,
                 tools: if whole { self.frame.tools } else { &none },
                 prompt: self.frame.prompt,
                 request: self.frame.request,
@@ -546,8 +554,7 @@ pub async fn compact(
     let spent = work.spent;
     let (outcome, failed) = match done {
         Ok(summary) => {
-            let model =
-                json!({"providerID":endpoint.provider,"id":endpoint.id,"variant":"default"});
+            let model = endpoint.named(step.model["variant"].as_str());
             let outcome = Outcome::Completed {
                 summary,
                 keep: kept.flatten(),

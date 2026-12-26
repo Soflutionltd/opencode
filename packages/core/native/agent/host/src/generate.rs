@@ -5,13 +5,14 @@ use super::{
     policies::{Action, Policies},
 };
 use arccode_agent_runtime::local;
+use arccode_server::conversation::Step;
 use axum::{
     Json,
     extract::{State, rejection::JsonRejection},
     http::StatusCode,
 };
 use serde::Deserialize;
-use serde_json::json;
+use serde_json::{Value, json};
 use std::{
     collections::{BTreeMap, HashSet},
     sync::Arc,
@@ -30,6 +31,12 @@ pub struct Endpoint {
     pub(super) port: Option<std::num::NonZeroU16>,
     pub(super) client: Option<super::clients::Client>,
     pub(super) remote: Option<super::remote::Remote>,
+    /// Whether the Claude Code program answers.
+    #[serde(skip)]
+    pub(super) claude: bool,
+    /// How hard the model can be asked to think, from the least to the most.
+    #[serde(skip)]
+    pub(super) efforts: Vec<String>,
 }
 impl Endpoint {
     /// A model of the catalog, used through the account of its provider.
@@ -46,7 +53,37 @@ impl Endpoint {
                 provider,
             )),
             catalog: Some(model.into()),
+            claude: false,
+            efforts: vec![],
         }
+    }
+
+    pub(super) fn claude(
+        provider: &str,
+        id: &str,
+        efforts: Vec<String>,
+        catalog: super::desktop::Catalog,
+    ) -> Self {
+        Self {
+            provider: provider.into(),
+            id: id.into(),
+            stream: false,
+            port: None,
+            client: None,
+            remote: None,
+            catalog: Some(catalog),
+            claude: true,
+            efforts,
+        }
+    }
+
+    pub(super) fn has(&self, variant: &str) -> bool {
+        variant == "default" || self.efforts.iter().any(|effort| effort == variant)
+    }
+
+    /// As a session keeps the model it uses.
+    pub(super) fn named(&self, variant: Option<&str>) -> Value {
+        json!({"providerID":self.provider,"id":self.id,"variant":variant.unwrap_or("default")})
     }
 
     /// Whether tools can be offered. Clients with their own tool protocol never receive ours.
@@ -62,6 +99,8 @@ pub struct Models {
     pub(super) catalog: Catalog,
     pub(super) slots: Semaphore,
     pub(super) workers: Semaphore,
+    /// Set when Claude subscriptions can be used.
+    pub(super) claude: Option<Arc<super::claude::Claude>>,
 }
 impl Models {
     pub fn new(entries: Vec<Endpoint>, catalog: Catalog) -> Result<Self, &'static str> {
@@ -95,7 +134,10 @@ impl Models {
             match (&entry.port, &entry.client, &entry.remote) {
                 (Some(_), None, None) | (None, None, Some(_))
                     if direct
-                        && !matches!(entry.provider.as_str(), "codex" | "claude")
+                        && !matches!(
+                            entry.provider.as_str(),
+                            "codex" | "claude" | "claude-agent"
+                        )
                         && !external.contains(&entry.provider)
                         && !entry.provider.starts_with("claude.")
                         && !entry.provider.starts_with("codex.") => {}
@@ -116,6 +158,7 @@ impl Models {
             catalog,
             slots: Semaphore::new(4),
             workers: Semaphore::new(4),
+            claude: None,
         })
     }
 
@@ -154,6 +197,11 @@ impl Models {
             .filter(|entry| open(entry) && own(entry));
         let mut known = self.configured(policies);
         known.extend(listed.cloned());
+        if let Some(claude) = &self.claude
+            && !policies.denies(Action::Provider, super::claude::ID)
+        {
+            known.extend(claude.models());
+        }
         known
     }
 }
@@ -199,7 +247,7 @@ pub(super) fn select(host: &Host, requested: Option<Model>) -> Result<Arc<Endpoi
         if model
             .variant
             .as_deref()
-            .is_some_and(|variant| variant != "default")
+            .is_some_and(|variant| !entry.has(variant))
         {
             return Err(Failure(
                 StatusCode::UNPROCESSABLE_ENTITY,
@@ -220,6 +268,14 @@ pub async fn text(State(host): State<Shared>, input: Result<Json<Input>, JsonRej
         chosen => select(&host, chosen)?,
     };
     let _slot = models.slots.try_acquire().map_err(|_| unavailable())?;
+    if entry.claude {
+        let step = Step {
+            messages: vec![json!({"role":"user","content":input.prompt})],
+            ..Step::default()
+        };
+        let text = super::interactive::alone(&host, "", &entry, &step, None).await?;
+        return Ok(Json(json!({"data":{"text":text.answer()}})));
+    }
     if let Some(remote) = &entry.remote {
         let access = super::connect::access(&host, &entry, remote, None).await?;
         let text = remote.text(&entry, &access, input.prompt).await?;

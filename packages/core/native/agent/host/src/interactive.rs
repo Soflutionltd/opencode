@@ -196,6 +196,7 @@ pub async fn create(State(host): State<Shared>, Json(input): Json<Session>) -> R
     };
     let agent = agent.ok_or_else(invalid)?;
     let sid = key(input.id, "ses")?;
+    let variant = input.model.as_ref().and_then(|own| own.variant.clone());
     let endpoint = match input.model {
         None => {
             // The agent's own model, when it can answer.
@@ -213,7 +214,7 @@ pub async fn create(State(host): State<Shared>, Json(input): Json<Session>) -> R
         }
         chosen => generate::select(&host, chosen)?,
     };
-    let model = json!({"providerID":endpoint.provider,"id":endpoint.id,"variant":"default"});
+    let model = endpoint.named(variant.as_deref());
     let title = input.title.unwrap_or_default();
     let mut attributes = super::edits::attributes(input.metadata, input.permissions)?;
     attributes["agent"] = json!(agent.id);
@@ -379,7 +380,9 @@ pub async fn admit(
                     || selected.model.is_some_and(|model| {
                         current["id"] != model.id
                             || current["providerID"] != model.provider
-                            || model.variant.is_some_and(|variant| variant != "default")
+                            || model.variant.is_some_and(|variant| {
+                                variant != current["variant"].as_str().unwrap_or("default")
+                            })
                     })
                 {
                     return Err(super::failure(
@@ -691,6 +694,9 @@ async fn drain(first: &Shared, sid: &str, mut stop: watch::Receiver<bool>) -> Re
             host.feed.send("session.usage.updated", &totals);
         }
         host.feed.committed(sid, finished.ended, body);
+        if let Some(claude) = &host.models.claude {
+            claude.finished(sid, job.is_some());
+        }
         if let Some(job) = job.take() {
             let status = match outcome {
                 "succeeded" => "completed",
@@ -773,17 +779,30 @@ pub async fn ask(
         messages: vec![json!({"role":"user","content":text})],
         ..Step::default()
     };
-    let tools = Tools::load(&[]).await.map_err(|_| unavailable())?;
-    let frame = Frame {
-        size: None,
-        tools: &tools,
-        prompt: Some(system),
-        request: &agent.request,
-    };
     let slot = host.models.slots.acquire().await;
     let _slot = slot.map_err(|_| unavailable())?;
-    let turn = infer(host, sid, endpoint, &step, &frame, |_| {}).await?;
+    let turn = alone(host, sid, endpoint, &step, Some(agent)).await?;
     Ok((turn.answer(), turn.usage))
+}
+
+/// The same for a conversation that is not kept.
+pub async fn alone(
+    host: &Shared,
+    sid: &str,
+    endpoint: &generate::Endpoint,
+    step: &Step,
+    agent: Option<&Agent>,
+) -> Result<Turn, Failure> {
+    let tools = Tools::load(&[]).await.map_err(|_| unavailable())?;
+    let none = Default::default();
+    let frame = Frame {
+        kind: Kind::Aside,
+        size: None,
+        tools: &tools,
+        prompt: agent.map(|agent| agent.system.as_deref().unwrap_or_default()),
+        request: agent.map_or(&none, |agent| &agent.request),
+    };
+    infer(host, sid, endpoint, step, &frame, |_| {}).await
 }
 
 /// Tells clients what was recorded with a step.
@@ -954,6 +973,15 @@ impl Turn {
         texts.filter_map(|part| part["text"].as_str()).collect()
     }
 
+    pub fn said(text: String, calls: Vec<Call>, usage: Usage) -> Self {
+        Self {
+            text,
+            calls,
+            replay: None,
+            usage,
+        }
+    }
+
     fn new(answer: Answer, usage: Usage) -> Self {
         let (text, calls) = match answer {
             Answer::Text(text) => (text, vec![]),
@@ -1073,6 +1101,7 @@ async fn run(
             tools.definitions = kept;
         }
         let frame = |size| Frame {
+            kind: Kind::Answer,
             size,
             tools: &tools,
             prompt: prompt.as_deref(),
@@ -1341,8 +1370,20 @@ fn plain(step: &Step, prompt: Option<&str>) -> Vec<Value> {
     start.into_iter().chain(rest).collect()
 }
 
+/// What a model call is for.
+#[derive(Clone, Copy, PartialEq)]
+pub enum Kind {
+    /// The next step of the conversation.
+    Answer,
+    /// Something about the conversation that is not part of it, such as its summary.
+    Branch,
+    /// Something of its own.
+    Aside,
+}
+
 /// What goes with the conversation in a model call.
 pub struct Frame<'a> {
+    pub kind: Kind,
     /// How long the conversation is, when that is known.
     pub size: Option<compaction::Size>,
     pub tools: &'a Tools,
@@ -1360,6 +1401,9 @@ pub async fn infer(
     emit: impl FnMut(&str),
 ) -> Result<Turn, Failure> {
     let Frame { tools, prompt, .. } = *frame;
+    if endpoint.claude {
+        return super::claude::infer(host, sid, endpoint, step, frame, emit).await;
+    }
     if let Some(client) = &endpoint.client {
         let check = client.identity().await.map_err(|_| super::denied())?;
         let signature = check.signature;

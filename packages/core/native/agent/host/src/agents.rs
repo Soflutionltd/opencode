@@ -482,20 +482,19 @@ async fn model(host: &Shared, name: &str) -> Result<Result<Value, String>, Failu
         )));
     };
     let ready = super::connect::ready(host).await?;
-    if !ready
-        .iter()
-        .any(|entry| entry.provider == provider && entry.id == key)
-    {
+    let mut ready = ready.iter();
+    let Some(entry) = ready.find(|entry| entry.provider == provider && entry.id == key) else {
         return Ok(Err(format!("Model \"{path}\" is not available.")));
+    };
+    if variant.is_some_and(|variant| !entry.has(variant)) {
+        return Ok(Err(if entry.efforts.is_empty() {
+            format!("Model \"{path}\" has no variants. Omit the variant.")
+        } else {
+            let known = entry.efforts.join(", ");
+            format!("Model \"{path}\" only has these variants: {known}.")
+        }));
     }
-    if variant.is_some_and(|variant| variant != "default") {
-        return Ok(Err(format!(
-            "Model \"{path}\" has no variants. Omit the variant."
-        )));
-    }
-    Ok(Ok(
-        json!({"providerID":provider,"id":key,"variant":"default"}),
-    ))
+    Ok(Ok(entry.named(variant)))
 }
 
 /// What the end of an execution tells the session it worked for. Called with the sessions locked, so
@@ -613,8 +612,9 @@ pub async fn change_model(
     Json(input): Json<Chosen>,
 ) -> Result<StatusCode, Failure> {
     let host = host.owner(&sid).await?;
+    let variant = input.model.variant.clone();
     let entry = super::generate::select(&host, Some(input.model))?;
-    let model = json!({"providerID":entry.provider,"id":entry.id,"variant":"default"});
+    let model = entry.named(variant.as_deref());
     switch(&host, &sid, None, Some(model)).await?;
     Ok(StatusCode::NO_CONTENT)
 }

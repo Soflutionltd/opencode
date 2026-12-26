@@ -2,6 +2,7 @@
 //! original is only read. What the native service cannot use is translated, and nothing is kept unless
 //! every message arrived.
 use super::{
+    claude,
     conversation::{OPEN_PROFILE, adopt, now, prepare},
     encode,
 };
@@ -286,6 +287,7 @@ pub fn import(database: &Path, files: &Path, dir: &Path, whole: bool) -> Result<
         tx.execute_batch(
             "DELETE FROM credential; DELETE FROM automation; DELETE FROM session_inbox;",
         )?;
+        claude::leave(&tx)?;
     }
     adopt(&tx, OPEN_PROFILE)?;
     if content(&tx)? != before {
@@ -362,9 +364,10 @@ mod tests {
         db.execute_batch("DROP INDEX native_history; DROP INDEX native_inbox; DROP INDEX native_events;
             INSERT INTO project(id,worktree,time_created,time_updated,sandboxes) VALUES('p','/work',1,1,'[]');
             INSERT INTO credential(id,integration_id,label,value,active,time_created,time_updated) VALUES('cred_a','openai','Me','{}',1,1,1);
+            INSERT INTO kv(key,value,time_created,time_updated) VALUES('CLAUDEsessions/ses_a','{}',1,1),('CLAUDEmodels','{}',1,1);
             INSERT INTO event_sequence(aggregate_id,seq) VALUES('ses_a',9);
             INSERT INTO session_v2(id,project_id,slug,directory,title,model,agent,version,time_created,time_updated,time_busy) VALUES('ses_a','p','a','/work','Old','{\"id\":\"m\",\"providerID\":\"openai\"}','build','1',1,1,5);
-            INSERT INTO session_inbox(id,session_id,type,payload,delivery,wake_on_restart,enqueued_seq,time_created) VALUES('msg_w','ses_a','user','{\"text\":\"next\"}','steer',1,9,1);").unwrap();
+            INSERT INTO session_inbox(id,session_id,type,payload,delivery,wake_on_restart,enqueued_seq,time_created) VALUES('msg_w','ses_a','user','{\"text\":\"next\"}','steer',1,9,1);".replace("CLAUDE", claude::PREFIX).as_str()).unwrap();
         let time = json!({"created":1});
         message(&db, 1, "user", json!({"text":"hello","time":time}));
         let model = json!({"id":"m","providerID":"openai"});
@@ -446,6 +449,17 @@ mod tests {
                 "user: next"
             ]
         );
+
+        // A trial must not write into the records Claude Code keeps for the main server.
+        drop(store);
+        let trial = tempfile::tempdir().unwrap();
+        import(&path, files, trial.path(), false).unwrap();
+        for (dir, kept) in [(dir, true), (trial.path(), false)] {
+            let store = Store::interactive_open(&dir.join("interactive.sqlite"), dir, &[]).unwrap();
+            let known = |key: &str| store.setting(key).unwrap().is_some();
+            assert_eq!(known(&claude::record("ses_a", None)), kept);
+            assert!(known(&claude::models()));
+        }
 
         // Never over a profile that exists, nor from tables that are not known.
         assert!(import(&path, files, dir, true).is_err());

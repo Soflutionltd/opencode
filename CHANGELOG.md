@@ -2,6 +2,10 @@
 
 Release notes for OpenCode V2, newest first.
 
+## Soflution Desktop 0.0.95 (2026-12-26)
+
+- The Rust service can use a Claude subscription through the Claude Code program.
+
 ## Soflution Desktop 0.0.94 (2026-12-26)
 
 - The Rust service can take over the conversations of the main server, with their files and changes.

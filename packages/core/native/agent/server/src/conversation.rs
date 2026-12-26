@@ -1,6 +1,6 @@
 //! Single-owner native sessions. Never open an existing desktop profile for writing.
 use super::{
-    Store, attached,
+    Store, attached, claude,
     compaction::{self, Checkpoint},
     instructions::{self, Guidance},
     moves, operations, recovery, revert,
@@ -221,6 +221,8 @@ pub struct Step {
     pub spent: Option<Value>,
     /// What the model is told before the conversation.
     pub guidance: String,
+    /// The same, by what each part is about.
+    pub sources: Vec<(&'static str, String)>,
     pub model: Value,
     pub agent: String,
     pub messages: Vec<Value>,
@@ -237,6 +239,8 @@ pub struct Step {
     pub handoff: bool,
     /// Provider-native assistant messages by index in `messages`.
     pub replay: std::collections::BTreeMap<usize, Value>,
+    /// The same messages as they are stored, for the providers that need more than their text.
+    pub stored: std::collections::BTreeMap<usize, Value>,
 }
 
 /// Where a new conversation works.
@@ -715,12 +719,16 @@ impl Store {
             .ok_or(rusqlite::Error::QueryReturnedNoRows)?;
         let model = session["model"].take();
         let agent = session["agent"].as_str().unwrap_or("build").to_owned();
+        let sources = guidance.map(|guidance| instructions::baseline(&self.0, sid, guidance));
+        let sources = sources.transpose()?.unwrap_or_default();
+        let texts = sources.iter().map(|(_, text)| text.as_str());
         let mut step = Step {
-            guidance: guidance.map_or(Ok(String::new()), |guidance| {
-                instructions::baseline(&self.0, sid, guidance)
-            })?,
+            guidance: texts.collect::<Vec<_>>().join("\n\n"),
+            sources,
             ..Step::default()
         };
+        // Claude Code is told a conversation in the exact order it had.
+        let exact = model["providerID"] == claude::ID;
         let from = compaction::start(&self.0, sid)?;
         let told = instructions::epoch(&self.0, sid)?;
         for mut row in compaction::rows(&self.0, sid, from, i64::MAX)? {
@@ -793,6 +801,10 @@ impl Store {
                 turn["tool_calls"] = tools.iter().map(|part| json!({"id":part["id"],"type":"function","function":{"name":part["name"],"arguments":part["state"]["input"].to_string()}})).collect();
             }
             step.messages.push(turn);
+            if exact {
+                let own = json!({"content":parts,"aborted":error["type"]=="aborted"});
+                step.stored.insert(step.messages.len() - 1, own);
+            }
             let count = |name: &Value| name.as_u64().unwrap_or_default();
             let used = &value["tokens"];
             let read = count(&used["input"])
