@@ -48,6 +48,7 @@ mod read;
 mod recall;
 mod remote;
 mod revert;
+mod service;
 mod shell;
 mod skills;
 mod snapshots;
@@ -690,13 +691,30 @@ async fn run() -> Result<(), &'static str> {
     if mode.as_deref() == Some(std::ffi::OsStr::new("--workspace")) {
         return workspace::supervise();
     }
-    // No implicit database discovery, password in process arguments or credentials on stdout.
+    if mode.as_deref() == Some(std::ffi::OsStr::new("--version")) {
+        return writeln!(io::stdout(), "{}", env!("CARGO_PKG_VERSION")).map_err(|_| "output");
+    }
+    let mut service = None;
     let mut input = String::new();
-    io::stdin()
-        .lock()
-        .take(16385)
-        .read_line(&mut input)
-        .map_err(|_| "input")?;
+    if mode.as_deref() == Some(std::ffi::OsStr::new("serve")) {
+        let given = std::env::args().skip(2).collect::<Vec<_>>();
+        let Some(("--service", options)) = given.split_first().map(|(a, b)| (a.as_str(), b)) else {
+            return Err("unknown mode");
+        };
+        let Some(mut own) = service::begin(options).await? else {
+            return Ok(());
+        };
+        input = std::mem::take(&mut own.launch);
+        input.push('\n');
+        service = Some(own);
+    } else {
+        // No implicit database discovery, password in process arguments or credentials on stdout.
+        io::stdin()
+            .lock()
+            .take(16385)
+            .read_line(&mut input)
+            .map_err(|_| "input")?;
+    }
     if !input.ends_with('\n') || input.len() > 16384 {
         return Err("configuration");
     }
@@ -707,7 +725,7 @@ async fn run() -> Result<(), &'static str> {
         return import(&input);
     }
     let inspect = mode.as_deref() == Some(std::ffi::OsStr::new("--inspect"));
-    if mode.is_some() && !inspect {
+    if mode.is_some() && !inspect && service.is_none() {
         return Err("unknown mode");
     }
     let mut start: Start = serde_json::from_str(&input).map_err(|_| "configuration")?;
@@ -870,9 +888,14 @@ async fn run() -> Result<(), &'static str> {
         _ => None,
     };
     drop(start.password);
-    let listener = TcpListener::bind((std::net::Ipv4Addr::LOCALHOST, 0))
-        .await
-        .map_err(|_| "listener")?;
+    let listener = match &service {
+        Some(own) => own.listener.try_clone().and_then(|listener| {
+            listener.set_nonblocking(true)?;
+            TcpListener::from_std(listener)
+        }),
+        None => TcpListener::bind((std::net::Ipv4Addr::LOCALHOST, 0)).await,
+    };
+    let listener = listener.map_err(|_| "listener")?;
     let address = listener.local_addr().map_err(|_| "address")?.to_string();
     let (jobs, mut queue) = mpsc::channel::<Task>(32);
     let worker = std::thread::Builder::new()
@@ -883,7 +906,6 @@ async fn run() -> Result<(), &'static str> {
             }
         })
         .map_err(|_| "catalog thread")?;
-    let shutdown = supervisor_shutdown()?;
     let mut epoch = [0; 16];
     getrandom::fill(&mut epoch).map_err(|_| "space epoch")?;
     let feed = events::Feed::new(directory);
@@ -992,13 +1014,20 @@ async fn run() -> Result<(), &'static str> {
         following.push(tokio::spawn(catalog::follow(host.clone())));
     }
     let app = router(host.clone());
-    writeln!(
-        io::stdout(),
-        "{}",
-        json!({"url":format!("http://{address}"),"readOnly":!live})
-    )
-    .map_err(|_| "ready")?;
-    io::stdout().flush().map_err(|_| "flush")?;
+    let mut registered = None;
+    let shutdown = match service {
+        Some(own) => {
+            let own = own.register().map_err(|_| "registration")?;
+            let own = registered.insert(own);
+            std::mem::replace(&mut own.over, oneshot::channel().1)
+        }
+        None => {
+            let ready = json!({"url":format!("http://{address}"),"readOnly":!live});
+            writeln!(io::stdout(), "{ready}").map_err(|_| "ready")?;
+            io::stdout().flush().map_err(|_| "flush")?;
+            supervisor_shutdown()?
+        }
+    };
     let (draining, drain) = oneshot::channel();
     {
         let stopping = host.clone();
@@ -1056,6 +1085,7 @@ async fn run() -> Result<(), &'static str> {
     }
     drop(host);
     worker.join().map_err(|_| "catalog shutdown")?;
+    drop(registered);
     Ok(())
 }
 

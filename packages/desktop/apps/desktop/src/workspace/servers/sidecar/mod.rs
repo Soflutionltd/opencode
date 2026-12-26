@@ -15,8 +15,6 @@
 
 mod background;
 mod cli;
-mod native;
-pub(crate) use native::print_status;
 pub mod host;
 mod probe;
 mod process;
@@ -161,10 +159,6 @@ pub fn disable() {
         }
     }
     let (reuse, isolated) = server_flags();
-    if native::selected() {
-        native::disable();
-        return;
-    }
     // Never stop a reused development server (`background-service.ts:123`).
     if reuse {
         return;
@@ -206,7 +200,8 @@ pub fn reconnect_with_tokens() -> Result<(Server, (u64, u64)), String> {
 /// official Desktop's CLI (mirroring official Desktop's `ctx.cli` in
 /// `packages/gui-plugins/src/pairing/main.ts:76-81`).
 pub fn resolve_cli_command() -> (Option<Vec<String>>, BTreeMap<String, String>) {
-    if native::selected() { return (None, BTreeMap::new()); }
+    // The Rust service has no command line of its own yet.
+    if cli::native().is_some() { return (None, BTreeMap::new()); }
     let (_, isolated) = server_flags();
     let env = shell_env::service_env(isolated);
     let command = cli::resolve(&env, isolated).ok().map(|c| c.command).filter(|c| !c.is_empty());
@@ -216,7 +211,7 @@ pub fn resolve_cli_command() -> (Option<Vec<String>>, BTreeMap<String, String>) 
 /// Non-blocking CLI command resolution for `App:CliCommand()`: uses the cached resolved CLI or
 /// fast path lookup without spawning `--version` on the UI thread.
 pub fn cached_cli_command() -> Option<Vec<String>> {
-    if native::selected() { return None; }
+    if cli::native().is_some() { return None; }
     let (_, isolated) = server_flags();
     let env = shell_env::service_env(isolated);
     cli::resolve_fast(&env, isolated).filter(|c| !c.is_empty())
@@ -226,7 +221,6 @@ pub fn cached_cli_command() -> Option<Vec<String>> {
 /// probe has not settled yet: uses the cached resolved CLI version or a cached read of the
 /// bundled `opencode-cli.version` without spawning `--version` on the UI thread.
 pub fn cached_cli_version() -> Option<String> {
-    if native::selected() { return Some(env!("CARGO_PKG_VERSION").to_owned()); }
     let (reuse, isolated) = server_flags();
     if reuse {
         return None;
@@ -242,21 +236,18 @@ pub fn login_env() -> Option<BTreeMap<String, String>> {
 
 /// Bundled CLI version required before adopting `service.json` ahead of [`connection`].
 pub(crate) fn bundled_probe_version() -> Option<String> {
-    if native::selected() { return Some(env!("CARGO_PKG_VERSION").to_owned()); }
     let (reuse, isolated) = server_flags();
     if reuse || isolated { None } else { cli::bundled_probe_version() }
 }
 
 /// Registration `service.json` path from the cached login-shell env (never spawns a shell).
 pub(crate) fn registration_file_cached() -> Option<PathBuf> {
-    if native::selected() { return None; }
     let (reuse, isolated) = server_flags();
     registration_file(reuse, isolated, Some(&shell_env::cached_service_env(isolated)))
 }
 
 /// Rejects `head_start` candidates conflicting with a published sidecar or `bundled_probe_version`.
 pub(crate) fn head_start_matches(candidate: &Server) -> bool {
-    if native::selected() { return false; }
     if let Some(cur) = current() && (cur.base != candidate.base || cur.auth_header() != candidate.auth_header()) {
         return false;
     }
@@ -424,7 +415,6 @@ pub fn dispose() {
 /// `opencode#66499`). Never stops a reused development server.
 pub fn shutdown_on_quit(stop_service: bool) {
     dispose();
-    if native::selected() { native::stop(); return; }
     if !stop_service || !managed() {
         return;
     }
@@ -680,7 +670,6 @@ pub(crate) fn registered_profile() -> Option<Server> {
 /// Fast non-spawning initial probe (packages/desktop/src/main/service/sidecar-probe.ts,
 /// background-service.ts:44-50).
 fn probe_initial() -> Option<ConnectedService> {
-    if native::selected() { return None; }
     let (reuse, isolated) = server_flags();
     let file = registration_file_cached()?;
     let required = bundled_probe_version();
@@ -733,8 +722,5 @@ fn registration_file(reuse: bool, isolated: bool, env: Option<&BTreeMap<String, 
 
 /// BackgroundService.ensure (packages/desktop/src/main/service/background-service.ts:52-156).
 fn ensure_service(mode: ConnectMode, policy: VersionPolicy, disposed: &AtomicBool) -> Result<ConnectedService, String> {
-    if native::selected() {
-        return native::connect(disposed);
-    }
     background::ensure_service(mode, policy, disposed)
 }

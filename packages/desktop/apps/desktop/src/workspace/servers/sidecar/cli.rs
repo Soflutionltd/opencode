@@ -144,6 +144,9 @@ pub(super) fn resolve_fast(env: &BTreeMap<String, String>, isolated: bool) -> Op
 /// CLI version when already resolved, else caches a single read of `opencode-cli.version`
 /// beside a bundled CLI (including on the `beta` channel) without running `--version`.
 pub(super) fn resolve_version_fast(isolated: bool) -> Option<String> {
+    if native().is_some() {
+        return Some(env!("CARGO_PKG_VERSION").to_owned());
+    }
     if let Some(lock) = CLI_STATE.get()
         && let Ok(state) = lock.lock()
         && let ResolveState::Resolved(cli) = &*state
@@ -163,11 +166,28 @@ pub(super) fn resolve_version_fast(isolated: bool) -> Option<String> {
 /// (packages/desktop/src/main/service/sidecar-probe.ts:18-36). Returns None when no bundled
 /// CLI is present or when running on the beta channel.
 pub(super) fn bundled_probe_version() -> Option<String> {
+    if native().is_some() {
+        return Some(env!("CARGO_PKG_VERSION").to_owned());
+    }
     if build_channel() == "beta" {
         return None;
     }
     let bundled = find_bundled_cli(false)?;
     read_bundled_version_file(&bundled)
+}
+
+/// The Rust service beside this executable, when it replaces the bundled CLI: always in a build without
+/// one, and with `ARCCODE_NATIVE_SERVER=1` in the others.
+pub(super) fn native() -> Option<PathBuf> {
+    static FOUND: OnceLock<Option<PathBuf>> = OnceLock::new();
+    FOUND
+        .get_or_init(|| {
+            let wanted = option_env!("ARCCODE_NATIVE_ONLY") == Some("1")
+                || std::env::var_os("ARCCODE_NATIVE_SERVER").is_some_and(|value| value == "1");
+            let file = std::env::current_exe().ok()?.with_file_name("arccode-server");
+            (wanted && cfg!(target_os = "macos") && crate::view::arc::enabled() && file.is_file()).then_some(file)
+        })
+        .clone()
 }
 
 fn build_channel() -> &'static str {
@@ -342,6 +362,16 @@ pub(super) fn clean_stages(staged_binary: &Path, running_version: Option<&str>, 
 }
 
 fn resolve_uncached(env: &BTreeMap<String, String>, isolated: bool) -> Result<ResolvedCli, String> {
+    // It runs from the app, next to the programs it starts.
+    if let Some(service) = native() {
+        return Ok(ResolvedCli {
+            version: Some(env!("CARGO_PKG_VERSION").to_owned()),
+            command: vec![service.to_string_lossy().into_owned()],
+            staged_binary: None,
+            bundled: true,
+        });
+    }
+
     // 1. Development CLI override (desktop-cli.ts:55-68).
     if !packaged()
         && let Some(dev_dir) = env.get("OPENCODE_DESKTOP_CLI_DEV").map(String::as_str).filter(|s| !s.is_empty())

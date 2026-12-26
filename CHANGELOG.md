@@ -2,6 +2,10 @@
 
 Release notes for OpenCode V2, newest first.
 
+## Soflution Desktop 0.0.104 (2026-12-26)
+
+- The desktop app can run on the Rust service alone: it starts it, finds it again after a restart, starts it again after a crash, and the service brings the conversations over the first time without changing the original. The old command line and its terminals helper are no longer needed in such a build. The installed app still uses the main server.
+
 ## Soflution Desktop 0.0.103 (2026-12-26)
 
 - The Rust service reminds each conversation of who else works in its folder, of the last decisions of the user there and of what became of the messages it sent. This is read once per prompt, so an agent that starts or stops elsewhere no longer makes the provider read the whole conversation again. The installed app still uses the main server.

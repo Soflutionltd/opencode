@@ -752,6 +752,17 @@ if [ "$BUNDLE_ID" = com.soflution.opencode.live ]; then
       cp "$cli_dir/target/$target_triple/release/arccode-server" "$native_server"
       otool -L "$native_server" | grep -q '/usr/lib/libsqlite3.dylib' || { echo "ArcCode server requires system SQLite" >&2; exit 1; }
       codesign --force --sign - "$native_server"
+      # The terminals of the conversations run in this Rust program. Pinned as in bun.lock.
+      case "$target_triple" in
+        x86_64-apple-darwin) pty=darwin-x64; pty_sum=JZQsQkO6dlqIqeyZM0gtaodKcCUm4jbGYYlytU9krV4tzXz2cy2UQom5xqo6WF+KuUdeILyftFV2MOiWRgxWiA== ;;
+        *) pty=darwin-arm64; pty_sum=QgkpZ6vWt7fEbcNKJggfwIuYUoyTFPUm++rRJFhkOTvY8FehGyP5SDRcCUmfjfmUaX8Ap1nSl/tLYyvi8F1vHA== ;;
+      esac
+      curl -fsSL --proto '=https' --proto-redir '=https' --retry 2 \
+        "https://registry.npmjs.org/@opencode/pty-$pty/-/pty-$pty-0.6.1.tgz" -o "$cli_dir/pty.tgz"
+      [ "$(openssl dgst -sha512 -binary "$cli_dir/pty.tgz" | base64 | tr -d '\n')" = "$pty_sum" ] || { echo "opencode-pty does not match its checksum" >&2; exit 1; }
+      tar -xzf "$cli_dir/pty.tgz" -C "$cli_dir" package/bin/opencode-pty
+      install -m 755 "$cli_dir/package/bin/opencode-pty" "$APP/Contents/MacOS/opencode-pty"
+      codesign --force --sign - "$APP/Contents/MacOS/opencode-pty"
       if [ "$ARCCODE_NATIVE_ONLY" = 0 ]; then
         agent="$cli_dir/arccode-agent.node"
         cp "$cli_dir/target/$target_triple/release/libarccode_agent.dylib" "$agent"

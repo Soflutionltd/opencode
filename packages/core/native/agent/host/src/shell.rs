@@ -495,6 +495,7 @@ fn start(host: &Shared, sid: &str, request: &Request, about: Value) -> Result<Ar
     let mut child = tokio::process::Command::new(request.program.path())
         .args(request.program.arguments(&request.command))
         .current_dir(&request.directory)
+        .env_remove("OPENCODE_PTY_HANDOFF")
         .envs(QUIET)
         .envs([
             ("AGENT", "1"),

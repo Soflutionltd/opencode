@@ -106,8 +106,8 @@ separately so one unsupported plugin does not disable unrelated tools.
 ### Read-only mode (default)
 
 The internal macOS build also packages the separate `arccode-server` executable
-from the `arccode-host` crate. It runs without a JS runtime. The desktop does
-not start it by default. Launching both servers would duplicate memory and
+from the `arccode-host` crate. It runs without a JS runtime. The desktop only
+starts it as its service when built or told to, see below. Launching both servers would duplicate memory and
 would not make the reader aware of in-flight edits.
 
 A trusted supervisor sends one newline-terminated JSON object (at most
@@ -775,8 +775,7 @@ directly from Rust. `api` is `openai`, `anthropic`, `google` or
 `openai-compatible`. The last one requires `baseURL`. Only HTTPS and
 `http://127.0.0.1` are accepted. The key arrives over the private launch pipe
 and stays in memory. It is never stored, returned or logged, and redirects
-are not followed. The desktop refuses `remote` entries in `native.json`
-because that file would hold the key in clear text.
+are not followed.
 
 Replies always stream. Do not set `stream`. These models receive extension
 tools and may request several calls in one reply. Each call still needs its
@@ -799,8 +798,7 @@ are not supported on this path yet.
 ### Connected accounts
 
 Replace `apiKey` with `integration` to use an account the user connects, for
-example `remote: { api: "openai", integration: "openai" }`. The desktop accepts
-these entries in `native.json`, since they hold no secret. A model is listed
+example `remote: { api: "openai", integration: "openai" }`. A model is listed
 once its integration has a usable account or, without any account, one of its
 usual environment variables.
 
@@ -962,35 +960,23 @@ the conversation. Older external sessions without an identity binding stay reada
 The check and the request are separate processes. Do not switch the CLI
 profile during execution. A renamed workspace can require a new chat.
 
-### Isolated desktop connection
+### The service of the desktop app
 
-For a private Mac development build of ArcCode, `ARCCODE_NATIVE_ONLY=1`
-selects the native server at compile time and skips the old CLI build,
-CLI download and Node-API bridge in build-app.sh. A standard internal build
-can select the same path at launch with `ARCCODE_NATIVE_SERVER=1`.
-The server and worker must be executable siblings of the desktop binary.
-This path requires a dedicated absolute `RUNE_DIRS_ROOT`. Supply a trusted
-`native.json` in that directory with just `interactive`, `localModels` and
-`catalog`.
-The desktop creates its own data directory and generates a new password
-in memory. The startup pipe remains open until shutdown. A missing server,
-version mismatch or invalid launch configuration fails without switching
-to another service.
+`arccode-server serve --service [--port N]` runs by itself, as the main server's `serve --service` does. It listens on the
+port the main server gives this profile, writes `service-arccode-internal.json` once it can be used, and ends when it is
+told to (`SIGTERM`), or when another service is registered. A second one sees the first and ends without an error. It
+outlasts the app, takes over the terminals of the service before it, and prints to `log/arccode-server.log`.
 
-Supply model metadata as `catalog: { released, context, output }` on each
-endpoint for the desktop picker. Use a release timestamp in milliseconds
-and positive context and output limits in tokens. Unknown pricing is an
-empty tier list. Catalog reads fail explicitly if metadata is unavailable.
-The desktop can open a Build session in the selected directory and submit
-plain text carrying the same agent and model. Other selections are rejected.
-The desktop flag `--native-server-status` reports catalog counts without a
-window. It launches a disposable server with temporary storage, no extension
-activation and no terminals. It does not open the profile's database.
+Its data is in `arccode-internal` of the main server's data folder. The first time, it brings the conversations over from
+`opencode-arccode-internal.db`, which stays as it was. If that fails it does not start, since an empty list would look like
+lost conversations. Accounts come too, so do not run the main server on this profile afterwards: a renewed sign-in ends
+the other one. The password, the port and `OPENCODE_CONFIG`, `OPENCODE_CONFIG_DIR` are those of the main server. The app
+applies the saved environment. A profile open to other devices (`hostname`, `remote`) is refused.
 
-Desktop integration still needs the existing service for legacy profiles,
-persistent terminal handoff, full permissions, the remaining
-providers and sign-ins, provider streaming and the full plugin lifecycle.
-Keep live profiles on the existing service until compatibility is verified.
+A Mac build of ArcCode with `ARCCODE_NATIVE_ONLY=1` uses it, and leaves out the old CLI and its bridge. The other internal
+builds use it when started with `ARCCODE_NATIVE_SERVER=1`. `arccode-server`, `arccode-extension` and `opencode-pty` are
+beside the app's program and run from there. The command line (`opencode pair`, `opencode run`) is not part of it, so the app
+offers no command to install and no pairing.
 
 ### Measurement
 
