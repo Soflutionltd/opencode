@@ -325,7 +325,8 @@ already delivered stays: the first answers 409, the second changes nothing.
 `POST /api/session/{session}/fork` with `{ before? }` copies the history before a message, or all of it,
 into a new session. The copy sends the provider the same request as the original up to that point, so
 its cache still serves it. Replies, commands and summaries under way stay with the original, as do its
-waiting messages. A copy is bound to the same account of the Codex or Claude program.
+waiting messages. A copy is bound to the same account of the Codex or Claude program. Its model is told, with the
+next prompt, that the original goes on by itself.
 
 `POST /api/session/{session}/shell` with `{ command, id? }` runs a command for the user, without approval,
 in the project's folder. It needs `tools` or `terminal`. The request ends with the command, which goes on
@@ -711,6 +712,10 @@ cancellation, and the background work it left running. That message is stored in
 transaction that ends the work. Calling again with the `sessionID` continues a
 subagent, also while it runs. When the service stops or crashes, work under way is
 not repeated: the conversation is told with its next prompt.
+
+The `plan` agent, which a conversation can use instead of `build`, talks a change over without making it:
+it can only write in `~/.opencode/plan`, unless the configuration says otherwise. The model is told when it
+begins and when another agent takes over.
 
 Compared with the main server, interrupted subagents do not resume by themselves,
 and the job list, the `cancel` tool and Code Mode agents do not exist.

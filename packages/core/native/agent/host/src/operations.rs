@@ -20,6 +20,9 @@ pub struct Boundary {
     before: Option<String>,
 }
 
+/// Tells a copy that the original goes on without it.
+const FORKED: &str = include_str!("fork-notice.txt");
+
 /// Starts another conversation with this one's history, before a message or whole.
 pub async fn fork(
     State(host): State<Shared>,
@@ -29,14 +32,14 @@ pub async fn fork(
     host.live()?;
     let host = host.owner(&sid).await?;
     let feed = host.feed.clone();
-    host.persist(move |db| {
+    let made = host.persist(move |db| {
         require_session(db, &sid)?;
         match db.fork_native(&sid, input.before.as_deref()).map_err(|_| unavailable())? {
             Fork::Made { row, recorded, body } => {
                 if let Some(child) = row["id"].as_str() {
                     feed.committed(child, recorded, body);
                 }
-                Ok(Json(json!({"data":session_info(row)})))
+                Ok(row)
             }
             Fork::Unknown => Err(Failure(
                 StatusCode::NOT_FOUND,
@@ -50,8 +53,13 @@ pub async fn fork(
                 Err(error)
             }
         }
-    })
-    .await
+    });
+    let row = made.await?;
+    let child = row["id"].as_str().unwrap_or_default().to_owned();
+    let notice = json!({"text":FORKED,"description":"Fork notice"});
+    let name = format!("msg_fork_notice_{child}");
+    super::interactive::deliver(&host, child, name, notice, false).await?;
+    Ok(Json(json!({"data":session_info(row)})))
 }
 
 /// Takes back a message that waits. One that was delivered meanwhile stays.

@@ -1643,7 +1643,14 @@ async fn configuration_files_set_agents_rules_servers_and_instructions() {
         .collect::<Vec<_>>();
     assert_eq!(
         names,
-        ["reviewer", "build", "explore", "compaction", "title"]
+        [
+            "reviewer",
+            "build",
+            "explore",
+            "compaction",
+            "title",
+            "plan"
+        ]
     );
     assert_eq!(agents[0]["steps"], 2);
     // A project cannot bring back what the user refused.
@@ -1942,6 +1949,54 @@ async fn long_conversations_are_summed_up() {
     assert!(last().contains("last question"));
     drop(server);
     named_by_events(&fixture.home, &["compaction", "idle"]);
+}
+
+#[tokio::test]
+async fn the_agent_that_plans_only_writes_plans() {
+    let fixture = scripted_project().await;
+    let server = Server::open(&fixture.home, &fixture.config);
+    let last = || fixture.log.lock().unwrap().last().unwrap().clone();
+    let choose = async |agent: &str| {
+        let body = json!({"agent":agent});
+        server.post("session/ses_plan/agent", body).await;
+    };
+    let plans = fixture.home.join(".opencode/plan");
+    let folder = plans.to_str().unwrap();
+    fixture.run(vec![]);
+    server.prompt("ses_plan", "hello").await;
+    server.settle("ses_plan").await;
+    assert!(!last().to_string().contains("Plan mode"));
+
+    choose("plan").await;
+    fixture.run(vec![("write", json!({"path":"a.txt","content":"x"}))]);
+    server.prompt("ses_plan", "write it").await;
+    server.settle("ses_plan").await;
+    let sent = last().to_string();
+    assert!(sent.contains("You are in Plan mode."));
+    let told = format!("Cannot use write to modify files outside the Plan directory: {folder}");
+    assert!(sent.contains(&told), "{sent}");
+    assert!(!fixture.project.join("a.txt").exists());
+
+    choose("build").await;
+    fixture.run(vec![]);
+    server.prompt("ses_plan", "go").await;
+    server.settle("ses_plan").await;
+    let sent = last().to_string();
+    assert!(sent.contains("you are NO LONGER in Plan mode"));
+
+    // A copy is told so with its next prompt.
+    let (_, copy) = server
+        .send("POST", "session/ses_plan/fork", json!({}))
+        .await;
+    let copy = copy["data"]["id"].as_str().unwrap().to_owned();
+    server.prompt(&copy, "and here").await;
+    let messages = server.settle(&copy).await;
+    assert!(messages.to_string().contains("Fork notice"));
+    assert!(
+        last()
+            .to_string()
+            .contains("copied up to the previous message")
+    );
 }
 
 #[tokio::test]

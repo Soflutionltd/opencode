@@ -250,11 +250,21 @@ pub async fn approve(
     {
         // Rules cannot change between this check and the request it makes.
         let mut state = host.live()?.lock().await;
-        let verdict = access(host, sid).await?.verdict(wanted).await?;
+        let access = access(host, sid).await?;
+        let planning = access.agent == super::agents::PLAN;
+        let planning = planning && matches!(&*call.name, "edit" | "write" | "patch");
+        let verdict = access.verdict(wanted).await?;
         let source = json!({"type":"tool","messageID":mid,"id":call.id});
         let key = id("per").map_err(|_| unavailable())?;
         let request = match verdict {
             Verdict::Allow => return Ok(()),
+            Verdict::Deny(_) if planning => {
+                return Err(Halt::Refused(format!(
+                    "Cannot use {} to modify files outside the Plan directory: {}",
+                    call.name,
+                    super::agents::plans()
+                )));
+            }
             Verdict::Deny(reason) => return Err(Halt::Refused(reason)),
             asked => super::permissions::request(&key, sid, wanted, asked, Some(source)),
         };

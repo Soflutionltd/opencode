@@ -2,6 +2,10 @@
 
 Release notes for OpenCode V2, newest first.
 
+## Soflution Desktop 0.0.118 (2026-12-26)
+
+- The Plan agent works in the Rust service, and copies of a conversation know the original goes on.
+
 ## Soflution Desktop 0.0.117 (2026-12-26)
 
 - Models can search the web in the Rust service, through Exa, Firecrawl, Parallel, Perplexity, Tavily or TinyFish.

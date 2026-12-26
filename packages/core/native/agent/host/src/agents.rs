@@ -24,6 +24,7 @@ use std::{num::NonZeroU32, sync::Arc};
 
 pub const NAME: &str = "subagent";
 const BUILD: &str = "build";
+pub const PLAN: &str = "plan";
 /// How a subagent is told what it is.
 pub const SPAWNED: &str = "You are a subagent spawned by another session.";
 const NO_TEXT: &str = "Subagent completed without a text response.";
@@ -39,6 +40,10 @@ pub struct Agent {
     pub system: Option<String>,
     /// The only actions it is allowed. Rules decide about the others.
     pub only: Option<&'static [&'static str]>,
+    /// What it is told while it is chosen, and once it is not.
+    told: Option<[String; 2]>,
+    /// Rules it starts with. The configuration can change them.
+    pub base: Vec<Rule>,
     /// Rules of its own, after those of the configuration.
     pub rules: Vec<Rule>,
     pub mode: Mode,
@@ -59,6 +64,8 @@ impl Agent {
             about: None,
             system: None,
             only: None,
+            told: None,
+            base: vec![],
             rules: vec![],
             mode: Mode::Primary,
             hidden: false,
@@ -84,6 +91,12 @@ impl Agent {
         }
     }
 
+    /// What the model is told of it, kept with what to say once another agent takes over.
+    pub fn guidance(&self) -> Option<Value> {
+        let [active, inactive] = self.told.as_ref()?;
+        Some(json!({"id":self.id,"active":active,"inactive":inactive,"changed":active}))
+    }
+
     /// Whether the user can choose it for a conversation.
     pub fn selectable(&self) -> bool {
         self.mode != Mode::Subagent && !self.hidden
@@ -101,7 +114,7 @@ impl Agent {
             let allowed = only.iter().map(|action| rule(action, "allow"));
             std::iter::once(rule("*", "deny")).chain(allowed).collect()
         });
-        let own = self.rules.iter();
+        let own = self.base.iter().chain(&self.rules);
         rules.extend(own.map(|rule| json!({"action":rule.action,"resource":rule.resource,"effect":rule.effect.name()})));
         let mut info = json!({"id":self.id,"name":self.name,"mode":self.mode.name(),"hidden":self.hidden,
             "request":{"settings":{},"headers":self.request.headers,"body":self.request.body},"permissions":rules});
@@ -125,6 +138,39 @@ impl Agent {
             }
         }
         info
+    }
+}
+
+/// Where the agent that plans can write.
+pub fn plans() -> String {
+    let home = std::env::home_dir().unwrap_or_default();
+    let folder = home.join(".opencode").join(PLAN);
+    folder.to_string_lossy().into_owned()
+}
+
+/// Talks a change over without making it. Behaves as `packages/core/src/plugin/plan.ts` does.
+fn planner() -> Agent {
+    let folder = plans();
+    let edit = |resource: String, effect| Rule {
+        action: "edit".into(),
+        resource,
+        effect,
+    };
+    Agent {
+        name: "Plan".into(),
+        about: Some(
+            "Read-only agent for exploring the codebase and planning work before implementation."
+                .into(),
+        ),
+        base: vec![
+            edit("*".into(), Effect::Deny),
+            edit(format!("{folder}/*"), Effect::Allow),
+        ],
+        told: Some([
+            format!("You are in Plan mode. Discuss the plan with the user directly in the conversation. Do not create or update plan files unless the user explicitly asks you to; when they do, write them only in:\n{folder}\n\nDo not modify any other files or ask a subagent to do so.\n\nYou remain in Plan mode until the user switches agents. If the user asks you to implement changes, do not do so. Tell them they need to switch agents."),
+            "You are no longer the Plan agent, so you are NO LONGER in Plan mode. The previous Plan restrictions no longer apply. Any Plan mode instructions from earlier in this conversation are no longer active.".into(),
+        ]),
+        ..Agent::new(PLAN)
     }
 }
 
@@ -183,7 +229,7 @@ impl Agents {
             },
             Agent {
                 // It reports to the conversation that started it, not to the user.
-                rules: vec![Rule {
+                base: vec![Rule {
                     action: super::question::NAME.into(),
                     resource: "*".into(),
                     effect: Effect::Deny,
@@ -207,6 +253,7 @@ impl Agents {
                 hidden: true,
                 ..Agent::new(super::titles::AGENT)
             },
+            planner(),
         ];
         for (id, entry) in entries {
             if INTERNAL.contains(&id.as_str()) {

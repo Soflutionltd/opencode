@@ -32,6 +32,7 @@ const MAX_BYTES: u64 = Instructions::LIMIT as u64;
 const FILES: &str = "core/instructions";
 const DATE: &str = "core/date";
 const ENVIRONMENT: &str = "core/environment";
+const AGENT: &str = "core/agent";
 const TEMPORARY: &str = "core/temp-dir";
 
 /// The main prompt for a model, as `packages/core/src/plugin/optimize.ts` picks it.
@@ -326,6 +327,19 @@ fn render(key: &str, before: Option<&Value>, after: Option<&Value>) -> Option<St
     if key == skills::KEY {
         return skills::LISTING.render(before, after);
     }
+    if key == AGENT {
+        let text = |value: &Value, name: &str| value[name].as_str().map(str::to_owned);
+        return match (before, after) {
+            (None, after) => text(after?, "active"),
+            (Some(before), None) => text(before, "inactive"),
+            (Some(before), Some(after)) if before["id"] != after["id"] => {
+                let texts = [text(before, "inactive")?, text(after, "active")?];
+                Some(texts.join("\n\n"))
+            }
+            (Some(before), Some(after)) if before["active"] == after["active"] => None,
+            (Some(_), Some(after)) => text(after, "changed"),
+        };
+    }
     let changed = before.is_some();
     let Some(after) = after else {
         let gone = "Previously loaded instructions no longer apply.";
@@ -495,6 +509,16 @@ pub async fn current(host: &Shared, sid: &str) -> Result<Option<Guidance>, Failu
     };
     let catalog = (codemode::catalog::KEY, catalog);
     guidance.sources.insert(0, catalog);
+    // Last: it changes with the agent, and providers keep what comes before.
+    let agent = match access {
+        Some(access) => {
+            let agent = host.setup.agents.find(&access.agent);
+            let told = agent.and_then(|agent| agent.guidance());
+            told.map_or(Seen::Nothing, Seen::Value)
+        }
+        None => Seen::Unknown,
+    };
+    guidance.sources.push((AGENT, agent));
     Ok(Some(guidance))
 }
 

@@ -154,6 +154,7 @@ impl Controlled {
 
 /// Everything that decides for one session, read once for a call that checks several resources.
 pub struct Access {
+    pub agent: String,
     /// The only actions its agent is allowed, unless a rule says otherwise.
     only: Option<&'static [&'static str]>,
     rules: Vec<Rule>,
@@ -176,8 +177,12 @@ pub async fn access(host: &Shared, sid: &str) -> Result<Access, Failure> {
             Ok((standing, saved))
         })
         .await?;
-    let mut all = host.access.configured.clone();
     let agent = host.setup.agents.find(&standing.agent);
+    let base = agent.iter().flat_map(|agent| agent.base.iter());
+    let mut all = base
+        .chain(&host.access.configured)
+        .cloned()
+        .collect::<Vec<_>>();
     all.extend(agent.iter().flat_map(|agent| agent.rules.iter().cloned()));
     if !standing.permissions.is_null() {
         let own = rules(&standing.permissions)?.into_iter();
@@ -214,6 +219,7 @@ pub async fn access(host: &Shared, sid: &str) -> Result<Access, Failure> {
         }
     };
     let mut access = Access {
+        agent: standing.agent,
         // An agent that is gone can do nothing.
         only: agent.map_or(Some(&[]), |agent| agent.only),
         rules: all,
@@ -601,6 +607,7 @@ mod tests {
 
     fn plain(rules: Vec<Rule>, saved: Vec<Rule>) -> Access {
         Access {
+            agent: "build".into(),
             only: None,
             rules,
             saved,

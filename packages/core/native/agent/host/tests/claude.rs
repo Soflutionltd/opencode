@@ -394,7 +394,8 @@ async fn a_copy_or_a_change_goes_on_from_what_is_shared() {
     let heard = fixture.heard();
     let (starts, said) = told(&heard);
     assert!(starts[0].contains("--fork-session") && starts[0].contains("--resume-session-at="));
-    assert_eq!(said, ["aside"]);
+    assert_eq!(said.len(), 1);
+    assert!(said[0].starts_with("<fork-notice>") && said[0].ends_with("|aside"));
 
     let messages = server.settle("ses_a").await;
     let back = json!({"messageID":messages[2]["id"]});
