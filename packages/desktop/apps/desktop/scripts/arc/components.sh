@@ -28,7 +28,8 @@ if [[ -n ${ARCCODE_ROCKETWRIGHT_ENGINE:-} ]]; then
     echo "ARCCODE_ROCKETWRIGHT_ENGINE holds another version than $pin" >&2
     exit 1
   }
-  lipo "$ARCCODE_ROCKETWRIGHT_ENGINE/Rocketwright/bin/node" -verify_arch "$(case "$target" in aarch64*) echo arm64 ;; *) echo x86_64 ;; esac)"
+  arch=${target%%-*}
+  lipo "$ARCCODE_ROCKETWRIGHT_ENGINE/Rocketwright/bin/node" -verify_arch "${arch/aarch64/arm64}"
   mkdir -p "$bundle/Resources"
   cp -R "$ARCCODE_ROCKETWRIGHT_ENGINE/Rocketwright" "$engine"
 else
