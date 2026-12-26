@@ -239,6 +239,21 @@ Each reply keeps its `tokens` and `cost`, and the session their totals, announce
 `session.usage.updated`. A price the provider reports beats the catalog's. Calls that
 failed and those of the Codex and Claude programs are not counted.
 
+### Long conversations
+
+A conversation is summed up before a model call that would leave too little room for the
+reply, once after a provider refuses it for its length, and when the user asks with
+`POST /api/session/{session}/compact` (`{ id?, delivery? }`). A request made while another
+waits joins it. The messages stay stored and shown. The model is then given the
+summary, the text of the latest messages (15,000 tokens at most) and what came after.
+
+The configuration's `compaction` applies: `auto`, `buffer` (tokens or a percentage) and
+`keep.tokens`. The `compaction` agent can choose another model. The automatic start needs
+the model's window from the catalog. The summary's own tokens and cost are counted.
+
+Compared with the main server, a summary is not prepared in the background, providers'
+own compaction is not used, and the summary does not list running commands and subagents.
+
 ### Permissions
 
 What an action needs is decided in this order, as in the main server. `permissions`
@@ -320,8 +335,8 @@ what a conversation uses from its next prompt on.
 Compared with the main server, a change of these files needs a restart, except for the
 instructions. Model variants, organization accounts, `config/project/<id>` and
 `OPENCODE_CONFIG_CONTENT` are not used. `providers`, `commands`, `skills`, `plugins`,
-`references`, `formatter`, `lsp`, `shell`, `compaction`, `snapshots`, `tool_output`,
-`websearch`, `warming` and the agents `compaction` and `summary` are accepted
+`references`, `formatter`, `lsp`, `shell`, `snapshots`, `tool_output`,
+`websearch`, `warming` and the agent `summary` are accepted
 and have nothing to act on yet.
 
 ### MCP servers

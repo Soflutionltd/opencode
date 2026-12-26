@@ -3,6 +3,7 @@ use super::{
     access::Wanted,
     agents::Agent,
     builtin::{Halt, approve},
+    compaction::{self, Reason},
     extensions::Tools,
     generate, invalid,
     mcp::Offer,
@@ -300,6 +301,52 @@ pub async fn admit(
     Ok(admission.item)
 }
 
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Request {
+    id: Option<String>,
+    delivery: Option<String>,
+}
+
+/// Asks for a summary of the conversation, before the next model call unless it is queued.
+pub async fn compact(
+    State(host): State<Shared>,
+    Path(sid): Path<String>,
+    Json(input): Json<Request>,
+) -> Reply {
+    host.live()?;
+    let host = host.owner(&sid).await?;
+    let mid = key(input.id, "msg")?;
+    let delivery = input.delivery.unwrap_or_else(|| "steer".into());
+    if !matches!(delivery.as_str(), "steer" | "queue") {
+        return Err(invalid());
+    }
+    let work = async move {
+        let mut state = host.live()?.lock().await;
+        if state.stopping {
+            return Err(unavailable());
+        }
+        let owner = sid.clone();
+        let admission = host.read(move |db| {
+            read::require_session(db, &owner)?;
+            db.admit_compaction(&owner, &mid, &delivery)
+                .map_err(|_| unavailable())?
+                .ok_or_else(|| {
+                    let text = "Compaction input ID conflicts with an existing durable record";
+                    super::failure(StatusCode::CONFLICT, "ConflictError", text)
+                })
+        });
+        let Admission { item, enqueued } = admission.await?;
+        if let Some(record) = enqueued {
+            host.feed.committed(&sid,record,json!({"sessionID":sid,"inboxID":item["id"],"item":{"type":"compaction","payload":{},"delivery":item["delivery"]}}));
+        }
+        wake(&mut state, &host, sid);
+        Ok(Json(json!({"data":item})))
+    };
+    // As for a prompt, losing the client must not lose the wake.
+    tokio::spawn(work).await.map_err(|_| unavailable())?
+}
+
 /// Adds a message the user did not write, and lets the model answer it unless the server is stopping.
 pub async fn notify(host: &Shared, sid: String, payload: Value) -> Result<(), Failure> {
     let mut state = host.live()?.lock().await;
@@ -404,7 +451,7 @@ async fn drain(host: &Shared, sid: &str, mut stop: watch::Receiver<bool>) -> Res
         let (outcome, text) = match answer {
             _ if *stop.borrow() => ("interrupted", None),
             None => ("interrupted", None),
-            Some(Ok(answer)) => ("succeeded", Some(answer)),
+            Some(Ok(answer)) => ("succeeded", answer),
             Some(Err(_)) => ("failed", None),
         };
         let body = match outcome {
@@ -481,6 +528,22 @@ pub async fn rename(host: &Shared, sid: &str) -> Result<(), Failure> {
     Ok(())
 }
 
+/// Counts a call beside the conversation.
+pub async fn spend(
+    host: &Shared,
+    sid: &str,
+    source: &'static str,
+    usage: Usage,
+) -> Result<(), Failure> {
+    let owner = sid.to_owned();
+    let totals = host.persist(move |db| {
+        db.record_usage(&owner, source, &usage)
+            .map_err(|_| unavailable())
+    });
+    host.feed.send("session.usage.updated", &totals.await?);
+    Ok(())
+}
+
 /// One answer beside the conversation, without tools.
 pub async fn ask(
     host: &Shared,
@@ -496,18 +559,13 @@ pub async fn ask(
         None => question.to_owned(),
     };
     let step = Step {
-        delivered: vec![],
-        started: None,
-        noted: vec![],
-        spent: None,
-        guidance: String::new(),
-        model: Value::Null,
         agent: agent.id.clone(),
         messages: vec![json!({"role":"user","content":text})],
-        replay: BTreeMap::new(),
+        ..Step::default()
     };
     let tools = Tools::load(&[]).await.map_err(|_| unavailable())?;
     let frame = Frame {
+        size: None,
         tools: &tools,
         prompt: Some(system),
         request: &agent.request,
@@ -560,16 +618,16 @@ pub struct Call {
 const EXTENSION_STEPS: usize = 8;
 const STEPS: usize = 200;
 
-struct Turn {
+pub struct Turn {
     text: String,
     calls: Vec<Call>,
     replay: Option<Value>,
-    usage: Usage,
+    pub usage: Usage,
 }
 
 impl Turn {
     /// The text without what the model said on its way to the answer.
-    fn answer(&self) -> String {
+    pub fn answer(&self) -> String {
         let parts = self
             .replay
             .as_ref()
@@ -603,7 +661,12 @@ impl Turn {
     }
 }
 
-async fn run(host: &Shared, sid: &str, mut step: Step) -> Result<conversation::Answer, Failure> {
+/// `None` when the user only asked for a compaction.
+async fn run(
+    host: &Shared,
+    sid: &str,
+    mut step: Step,
+) -> Result<Option<conversation::Answer>, Failure> {
     let selected = generate::select(
         host,
         Some(serde_json::from_value(step.model.clone()).map_err(|_| invalid())?),
@@ -650,6 +713,8 @@ async fn run(host: &Shared, sid: &str, mut step: Step) -> Result<conversation::A
         EXTENSION_STEPS
     };
     let own = tools.definitions.clone();
+    // Whether something waits for an answer, besides a compaction.
+    let mut answering = step.compaction.is_none();
     for number in 0..=limit {
         tools.definitions.clone_from(&own);
         let offer = match (&host.mcp, builtin) {
@@ -679,37 +744,70 @@ async fn run(host: &Shared, sid: &str, mut step: Step) -> Result<conversation::A
             }
             tools.definitions = kept;
         }
+        let frame = |size| Frame {
+            size,
+            tools: &tools,
+            prompt: prompt.as_deref(),
+            request: &agent.request,
+        };
+        let mut recovered = false;
         let last = agent
             .steps
             .is_some_and(|steps| number + 1 >= steps.get() as usize);
-        if last {
-            let text = "This is your last step: tools won't run. Reply with what you did, what's left, and what to do next.";
-            step.messages.push(json!({"role":"system","content":text}));
-        }
-        let mid = id("msg").map_err(|_| unavailable())?;
-        let turn = {
-            let _slot = host
-                .models
-                .slots
-                .acquire()
-                .await
-                .map_err(|_| unavailable())?;
-            let frame = Frame {
-                tools: &tools,
-                prompt: prompt.as_deref(),
-                request: &agent.request,
+        let (mid, turn) = loop {
+            let asked = step.compaction.take();
+            let settings = &host.setup.compaction;
+            let plain = frame(None);
+            if asked.is_some() || compaction::due(settings, &selected, &step, &plain) {
+                let alone = asked.is_some() && !answering;
+                let reason = match asked {
+                    Some(_) => Reason::Manual,
+                    None => Reason::Auto,
+                };
+                step = shorten(host, sid, &selected, &step, &plain, reason, asked).await?;
+                // Nothing waits for an answer.
+                if alone && step.delivered.is_empty() && step.compaction.is_none() {
+                    tools.close().await.map_err(|_| unavailable())?;
+                    return Ok(None);
+                }
+                publish(host, sid, &mut step);
+                continue;
+            }
+            answering = true;
+            let size = compaction::size(&step, &plain);
+            let said = step.messages.len();
+            if last {
+                let text = "This is your last step: tools won't run. Reply with what you did, what's left, and what to do next.";
+                step.messages.push(json!({"role":"system","content":text}));
+            }
+            let mid = id("msg").map_err(|_| unavailable())?;
+            let turn = {
+                let slot = host.models.slots.acquire().await;
+                let _slot = slot.map_err(|_| unavailable())?;
+                let emit = preview(host, sid, &mid);
+                infer(host, sid, &selected, &step, &frame(Some(size)), emit).await
             };
-            let emit = preview(host, sid, &mid);
-            infer(host, sid, &selected, &step, &frame, emit).await?
+            step.messages.truncate(said);
+            match turn {
+                Err(failure)
+                    if compaction::overflowed(&failure) && settings.auto() && !recovered =>
+                {
+                    recovered = true;
+                    let reason = Reason::Overflow;
+                    step = shorten(host, sid, &selected, &step, &plain, reason, None).await?;
+                    publish(host, sid, &mut step);
+                }
+                turn => break (mid, turn?),
+            }
         };
         // Calls of the last step are left out, or they would need a result and one more step.
         if turn.calls.is_empty() || last {
             tools.close().await.map_err(|_| unavailable())?;
-            return Ok(conversation::Answer {
+            return Ok(Some(conversation::Answer {
                 mid,
                 text: turn.text,
                 usage: turn.usage,
-            });
+            }));
         }
         if number == limit {
             return Err(unavailable());
@@ -761,6 +859,26 @@ async fn run(host: &Shared, sid: &str, mut step: Step) -> Result<conversation::A
     Err(unavailable())
 }
 
+/// Sums up the conversation and reads it again.
+async fn shorten(
+    host: &Shared,
+    sid: &str,
+    endpoint: &generate::Endpoint,
+    step: &Step,
+    frame: &Frame<'_>,
+    reason: Reason,
+    asked: Option<String>,
+) -> Result<Step, Failure> {
+    compaction::compact(host, sid, endpoint, step, frame, reason, asked).await?;
+    let guidance = super::guidance::current(host).await?;
+    let owner = sid.to_owned();
+    host.persist(move |db| {
+        db.resume_native(&owner, guidance.as_ref())
+            .map_err(|_| unavailable())
+    })
+    .await
+}
+
 pub fn skipped(input: &Value, reason: &str) -> Value {
     json!({"status":"error","input":input,"error":{"type":"unknown","message":reason},"content":[{"type":"text","text":reason}]})
 }
@@ -787,13 +905,15 @@ fn plain(step: &Step, prompt: Option<&str>) -> Vec<Value> {
 
 /// What goes with the conversation in a model call.
 pub struct Frame<'a> {
+    /// How long the conversation is, when that is known.
+    pub size: Option<compaction::Size>,
     pub tools: &'a Tools,
     pub prompt: Option<&'a str>,
     /// What the agent adds.
     pub request: &'a super::config::Request,
 }
 
-async fn infer(
+pub async fn infer(
     host: &Shared,
     sid: &str,
     endpoint: &generate::Endpoint,

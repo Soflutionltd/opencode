@@ -14,6 +14,9 @@ pub struct Catalog {
     pub(super) context: std::num::NonZeroU32,
     /// Zero when the models.dev catalog does not know it.
     pub(super) output: u32,
+    /// Zero when only the window is known.
+    #[serde(default)]
+    input: u32,
     #[serde(skip)]
     name: Option<String>,
     #[serde(skip)]
@@ -31,6 +34,23 @@ impl Catalog {
         self.status
             .as_deref()
             .is_none_or(|status| status == "active")
+    }
+
+    /// The longest prompt the model takes.
+    pub(super) fn window(&self) -> u64 {
+        let context = self.context.get();
+        match self.input {
+            0 => context.into(),
+            input => input.min(context).into(),
+        }
+    }
+
+    /// The longest reply it writes.
+    pub(super) fn reply(&self) -> u64 {
+        match self.output {
+            0 => 32_000,
+            output => output.min(256_000).into(),
+        }
     }
 
     pub(super) fn family(&self) -> Option<&str> {
@@ -51,6 +71,7 @@ impl From<super::catalog::Model> for Catalog {
                 .try_into()
                 .unwrap_or(std::num::NonZeroU32::MIN),
             output: model.output,
+            input: model.input,
             name: Some(model.name),
             family: model.family,
             status: Some(model.status),
@@ -86,6 +107,9 @@ fn model(host: &Shared, entry: &super::generate::Endpoint) -> Result<Value, supe
         "type":"chat","name":name,"enabled":true,"status":catalog.status.as_deref().unwrap_or("active"),
         "variants":[{"id":"default"}],
         "capabilities":{"tools":(!host.sources.is_empty() || host.tools.is_some()) && entry.callable(),"input":["text"],"output":["text"]}});
+    if catalog.input > 0 {
+        info["limit"]["input"] = json!(catalog.input);
+    }
     if let Some(family) = &catalog.family {
         info["family"] = json!(family);
     }

@@ -9,6 +9,7 @@ mod builtin;
 mod catalog;
 mod chatgpt;
 mod clients;
+mod compaction;
 mod config;
 mod connect;
 mod desktop;
@@ -352,6 +353,7 @@ fn router(host: Shared) -> Router {
             .route("/api/session/{session}/agent", post(agents::change))
             .route("/api/session/{session}/model", post(agents::change_model))
             .route("/api/session/{session}/prompt", post(interactive::prompt))
+            .route("/api/session/{session}/compact", post(interactive::compact))
             .route(
                 "/api/session/{session}/interrupt",
                 post(interactive::interrupt),

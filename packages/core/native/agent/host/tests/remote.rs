@@ -1502,7 +1502,10 @@ async fn configuration_files_set_agents_rules_servers_and_instructions() {
     let names = names
         .map(|agent| agent["id"].as_str().unwrap())
         .collect::<Vec<_>>();
-    assert_eq!(names, ["reviewer", "build", "explore", "title"]);
+    assert_eq!(
+        names,
+        ["reviewer", "build", "explore", "compaction", "title"]
+    );
     assert_eq!(agents[0]["steps"], 2);
     // A project cannot bring back what the user refused.
     let servers = server.get("mcp").await;
@@ -1651,4 +1654,151 @@ async fn conversations_are_named_and_their_usage_is_counted() {
         .await;
     server.settle("ses_two").await;
     assert_eq!(log.lock().unwrap().len(), 5);
+}
+
+const SUMMARY: &str = "## Objective\n- Summed up";
+
+struct Reader {
+    log: Log,
+    /// The longest request it takes, in characters.
+    limit: std::sync::atomic::AtomicUsize,
+    /// What it says it read.
+    read: std::sync::atomic::AtomicU64,
+}
+
+/// Sums up when asked, and refuses what is too long.
+async fn reading(State(own): State<Arc<Reader>>, Json(body): Json<Value>) -> Response {
+    use std::sync::atomic::Ordering::Relaxed;
+    if body["system"]
+        .to_string()
+        .contains("You name conversations")
+    {
+        return reply(&[text("Name")], "end_turn");
+    }
+    let messages = body["messages"].to_string();
+    own.log.lock().unwrap().push(body);
+    if messages.len() > own.limit.load(Relaxed) {
+        let error = json!({"type":"error","error":{"type":"invalid_request_error","message":"prompt is too long: 9 tokens > 8 maximum"}});
+        return (StatusCode::BAD_REQUEST, Json(error)).into_response();
+    }
+    let said = if messages.contains("structured summary")
+        || messages.contains("Update the existing checkpoint")
+    {
+        SUMMARY
+    } else {
+        "done"
+    };
+    let start = json!({"type":"text","text":""});
+    let read = own.read.load(Relaxed);
+    sse(&[
+        json!({"type":"message_start","message":{"id":"msg_1","type":"message","role":"assistant","content":[],"model":"m",
+            "usage":{"input_tokens":read,"output_tokens":1}}}),
+        json!({"type":"content_block_start","index":0,"content_block":start}),
+        json!({"type":"content_block_delta","index":0,"delta":{"type":"text_delta","text":said}}),
+        json!({"type":"content_block_stop","index":0}),
+        json!({"type":"message_delta","delta":{"stop_reason":"end_turn"},"usage":{"output_tokens":7}}),
+        json!({"type":"message_stop"}),
+    ])
+}
+
+#[tokio::test]
+async fn long_conversations_are_summed_up() {
+    use std::sync::atomic::Ordering::Relaxed;
+    let mut fixture = scripted_project().await;
+    let own = Arc::new(Reader {
+        log: Log::default(),
+        limit: usize::MAX.into(),
+        read: 100.into(),
+    });
+    let app = Router::new()
+        .route("/v1/messages", post(reading))
+        .with_state(own.clone());
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let port = listener.local_addr().unwrap().port();
+    tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+    let model = &mut fixture.config["localModels"][0];
+    model["remote"]["baseURL"] = json!(format!("http://127.0.0.1:{port}/v1"));
+    model["catalog"] = json!({"context":100_000,"output":2048,"released":1_700_000_000_000_u64});
+    let server = Server::open(&fixture.home, &fixture.config);
+    let last = || own.log.lock().unwrap().last().unwrap()["messages"].to_string();
+    let count = || own.log.lock().unwrap().len();
+    let kinds = |messages: &Value| {
+        let messages = messages.as_array().unwrap().iter();
+        let kinds = messages.map(|item| item["type"].as_str().unwrap().to_owned());
+        kinds
+            .filter(|kind| kind != "idle" && kind != "system")
+            .collect::<Vec<_>>()
+    };
+
+    // Nothing to sum up yet.
+    server.post("session", json!({"id":"ses_one"})).await;
+    let compact = "session/ses_one/compact";
+    let reply = server.post(compact, json!({"id":"msg_first"})).await;
+    assert_eq!(reply.status(), StatusCode::OK);
+    let messages = server.settle("ses_one").await;
+    assert_eq!(messages[0]["status"], "failed", "{messages}");
+    assert_eq!(messages[0]["error"]["type"], "compaction.unavailable");
+    assert_eq!(count(), 0);
+
+    // The user asks. The latest exchange stays readable beside the summary, and nothing is answered.
+    server.prompt("ses_one", "first question").await;
+    server.settle("ses_one").await;
+    server.prompt("ses_one", "second question").await;
+    server.settle("ses_one").await;
+    let asked = server.post(compact, json!({"id":"msg_asked"})).await;
+    let asked = asked.json::<Value>().await.unwrap();
+    assert_eq!(asked["data"]["type"], "compaction");
+    let messages = server.settle("ses_one").await;
+    assert_eq!(count(), 3);
+    assert!(last().contains("first question"));
+    let done = messages.as_array().unwrap().iter();
+    let done = done
+        .filter(|item| item["id"] == "msg_asked")
+        .collect::<Vec<_>>();
+    assert_eq!(done[0]["status"], "completed", "{messages}");
+    assert_eq!(done[0]["reason"], "manual");
+    assert_eq!(done[0]["summary"], SUMMARY);
+    assert_eq!(done[0]["tokens"]["input"], 100);
+    let taken = server.post(compact, json!({"id":"msg_asked"})).await;
+    assert_eq!(taken.status(), StatusCode::CONFLICT);
+
+    // The next question goes with the summary instead of what it replaces.
+    own.read.store(90_000, Relaxed);
+    server.prompt("ses_one", "third question").await;
+    server.settle("ses_one").await;
+    let sent = last();
+    assert!(sent.contains("<conversation-checkpoint>") && sent.contains("Summed up"));
+    assert!(sent.contains("[User]: second question"));
+    assert!(!sent.contains("first question"), "{sent}");
+
+    // That reply filled the window, so the next question is summed up first.
+    own.read.store(200, Relaxed);
+    server.prompt("ses_one", "fourth question").await;
+    let messages = server.settle("ses_one").await;
+    let shown = kinds(&messages);
+    assert_eq!(
+        shown[shown.len() - 3..],
+        ["user", "compaction", "assistant"]
+    );
+    assert_eq!(count(), 6);
+    let log = own.log.lock().unwrap()[4]["messages"].to_string();
+    assert!(log.contains("Update the existing checkpoint"));
+    assert!(last().contains("[User]: fourth question"));
+
+    // A refusal for length is recovered once, with a shorter text.
+    let long = "word ".repeat(12_000);
+    server.prompt("ses_one", &long).await;
+    server.settle("ses_one").await;
+    own.limit.store(40_000, Relaxed);
+    let before = count();
+    server.prompt("ses_one", "last question").await;
+    let messages = server.settle("ses_one").await;
+    let shown = kinds(&messages);
+    assert_eq!(
+        shown[shown.len() - 3..],
+        ["user", "compaction", "assistant"],
+        "{shown:?}"
+    );
+    assert!(count() >= before + 3);
+    assert!(last().contains("last question"));
 }

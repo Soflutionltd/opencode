@@ -1,6 +1,7 @@
 //! One configuration file. A setting that cannot be read is left out and the others still count,
 //! and the names of the first version are translated, as `packages/core/src/config/normalize.ts` does.
 use crate::{
+    compaction::{self, Buffer},
     edits::{Effect, Rule},
     mcp::{Config, Settings, Timeouts},
     policies::Statement,
@@ -22,6 +23,7 @@ pub struct Document {
     pub permissions: Vec<Rule>,
     pub policies: Vec<Statement>,
     pub mcp: Settings,
+    pub compaction: compaction::Settings,
     pub agents: Vec<(String, Entry)>,
     pub instructions: Vec<String>,
     /// The agent of new conversations.
@@ -551,6 +553,27 @@ impl Reader<'_> {
         }
     }
 
+    fn compaction(&mut self, fields: &Fields) -> compaction::Settings {
+        let Some(own) = self.field::<Fields>(fields, "compaction") else {
+            return Default::default();
+        };
+        for gone in ["tail_turns", "prune"] {
+            if own.contains_key(gone) {
+                self.skipped.push(format!("compaction.{gone}"));
+            }
+        }
+        let keep = self.field::<Fields>(&own, "keep").unwrap_or_default();
+        compaction::Settings {
+            auto: self.field(&own, "auto"),
+            keep: self
+                .field(&keep, "tokens")
+                .or_else(|| self.field(&own, "preserve_recent_tokens")),
+            buffer: self
+                .field::<Buffer>(&own, "buffer")
+                .or_else(|| self.field(&own, "reserved")),
+        }
+    }
+
     fn agents(&mut self, fields: &Fields) -> Vec<(String, Entry)> {
         let mut found = IndexMap::new();
         for (part, primary) in [("agent", false), ("mode", true)] {
@@ -624,6 +647,7 @@ impl Document {
             permissions: reader.permissions(&fields),
             policies: reader.policies(&fields, &experimental),
             mcp: reader.mcp(&fields, &experimental),
+            compaction: reader.compaction(&fields),
             agents: reader.agents(&fields),
             instructions: reader.list(&fields, "instructions"),
             agent: reader.field(&fields, "default_agent"),
@@ -710,6 +734,20 @@ mod tests {
             ("a", "b/c")
         );
         assert!(two.color.is_none());
+    }
+
+    #[test]
+    fn compaction_takes_both_forms_and_later_files_win() {
+        let (older, skipped) = read(
+            r#"{"compaction":{"auto":false,"prune":true,"reserved":9,"preserve_recent_tokens":5}}"#,
+        );
+        assert_eq!(skipped, ["compaction.prune"]);
+        let (newer, _) = read(r#"{"compaction":{"buffer":"20%","keep":{"tokens":0}}}"#);
+        let both = newer.compaction.over(older.compaction);
+        assert_eq!(
+            (both.auto, both.keep, both.buffer),
+            (Some(false), Some(0), Some(Buffer::Percent(20.0)))
+        );
     }
 
     #[test]

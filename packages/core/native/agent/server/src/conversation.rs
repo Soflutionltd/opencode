@@ -1,6 +1,7 @@
 //! Single-owner native sessions. Never open an existing desktop profile for writing.
 use super::{
     Store,
+    compaction::{self, Checkpoint},
     instructions::{self, Guidance},
     recovery,
     subagents::{self, Report},
@@ -94,6 +95,17 @@ fn result_text(part: &Value) -> String {
     texts.collect::<Vec<_>>().join("\n\n")
 }
 
+/// What the provider last counted.
+pub struct Measured {
+    /// Everything up to its reply, with it.
+    pub tokens: u64,
+    /// The message after that reply.
+    pub next: usize,
+    /// Whether the same agent and model go on.
+    pub same: bool,
+}
+
+#[derive(Default)]
 pub struct Step {
     /// Inbox messages this step delivered, and the start of the execution they belong to.
     pub delivered: Vec<(Recorded, String)>,
@@ -107,6 +119,15 @@ pub struct Step {
     pub model: Value,
     pub agent: String,
     pub messages: Vec<Value>,
+    /// The stored message each of `messages` comes from.
+    pub ids: Vec<String>,
+    /// The summary `messages` starts with.
+    pub checkpoint: Option<Checkpoint>,
+    /// Whether nothing was said since that summary.
+    pub fresh: bool,
+    pub measured: Option<Measured>,
+    /// The compaction to do before going on, when the user asked for one.
+    pub compaction: Option<String>,
     /// Provider-native assistant messages by index in `messages`.
     pub replay: std::collections::BTreeMap<usize, Value>,
 }
@@ -334,6 +355,7 @@ impl Store {
             .collect::<Result<Vec<_>>>()?;
         // A crashed request may already have reached a provider. Don't spend or act twice.
         for sid in interrupted {
+            compaction::abandon(&tx, &sid)?;
             idle(&tx, &sid, "interrupted", now())?;
             subagents::report(&tx, &sid, &Report::stopped())?;
         }
@@ -512,16 +534,22 @@ impl Store {
     pub fn next_native(&mut self, sid: &str, guidance: Option<&Guidance>) -> Result<Option<Step>> {
         let tx = self.0.transaction()?;
         // Notices come with the prompt that follows them, instead of costing a model call each.
-        let ordering = "SELECT id,payload,time_created,type FROM session_inbox WHERE session_id=?1 ORDER BY type='synthetic' DESC,delivery='steer' DESC,enqueued_seq";
-        let waiting = waiting(&tx, ordering, sid)?;
-        if waiting.is_empty() {
+        let ordering = "SELECT id,payload,time_created,type FROM session_inbox WHERE session_id=?1 AND type<>'compaction' ORDER BY type='synthetic' DESC,delivery='steer' DESC,enqueued_seq";
+        let asked = compaction::due(&tx, sid, true)?;
+        let waiting = match &asked {
+            Some(_) => vec![],
+            None => waiting(&tx, ordering, sid)?,
+        };
+        if asked.is_none() && waiting.is_empty() {
             return Ok(None);
         }
-        let changes = match guidance {
-            Some(guidance) => instructions::sync(&tx, sid, guidance)?,
-            None => None,
-        };
         let at = now();
+        let mut noted = Vec::new();
+        if let Some(mid) = &asked {
+            noted.extend(compaction::deliver(&tx, sid, mid, at)?);
+        } else if let Some(guidance) = guidance {
+            noted.extend(instructions::sync(&tx, sid, guidance)?);
+        }
         let mut delivered = Vec::new();
         for item in waiting {
             let last = item.3 == "user";
@@ -538,7 +566,8 @@ impl Store {
         )?;
         tx.commit()?;
         let mut step = self.native_history(sid, guidance)?;
-        step.noted.extend(changes);
+        step.noted = noted;
+        step.compaction = asked;
         step.delivered = delivered;
         step.started = Some(started);
         Ok(Some(step))
@@ -554,21 +583,40 @@ impl Store {
             .ok_or(rusqlite::Error::QueryReturnedNoRows)?;
         let model = session["model"].take();
         let agent = session["agent"].as_str().unwrap_or("build").to_owned();
-        let mut messages = Vec::new();
-        let mut replay = std::collections::BTreeMap::new();
-        let mut history=self.0.prepare_cached("SELECT type,data FROM session_message WHERE session_id=? AND type IN ('user','synthetic','system','assistant') ORDER BY seq")?;
-        let mut rows = history.query([sid])?;
-        while let Some(row) = rows.next()? {
-            let kind: String = row.get(0)?;
-            let mut value: Value = serde_json::from_str(&row.get::<_, String>(1)?)
-                .map_err(|_| rusqlite::Error::InvalidQuery)?;
-            if kind != "assistant" {
-                let role = if kind == "system" { "system" } else { "user" };
-                messages.push(json!({"role":role,"content":value["text"]}));
+        let mut step = Step {
+            guidance: guidance.map_or(Ok(String::new()), |guidance| {
+                instructions::baseline(&self.0, sid, guidance)
+            })?,
+            ..Step::default()
+        };
+        let from = compaction::start(&self.0, sid)?;
+        for mut row in compaction::rows(&self.0, sid, from, i64::MAX)? {
+            if row.kind == "compaction" {
+                if row.seq == from {
+                    let found = compaction::checkpoint(&self.0, sid, &row)?;
+                    step.messages
+                        .push(json!({"role":"user","content":found.text()}));
+                    step.ids.push(row.id);
+                    step.checkpoint = Some(found);
+                    step.fresh = true;
+                }
+                continue;
+            }
+            step.fresh = false;
+            let value = &mut row.data;
+            if row.kind != "assistant" {
+                let role = if row.kind == "system" {
+                    "system"
+                } else {
+                    "user"
+                };
+                step.messages
+                    .push(json!({"role":role,"content":value["text"]}));
+                step.ids.push(row.id);
                 continue;
             }
             if let Some(native) = value.get_mut("replay") {
-                replay.insert(messages.len(), native.take());
+                step.replay.insert(step.messages.len(), native.take());
             }
             let parts = value["content"].as_array().map_or(&[][..], Vec::as_slice);
             let text = parts.iter().find(|part| part["type"] == "text");
@@ -580,24 +628,28 @@ impl Store {
             if !tools.is_empty() {
                 turn["tool_calls"] = tools.iter().map(|part| json!({"id":part["id"],"type":"function","function":{"name":part["name"],"arguments":part["state"]["input"].to_string()}})).collect();
             }
-            messages.push(turn);
-            messages.extend(tools.iter().map(
+            step.messages.push(turn);
+            let count = |name: &Value| name.as_u64().unwrap_or_default();
+            let used = &value["tokens"];
+            let read = count(&used["input"])
+                + count(&used["cache"]["read"])
+                + count(&used["cache"]["write"]);
+            // Another provider counts and replays differently.
+            if read > 0 && value["model"]["providerID"] == model["providerID"] {
+                step.measured = Some(Measured {
+                    tokens: read + count(&used["output"]) + count(&used["reasoning"]),
+                    next: step.messages.len(),
+                    same: value["model"] == model && value["agent"] == *agent,
+                });
+            }
+            step.messages.extend(tools.iter().map(
                 |part| json!({"role":"tool","tool_call_id":part["id"],"content":result_text(part)}),
             ));
+            step.ids.resize(step.messages.len(), row.id);
         }
-        Ok(Step {
-            delivered: vec![],
-            started: None,
-            noted: vec![],
-            spent: None,
-            model,
-            agent,
-            messages,
-            replay,
-            guidance: guidance.map_or(Ok(String::new()), |guidance| {
-                instructions::baseline(&self.0, sid, guidance)
-            })?,
-        })
+        step.model = model;
+        step.agent = agent;
+        Ok(step)
     }
 
     /// Commit one settled tool step: optional text, then every call with its result, then the
@@ -663,12 +715,34 @@ impl Store {
             message(&tx, sid, &id("msg")?, "synthetic", recorded.seq, at, notice)?;
             noted.push((recorded, body));
         }
+        tx.commit()?;
+        let mut step = self.advance(sid, guidance, noted, open)?;
+        step.spent = Some(spent);
+        Ok(step)
+    }
+
+    /// The conversation as it goes on, with what arrived meanwhile when `open`.
+    pub(super) fn advance(
+        &mut self,
+        sid: &str,
+        guidance: Option<&Guidance>,
+        mut noted: Vec<(Recorded, Value)>,
+        open: bool,
+    ) -> Result<Step> {
+        let tx = self.0.transaction()?;
+        let at = now();
         if let Some(guidance) = guidance {
             noted.extend(instructions::sync(&tx, sid, guidance)?);
         }
+        let asked = match open {
+            true => compaction::due(&tx, sid, false)?,
+            false => None,
+        };
         let mut delivered = Vec::new();
-        if open {
-            let steers = "SELECT id,payload,time_created,type FROM session_inbox WHERE session_id=?1 AND delivery='steer' ORDER BY enqueued_seq";
+        if let Some(mid) = &asked {
+            noted.extend(compaction::deliver(&tx, sid, mid, at)?);
+        } else if open {
+            let steers = "SELECT id,payload,time_created,type FROM session_inbox WHERE session_id=?1 AND delivery='steer' AND type<>'compaction' ORDER BY enqueued_seq";
             for item in waiting(&tx, steers, sid)? {
                 delivered.push(deliver(&tx, sid, item, at)?);
             }
@@ -676,8 +750,8 @@ impl Store {
         tx.commit()?;
         let mut step = self.native_history(sid, guidance)?;
         step.noted = noted;
-        step.spent = Some(spent);
         step.delivered = delivered;
+        step.compaction = asked;
         Ok(step)
     }
 
@@ -708,6 +782,7 @@ impl Store {
             noted.extend([(recorded, body), ended]);
             spent = Some(totals);
         }
+        noted.extend(compaction::abandon(&tx, sid)?);
         let ended = idle(&tx, sid, outcome, at)?;
         let told = match report {
             Some(report) => subagents::report(&tx, sid, report)?,

@@ -1,7 +1,8 @@
 //! Direct provider connections. A key arrives over the private launch pipe and stays in memory, or
 //! comes from an account the user connected.
 use super::{
-    Failure, config,
+    Failure,
+    compaction::Size,
     connect::{Access, Plan},
     generate,
     interactive::Frame,
@@ -192,7 +193,7 @@ impl Remote {
         )
         .system_parts(system)
         .tools(frame.tools.definitions.iter().map(definition));
-        self.send(endpoint, access, request, Some(frame.request), emit)
+        self.send(endpoint, access, request, Some(frame), emit)
             .await
     }
 
@@ -202,7 +203,7 @@ impl Remote {
         endpoint: &generate::Endpoint,
         access: &Access,
         request: Request,
-        extra: Option<&config::Request>,
+        frame: Option<&Frame<'_>>,
         mut emit: impl FnMut(&str),
     ) -> Result<(AssistantMessage, Usage), Failure> {
         let client = if access.plan.is_some() {
@@ -219,7 +220,7 @@ impl Remote {
             chunk: Some(Timeout::Duration(Duration::from_secs(300))),
         });
         // Before what an account needs, which must win.
-        if let Some(extra) = extra {
+        if let Some(extra) = frame.map(|frame| frame.request) {
             for (name, value) in &extra.headers {
                 options = options.header(name, value);
             }
@@ -243,7 +244,13 @@ impl Remote {
             }
         }
         // Measured before the request is built: the limit is part of it.
-        let size = serde_json::to_vec(&request.messages).map_or(0, |body| body.len());
+        let size = frame.and_then(|frame| frame.size).unwrap_or_else(|| {
+            let body = serde_json::to_vec(&request.messages).map_or(0, |body| body.len());
+            Size {
+                measured: 0,
+                estimated: body as u64 / 4,
+            }
+        });
         let mut request = request.http(options);
         // OpenAI counts a requested limit against rate limits, and ChatGPT refuses one.
         if let Some(limits) = endpoint.catalog.as_ref().filter(|_| !self.responses()) {
@@ -291,14 +298,11 @@ impl Remote {
 }
 
 /// The reply a model may write: many share one window between the prompt and the reply.
-fn room(limits: &super::desktop::Catalog, prompt: usize) -> u32 {
-    let wanted = match limits.output {
-        0 => 32_000,
-        known => known,
-    };
-    // Three bytes a token overestimates most prompts, so the total stays within the window.
-    let prompt = u32::try_from(prompt / 3).unwrap_or(u32::MAX);
-    wanted.min(limits.context.get().saturating_sub(prompt).max(1024))
+fn room(limits: &super::desktop::Catalog, prompt: Size) -> u32 {
+    // Guesses run low for some languages and tokenizers.
+    let taken = prompt.measured + (prompt.estimated * 115).div_ceil(100);
+    let left = u64::from(limits.context.get()).saturating_sub(taken);
+    limits.reply().min(left.max(1024)) as u32
 }
 
 enum Stop {

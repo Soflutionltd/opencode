@@ -120,12 +120,7 @@ pub async fn generate(host: &Shared, sid: &str) -> Result<(), Failure> {
         let Ok((text, usage)) = asked else {
             continue;
         };
-        let owner = sid.to_owned();
-        let totals = host.persist(move |db| {
-            db.record_usage(&owner, "title", &usage)
-                .map_err(|_| unavailable())
-        });
-        host.feed.send("session.usage.updated", &totals.await?);
+        interactive::spend(host, sid, "title", usage).await?;
         let mut lines = text.lines().map(str::trim);
         let Some(title) = lines.find(|line| !line.is_empty()).map(short) else {
             continue;

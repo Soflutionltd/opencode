@@ -2,6 +2,10 @@
 
 Release notes for OpenCode V2, newest first.
 
+## Soflution Desktop 0.0.79 (2026-12-26)
+
+- Sum up long conversations in the isolated Rust service: before the model runs out of room, after a refusal for length, or when asked. The messages stay stored. The standard service is unchanged.
+
 ## Soflution Desktop 0.0.78 (2026-12-26)
 
 - Name conversations and count their tokens and cost in the isolated Rust service. The standard service is unchanged.

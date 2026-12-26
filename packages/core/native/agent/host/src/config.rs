@@ -3,6 +3,7 @@
 use super::{
     access::{Control, expand},
     agents::Agents,
+    compaction,
     edits::Rule,
     mcp,
     policies::{Policies, Statement},
@@ -47,6 +48,7 @@ pub struct Setup {
     pub instructions: Arc<Instructions>,
     /// The provider and the model of new conversations.
     pub model: Option<(String, String)>,
+    pub compaction: compaction::Settings,
 }
 
 /// What the launch object says for one project. It comes after the files.
@@ -99,11 +101,13 @@ pub fn load(project: &Path, given: Given) -> Result<Loaded, &'static str> {
 
     let mut permissions = Vec::new();
     let mut settings = mcp::Settings::default();
+    let mut compaction = compaction::Settings::default();
     let mut entries = Vec::new();
     let (mut sources, mut depth, mut default, mut model) = (Vec::new(), None, None, None);
     for document in documents {
         permissions.extend(document.permissions);
         settings = document.mcp.over(settings);
+        compaction = document.compaction.over(compaction);
         entries.extend(document.agents);
         for source in document.instructions {
             if !sources.contains(&source) {
@@ -133,6 +137,7 @@ pub fn load(project: &Path, given: Given) -> Result<Loaded, &'static str> {
             policies: Policies::new(policies)?,
             agents: Agents::new(entries, default, depth),
             instructions: Arc::new(Instructions::new(own, sources, control)),
+            compaction,
             model: model.map(|Selection { provider, model }| (provider, model)),
         },
         permissions,

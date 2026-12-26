@@ -64,6 +64,8 @@ pub struct Model {
     pub base: String,
     pub released: i64,
     pub context: u32,
+    /// The longest prompt, when it is less than the window. Zero when unknown.
+    pub input: u32,
     /// Zero when unknown.
     pub output: u32,
     pub tools: bool,
@@ -272,6 +274,7 @@ struct Supported {
 #[derive(Deserialize, Default)]
 struct Limits {
     context: Option<f64>,
+    input: Option<f64>,
     output: Option<f64>,
 }
 
@@ -410,6 +413,7 @@ fn model(source: SourceModel) -> Option<Model> {
         base,
         released: released.map_or(0, |at| at.and_utc().timestamp_millis()),
         context,
+        input: source.limit.input.unwrap_or_default() as u32,
         output: (source.limit.output.unwrap_or_default() as u32).min(context),
         tools: source.capabilities.tools.supported,
         status: match source.status.as_deref() {

@@ -18,6 +18,15 @@ pub struct Usage {
 }
 
 impl Usage {
+    pub fn add(&mut self, other: &Self) {
+        self.cost += other.cost;
+        self.input += other.input;
+        self.output += other.output;
+        self.reasoning += other.reasoning;
+        self.read += other.read;
+        self.write += other.write;
+    }
+
     pub fn tokens(&self) -> Value {
         json!({"input":self.input,"output":self.output,"reasoning":self.reasoning,
             "cache":{"read":self.read,"write":self.write}})

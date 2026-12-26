@@ -1,7 +1,10 @@
 //! What a session's model is told besides the conversation. The first values are the baseline at the
 //! start of every request, which keeps provider caches warm; later changes are messages in the history.
 //! Uses the main server's tables and hashes (`packages/core/src/session/instruction-state.ts`).
-use super::conversation::{Recorded, event, id, message, now};
+use super::{
+    compaction::start,
+    conversation::{Recorded, event, id, message, now},
+};
 use rusqlite::{Connection, OptionalExtension, Result, params};
 use serde_json::{Map, Value, json};
 use sha2::{Digest, Sha256};
@@ -134,7 +137,16 @@ pub(super) fn sync(
     Ok(Some((recorded, body)))
 }
 
-/// The baseline this session started with.
+/// Makes what the model was last told the baseline: a summary replaces the messages that said so.
+pub(super) fn restart(db: &Connection, sid: &str, seq: i64) -> Result<()> {
+    db.execute(
+        "UPDATE instruction_state SET epoch_start=?1,through_seq=?1,initial_values=current_values WHERE session_id=?2",
+        params![seq, sid],
+    )?;
+    Ok(())
+}
+
+/// The baseline this session, or the part since its last summary, started with.
 pub(super) fn baseline(db: &Connection, sid: &str, guidance: &Guidance) -> Result<String> {
     let values = stored(db, sid, "initial_values")?.unwrap_or_default();
     let mut texts = Vec::new();
@@ -146,9 +158,9 @@ pub(super) fn baseline(db: &Connection, sid: &str, guidance: &Guidance) -> Resul
     Ok(texts.join("\n\n"))
 }
 
-/// Paths of the instruction files already added to this session after a read.
+/// Paths of the instruction files the model was given after a read and still has.
 pub(super) fn added(db: &Connection, sid: &str) -> Result<Vec<String>> {
-    db.prepare_cached("SELECT path.value FROM session_message, json_each(session_message.data,'$.metadata.instruction.paths') AS path WHERE session_id=? AND session_message.type='synthetic'")?
-        .query_map([sid], |row| row.get(0))?
+    db.prepare_cached("SELECT path.value FROM session_message, json_each(session_message.data,'$.metadata.instruction.paths') AS path WHERE session_id=? AND seq>=? AND session_message.type='synthetic'")?
+        .query_map(params![sid, start(db, sid)?], |row| row.get(0))?
         .collect()
 }
