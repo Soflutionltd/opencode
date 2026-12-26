@@ -38,7 +38,7 @@ pub enum Action {
     Absent,
 }
 
-#[derive(Deserialize)]
+#[derive(Deserialize, Clone)]
 #[serde(deny_unknown_fields)]
 pub struct Statement {
     action: Action,
@@ -75,7 +75,7 @@ pub enum Tool {
 
 impl Policies {
     pub fn new(statements: Vec<Statement>) -> Result<Self, &'static str> {
-        if statements.len() > 256 {
+        if statements.len() > 4096 {
             return Err("policies");
         }
         let ready = statements.into_iter().map(|statement| {

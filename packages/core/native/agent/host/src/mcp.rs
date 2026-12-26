@@ -43,14 +43,14 @@ const REMOTE: &str = "Remote MCP servers are not supported by this service yet";
 
 #[derive(Deserialize, Clone, Copy, Default)]
 #[serde(deny_unknown_fields)]
-struct Timeouts {
-    startup: Option<u64>,
-    catalog: Option<u64>,
-    execution: Option<u64>,
+pub struct Timeouts {
+    pub startup: Option<u64>,
+    pub catalog: Option<u64>,
+    pub execution: Option<u64>,
 }
 
 impl Timeouts {
-    fn over(self, base: Self) -> Self {
+    pub fn over(self, base: Self) -> Self {
         Self {
             startup: self.startup.or(base.startup),
             catalog: self.catalog.or(base.catalog),
@@ -71,7 +71,7 @@ impl Timeouts {
 /// Fields of the main server's configuration that change nothing here, such as `codemode`, are accepted.
 #[derive(Deserialize)]
 #[serde(tag = "type", rename_all = "lowercase")]
-enum Config {
+pub enum Config {
     Local {
         command: Vec<String>,
         cwd: Option<String>,
@@ -90,7 +90,7 @@ enum Config {
 }
 
 impl Config {
-    fn disabled(&self) -> bool {
+    pub fn disabled(&self) -> bool {
         match self {
             Self::Local { disabled, .. } | Self::Remote { disabled } => *disabled,
         }
@@ -102,12 +102,22 @@ impl Config {
 #[serde(deny_unknown_fields)]
 pub struct Settings {
     #[serde(default)]
-    timeout: Timeouts,
+    pub timeout: Timeouts,
     #[serde(default)]
-    servers: BTreeMap<String, Config>,
+    pub servers: BTreeMap<String, Config>,
 }
 
 impl Settings {
+    /// Both, where these settings win.
+    pub fn over(self, base: Self) -> Self {
+        let mut servers = base.servers;
+        servers.extend(self.servers);
+        Self {
+            timeout: self.timeout.over(base.timeout),
+            servers,
+        }
+    }
+
     pub fn is_empty(&self) -> bool {
         self.servers.is_empty()
     }
@@ -756,7 +766,7 @@ pub async fn add(
     if name.is_empty() || name.len() > 128 {
         return Err(invalid());
     }
-    if host.models.policies.denies(Action::Mcp, &name) {
+    if host.setup.policies.denies(Action::Mcp, &name) {
         return Err(failure(
             StatusCode::BAD_REQUEST,
             "InvalidRequestError",

@@ -1,0 +1,259 @@
+//! The configuration files of the user, the project and the administrator, read when the service
+//! starts. Behaves as `packages/core/src/config.ts` does for the parts this service uses.
+use super::{
+    access::{Control, expand},
+    agents::Agents,
+    edits::Rule,
+    mcp,
+    policies::{Policies, Statement},
+};
+use arccode_settings::store;
+use document::Document;
+use serde::Deserialize;
+use std::{
+    env, fs,
+    path::{Path, PathBuf},
+    process::{Command, Stdio},
+    sync::Arc,
+};
+
+mod document;
+mod instructions;
+mod markdown;
+mod scan;
+pub use document::{Entry, Mode, Request, Selection};
+pub use instructions::{Instructions, Source};
+
+const NAMES: [&str; 2] = ["opencode.json", "opencode.jsonc"];
+const LIMIT: u64 = 4 * 1024 * 1024;
+
+/// Where to look, besides the project and the folders above it.
+#[derive(Deserialize, Clone)]
+#[serde(deny_unknown_fields)]
+pub struct Launch {
+    /// The user's folder, instead of `~/.config/opencode`.
+    directory: Option<PathBuf>,
+    /// One more file, over those of the user's folder.
+    file: Option<PathBuf>,
+    /// The administrator's folder, instead of the system's.
+    system: Option<PathBuf>,
+}
+
+/// What one project works with.
+#[derive(Default)]
+pub struct Setup {
+    pub policies: Policies,
+    pub agents: Agents,
+    pub instructions: Arc<Instructions>,
+    /// The provider and the model of new conversations.
+    pub model: Option<(String, String)>,
+}
+
+/// What the launch object says for one project. It comes after the files.
+pub struct Given<'a> {
+    pub launch: Option<&'a Launch>,
+    pub control: Option<&'a Control>,
+    pub policies: &'a [Statement],
+    pub permissions: Vec<Rule>,
+    pub mcp: mcp::Settings,
+}
+
+pub struct Loaded {
+    pub setup: Setup,
+    pub permissions: Vec<Rule>,
+    pub mcp: mcp::Settings,
+}
+
+fn absolute(name: &str) -> Option<PathBuf> {
+    env::var_os(name)
+        .map(PathBuf::from)
+        .filter(|path| path.is_absolute())
+}
+
+fn directory(home: &Path) -> PathBuf {
+    absolute("OPENCODE_CONFIG_DIR").unwrap_or_else(|| {
+        let base = absolute("XDG_CONFIG_HOME").unwrap_or_else(|| home.join(".config"));
+        base.join("opencode")
+    })
+}
+
+/// The project may come from anyone, but it is read as the main server reads it: its owner opened
+/// it on purpose, and what it adds still asks.
+pub fn load(project: &Path, given: Given) -> Result<Loaded, &'static str> {
+    let home = env::home_dir().filter(|home| home.is_absolute());
+    let own = given.launch.and_then(|launch| launch.directory.clone());
+    let own = own.or_else(|| home.as_deref().map(directory));
+    let files = match given.launch {
+        Some(launch) => read(project, launch, own.as_deref(), home.as_deref()),
+        None => Files::default(),
+    };
+
+    // The closer to the project, the later, except that nothing undoes the administrator's choices.
+    // For policies it is the reverse: the user's own win over those of a project.
+    let mut policies = Vec::new();
+    for document in files.common.iter().rev().chain(&files.managed) {
+        policies.extend(document.policies.iter().cloned());
+    }
+    policies.extend(given.policies.iter().cloned());
+    let documents = files.common.into_iter().chain(files.managed);
+
+    let mut permissions = Vec::new();
+    let mut settings = mcp::Settings::default();
+    let mut entries = Vec::new();
+    let (mut sources, mut depth, mut default, mut model) = (Vec::new(), None, None, None);
+    for document in documents {
+        permissions.extend(document.permissions);
+        settings = document.mcp.over(settings);
+        entries.extend(document.agents);
+        for source in document.instructions {
+            if !sources.contains(&source) {
+                sources.push(source);
+            }
+        }
+        depth = document.depth.unwrap_or(depth);
+        default = document.agent.or(default);
+        model = document.model.or(model);
+    }
+    permissions.extend(given.permissions);
+    let home = home.as_deref();
+    for rule in &mut permissions {
+        expand(rule, home);
+    }
+    for (_, entry) in &mut entries {
+        for rule in entry.permissions.iter_mut().flatten() {
+            expand(rule, home);
+        }
+    }
+    let control = given.control.map(|control| {
+        let folder = control.folder();
+        [folder.to_owned(), store::folder(folder, project)]
+    });
+    Ok(Loaded {
+        setup: Setup {
+            policies: Policies::new(policies)?,
+            agents: Agents::new(entries, default, depth),
+            instructions: Arc::new(Instructions::new(own, sources, control)),
+            model: model.map(|Selection { provider, model }| (provider, model)),
+        },
+        permissions,
+        mcp: given.mcp.over(settings),
+    })
+}
+
+/// Both from the least to the most important.
+#[derive(Default)]
+struct Files {
+    common: Vec<Document>,
+    managed: Vec<Document>,
+}
+
+struct Reader<'a> {
+    home: Option<&'a Path>,
+}
+
+impl Reader<'_> {
+    fn file(&self, path: &Path) -> Option<Document> {
+        let info = fs::metadata(path).ok()?;
+        if !info.is_file() || info.len() > LIMIT {
+            return None;
+        }
+        self.text(path, &fs::read_to_string(path).ok()?)
+    }
+
+    fn text(&self, path: &Path, text: &str) -> Option<Document> {
+        let folder = path.parent()?;
+        let mut skipped = Vec::new();
+        let document = Document::read(text, folder, self.home, &mut skipped);
+        for name in skipped {
+            eprintln!(
+                "ArcCode configuration: ignored {name} in {}",
+                path.display()
+            );
+        }
+        document
+    }
+
+    /// The files of a configuration folder, then the agents it describes.
+    fn folder(&self, folder: &Path) -> Vec<Document> {
+        let files = NAMES
+            .iter()
+            .filter_map(|name| self.file(&folder.join(name)));
+        files.chain(markdown::agents(folder)).collect()
+    }
+}
+
+fn read(project: &Path, launch: &Launch, own: Option<&Path>, home: Option<&Path>) -> Files {
+    let reader = Reader { home };
+    let platform = if cfg!(target_os = "macos") {
+        "/Library/Application Support/opencode"
+    } else {
+        "/etc/opencode"
+    };
+    let system = launch.system.as_deref().unwrap_or(Path::new(platform));
+    let mut managed = reader.folder(system);
+    if launch.system.is_none() {
+        managed.extend(preferences(&reader));
+    }
+
+    // The folders above must not be read twice when they are also configuration folders.
+    let real = |path: &Path| path.canonicalize().ok();
+    let mut known = [Some(system), own]
+        .into_iter()
+        .flatten()
+        .filter_map(real)
+        .collect::<Vec<_>>();
+    let above = if real(project).is_some_and(|project| known.contains(&project)) {
+        1
+    } else {
+        usize::MAX
+    };
+    let files = known
+        .iter()
+        .flat_map(|folder| NAMES.map(|name| folder.join(name)))
+        .filter_map(|path| real(&path))
+        .collect::<Vec<_>>();
+    known.extend(files);
+    let mut folders = project.ancestors().take(above).collect::<Vec<_>>();
+    folders.reverse();
+    let fresh = |path: &PathBuf| real(path).is_some_and(|path| !known.contains(&path));
+
+    let mut common = own.map_or(vec![], |own| reader.folder(own));
+    common.extend(launch.file.as_deref().and_then(|file| reader.file(file)));
+    let direct = folders
+        .iter()
+        .flat_map(|folder| NAMES.map(|name| folder.join(name)));
+    common.extend(direct.filter(fresh).filter_map(|path| reader.file(&path)));
+    let inner = folders.iter().map(|folder| folder.join(".opencode"));
+    common.extend(inner.filter(fresh).flat_map(|path| reader.folder(&path)));
+    Files { common, managed }
+}
+
+/// What a company sets on its Macs.
+fn preferences(reader: &Reader) -> Option<Document> {
+    if !cfg!(target_os = "macos") {
+        return None;
+    }
+    let root = Path::new("/Library/Managed Preferences");
+    let user = env::var("USER").ok();
+    let user =
+        user.filter(|name| !name.is_empty() && !name.contains('/') && name != "." && name != "..");
+    let own = user.map(|user| root.join(user));
+    let path = own
+        .into_iter()
+        .chain([root.to_owned()])
+        .map(|folder| folder.join("ai.opencode.managed.plist"))
+        .find(|path| path.is_file())?;
+    let converted = Command::new("/usr/bin/plutil")
+        .args(["-convert", "json", "-o", "-"])
+        .arg(&path)
+        .stdin(Stdio::null())
+        .stderr(Stdio::null())
+        .output()
+        .ok()
+        .filter(|done| done.status.success());
+    let Some(converted) = converted else {
+        eprintln!("ArcCode configuration: cannot read {}", path.display());
+        return None;
+    };
+    reader.text(&path, &String::from_utf8(converted.stdout).ok()?)
+}

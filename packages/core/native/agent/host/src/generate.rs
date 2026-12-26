@@ -1,5 +1,5 @@
 use super::{
-    Failure, Reply, Shared,
+    Failure, Host, Reply, Shared,
     catalog::Catalog,
     failure, invalid,
     policies::{Action, Policies},
@@ -60,16 +60,11 @@ pub struct Models {
     /// Those of the launch configuration.
     pub(super) entries: Vec<Arc<Endpoint>>,
     pub(super) catalog: Catalog,
-    pub(super) policies: Policies,
     pub(super) slots: Semaphore,
     pub(super) workers: Semaphore,
 }
 impl Models {
-    pub fn new(
-        entries: Vec<Endpoint>,
-        catalog: Catalog,
-        policies: Policies,
-    ) -> Result<Self, &'static str> {
+    pub fn new(entries: Vec<Endpoint>, catalog: Catalog) -> Result<Self, &'static str> {
         let mut keys = HashSet::new();
         let mut profiles = HashSet::new();
         let mut external = HashSet::new();
@@ -116,8 +111,18 @@ impl Models {
                 return Err("invalid local model");
             }
         }
+        Ok(Self {
+            entries: entries.into_iter().map(Arc::new).collect(),
+            catalog,
+            slots: Semaphore::new(4),
+            workers: Semaphore::new(4),
+        })
+    }
+
+    /// Those of the launch configuration these policies leave.
+    pub fn configured(&self, policies: &Policies) -> Vec<Arc<Endpoint>> {
         // A model without an account of its own is known by its provider.
-        let open = |entry: &Endpoint| {
+        let open = |entry: &&Arc<Endpoint>| {
             let account = entry
                 .remote
                 .as_ref()
@@ -125,18 +130,11 @@ impl Models {
             !policies.denies(Action::Provider, &entry.provider)
                 && (account.is_some() || !policies.integration(&entry.provider, None))
         };
-        let entries = entries.into_iter().filter(open).map(Arc::new).collect();
-        Ok(Self {
-            entries,
-            catalog,
-            policies,
-            slots: Semaphore::new(4),
-            workers: Semaphore::new(4),
-        })
+        self.entries.iter().filter(open).cloned().collect()
     }
 
-    /// Every known model. A configured one hides its catalog entry.
-    pub fn all(&self) -> Vec<Arc<Endpoint>> {
+    /// Every model these policies leave. A configured one hides its catalog entry.
+    pub fn all(&self, policies: &Policies) -> Vec<Arc<Endpoint>> {
         let listed = self.catalog.current();
         let own = |entry: &&Arc<Endpoint>| {
             let same = |own: &Arc<Endpoint>| own.provider == entry.provider && own.id == entry.id;
@@ -147,14 +145,16 @@ impl Models {
             let provider = &entry.provider;
             let denied = denied
                 .entry(provider.clone())
-                .or_insert_with(|| self.policies.denies(Action::Provider, provider));
+                .or_insert_with(|| policies.denies(Action::Provider, provider));
             !*denied
         };
         let listed = listed
             .models
             .iter()
             .filter(|entry| open(entry) && own(entry));
-        self.entries.iter().chain(listed).cloned().collect()
+        let mut known = self.configured(policies);
+        known.extend(listed.cloned());
+        known
     }
 }
 #[derive(Deserialize)]
@@ -179,8 +179,8 @@ fn unavailable() -> Failure {
         "Local generation unavailable",
     )
 }
-pub(super) fn select(models: &Models, requested: Option<Model>) -> Result<Arc<Endpoint>, Failure> {
-    let known = models.all();
+pub(super) fn select(host: &Host, requested: Option<Model>) -> Result<Arc<Endpoint>, Failure> {
+    let known = host.models.all(&host.setup.policies);
     let default = known.first().ok_or_else(unavailable)?;
     let entry = if let Some(model) = requested {
         let error = |tag: &str, status: StatusCode| {
@@ -217,7 +217,7 @@ pub async fn text(State(host): State<Shared>, input: Result<Json<Input>, JsonRej
     let models = &host.models;
     let entry = match input.model {
         None if host.interactive.is_some() => super::connect::preferred(&host).await?,
-        chosen => select(models, chosen)?,
+        chosen => select(&host, chosen)?,
     };
     let _slot = models.slots.try_acquire().map_err(|_| unavailable())?;
     if let Some(remote) = &entry.remote {
@@ -262,9 +262,7 @@ mod tests {
                 serde_json::json!({"id":"default","providerID":id,"port":9001}),
             )
             .unwrap();
-            assert!(
-                super::Models::new(vec![model], Default::default(), Default::default()).is_err()
-            );
+            assert!(super::Models::new(vec![model], Default::default()).is_err());
         }
     }
 }

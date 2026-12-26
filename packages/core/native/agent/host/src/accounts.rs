@@ -24,7 +24,8 @@ pub fn bindings(models: &Models) -> Vec<(&str, Vec<u8>)> {
 async fn catalog(host: &Shared) -> Result<BTreeMap<String, Value>, Failure> {
     let mut providers = BTreeMap::new();
     let ready = super::connect::ready(host).await?;
-    for entry in host.models.entries.iter().chain(&ready) {
+    let configured = host.models.configured(&host.setup.policies);
+    for entry in configured.iter().chain(&ready) {
         let id = entry.provider.as_str();
         if providers.contains_key(id) {
             continue;

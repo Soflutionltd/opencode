@@ -147,7 +147,7 @@ run concurrently. Without the list, generation is unavailable.
 
 ### Interactive mode (isolated profiles only)
 
-Set `interactive` in the private launch object to `{ directory, extensions?, terminal?, tools?, mcp?, permissions?, control?, policies?, projects? }`.
+Set `interactive` in the private launch object to `{ directory, extensions?, terminal?, tools?, mcp?, permissions?, control?, policies?, config?, projects? }`.
 Supply an absolute existing project directory, an existing private `dataDir`,
 and `database` equal to `<dataDir>/interactive.sqlite`. This opens a single-owner
 database and returns `readOnly: false`. Use a new directory
@@ -206,8 +206,7 @@ the request stays the same and cached. Reading a file adds the instruction
 files between it and the project's folder, once per session.
 
 Compared with the main server, formatters do not run after a change, images and
-PDFs are refused, `machine:` and `skill://` paths are unknown, and `instructions`
-entries of the configuration are not read.
+PDFs are refused, and `machine:` and `skill://` paths are unknown.
 
 `shell` runs a command with the user's shell, or zsh or bash when that is fish
 or nu, in its own process group and without a terminal. The script is split into
@@ -283,8 +282,35 @@ subagent, also while it runs. When the service stops or crashes, work under way 
 not repeated: the conversation is told with its next prompt.
 
 Compared with the main server, interrupted subagents do not resume by themselves,
-`agents` and `experimental.subagent_depth` of the configuration are not read, and
-the job list, the `cancel` tool and Code Mode agents do not exist.
+and the job list, the `cancel` tool and Code Mode agents do not exist.
+
+### Configuration files
+
+`config: { directory?, file?, system? }` reads the same files as the main server when
+the service starts: the user's folder (`~/.config/opencode` unless `directory` names
+another), `file`, then `opencode.json`, `opencode.jsonc` and `.opencode` from the top
+folder down to the project, and last what the administrator manages (`system` stands in
+for the system's folder in tests). What the launch object gives comes after them.
+Without `config`, no configuration file is read.
+
+`permissions`, `policies`, `mcp`, `agents`, `default_agent`, `model`, `instructions`,
+`experimental.subagent_depth` and `experimental.mcp_timeout` apply, also under their
+first-version names, with `{env:}` and `{file:}`. Agents can be Markdown files in
+`agents/` or `modes/`. For policies the order is reversed, so a project cannot lift what
+the user or the administrator forbids. A value that cannot be read is left out and named
+on the standard error, never its content. Files named by `instructions` are read again
+before every model call, and addresses are fetched once.
+
+An agent has its own prompt, rules, model, request headers and body, and a number of
+`steps`, the last without tools. `POST /api/session/{session}/agent` and `/model` change
+what a conversation uses from its next prompt on.
+
+Compared with the main server, a change of these files needs a restart, except for the
+instructions. Model variants, organization accounts, `config/project/<id>` and
+`OPENCODE_CONFIG_CONTENT` are not used. `providers`, `commands`, `skills`, `plugins`,
+`references`, `formatter`, `lsp`, `shell`, `compaction`, `snapshots`, `tool_output`,
+`websearch`, `warming` and the agents `title`, `compaction` and `summary` are accepted
+and have nothing to act on yet.
 
 ### Local MCP servers
 

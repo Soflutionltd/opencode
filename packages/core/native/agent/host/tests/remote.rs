@@ -1436,3 +1436,124 @@ async fn policies_forbid_whatever_the_user_and_the_rules_allow() {
     assert_eq!(result(&messages[2]), "Blocked by configuration policy");
     assert_eq!(server.get("permission/saved").await, json!([]));
 }
+
+#[tokio::test]
+async fn configuration_files_set_agents_rules_servers_and_instructions() {
+    let mut fixture = scripted_project().await;
+    let (home, project) = (fixture.home.clone(), fixture.project.clone());
+    let write = |path: std::path::PathBuf, text: &str| {
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(path, text).unwrap();
+    };
+    let guide = Router::new().route("/guide", axum::routing::get(|| async { "Remote guide." }));
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let address = format!("http://{}/guide", listener.local_addr().unwrap());
+    tokio::spawn(async move { axum::serve(listener, guide).await.unwrap() });
+    write(home.join(".config/opencode/AGENTS.md"), "Own rules.");
+    write(
+        home.join(".config/opencode/opencode.jsonc"),
+        r#"{
+            // The later file wins.
+            "permissions": [{"action": "shell", "resource": "*", "effect": "deny"},],
+            "agents": {"general": {"disabled": true}, "title": {"model": "a/b"}},
+        }"#,
+    );
+    write(home.join("notes/one.md"), "First note.");
+    write(home.join("notes/two.md"), "Second note.");
+    let more = json!({
+        "instructions":["~/notes/*.md", address, "docs/guide.md", home.join("missing.md")],
+        "permission":{"bash":{"*":"allow","printf no*":"deny"}},
+        "mcp":{"servers":{
+            "Hub":{"type":"local","command":["/bin/cat"],"codemode":false,"disabled":true},
+            "Other":{"type":"local","command":["/bin/cat"],"disabled":true}}},
+        "websearch":false,
+        "policies":[
+            {"action":"mcp.use","resource":"*","effect":"deny"},
+            {"action":"mcp.use","resource":"Hub","effect":"allow"},
+            {"action":"tool.use","resource":"write:*","effect":"deny"}]
+    });
+    write(home.join("more.json"), &more.to_string());
+    write(project.join("docs/guide.md"), "Project guide.");
+    write(
+        project.join("opencode.json"),
+        r#"{"default_agent":"reviewer","policies":[{"action":"mcp.use","resource":"*","effect":"allow"}]}"#,
+    );
+    write(
+        project.join(".opencode/agents/reviewer.md"),
+        "---\ndescription: Reviews\nmode: all\nsteps: 2\npermissions:\n  - {action: edit, resource: '*', effect: deny}\nrequest:\n  headers: {x-agent: review}\n  body: {temperature: 0.5}\n---\nReview only.",
+    );
+    write(
+        home.join("system/opencode.json"),
+        r#"{"policies":[{"action":"tool.use","resource":"shell:printf secret*","effect":"deny"}]}"#,
+    );
+    fixture.config["interactive"]["config"] =
+        json!({"file":home.join("more.json"),"system":home.join("system")});
+    let server = Server::open(&home, &fixture.config);
+
+    let agents = server.get("agent").await;
+    let names = agents.as_array().unwrap().iter();
+    let names = names
+        .map(|agent| agent["id"].as_str().unwrap())
+        .collect::<Vec<_>>();
+    assert_eq!(names, ["reviewer", "build", "explore"]);
+    assert_eq!(agents[0]["steps"], 2);
+    // A project cannot bring back what the user refused.
+    let servers = server.get("mcp").await;
+    assert_eq!(servers.as_array().unwrap().len(), 1);
+    assert_eq!(servers[0]["name"], "Hub");
+
+    fixture.run(vec![
+        ("shell", json!({"command":"printf yes"})),
+        ("shell", json!({"command":"printf no"})),
+    ]);
+    server.prompt("ses_conf", "go").await;
+    let messages = server.settle("ses_conf").await;
+    assert_eq!(messages[1]["agent"], "reviewer");
+    assert_eq!(result(&messages[1]), "yes");
+    // The second call came with the last step, which cannot use tools.
+    assert_eq!(messages.as_array().unwrap().len(), 4, "{messages}");
+    let sent = fixture.log.lock().unwrap().clone();
+    assert_eq!(sent.len(), 2);
+    assert_eq!(sent[0]["temperature"], 0.5);
+    assert!(sent[1].to_string().contains("This is your last step"));
+    let tools = sent[0]["tools"].to_string();
+    assert!(!tools.contains("\"write\"") && tools.contains("\"shell\""));
+    let system = sent[0]["system"].to_string();
+    let mut place = 0;
+    for text in [
+        "Review only.",
+        "Own rules.",
+        "First note.",
+        "Second note.",
+        "Remote guide.",
+        "Project guide.",
+        "Today's date",
+    ] {
+        let found = system
+            .find(text)
+            .unwrap_or_else(|| panic!("{text}: {system}"));
+        assert!(found > place || place == 0, "{text}");
+        place = found;
+    }
+    assert!(!system.contains("You are an AI agent"));
+
+    // Another agent takes over with the next prompt.
+    let choose =
+        |agent: &'static str| server.send("POST", "session/ses_conf/agent", json!({"agent":agent}));
+    assert_eq!(choose("general").await.0, StatusCode::NOT_FOUND);
+    assert_eq!(choose("build").await.0, StatusCode::NO_CONTENT);
+    fixture.run(vec![
+        ("shell", json!({"command":"printf no"})),
+        ("shell", json!({"command":"printf secret"})),
+        (
+            "subagent",
+            json!({"agent":"general","description":"x","prompt":"x"}),
+        ),
+    ]);
+    server.prompt("ses_conf", "again").await;
+    let messages = server.settle("ses_conf").await;
+    let text = messages.to_string();
+    assert!(text.contains("blocks shell on printf no"), "{text}");
+    assert!(text.contains("Blocked by configuration policy"));
+    assert!(text.contains("Unknown agent: general"));
+}

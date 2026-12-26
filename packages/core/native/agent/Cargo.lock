@@ -49,7 +49,7 @@ checksum = "2cb931c189b85683d69a5cfad41d4d418671e1ac413dd209f3f2fc31e3cfd902"
 
 [[package]]
 name = "arccode-agent"
-version = "0.0.75"
+version = "0.0.76"
 dependencies = [
  "arccode-agent-engine",
  "arccode-agent-runtime",
@@ -64,11 +64,11 @@ dependencies = [
 
 [[package]]
 name = "arccode-agent-engine"
-version = "0.0.75"
+version = "0.0.76"
 
 [[package]]
 name = "arccode-agent-runtime"
-version = "0.0.75"
+version = "0.0.76"
 dependencies = [
  "futures-util",
  "reqwest",
@@ -79,7 +79,7 @@ dependencies = [
 
 [[package]]
 name = "arccode-extension"
-version = "0.0.75"
+version = "0.0.76"
 dependencies = [
  "arccode-agent-runtime",
  "boa_engine",
@@ -91,7 +91,7 @@ dependencies = [
 
 [[package]]
 name = "arccode-host"
-version = "0.0.75"
+version = "0.0.76"
 dependencies = [
  "arccode-agent-engine",
  "arccode-agent-runtime",
@@ -103,6 +103,7 @@ dependencies = [
  "chrono",
  "futures-util",
  "getrandom 0.4.4",
+ "globset",
  "hmac",
  "indexmap",
  "opencode-ai",
@@ -122,12 +123,13 @@ dependencies = [
  "tokio",
  "tokio-tungstenite 0.30.0",
  "url",
+ "yaml_serde",
  "zstd",
 ]
 
 [[package]]
 name = "arccode-server"
-version = "0.0.75"
+version = "0.0.76"
 dependencies = [
  "getrandom 0.4.4",
  "rusqlite",
@@ -140,7 +142,7 @@ dependencies = [
 
 [[package]]
 name = "arccode-settings"
-version = "0.0.75"
+version = "0.0.76"
 dependencies = [
  "regex",
  "serde",
@@ -153,7 +155,7 @@ dependencies = [
 
 [[package]]
 name = "arccode-tools"
-version = "0.0.75"
+version = "0.0.76"
 dependencies = [
  "grep-matcher",
  "grep-regex",
@@ -1650,6 +1652,12 @@ dependencies = [
  "pkg-config",
  "vcpkg",
 ]
+
+[[package]]
+name = "libyaml-rs"
+version = "0.3.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "2e126dda6f34391ab7b444f9922055facc83c07a910da3eb16f1e4d9c45dc777"
 
 [[package]]
 name = "link-section"
@@ -3716,6 +3724,19 @@ name = "writeable"
 version = "0.6.4"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "3ad82d2a33cdc9674dc7465672f271e096168fcdbe0f799d9e6db8c5892679dc"
+
+[[package]]
+name = "yaml_serde"
+version = "0.10.7"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "33b729a08a9a6be689bbad3e2bf8015926db54b6622cc89c3a5f7dc174b9e918"
+dependencies = [
+ "indexmap",
+ "itoa",
+ "libyaml-rs",
+ "ryu",
+ "serde",
+]
 
 [[package]]
 name = "yoke"

@@ -9,6 +9,7 @@ mod builtin;
 mod catalog;
 mod chatgpt;
 mod clients;
+mod config;
 mod connect;
 mod desktop;
 mod edits;
@@ -67,6 +68,8 @@ struct Host {
     /// Set when the built-in tools are on.
     tools: Option<arccode_tools::Root>,
     access: access::Settings,
+    /// What its configuration files set.
+    setup: config::Setup,
     /// Set with the tools.
     mcp: Option<Arc<mcp::Servers>>,
     shells: shell::Shells,
@@ -343,6 +346,8 @@ fn router(host: Shared) -> Router {
                 axum::routing::patch(edits::update),
             )
             .route("/api/session/{session}/view", post(edits::view))
+            .route("/api/session/{session}/agent", post(agents::change))
+            .route("/api/session/{session}/model", post(agents::change_model))
             .route("/api/session/{session}/prompt", post(interactive::prompt))
             .route(
                 "/api/session/{session}/interrupt",
@@ -477,16 +482,7 @@ async fn run() -> Result<(), &'static str> {
         .catalog
         .filter(|_| live)
         .map(|launch| catalog::Catalog::open(&launch, &start.data_dir));
-    let policies = start
-        .interactive
-        .as_mut()
-        .map(|profile| std::mem::take(&mut profile.policies));
-    let policies = policies::Policies::new(policies.unwrap_or_default())?;
-    let models = generate::Models::new(
-        start.local_models,
-        listed.unwrap_or_default(),
-        policies.clone(),
-    )?;
+    let models = generate::Models::new(start.local_models, listed.unwrap_or_default())?;
     if !live
         && models
             .entries
@@ -500,6 +496,7 @@ async fn run() -> Result<(), &'static str> {
     let mut tools = None;
     let mut settings = mcp::Settings::default();
     let mut access = access::Settings::default();
+    let mut setup = config::Setup::default();
     let mut outputs = PathBuf::new();
     let mut directory = PathBuf::new();
     let mut terminals = terminal::Terminals::default();
@@ -516,9 +513,18 @@ async fn run() -> Result<(), &'static str> {
         if !profile.tools && !profile.mcp.is_empty() {
             return Err("MCP servers require the built-in tools");
         }
+        let control = profile.control;
+        let shared = projects::Common {
+            launch: profile.config.as_ref(),
+            control: control.as_ref(),
+            policies: &profile.policies,
+            inspect,
+        };
+        let loaded = shared.load(&directory, profile.permissions, profile.mcp)?;
+        setup = loaded.setup;
         if !inspect {
-            settings = profile.mcp;
-            sources = extensions::sources(&profile.extensions, &policies)?;
+            settings = loaded.mcp;
+            sources = extensions::sources(&profile.extensions, &setup.policies)?;
         }
         if (!profile.extensions.is_empty()
             || profile
@@ -533,16 +539,9 @@ async fn run() -> Result<(), &'static str> {
         {
             return Err("plugins require a tool-capable local model");
         }
-        let control = profile.control;
-        group = projects::prepare(
-            profile.projects,
-            &directory,
-            &start.data_dir,
-            control.as_ref(),
-            &policies,
-            inspect,
-        )?;
-        access = access::Settings::new(profile.permissions, control, policies.clone())?;
+        group = projects::prepare(profile.projects, &directory, &start.data_dir, &shared)?;
+        let policies = setup.policies.clone();
+        access = access::Settings::new(loaded.permissions, control.clone(), policies)?;
         projects::open(
             &group,
             &start.database,
@@ -577,7 +576,7 @@ async fn run() -> Result<(), &'static str> {
     getrandom::fill(&mut epoch).map_err(|_| "space epoch")?;
     let feed = events::Feed::new(directory);
     let home = tools.as_ref().map(|root| root.home.clone());
-    let mcp = home.map(|home| mcp::Servers::new(settings, &policies, feed.clone(), home));
+    let mcp = home.map(|home| mcp::Servers::new(settings, &setup.policies, feed.clone(), home));
     let mut host = Host {
         project: "global".into(),
         projects: Default::default(),
@@ -587,6 +586,7 @@ async fn run() -> Result<(), &'static str> {
         sources,
         tools,
         access,
+        setup,
         mcp,
         shells: shell::Shells::new(outputs.join("global")),
         plugins: Default::default(),

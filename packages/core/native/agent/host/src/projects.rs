@@ -2,8 +2,8 @@
 use super::{
     Failure, Host, Shared, Store,
     access::{Control, Settings},
-    extensions, failure, invalid,
-    policies::Policies,
+    config, extensions, failure, invalid,
+    policies::Statement,
     terminal, unavailable,
 };
 use axum::http::StatusCode;
@@ -37,15 +37,43 @@ pub struct Prepared {
     tools: bool,
     mcp: super::mcp::Settings,
     access: Settings,
+    setup: config::Setup,
+}
+
+/// What the profile says for all of its projects.
+pub struct Common<'a> {
+    pub launch: Option<&'a config::Launch>,
+    pub control: Option<&'a Control>,
+    pub policies: &'a [Statement],
+    pub inspect: bool,
+}
+
+impl Common<'_> {
+    pub fn load(
+        &self,
+        directory: &Path,
+        permissions: Option<serde_json::Value>,
+        mcp: super::mcp::Settings,
+    ) -> Result<config::Loaded, &'static str> {
+        let permissions = permissions.map(|value| super::edits::rules(&value));
+        let permissions = permissions.transpose().map_err(|_| "permissions")?;
+        let given = config::Given {
+            // A diagnostic reads nothing but the launch object.
+            launch: self.launch.filter(|_| !self.inspect),
+            control: self.control,
+            policies: self.policies,
+            permissions: permissions.unwrap_or_default(),
+            mcp,
+        };
+        config::load(directory, given)
+    }
 }
 
 pub fn prepare(
     projects: Vec<Project>,
     main: &Path,
     storage: &Path,
-    control: Option<&Control>,
-    policies: &Policies,
-    inspect: bool,
+    common: &Common,
 ) -> Result<BTreeMap<String, Prepared>, &'static str> {
     if projects.is_empty() {
         return Ok(BTreeMap::new());
@@ -76,24 +104,27 @@ pub fn prepare(
         if !project.tools && !project.mcp.is_empty() {
             return Err("MCP servers require the built-in tools");
         }
-        let sources = if inspect {
+        let loaded = common.load(&project.directory, project.permissions, project.mcp)?;
+        let policies = loaded.setup.policies.clone();
+        let sources = if common.inspect {
             vec![]
         } else {
-            extensions::sources(&project.extensions, policies)?
+            extensions::sources(&project.extensions, &policies)?
         };
         group.insert(
             project.id,
             Prepared {
                 directory: project.directory,
-                terminal: project.terminal && !inspect,
+                terminal: project.terminal && !common.inspect,
                 sources,
                 tools: project.tools,
-                access: Settings::new(project.permissions, control.cloned(), policies.clone())?,
-                mcp: if inspect {
+                access: Settings::new(loaded.permissions, common.control.cloned(), policies)?,
+                mcp: if common.inspect {
                     Default::default()
                 } else {
-                    project.mcp
+                    loaded.mcp
                 },
+                setup: loaded.setup,
             },
         );
     }
@@ -127,7 +158,7 @@ impl Host {
             let feed = self.feed.scoped(item.directory);
             let home = tools.as_ref().map(|root| root.home.clone());
             let mcp = home.map(|home| {
-                super::mcp::Servers::new(item.mcp, &self.models.policies, feed.clone(), home)
+                super::mcp::Servers::new(item.mcp, &item.setup.policies, feed.clone(), home)
             });
             let child = Self {
                 project: key.clone(),
@@ -140,6 +171,7 @@ impl Host {
                 sources: item.sources,
                 tools,
                 access: item.access,
+                setup: item.setup,
                 shells: super::shell::Shells::new(outputs),
                 plugins: Default::default(),
                 models: self.models.clone(),

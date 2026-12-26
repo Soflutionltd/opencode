@@ -38,6 +38,8 @@ pub struct Profile {
     pub permissions: Option<Value>,
     /// ArcCode's access settings, for every project.
     pub control: Option<super::access::Control>,
+    /// Read the configuration files, for every project. What is given here comes after them.
+    pub config: Option<super::config::Launch>,
     /// What nobody can allow, in every project.
     #[serde(default)]
     pub policies: Vec<super::policies::Statement>,
@@ -108,17 +110,34 @@ pub async fn create(State(host): State<Shared>, Json(input): Json<Session>) -> R
         .location
         .as_ref()
         .map(|location| location.directory.as_path()))?;
-    if input.agent.is_some_and(|agent| agent != "build") {
-        return Err(invalid());
-    }
+    let agents = &host.setup.agents;
+    let agent = match &input.agent {
+        Some(id) => agents.find(id),
+        None => agents.usual(),
+    };
+    let agent = agent.ok_or_else(invalid)?;
     let sid = key(input.id, "ses")?;
     let endpoint = match input.model {
-        None => super::connect::preferred(&host).await?,
-        chosen => generate::select(&host.models, chosen)?,
+        None => {
+            // The agent's own model, when it can answer.
+            let ready = super::connect::ready(&host).await?;
+            let own = agent.model.as_ref().and_then(|own| {
+                let same = |entry: &&Arc<generate::Endpoint>| {
+                    entry.provider == own.provider && entry.id == own.model
+                };
+                ready.iter().find(same).cloned()
+            });
+            match own {
+                Some(own) => own,
+                None => super::connect::preferred(&host).await?,
+            }
+        }
+        chosen => generate::select(&host, chosen)?,
     };
     let model = json!({"providerID":endpoint.provider,"id":endpoint.id,"variant":"default"});
     let title = input.title.unwrap_or_default();
-    let attributes = super::edits::attributes(input.metadata, input.permissions)?;
+    let mut attributes = super::edits::attributes(input.metadata, input.permissions)?;
+    attributes["agent"] = json!(agent.id);
     let row = open(&host, sid, title, model, attributes).await?;
     Ok(Json(json!({"data":read::session_info(row)})))
 }
@@ -480,7 +499,7 @@ impl From<Answer> for Turn {
 
 async fn run(host: &Shared, sid: &str, mut step: Step) -> Result<(String, String), Failure> {
     let selected = generate::select(
-        &host.models,
+        host,
         Some(serde_json::from_value(step.model.clone()).map_err(|_| invalid())?),
     )?;
     // Clients with their own tool protocol must never receive local plugin definitions.
@@ -510,10 +529,10 @@ async fn run(host: &Shared, sid: &str, mut step: Step) -> Result<(String, String
         tools.definitions.extend(arccode_tools::definitions());
         tools.definitions.push(arccode_tools::shell::definition());
     }
-    let agent = super::agents::find(&step.agent).ok_or_else(invalid)?;
+    let agent = host.setup.agents.find(&step.agent).ok_or_else(invalid)?;
     let prompt = builtin.map(|_| {
-        if let Some(system) = agent.system {
-            return system.to_owned();
+        if let Some(system) = agent.system.as_ref().filter(|text| !text.is_empty()) {
+            return system.clone();
         }
         let names = tools.definitions.iter();
         let names = names.filter_map(|tool| tool["function"]["name"].as_str());
@@ -540,7 +559,7 @@ async fn run(host: &Shared, sid: &str, mut step: Step) -> Result<(String, String
             let access = super::access::access(host, sid).await?;
             tools
                 .definitions
-                .extend(super::agents::definition(&access)?);
+                .extend(super::agents::definition(&host.setup.agents, &access)?);
             let mut kept = Vec::with_capacity(tools.definitions.len());
             for tool in tools.definitions.drain(..) {
                 let name = tool["function"]["name"].as_str().unwrap_or_default();
@@ -554,6 +573,13 @@ async fn run(host: &Shared, sid: &str, mut step: Step) -> Result<(String, String
             }
             tools.definitions = kept;
         }
+        let last = agent
+            .steps
+            .is_some_and(|steps| number + 1 >= steps.get() as usize);
+        if last {
+            let text = "This is your last step: tools won't run. Reply with what you did, what's left, and what to do next.";
+            step.messages.push(json!({"role":"system","content":text}));
+        }
         let mid = id("msg").map_err(|_| unavailable())?;
         let turn = {
             let _slot = host
@@ -562,9 +588,15 @@ async fn run(host: &Shared, sid: &str, mut step: Step) -> Result<(String, String
                 .acquire()
                 .await
                 .map_err(|_| unavailable())?;
-            infer(host, sid, &mid, &selected, &step, &tools, prompt.as_deref()).await?
+            let frame = Frame {
+                tools: &tools,
+                prompt: prompt.as_deref(),
+                request: &agent.request,
+            };
+            infer(host, sid, &mid, &selected, &step, &frame).await?
         };
-        if turn.calls.is_empty() {
+        // Calls of the last step are left out, or they would need a result and one more step.
+        if turn.calls.is_empty() || last {
             tools.close().await.map_err(|_| unavailable())?;
             return Ok((mid, turn.text));
         }
@@ -577,7 +609,7 @@ async fn run(host: &Shared, sid: &str, mut step: Step) -> Result<(String, String
             // Every call needs a result, or the provider rejects the stored history.
             let state = match &stopped {
                 Some(_) => skipped(&call.input, "Not run because an earlier call stopped"),
-                None => match perform(host, sid, &mid, builtin, (&tools, &offer, agent.id), call)
+                None => match perform(host, sid, &mid, builtin, (&tools, &offer, &agent.id), call)
                     .await
                 {
                     Ok(state) => state,
@@ -641,15 +673,23 @@ fn plain(step: &Step, prompt: Option<&str>) -> Vec<Value> {
     start.into_iter().chain(rest).collect()
 }
 
+/// What goes with the conversation in a model call.
+pub struct Frame<'a> {
+    pub tools: &'a Tools,
+    pub prompt: Option<&'a str>,
+    /// What the agent adds.
+    pub request: &'a super::config::Request,
+}
+
 async fn infer(
     host: &Shared,
     sid: &str,
     mid: &str,
     endpoint: &generate::Endpoint,
     step: &Step,
-    tools: &Tools,
-    prompt: Option<&str>,
+    frame: &Frame<'_>,
 ) -> Result<Turn, Failure> {
+    let Frame { tools, prompt, .. } = *frame;
     if let Some(client) = &endpoint.client {
         let check = client.identity().await.map_err(|_| super::denied())?;
         let signature = check.signature;
@@ -674,14 +714,7 @@ async fn infer(
     if let Some(remote) = &endpoint.remote {
         let access = super::connect::access(host, endpoint, remote, Some(sid)).await?;
         let message = remote
-            .step(
-                endpoint,
-                &access,
-                step,
-                tools,
-                prompt,
-                preview(host, sid, mid),
-            )
+            .step(endpoint, &access, step, frame, preview(host, sid, mid))
             .await?;
         return Ok(Turn {
             text: message.text(),
@@ -849,13 +882,12 @@ mod tests {
             accounts: Default::default(),
             project: "global".into(),
             projects: Default::default(),
-            models: Arc::new(
-                generate::Models::new(vec![], Default::default(), Default::default()).unwrap(),
-            ),
+            models: Arc::new(generate::Models::new(vec![], Default::default()).unwrap()),
             interactive: Some(Default::default()),
             feed: crate::events::Feed::new(Default::default()),
             terminals: Default::default(),
             sources: vec![],
+            setup: Default::default(),
             tools: None,
             mcp: None,
             access: Default::default(),

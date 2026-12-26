@@ -4,7 +4,8 @@ use super::{
     Failure, Reply, Shared,
     access::{Access, Wanted},
     builtin::{Halt, approve},
-    edits::Effect,
+    config::{Entry, Mode, Request, Selection},
+    edits::{Effect, Rule},
     failure,
     interactive::{self, Call, StateMap, skipped},
     terminal::Scope,
@@ -18,90 +19,212 @@ use axum::{
 };
 use serde::Deserialize;
 use serde_json::{Value, json};
+use std::{num::NonZeroU32, sync::Arc};
 
 pub const NAME: &str = "subagent";
-/// How many subagents can work for one another, below the user's conversation.
-const DEPTH: usize = 2;
+const BUILD: &str = "build";
 const NO_TEXT: &str = "Subagent completed without a text response.";
 
+/// Agents of the main server that name, shorten or sum up conversations. This service does not.
+const INTERNAL: [&str; 3] = ["title", "compaction", "summary"];
+
 pub struct Agent {
-    pub id: &'static str,
-    name: &'static str,
-    about: &'static str,
+    pub id: String,
+    name: String,
+    about: Option<String>,
     /// Stands in for the main prompt.
-    pub system: Option<&'static str>,
+    pub system: Option<String>,
     /// The only actions it is allowed. Rules decide about the others.
     pub only: Option<&'static [&'static str]>,
+    /// Rules of its own, after those of the configuration.
+    pub rules: Vec<Rule>,
+    mode: Mode,
+    hidden: bool,
+    color: Option<String>,
+    pub model: Option<Selection>,
+    /// The model calls a prompt can make. The last one cannot use tools.
+    pub steps: Option<NonZeroU32>,
+    /// What it adds to each request.
+    pub request: Request,
 }
 
-static AGENTS: [Agent; 3] = [
-    Agent {
-        id: "build",
-        name: "Build",
-        about: "The default agent. Executes tools based on configured permissions.",
-        system: None,
-        only: None,
-    },
-    Agent {
-        id: "explore",
-        name: "Explore",
-        about: "Read-only search agent for broad searches, when an answer means looking across many files, directories, or naming conventions and you only need the conclusion, not the file contents. It works from excerpts rather than whole files, so it finds code but doesn't review or audit it.",
-        system: Some(include_str!(
-            "../../../../src/plugin/system-prompt/explore.txt"
-        )),
-        only: Some(&[
-            "shell",
-            "grep",
-            "glob",
-            "webfetch",
-            "websearch",
-            "read",
-            "external_directory",
-        ]),
-    },
-    Agent {
-        id: "general",
-        name: "General",
-        about: "General-purpose agent for researching complex questions and executing multi-step tasks. Use this agent to execute multiple units of work in parallel.",
-        system: None,
-        only: None,
-    },
-];
-
 impl Agent {
-    fn primary(&self) -> bool {
-        self.id == "build"
+    fn new(id: &str) -> Self {
+        Self {
+            id: id.into(),
+            name: id.into(),
+            about: None,
+            system: None,
+            only: None,
+            rules: vec![],
+            mode: Mode::Primary,
+            hidden: false,
+            color: None,
+            model: None,
+            steps: None,
+            request: Request::default(),
+        }
+    }
+
+    fn update(&mut self, entry: Entry) {
+        self.model = entry.model.or(self.model.take());
+        self.system = entry.system.or(self.system.take());
+        self.about = entry.description.or(self.about.take());
+        self.color = entry.color.or(self.color.take());
+        self.steps = entry.steps.or(self.steps);
+        self.mode = entry.mode.unwrap_or(self.mode);
+        self.hidden = entry.hidden.unwrap_or(self.hidden);
+        self.rules.extend(entry.permissions.into_iter().flatten());
+        if let Some(request) = entry.request {
+            self.request.headers.extend(request.headers);
+            self.request.body.extend(request.body);
+        }
+    }
+
+    /// Whether the user can choose it for a conversation.
+    fn selectable(&self) -> bool {
+        self.mode != Mode::Subagent && !self.hidden
     }
 
     fn describe(&self) -> Value {
         let rule =
             |action: &str, effect: &str| json!({"action":action,"resource":"*","effect":effect});
-        let rules = self.only.map_or(vec![], |only| {
+        let mut rules = self.only.map_or(vec![], |only| {
             let allowed = only.iter().map(|action| rule(action, "allow"));
             std::iter::once(rule("*", "deny")).chain(allowed).collect()
         });
-        let mut info = json!({"id":self.id,"name":self.name,"description":self.about,
-            "mode":if self.primary() { "primary" } else { "subagent" },"hidden":false,
-            "request":{"settings":{},"headers":{},"body":{}},"permissions":rules});
-        if let Some(system) = self.system {
-            info["system"] = json!(system);
+        let own = self.rules.iter();
+        rules.extend(own.map(|rule| json!({"action":rule.action,"resource":rule.resource,"effect":rule.effect.name()})));
+        let mut info = json!({"id":self.id,"name":self.name,"mode":self.mode.name(),"hidden":self.hidden,
+            "request":{"settings":{},"headers":self.request.headers,"body":self.request.body},"permissions":rules});
+        let texts = [
+            ("system", &self.system),
+            ("description", &self.about),
+            ("color", &self.color),
+        ];
+        for (name, text) in texts {
+            if let Some(text) = text {
+                info[name] = json!(text);
+            }
+        }
+        if let Some(steps) = self.steps {
+            info["steps"] = json!(steps);
+        }
+        if let Some(model) = &self.model {
+            info["model"] = json!({"providerID":model.provider,"id":model.model});
         }
         info
     }
 }
 
-pub fn find(id: &str) -> Option<&'static Agent> {
-    AGENTS.iter().find(|agent| agent.id == id)
+/// The agents of a project.
+pub struct Agents {
+    list: Vec<Arc<Agent>>,
+    chosen: Option<String>,
+    depth: usize,
+}
+
+impl Default for Agents {
+    fn default() -> Self {
+        Self::new(vec![], None, None)
+    }
+}
+
+impl Agents {
+    /// The built-in agents, changed and completed by `entries` in order.
+    pub fn new(
+        entries: Vec<(String, Entry)>,
+        chosen: Option<String>,
+        depth: Option<usize>,
+    ) -> Self {
+        let own = |id: &str, name: &str, mode, about: &str| Agent {
+            name: name.into(),
+            about: Some(about.into()),
+            mode,
+            ..Agent::new(id)
+        };
+        let mut list = vec![
+            own(
+                BUILD,
+                "Build",
+                Mode::Primary,
+                "The default agent. Executes tools based on configured permissions.",
+            ),
+            Agent {
+                system: Some(
+                    include_str!("../../../../src/plugin/system-prompt/explore.txt").into(),
+                ),
+                only: Some(&[
+                    "shell",
+                    "grep",
+                    "glob",
+                    "webfetch",
+                    "websearch",
+                    "read",
+                    "external_directory",
+                ]),
+                ..own(
+                    "explore",
+                    "Explore",
+                    Mode::Subagent,
+                    "Read-only search agent for broad searches, when an answer means looking across many files, directories, or naming conventions and you only need the conclusion, not the file contents. It works from excerpts rather than whole files, so it finds code but doesn't review or audit it.",
+                )
+            },
+            own(
+                "general",
+                "General",
+                Mode::Subagent,
+                "General-purpose agent for researching complex questions and executing multi-step tasks. Use this agent to execute multiple units of work in parallel.",
+            ),
+        ];
+        for (id, entry) in entries {
+            if INTERNAL.contains(&id.as_str()) {
+                continue;
+            }
+            let place = list.iter().position(|agent| agent.id == id);
+            if entry.disabled == Some(true) {
+                place.map(|place| list.remove(place));
+                continue;
+            }
+            let place = place.unwrap_or_else(|| {
+                list.push(Agent::new(&id));
+                list.len() - 1
+            });
+            list[place].update(entry);
+        }
+        Self {
+            list: list.into_iter().map(Arc::new).collect(),
+            chosen,
+            depth: depth.unwrap_or(2),
+        }
+    }
+
+    pub fn find(&self, id: &str) -> Option<Arc<Agent>> {
+        self.list.iter().find(|agent| agent.id == id).cloned()
+    }
+
+    /// The agent of new conversations.
+    pub fn usual(&self) -> Option<Arc<Agent>> {
+        let named = |id: &str| self.find(id).filter(|agent| agent.selectable());
+        let chosen = self.chosen.as_deref().and_then(named);
+        let first = || self.list.iter().find(|agent| agent.selectable()).cloned();
+        chosen.or_else(|| named(BUILD)).or_else(first)
+    }
 }
 
 /// The tool, with the agents these rules leave open. `None` when there are none.
-pub fn definition(access: &Access) -> Result<Option<Value>, Failure> {
+pub fn definition(agents: &Agents, access: &Access) -> Result<Option<Value>, Failure> {
     let mut lines = Vec::new();
-    for agent in AGENTS.iter().filter(|agent| !agent.primary()) {
-        if access.effect(NAME, &[agent.id.to_owned()])? != Effect::Deny {
-            lines.push(format!("- {}: {}", agent.id, agent.about));
+    let open = |agent: &&Arc<Agent>| agent.mode != Mode::Primary && !agent.hidden;
+    for agent in agents.list.iter().filter(open) {
+        if access.effect(NAME, std::slice::from_ref(&agent.id))? != Effect::Deny {
+            let about = agent.about.as_deref();
+            let about =
+                about.unwrap_or("This subagent should only be called when explicitly requested.");
+            lines.push(format!("- {}: {about}", agent.id));
         }
     }
+    lines.sort();
     if lines.is_empty() {
         return Ok(None);
     }
@@ -155,18 +278,22 @@ async fn start(host: &Shared, sid: &str, mid: &str, call: &Call) -> Result<Strin
     let standing = host
         .read(move |db| db.standing(&owner).map_err(|_| unavailable()))
         .await?;
-    if standing.is_none_or(|standing| standing.ancestors.len() >= DEPTH) {
-        return Err(refused(format!("Subagent depth limit reached ({DEPTH}).")));
+    let agents = &host.setup.agents;
+    if standing.is_none_or(|standing| standing.ancestors.len() >= agents.depth) {
+        return Err(refused(format!(
+            "Subagent depth limit reached ({}). Increase \"experimental.subagent_depth\" to allow nested subagents.",
+            agents.depth
+        )));
     }
-    let agent =
-        find(&input.agent).ok_or_else(|| refused(format!("Unknown agent: {}", input.agent)))?;
-    if agent.primary() {
+    let unknown = || refused(format!("Unknown agent: {}", input.agent));
+    let agent = agents.find(&input.agent).ok_or_else(unknown)?;
+    if agent.mode == Mode::Primary {
         return Err(refused(format!(
             "Agent {} cannot run as a subagent",
             agent.id
         )));
     }
-    let names = [agent.id.to_owned()];
+    let names = [agent.id.clone()];
     let wanted = Wanted {
         action: NAME,
         resources: &names,
@@ -177,10 +304,7 @@ async fn start(host: &Shared, sid: &str, mid: &str, call: &Call) -> Result<Strin
 
     // Models fill in fields they do not use.
     let given = |text: Option<String>| text.filter(|text| !text.is_empty());
-    let model = match given(input.model) {
-        None => None,
-        Some(name) => Some(model(host, &name).await?.map_err(Halt::Refused)?),
-    };
+    let named = given(input.model);
     let known = given(input.session);
     let (owner, wanted) = (sid.to_owned(), known.clone());
     let (parent, child) = host
@@ -210,16 +334,10 @@ async fn start(host: &Shared, sid: &str, mid: &str, call: &Call) -> Result<Strin
                     "The subagent must still be active in this project folder.".into(),
                 ));
             }
-            let (owner, name) = (key.clone(), agent.id);
-            let changes = host
-                .persist(move |db| {
-                    db.switch_native(&owner, Some(name), model.as_ref())
-                        .map_err(|_| unavailable())
-                })
-                .await?;
-            for (record, body) in changes {
-                host.feed.committed(&key, record, body);
-            }
+            // Another agent brings its own model. The same one keeps the model it has.
+            let own = agent.model.as_ref().filter(|_| child["agent"] != *agent.id);
+            let model = choose(host, named, own).await?;
+            switch(host, &key, Some(agent.id.clone()), model).await?;
             key
         }
         (None, _) => {
@@ -231,6 +349,7 @@ async fn start(host: &Shared, sid: &str, mid: &str, call: &Call) -> Result<Strin
                     attributes[name] = parent[column].clone();
                 }
             }
+            let model = choose(host, named, agent.model.as_ref()).await?;
             let model = model.unwrap_or_else(|| parent["model"].clone());
             let key = id("ses").map_err(|_| unavailable())?;
             interactive::open(host, key.clone(), title, model, attributes).await?;
@@ -250,6 +369,40 @@ async fn start(host: &Shared, sid: &str, mid: &str, call: &Call) -> Result<Strin
     )
     .await?;
     Ok(child)
+}
+
+/// The model the caller named, or the one of the agent.
+async fn choose(
+    host: &Shared,
+    named: Option<String>,
+    own: Option<&Selection>,
+) -> Result<Option<Value>, Halt> {
+    let own = own.map(|own| format!("{}/{}", own.provider, own.model));
+    Ok(match named.or(own) {
+        None => None,
+        Some(name) => Some(model(host, &name).await?.map_err(Halt::Refused)?),
+    })
+}
+
+/// Continues a session as another agent or with another model.
+async fn switch(
+    host: &Shared,
+    sid: &str,
+    agent: Option<String>,
+    model: Option<Value>,
+) -> Result<(), Failure> {
+    let owner = sid.to_owned();
+    let changes = host
+        .persist(move |db| {
+            super::read::require_session(db, &owner)?;
+            db.switch_native(&owner, agent.as_deref(), model.as_ref())
+                .map_err(|_| unavailable())
+        })
+        .await?;
+    for (record, body) in changes {
+        host.feed.committed(sid, record, body);
+    }
+    Ok(())
 }
 
 /// A model the caller named, checked to be one the user can use.
@@ -338,10 +491,20 @@ pub async fn report(
 
 pub async fn list(State(host): State<Shared>, Query(scope): Query<Scope>) -> Reply {
     let host = scope.select(&host)?;
-    let known = AGENTS.iter().map(Agent::describe).collect::<Vec<_>>();
+    let agents = &host.setup.agents;
+    // The one new conversations get comes first.
+    let first = agents.usual();
+    let same = |agent: &&Arc<Agent>| first.as_ref().is_some_and(|first| first.id == agent.id);
+    let rest = agents.list.iter().filter(|agent| !same(agent));
+    let known = first.iter().chain(rest);
+    let known = known.map(|agent| agent.describe()).collect::<Vec<_>>();
     Ok(Json(
         json!({"location":{"directory":host.feed.directory},"data":known}),
     ))
+}
+
+fn missing() -> Failure {
+    failure(StatusCode::NOT_FOUND, "AgentNotFoundError", "Unknown agent")
 }
 
 pub async fn one(
@@ -350,9 +513,45 @@ pub async fn one(
     Query(scope): Query<Scope>,
 ) -> Reply {
     let host = scope.select(&host)?;
-    let agent = find(&key)
-        .ok_or_else(|| failure(StatusCode::NOT_FOUND, "AgentNotFoundError", "Unknown agent"))?;
+    let agent = host.setup.agents.find(&key).ok_or_else(missing)?;
     Ok(Json(
         json!({"location":{"directory":host.feed.directory},"data":agent.describe()}),
     ))
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Named {
+    agent: String,
+}
+
+/// The agent a conversation uses from its next prompt on.
+pub async fn change(
+    State(host): State<Shared>,
+    Path(sid): Path<String>,
+    Json(input): Json<Named>,
+) -> Result<StatusCode, Failure> {
+    let host = host.owner(&sid).await?;
+    let agent = host.setup.agents.find(&input.agent).ok_or_else(missing)?;
+    switch(&host, &sid, Some(agent.id.clone()), None).await?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Chosen {
+    model: super::generate::Model,
+}
+
+/// The model a conversation uses from its next prompt on.
+pub async fn change_model(
+    State(host): State<Shared>,
+    Path(sid): Path<String>,
+    Json(input): Json<Chosen>,
+) -> Result<StatusCode, Failure> {
+    let host = host.owner(&sid).await?;
+    let entry = super::generate::select(&host, Some(input.model))?;
+    let model = json!({"providerID":entry.provider,"id":entry.id,"variant":"default"});
+    switch(&host, &sid, None, Some(model)).await?;
+    Ok(StatusCode::NO_CONTENT)
 }

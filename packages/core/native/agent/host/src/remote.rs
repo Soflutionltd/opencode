@@ -1,10 +1,10 @@
 //! Direct provider connections. A key arrives over the private launch pipe and stays in memory, or
 //! comes from an account the user connected.
 use super::{
-    Failure,
+    Failure, config,
     connect::{Access, Plan},
-    extensions::Tools,
     generate,
+    interactive::Frame,
 };
 use arccode_server::conversation::Step;
 use axum::http::StatusCode;
@@ -167,7 +167,7 @@ impl Remote {
         prompt: String,
     ) -> Result<String, Failure> {
         let request = Request::prompt(self.model(access, &endpoint.provider, &endpoint.id), prompt);
-        let request = self.send(endpoint, access, request, |_| {});
+        let request = self.send(endpoint, access, request, None, |_| {});
         Ok(request.await?.text())
     }
 
@@ -177,10 +177,10 @@ impl Remote {
         endpoint: &generate::Endpoint,
         access: &Access,
         step: &Step,
-        tools: &Tools,
-        prompt: Option<&str>,
+        frame: &Frame<'_>,
         emit: impl FnMut(&str),
     ) -> Result<AssistantMessage, Failure> {
+        let prompt = frame.prompt;
         let system = prompt
             .into_iter()
             .chain(prompt.map(|_| step.guidance.as_str()));
@@ -190,8 +190,9 @@ impl Remote {
             history(step).ok_or_else(|| rejected(endpoint, "invalid_history"))?,
         )
         .system_parts(system)
-        .tools(tools.definitions.iter().map(definition));
-        self.send(endpoint, access, request, emit).await
+        .tools(frame.tools.definitions.iter().map(definition));
+        self.send(endpoint, access, request, Some(frame.request), emit)
+            .await
     }
 
     /// Retries only before the first visible output.
@@ -200,6 +201,7 @@ impl Remote {
         endpoint: &generate::Endpoint,
         access: &Access,
         request: Request,
+        extra: Option<&config::Request>,
         mut emit: impl FnMut(&str),
     ) -> Result<AssistantMessage, Failure> {
         let client = if access.plan.is_some() {
@@ -215,6 +217,13 @@ impl Remote {
             headers: Some(Timeout::Duration(Duration::from_secs(120))),
             chunk: Some(Timeout::Duration(Duration::from_secs(300))),
         });
+        // Before what an account needs, which must win.
+        if let Some(extra) = extra {
+            for (name, value) in &extra.headers {
+                options = options.header(name, value);
+            }
+            options.body = (!extra.body.is_empty()).then(|| extra.body.clone().into());
+        }
         // ChatGPT finds its prompt cache with these, as with its own client.
         let named: &[&str] = match &access.plan {
             None => &[],

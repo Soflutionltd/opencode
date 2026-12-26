@@ -222,7 +222,7 @@ fn describe(host: &Host, integration: &str, chatgpt: bool, saved: &[Credential])
 pub async fn list(State(host): State<Shared>, Query(scope): Query<Scope>) -> Reply {
     let host = scope.select(&host)?;
     let saved = saved(&host).await?;
-    let policies = &host.models.policies;
+    let policies = &host.setup.policies;
     let mut data = offered(&host)
         .into_iter()
         .filter(|(id, _)| !policies.denies(Action::Connect, id))
@@ -339,7 +339,7 @@ pub async fn key(
 ) -> Result<StatusCode, Failure> {
     scope.select(&host)?;
     known(&host, &integration)?;
-    host.models.policies.connect(&integration)?;
+    host.setup.policies.connect(&integration)?;
     if !input.answer.is_empty() {
         return Err(refused("Key method does not accept a form answer"));
     }
@@ -371,7 +371,7 @@ pub async fn sign_in(
 ) -> Reply {
     let directory = scope.select(&host)?.feed.directory.clone();
     let chatgpt = known(&host, &integration)?;
-    host.models.policies.connect(&integration)?;
+    host.setup.policies.connect(&integration)?;
     let method = Method::find(&input.method)
         .filter(|_| chatgpt)
         .ok_or_else(|| refused("Unknown sign-in method"))?;
@@ -604,7 +604,7 @@ pub async fn create(State(host): State<Shared>, Json(input): Json<Create>) -> Re
     if input.integration.trim().is_empty() || !well_formed(&input.value) {
         return Err(invalid());
     }
-    host.models.policies.connect(&input.integration)?;
+    host.setup.policies.connect(&input.integration)?;
     let key = super::interactive::key(input.id, "cred")?;
     let activate = input.activate.unwrap_or(true);
     let added = host
@@ -738,7 +738,7 @@ pub async fn access(
         .into_iter()
         .rfind(|item| item.integration == *integration);
     let value = account.as_ref().map(|item| &item.value);
-    if host.models.policies.integration(integration, value) {
+    if host.setup.policies.integration(integration, value) {
         return Err(fail(BLOCKED));
     }
     let Some(account) = account else {
@@ -849,7 +849,7 @@ async fn renew(host: Shared, key: String) -> Result<Result<Value, String>, Failu
 
 /// Models that can answer now: those without an account of their own, and those connected.
 pub async fn ready(host: &Host) -> Result<Vec<Arc<Endpoint>>, Failure> {
-    let mut entries = host.models.all();
+    let mut entries = host.models.all(&host.setup.policies);
     let offered = offered(host);
     if offered.is_empty() {
         return Ok(entries);
@@ -860,7 +860,7 @@ pub async fn ready(host: &Host) -> Result<Vec<Arc<Endpoint>>, Failure> {
         .into_keys()
         .filter(|id| {
             let value = active(id).map(|item| &item.value);
-            !host.models.policies.integration(id, value)
+            !host.setup.policies.integration(id, value)
         })
         .filter(|id| {
             active(id).map_or_else(
@@ -879,7 +879,7 @@ pub async fn ready(host: &Host) -> Result<Vec<Arc<Endpoint>>, Failure> {
         };
         listed.plans.get(list).filter(|models| !models.is_empty())
     });
-    let configured = host.models.entries.len();
+    let configured = host.models.configured(&host.setup.policies).len();
     let mut position = 0;
     entries.retain(|entry| {
         position += 1;
@@ -904,9 +904,17 @@ pub async fn preferred(host: &Host) -> Result<Arc<Endpoint>, Failure> {
     })
 }
 
-/// The last model used when it still works, or the first that does.
+/// The configured model or the last one used when it works, or the first that does.
 pub async fn usual(host: &Host) -> Result<Option<Arc<Endpoint>>, Failure> {
     let ready = ready(host).await?;
+    if let Some((provider, id)) = &host.setup.model {
+        let chosen = ready
+            .iter()
+            .find(|entry| entry.provider == *provider && entry.id == *id);
+        if chosen.is_some() {
+            return Ok(chosen.cloned());
+        }
+    }
     let recent = if host.models.catalog.enabled() {
         host.read(|db| db.recent_model().map_err(|_| unavailable()))
             .await?

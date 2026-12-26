@@ -1,6 +1,11 @@
 //! What the model is told before and beside the conversation: how to work, the project's own
 //! instruction files, the date and where it runs. Texts match the main server's.
-use super::{Failure, Shared, mcp::guidance as mcp, unavailable};
+use super::{
+    Failure, Shared,
+    config::{Instructions, Source},
+    mcp::guidance as mcp,
+    unavailable,
+};
 use arccode_server::instructions::{Guidance, Seen};
 use arccode_tools::Root;
 use regex::Regex;
@@ -23,7 +28,7 @@ macro_rules! text {
 /// CLAUDE.md stands in for AGENTS.md in a folder that has none.
 const NAMES: [&str; 2] = ["AGENTS.md", "CLAUDE.md"];
 /// A file this large is not guidance. It is skipped instead of crowding out the conversation.
-const MAX_BYTES: u64 = 512 * 1024;
+const MAX_BYTES: u64 = Instructions::LIMIT as u64;
 const FILES: &str = "core/instructions";
 const DATE: &str = "core/date";
 const ENVIRONMENT: &str = "core/environment";
@@ -166,23 +171,16 @@ fn repository(directory: &Path) -> Option<&Path> {
         .find(|folder| folder.join(".git").exists())
 }
 
-/// The user's own file, then the project's from its folder up to the home folder or repository.
-fn files(root: &Root) -> Seen {
+/// The user's own file, the project's from its folder up to the home folder or repository, then
+/// those of the configuration.
+fn files(root: &Root, configured: &Instructions) -> Seen {
     let home = root.home.as_deref();
+    let real = |path: PathBuf| path.canonicalize().unwrap_or(path);
     let mut found = Vec::new();
-    if let Some(home) = home {
-        let absolute = |name| {
-            env::var_os(name)
-                .map(PathBuf::from)
-                .filter(|path| path.is_absolute())
-        };
-        let config = absolute("OPENCODE_CONFIG_DIR").unwrap_or_else(|| {
-            let base = absolute("XDG_CONFIG_HOME").unwrap_or_else(|| home.join(".config"));
-            base.join("opencode")
-        });
+    if let (Some(home), Some(own)) = (home, &configured.directory) {
         found.push(first([
-            config.join("AGENTS.md"),
-            home.join(".claude/CLAUDE.md"),
+            real(own.join("AGENTS.md")),
+            real(home.join(".claude/CLAUDE.md")),
         ]));
     }
     let start = root.directory.as_path();
@@ -194,6 +192,15 @@ fn files(root: &Root) -> Seen {
         found.push(first(NAMES.map(|name| folder.join(name))));
         if folder == stop {
             break;
+        }
+    }
+    let top = repository(start).unwrap_or(start);
+    for source in configured.locate(start, top, home) {
+        match source {
+            Source::Files(paths) => found.extend(paths.into_iter().map(|path| load(&real(path)))),
+            Source::Text { address, content } => {
+                found.push(Found::File(json!({"path":address,"content":content})));
+            }
         }
     }
     let (mut paths, mut files) = (BTreeSet::new(), Vec::new());
@@ -210,7 +217,7 @@ fn files(root: &Root) -> Seen {
     Seen::Value(Value::Array(files))
 }
 
-fn observe(root: &Root) -> Guidance {
+fn observe(root: &Root, configured: &Instructions) -> Guidance {
     let repository = repository(&root.directory);
     let platform = match env::consts::OS {
         "macos" => "darwin",
@@ -227,7 +234,7 @@ fn observe(root: &Root) -> Guidance {
     Guidance {
         // From the most to the least shared between sessions, for the provider's cache.
         sources: vec![
-            (FILES, files(root)),
+            (FILES, files(root, configured)),
             (
                 DATE,
                 Seen::Value(json!(
@@ -388,7 +395,12 @@ async fn blocking<T: Send + 'static>(
 
 /// What applies now, for sessions that have the built-in tools.
 pub async fn current(host: &Shared) -> Result<Option<Guidance>, Failure> {
-    let Some(mut guidance) = blocking(host, observe).await? else {
+    let configured = host.setup.instructions.clone();
+    if host.tools.is_some() {
+        configured.fetch().await;
+    }
+    let observed = blocking(host, move |root| observe(root, &configured));
+    let Some(mut guidance) = observed.await? else {
         return Ok(None);
     };
     if let Some(servers) = &host.mcp {

@@ -19,7 +19,10 @@ use axum::{
 };
 use serde::Deserialize;
 use serde_json::{Value, json};
-use std::{io, path::PathBuf};
+use std::{
+    io,
+    path::{Path as Folder, PathBuf},
+};
 
 /// The access settings the user manages in ArcCode.
 #[derive(Deserialize, Clone)]
@@ -39,9 +42,15 @@ pub struct Settings {
     policies: Policies,
 }
 
+impl Control {
+    pub fn folder(&self) -> &Folder {
+        &self.folder
+    }
+}
+
 impl Settings {
     pub fn new(
-        configured: Option<Value>,
+        configured: Vec<Rule>,
         control: Option<Control>,
         policies: Policies,
     ) -> Result<Self, &'static str> {
@@ -51,28 +60,24 @@ impl Settings {
         {
             return Err("access settings folder");
         }
-        let mut configured = configured
-            .map(|value| rules(&value))
-            .transpose()
-            .map_err(|_| "permissions")?
-            .unwrap_or_default();
-        let home = std::env::home_dir().filter(|home| home.is_absolute());
-        for rule in &mut configured {
-            if let Some(home) = &home
-                && matches!(rule.action.as_str(), "read" | "edit" | "external_directory")
-                && let Some(rest) = ["~", "$HOME"]
-                    .iter()
-                    .find_map(|name| rule.resource.strip_prefix(name))
-                && (rest.is_empty() || rest.starts_with('/'))
-            {
-                rule.resource = format!("{}{rest}", home.display());
-            }
-        }
         Ok(Self {
             configured,
             control,
             policies,
         })
+    }
+}
+
+/// Writes out the home folder in a rule about files. Commands are left as typed.
+pub fn expand(rule: &mut Rule, home: Option<&Folder>) {
+    if let Some(home) = home
+        && matches!(rule.action.as_str(), "read" | "edit" | "external_directory")
+        && let Some(rest) = ["~", "$HOME"]
+            .iter()
+            .find_map(|name| rule.resource.strip_prefix(name))
+        && (rest.is_empty() || rest.starts_with('/'))
+    {
+        rule.resource = format!("{}{rest}", home.display());
     }
 }
 
@@ -149,6 +154,8 @@ pub async fn access(host: &Shared, sid: &str) -> Result<Access, Failure> {
         })
         .await?;
     let mut all = host.access.configured.clone();
+    let agent = host.setup.agents.find(&standing.agent);
+    all.extend(agent.iter().flat_map(|agent| agent.rules.iter().cloned()));
     if !standing.permissions.is_null() {
         all.extend(rules(&standing.permissions)?);
     }
@@ -178,8 +185,8 @@ pub async fn access(host: &Shared, sid: &str) -> Result<Access, Failure> {
         }
     };
     Ok(Access {
-        // An agent this version does not know can do nothing.
-        only: super::agents::find(&standing.agent).map_or(Some(&[]), |agent| agent.only),
+        // An agent that is gone can do nothing.
+        only: agent.map_or(Some(&[]), |agent| agent.only),
         rules: all,
         saved: saved.collect(),
         policies: host.access.policies.clone(),
@@ -578,7 +585,10 @@ mod tests {
     #[test]
     fn an_agent_with_few_actions_keeps_their_approvals_and_rules_can_add_one() {
         let explore = |rules| Access {
-            only: super::super::agents::find("explore").unwrap().only,
+            only: super::super::agents::Agents::default()
+                .find("explore")
+                .unwrap()
+                .only,
             ..plain(rules, vec![])
         };
         let check = |access: &Access, action: &str| {

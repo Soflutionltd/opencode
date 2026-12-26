@@ -2,6 +2,10 @@
 
 Release notes for OpenCode V2, newest first.
 
+## Soflution Desktop 0.0.76 (2026-12-26)
+
+- Read the configuration files in the isolated Rust service: permissions, policies, MCP servers, instructions, the default model and custom agents, including Markdown agents and first-version names. Conversations can change agent or model. The standard service is unchanged.
+
 ## Soflution Desktop 0.0.75 (2026-12-26)
 
 - Run subagents in the isolated Rust service: the model can start an `explore` or `general` agent beside the conversation, continue it, and is told when it is done. Messages sent during a run now join it after the current tool step.
