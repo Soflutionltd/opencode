@@ -41,7 +41,7 @@ fn model(host: &Shared, entry: &super::generate::Endpoint) -> Result<Value, supe
         "time":{"released":catalog.released},"limit":{"context":catalog.context,"output":catalog.output},"cost":[],
         "type":"language","name":name,"enabled":true,"status":"active",
         "variants":[{"id":"default"}],
-        "capabilities":{"tools":!host.sources.is_empty() && entry.client.is_none() && !entry.stream,"input":["text"],"output":["text"]}}),
+        "capabilities":{"tools":(!host.sources.is_empty() || host.tools.is_some()) && entry.client.is_none() && !entry.stream,"input":["text"],"output":["text"]}}),
     )
 }
 

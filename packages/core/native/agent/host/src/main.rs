@@ -3,6 +3,7 @@
 mod accounts;
 mod auth;
 mod blobs;
+mod builtin;
 mod clients;
 mod desktop;
 mod edits;
@@ -53,6 +54,8 @@ struct Host {
     models: Arc<generate::Models>,
     interactive: Option<Arc<tokio::sync::Mutex<interactive::StateMap>>>,
     sources: Vec<extensions::Source>,
+    /// Set when the built-in file tools are on.
+    tools: Option<arccode_tools::Root>,
     plugins: tokio::sync::OnceCell<Vec<Value>>,
     epoch: String,
     address: String,
@@ -415,6 +418,7 @@ async fn run() -> Result<(), &'static str> {
     }
     let mut group = std::collections::BTreeMap::new();
     let mut sources = Vec::new();
+    let mut tools = None;
     let mut directory = PathBuf::new();
     let mut terminals = terminal::Terminals::default();
     let mut store = if let Some(profile) = start.interactive {
@@ -423,6 +427,7 @@ async fn run() -> Result<(), &'static str> {
         }
         terminals.enabled = profile.terminal;
         directory = profile.directory.canonicalize().map_err(|_| "project")?;
+        tools = profile.tools.then(|| builtin::root(&directory));
         if !inspect {
             sources = extensions::sources(&profile.extensions)?;
         }
@@ -478,6 +483,7 @@ async fn run() -> Result<(), &'static str> {
         terminals,
         feed: events::Feed::new(directory),
         sources,
+        tools,
         plugins: Default::default(),
         auth: Arc::new(auth),
         models: Arc::new(models),

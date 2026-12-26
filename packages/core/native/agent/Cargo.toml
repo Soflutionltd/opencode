@@ -1,6 +1,6 @@
 [package]
 name = "arccode-agent"
-version = "0.0.64"
+version = "0.0.65"
 edition = "2024"
 publish = false
 license = "MIT"
@@ -9,7 +9,7 @@ license = "MIT"
 crate-type = ["cdylib"]
 
 [workspace]
-members = ["engine", "runtime", "settings", "server", "host", "extension"]
+members = ["engine", "runtime", "settings", "server", "host", "extension", "tools"]
 resolver = "3"
 
 [dependencies]

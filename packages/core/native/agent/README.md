@@ -189,6 +189,22 @@ a fresh decision. Read `GET /api/session/{session}/permission`, then send
 `POST /api/session/{session}/permission/{request}/reply`. Persistent grants
 are unsupported. The limit is eight tool steps per prompt.
 
+Set `tools: true` on the profile, or on an entry of `projects`, to offer the
+built-in `read`, `glob`, `grep`, `write`, `edit` and `patch` tools to models
+that accept tools. They come from the `arccode-tools` crate, which searches
+with ripgrep's libraries instead of its binary. Reads and searches inside the
+project run without asking, except for `.env` files. Changes and paths outside
+the project ask once per call, with the diff in the request's `metadata`.
+Session `permissions` rules decide first. A mistake, such as a missing file, or
+a denial by a rule is told to the model. A refusal by the user ends the
+execution. A file that changed between the diff and the approval is left alone.
+The limit becomes 200 steps per prompt. Extensions cannot take these names.
+
+Compared with the main server, formatters do not run after a change, nearby
+`AGENTS.md` files are not added after a read, images and PDFs are refused,
+and `machine:` and `skill://` paths are unknown. Shell commands are not
+available yet.
+
 For macOS text-only sessions the supervisor can instead supply entries
 `{ providerID, id: "default", client: { kind, executable } }`. Both providerID
 and kind must be `claude` or both must be `codex`. The trusted supervisor must
@@ -372,7 +388,7 @@ test "$(uname -s)" = Darwin
 work=$(mktemp -d)
 cd packages/desktop
 export SQLITE3_NO_PKG_CONFIG=1
-cargo test --locked --manifest-path ../core/native/agent/Cargo.toml -p arccode-agent-engine -p arccode-agent-runtime -p arccode-server -p arccode-host --target-dir "$work"
+cargo test --locked --manifest-path ../core/native/agent/Cargo.toml -p arccode-agent-engine -p arccode-agent-runtime -p arccode-server -p arccode-host -p arccode-tools --target-dir "$work"
 cargo build --locked --manifest-path ../core/native/agent/Cargo.toml --target-dir "$work"
 cp "$work/debug/libarccode_agent.dylib" "$work/agent.node"
 cd ../core

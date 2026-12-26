@@ -17,12 +17,15 @@ pub struct Project {
     pub extensions: Vec<PathBuf>,
     #[serde(default)]
     pub terminal: bool,
+    #[serde(default)]
+    pub tools: bool,
 }
 
 pub struct Prepared {
     directory: PathBuf,
     terminal: bool,
     sources: Vec<extensions::Source>,
+    tools: bool,
 }
 
 pub fn prepare(
@@ -68,6 +71,7 @@ pub fn prepare(
                 directory: project.directory,
                 terminal: project.terminal && !inspect,
                 sources,
+                tools: project.tools,
             },
         );
     }
@@ -94,6 +98,7 @@ impl Host {
         for (key, item) in group {
             let mut terminals = terminal::Terminals::default();
             terminals.enabled = item.terminal;
+            let tools = item.tools.then(|| super::builtin::root(&item.directory));
             let child = Self {
                 project: key.clone(),
                 projects: Default::default(),
@@ -101,6 +106,7 @@ impl Host {
                 feed: self.feed.scoped(item.directory),
                 terminals,
                 sources: item.sources,
+                tools,
                 plugins: Default::default(),
                 models: self.models.clone(),
                 interactive: self.interactive.clone(),

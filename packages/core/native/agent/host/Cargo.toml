@@ -1,6 +1,6 @@
 [package]
 name = "arccode-host"
-version = "0.0.64"
+version = "0.0.65"
 edition = "2024"
 publish = false
 license = "MIT"
@@ -16,6 +16,7 @@ reqwest = { version = "0.13.5", default-features = false, features = ["native-tl
 arccode-agent-engine = { path = "../engine" }
 arccode-agent-runtime = { path = "../runtime" }
 arccode-server = { path = "../server" }
+arccode-tools = { path = "../tools" }
 axum = { version = "0.8.9", default-features = false, features = ["http1", "json", "tokio", "query", "ws"] }
 base64 = "0.23"
 getrandom = "0.4"

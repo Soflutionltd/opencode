@@ -158,6 +158,12 @@ impl Server {
         Self::start(home, &models, extensions)
     }
     fn start(home: &Path, models: &Value, extensions: &[&Path]) -> Self {
+        let config = json!({"database":home.join("interactive.sqlite"),"dataDir":home,"password":PASSWORD,
+            "localModels":models,
+            "interactive":{"directory":home,"extensions":extensions}});
+        Self::open(home, &config)
+    }
+    fn open(home: &Path, config: &Value) -> Self {
         let mut process = Command::new(env!("CARGO_BIN_EXE_arccode-server"))
             .env_clear()
             .env("HOME", home)
@@ -166,9 +172,6 @@ impl Server {
             .stdout(Stdio::piped())
             .spawn()
             .unwrap();
-        let config = json!({"database":home.join("interactive.sqlite"),"dataDir":home,"password":PASSWORD,
-            "localModels":models,
-            "interactive":{"directory":home,"extensions":extensions}});
         writeln!(process.stdin.as_mut().unwrap(), "{config}").unwrap();
         let mut line = String::new();
         BufReader::new(process.stdout.take().unwrap())
@@ -449,6 +452,143 @@ async fn every_api_uses_its_own_route_and_credential_header() {
         assert_eq!(answer["data"]["text"], expected, "{answer}");
         assert_eq!(*log.lock().unwrap().last().unwrap(), json!([path, auth]));
     }
+    drop(server);
+    task.abort();
+}
+
+type Script = Arc<Mutex<std::collections::VecDeque<(&'static str, Value)>>>;
+
+/// Answers with the next scripted call, then with text once the script is over.
+async fn scripted(State((script, log)): State<(Script, Log)>, Json(body): Json<Value>) -> Response {
+    log.lock().unwrap().push(body);
+    let next = script.lock().unwrap().pop_front();
+    let Some((name, input)) = next else {
+        return reply(&[text("done")], "end_turn");
+    };
+    let start = json!({"type":"tool_use","id":format!("call_{name}"),"name":name,"input":{}});
+    let delta = json!([{"type":"input_json_delta","partial_json":input.to_string()}]);
+    reply(&[(start, delta)], "tool_use")
+}
+
+#[tokio::test]
+async fn built_in_tools_ask_before_changes_and_survive_mistakes() {
+    let (script, log) = (Script::default(), Log::default());
+    let app = Router::new()
+        .route("/v1/messages", post(scripted))
+        .with_state((script.clone(), log.clone()));
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let task = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+    let home = tempfile::tempdir().unwrap();
+    let project = tempfile::tempdir().unwrap();
+    let outside = tempfile::tempdir().unwrap();
+    let [home, project, outside] =
+        [&home, &project, &outside].map(|dir| dir.path().canonicalize().unwrap());
+    std::fs::write(project.join("a.txt"), "one\ntwo\n").unwrap();
+    std::fs::write(project.join(".env"), "TOKEN=fixture\n").unwrap();
+    std::fs::write(outside.join("far.txt"), "far\n").unwrap();
+    let server = Server::open(
+        &home,
+        &json!({"database":home.join("interactive.sqlite"),"dataDir":home,"password":PASSWORD,
+        "localModels":[{"providerID":"anthropic","id":"claude-test","remote":{"api":"anthropic","baseURL":format!("http://127.0.0.1:{port}/v1"),"apiKey":KEY}}],
+        "interactive":{"directory":project,"tools":true}}),
+    );
+    let run = |calls: Vec<(&'static str, Value)>| {
+        script.lock().unwrap().extend(calls);
+    };
+
+    // Reads and searches run without asking, a mistake is told to the model, and more than the
+    // extension limit of eight steps is fine. The edit alone waits.
+    let mut calls = vec![
+        ("read", json!({"path":"a.txt"})),
+        ("read", json!({"path":"missing.txt"})),
+        ("grep", json!({"pattern":"tw."})),
+        ("glob", json!({"pattern":"*.txt"})),
+    ];
+    calls.extend((0..8).map(|_| ("read", json!({"path":"."}))));
+    calls.push((
+        "edit",
+        json!({"path":"a.txt","oldString":"two","newString":"three"}),
+    ));
+    run(calls);
+    server.prompt("ses_files", "go").await;
+    server.decide("ses_files", "once").await;
+    let messages = server.settle("ses_files").await;
+    let messages = messages.as_array().unwrap();
+    let state = |index: usize| &messages[index]["content"][0]["state"];
+    assert_eq!(
+        state(1)["content"][0]["text"],
+        "Read file a.txt, lines 1-2\n1: one\n2: two"
+    );
+    assert_eq!(state(2)["status"], "error");
+    assert_eq!(state(2)["error"]["message"], "File not found: missing.txt");
+    assert_eq!(state(3)["metadata"]["matches"], 1);
+    assert_eq!(state(4)["metadata"]["count"], 1);
+    assert_eq!(state(13)["metadata"]["files"][0]["additions"], 1);
+    assert_eq!(messages[14]["content"][0]["text"], "done");
+    assert_eq!(
+        std::fs::read_to_string(project.join("a.txt")).unwrap(),
+        "one\nthree\n"
+    );
+    let names = log.lock().unwrap()[0]["tools"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|tool| tool["name"].as_str().unwrap().to_owned())
+        .collect::<Vec<_>>();
+    assert_eq!(names, ["read", "glob", "grep", "write", "edit", "patch"]);
+
+    // A refusal ends the execution and writes nothing.
+    run(vec![("write", json!({"path":"b.txt","content":"x"}))]);
+    server.prompt("ses_refused", "go").await;
+    server.decide("ses_refused", "reject").await;
+    let messages = server.settle("ses_refused").await;
+    assert_eq!(messages[2]["outcome"], "failed", "{messages}");
+    assert!(!project.join("b.txt").exists());
+
+    // Files that hold secrets and paths outside the project ask first.
+    for (sid, path, action) in [
+        ("ses_secret", ".env".to_owned(), "read"),
+        (
+            "ses_outside",
+            outside.join("far.txt").display().to_string(),
+            "external_directory",
+        ),
+    ] {
+        run(vec![("read", json!({"path":path}))]);
+        server.prompt(sid, "go").await;
+        let request = loop {
+            let pending = server.get(&format!("session/{sid}/permission")).await;
+            if !pending[0].is_null() {
+                break pending[0].clone();
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        };
+        assert_eq!(request["action"], action);
+        assert_eq!(
+            log.lock().unwrap().last().unwrap()["messages"][0]["content"][0]["text"],
+            "go"
+        );
+        server.decide(sid, "once").await;
+        let messages = server.settle(sid).await;
+        assert_eq!(messages[1]["content"][0]["state"]["status"], "completed");
+    }
+
+    // Session rules decide first. A blocked call lets the model go on.
+    let rules = json!([{"action":"edit","resource":"*","effect":"allow"},{"action":"edit","resource":"locked/*","effect":"deny"}]);
+    server
+        .post("session", json!({"id":"ses_rules","permissions":rules}))
+        .await;
+    run(vec![
+        ("write", json!({"path":"locked/a","content":"x"})),
+        ("write", json!({"path":"free/a","content":"x"})),
+    ]);
+    server.prompt("ses_rules", "go").await;
+    let messages = server.settle("ses_rules").await;
+    assert_eq!(messages[1]["content"][0]["state"]["status"], "error");
+    assert_eq!(messages[2]["content"][0]["state"]["status"], "completed");
+    assert!(!project.join("locked").exists());
+    assert!(project.join("free/a").exists());
     drop(server);
     task.abort();
 }

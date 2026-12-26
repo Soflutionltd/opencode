@@ -2,6 +2,10 @@
 
 Release notes for OpenCode V2, newest first.
 
+## Soflution Desktop 0.0.65 (2026-12-26)
+
+- Give the isolated Rust service its own file tools: read, glob, grep, write, edit and patch, without Bun or a separate ripgrep binary. Reads inside the project run directly, `.env` files, changes and outside paths ask first, and a file that changed while a request was waiting is left alone. The standard service is unchanged.
+
 ## Soflution Desktop 0.0.64 (2026-12-26)
 
 - Add Settings > Permissions: screen recording, accessibility, microphone, the Desktop, Documents and Downloads folders, and control of other apps on one page. Each row says what it is for and whether it is granted, and opens the system's own request or its settings. Windows lists the microphone.

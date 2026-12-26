@@ -15,9 +15,9 @@ struct Rule {
     resource: String,
     effect: Effect,
 }
-#[derive(Clone, Copy, PartialEq, Deserialize)]
+#[derive(Clone, Copy, PartialEq, Debug, Deserialize)]
 #[serde(rename_all = "lowercase")]
-enum Effect {
+pub enum Effect {
     Ask,
     Deny,
     Allow,
@@ -99,14 +99,10 @@ pub fn attributes(metadata: Option<Value>, permissions: Option<Value>) -> Result
     Ok(fields)
 }
 
-// Last matching rule per resource. Deny wins across resources. No extension
-// rule can remove the mandatory one-shot confirmation for executing a tool.
-pub async fn effect(
-    host: &Shared,
-    sid: &str,
-    action: &str,
-    resources: &[String],
-) -> Result<&'static str, Failure> {
+/// A session's rules, read once for a call that checks several resources.
+pub struct Policy(Vec<Rule>);
+
+pub async fn policy(host: &Shared, sid: &str) -> Result<Policy, Failure> {
     let owner = sid.to_owned();
     let policy = host
         .read(move |db| {
@@ -115,42 +111,76 @@ pub async fn effect(
                 .ok_or_else(|| super::read::missing(&owner))
         })
         .await?;
-    if policy.is_null() {
-        return Ok("ask");
-    }
-    let action = action.replace('\\', "/");
-    let mut effects = vec![Effect::Ask; resources.len()];
-    let normalized = resources
-        .iter()
-        .map(|value| value.replace('\\', "/"))
-        .collect::<Vec<_>>();
-    for rule in rules(&policy)? {
-        if rule.effect == Effect::Allow && action == "artifact_publish" && rule.action != action {
-            continue;
-        }
-        if !glob(&rule.action, cfg!(windows))?.is_match(&action) {
-            continue;
-        }
-        let mut matchers = [None, None];
-        for (resource, effect) in normalized.iter().zip(&mut effects) {
-            let insensitive = ignores_case(&action, resource);
-            let slot = &mut matchers[usize::from(insensitive)];
-            let matcher = match slot {
-                Some(matcher) => matcher,
-                None => slot.insert(glob(&rule.resource, insensitive)?),
-            };
-            if matcher.is_match(resource) {
-                *effect = rule.effect
+    Ok(Policy(if policy.is_null() {
+        vec![]
+    } else {
+        rules(&policy)?
+    }))
+}
+
+pub async fn effect(
+    host: &Shared,
+    sid: &str,
+    action: &str,
+    resources: &[String],
+) -> Result<&'static str, Failure> {
+    let effect = policy(host, sid)
+        .await?
+        .effect(action, resources, |_| Effect::Ask)?;
+    Ok(match effect {
+        Effect::Deny => "deny",
+        Effect::Ask => "ask",
+        Effect::Allow => "allow",
+    })
+}
+
+impl Policy {
+    // Last matching rule per resource. Deny wins across resources. No extension
+    // rule can remove the mandatory one-shot confirmation for executing a tool.
+    pub fn effect(
+        &self,
+        action: &str,
+        resources: &[String],
+        fallback: impl Fn(&str) -> Effect,
+    ) -> Result<Effect, Failure> {
+        let action = action.replace('\\', "/");
+        let normalized = resources
+            .iter()
+            .map(|value| value.replace('\\', "/"))
+            .collect::<Vec<_>>();
+        let mut effects = normalized
+            .iter()
+            .map(|resource| fallback(resource))
+            .collect::<Vec<_>>();
+        for rule in &self.0 {
+            if rule.effect == Effect::Allow && action == "artifact_publish" && rule.action != action
+            {
+                continue;
+            }
+            if !glob(&rule.action, cfg!(windows))?.is_match(&action) {
+                continue;
+            }
+            let mut matchers = [None, None];
+            for (resource, effect) in normalized.iter().zip(&mut effects) {
+                let insensitive = ignores_case(&action, resource);
+                let slot = &mut matchers[usize::from(insensitive)];
+                let matcher = match slot {
+                    Some(matcher) => matcher,
+                    None => slot.insert(glob(&rule.resource, insensitive)?),
+                };
+                if matcher.is_match(resource) {
+                    *effect = rule.effect
+                }
             }
         }
+        Ok(if effects.contains(&Effect::Deny) {
+            Effect::Deny
+        } else if action.starts_with("extension.") || effects.contains(&Effect::Ask) {
+            Effect::Ask
+        } else {
+            Effect::Allow
+        })
     }
-    Ok(if effects.contains(&Effect::Deny) {
-        "deny"
-    } else if action.starts_with("extension.") || effects.contains(&Effect::Ask) {
-        "ask"
-    } else {
-        "allow"
-    })
 }
 
 #[derive(Deserialize)]

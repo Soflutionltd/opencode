@@ -71,7 +71,10 @@ impl Tools {
         let mut entries = BTreeMap::new();
         for tool in registered["tools"].as_array().ok_or("Missing tools")? {
             let name = tool["name"].as_str().ok_or("Invalid tool")?;
-            if self.routes.contains_key(name) || entries.insert(name, tool).is_some() {
+            if arccode_tools::NAMES.contains(&name)
+                || self.routes.contains_key(name)
+                || entries.insert(name, tool).is_some()
+            {
                 return Err("Duplicate tool");
             }
         }

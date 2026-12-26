@@ -22,6 +22,9 @@ pub struct Profile {
     pub extensions: Vec<PathBuf>,
     #[serde(default)]
     pub terminal: bool,
+    /// Offer the built-in file and search tools to models that accept tools.
+    #[serde(default)]
+    pub tools: bool,
     #[serde(default)]
     pub projects: Vec<super::projects::Project>,
 }
@@ -311,11 +314,15 @@ fn preview<'a>(host: &'a Shared, sid: &'a str, mid: &'a str) -> impl FnMut(&str)
     }
 }
 
-struct Call {
-    id: String,
-    name: String,
-    input: Value,
+pub struct Call {
+    pub id: String,
+    pub name: String,
+    pub input: Value,
 }
+
+/// Model steps for one prompt. Extensions alone keep the lower limit they were reviewed with.
+const EXTENSION_STEPS: usize = 8;
+const STEPS: usize = 200;
 
 struct Turn {
     text: String,
@@ -343,7 +350,9 @@ async fn run(host: &Shared, sid: &str, mut step: Step) -> Result<(String, String
         Some(serde_json::from_value(step.model.clone()).map_err(|_| invalid())?),
     )?;
     // Clients with their own tool protocol must never receive local plugin definitions.
-    let sources = if selected.client.is_some() || selected.stream {
+    let callable = selected.client.is_none() && !selected.stream;
+    let builtin = host.tools.as_ref().filter(|_| callable);
+    let sources = if !callable {
         &[][..]
     } else {
         host.sources.as_slice()
@@ -359,11 +368,19 @@ async fn run(host: &Shared, sid: &str, mut step: Step) -> Result<(String, String
                 .map_err(|_| unavailable())?,
         )
     };
-    let tools = Tools::load(sources).await.map_err(|_| unavailable())?;
+    let mut tools = Tools::load(sources).await.map_err(|_| unavailable())?;
     if !sources.is_empty() && !tools.has_active() {
         return Err(unavailable());
     }
-    for number in 0..=8 {
+    if builtin.is_some() {
+        tools.definitions.extend(arccode_tools::definitions());
+    }
+    let limit = if builtin.is_some() {
+        STEPS
+    } else {
+        EXTENSION_STEPS
+    };
+    for number in 0..=limit {
         let mid = id("msg").map_err(|_| unavailable())?;
         let turn = {
             let _slot = host
@@ -378,7 +395,7 @@ async fn run(host: &Shared, sid: &str, mut step: Step) -> Result<(String, String
             tools.close().await.map_err(|_| unavailable())?;
             return Ok((mid, turn.text));
         }
-        if number == 8 {
+        if number == limit {
             return Err(unavailable());
         }
         let mut parts = Vec::with_capacity(turn.calls.len());
@@ -387,10 +404,8 @@ async fn run(host: &Shared, sid: &str, mut step: Step) -> Result<(String, String
             // Every call needs a result, or the provider rejects the stored history.
             let state = match &stopped {
                 Some(_) => skipped(&call.input, "Not run because an earlier call stopped"),
-                None => match execute(host, sid, &mid, &tools, call).await {
-                    Ok(text) => {
-                        json!({"status":"completed","input":call.input,"content":[{"type":"text","text":text}]})
-                    }
+                None => match perform(host, sid, &mid, builtin, &tools, call).await {
+                    Ok(state) => state,
                     Err(error) => {
                         let state = skipped(&call.input, "Tool call failed or was not approved");
                         stopped = Some(error);
@@ -419,7 +434,7 @@ async fn run(host: &Shared, sid: &str, mut step: Step) -> Result<(String, String
     Err(unavailable())
 }
 
-fn skipped(input: &Value, reason: &str) -> Value {
+pub fn skipped(input: &Value, reason: &str) -> Value {
     json!({"status":"error","input":input,"error":{"type":"unknown","message":reason},"content":[{"type":"text","text":reason}]})
 }
 
@@ -482,6 +497,24 @@ async fn infer(
         .await
         .map(Turn::from)
         .map_err(|_| unavailable())
+}
+
+/// The recorded state of one call. An error ends the execution.
+async fn perform(
+    host: &Shared,
+    sid: &str,
+    mid: &str,
+    builtin: Option<&arccode_tools::Root>,
+    tools: &Tools,
+    call: &Call,
+) -> Result<Value, Failure> {
+    if let Some(root) = builtin
+        && arccode_tools::NAMES.contains(&call.name.as_str())
+    {
+        return super::builtin::execute(host, sid, mid, root, call).await;
+    }
+    let text = execute(host, sid, mid, tools, call).await?;
+    Ok(json!({"status":"completed","input":call.input,"content":[{"type":"text","text":text}]}))
 }
 
 /// Ask for one decision, then run one call. Denials end the execution.
@@ -601,6 +634,7 @@ mod tests {
             feed: crate::events::Feed::new(Default::default()),
             terminals: Default::default(),
             sources: vec![],
+            tools: None,
             plugins: Default::default(),
             epoch: String::new(),
             address: String::new(),
