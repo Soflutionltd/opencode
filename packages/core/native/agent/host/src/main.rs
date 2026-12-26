@@ -40,6 +40,7 @@ mod message;
 mod moves;
 mod nearby;
 mod operations;
+mod own;
 mod peers;
 mod permissions;
 mod persistent;

@@ -655,7 +655,7 @@ fn free(raw: &RawValue) -> bool {
 }
 
 /// A day of the source, in milliseconds.
-fn released(day: &str) -> i64 {
+pub fn released(day: &str) -> i64 {
     let day = chrono::NaiveDate::parse_from_str(day, "%Y-%m-%d");
     let at = day.ok().and_then(|day| day.and_hms_opt(0, 0, 0));
     at.map_or(0, |at| at.and_utc().timestamp_millis())
@@ -669,7 +669,7 @@ fn status(source: &SourceModel) -> String {
 }
 
 /// What a model can be shown besides text.
-fn media(inputs: &[String]) -> Vec<String> {
+pub fn media(inputs: &[String]) -> Vec<String> {
     let kinds = [
         ("image", "image"),
         ("application/pdf", "pdf"),

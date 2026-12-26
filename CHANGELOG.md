@@ -2,6 +2,10 @@
 
 Release notes for OpenCode V2, newest first.
 
+## Soflution Desktop 0.0.113 (2026-12-26)
+
+- The Rust service reads the providers and models of the configuration, in the present form and the older one: addresses, keys, headers, bodies, settings, limits, prices, abilities and variants. A configured provider needs no account. It waits for slow models as long as the main server does.
+
 ## Soflution Desktop 0.0.112 (2026-12-26)
 
 - The Rust service lists the fast and other modes of models, with their prices, and offers what a ChatGPT account says it opens. The installed app still uses the main server.

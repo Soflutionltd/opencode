@@ -163,17 +163,25 @@ impl Accounts {
 impl Host {
     pub(super) fn integration_name(&self, integration: &str) -> String {
         let listed = self.models.catalog.current();
-        match integration {
+        let name = match integration {
             claude::ID => claude::NAME,
             "openai" => "OpenAI",
             "anthropic" => "Anthropic",
             "google" => "Google",
             other => listed.providers.get(other).map_or(other, |own| &own.name),
-        }
-        .into()
+        };
+        let own = self.setup.providers.iter().rev();
+        let mut own = own.filter(|(id, _)| id == integration);
+        let own = own.find_map(|(_, own)| own.name.as_deref().filter(|name| !name.is_empty()));
+        own.unwrap_or(name).into()
     }
 
     fn variables(&self, integration: &str) -> Vec<String> {
+        let own = self.setup.providers.iter().rev();
+        let mut own = own.filter(|(id, _)| id == integration);
+        if let Some(own) = own.find_map(|(_, own)| own.env.clone()) {
+            return own;
+        }
         let known: &[&str] = match integration {
             "openai" => &["OPENAI_API_KEY"],
             "anthropic" => &["ANTHROPIC_API_KEY"],
@@ -238,6 +246,9 @@ fn offered(host: &Host) -> BTreeMap<String, bool> {
         if let Some(id) = remote.integration.as_deref() {
             *found.entry(id.to_owned()).or_default() |= id == "openai" && remote.responses();
         }
+    }
+    for (id, _) in &host.setup.providers {
+        found.entry(id.clone()).or_default();
     }
     if host.models.claude.is_some() {
         found.insert(claude::ID.into(), false);
@@ -1053,7 +1064,9 @@ pub async fn enter(
             .variables(integration)
             .iter()
             .find_map(|name| set(name))
+            .or_else(|| remote.key.as_ref().map(|key| key.expose().to_owned()))
             .or_else(|| (free && given(integration)).then(|| "public".into()))
+            .or_else(|| remote.open.then(String::new))
             .map(|key| ready(&key, None))
             .ok_or_else(|| {
                 fail(&format!(
@@ -1247,7 +1260,8 @@ pub async fn ready(host: &Host) -> Result<Vec<Arc<Endpoint>>, Failure> {
             || account != Some("openai")
             || remote.is_none_or(|own| opened.covers(&listed, &entry.id, own.name(entry)));
         let free = entry.catalog.as_ref().is_some_and(|own| own.free);
-        allowed && account.is_none_or(|id| opened.has(id, free))
+        let open = remote.is_some_and(|remote| remote.open);
+        allowed && (open || account.is_none_or(|id| opened.has(id, free)))
     });
     Ok(entries)
 }

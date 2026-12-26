@@ -102,6 +102,8 @@ pub struct Setup {
     /// Of new terminals.
     pub shell: Option<String>,
     pub addresses: BTreeMap<String, Address>,
+    /// Providers and models of the user, each file over the ones before.
+    pub providers: Vec<(String, super::own::Provider)>,
 }
 
 /// What the launch object says for one project. It comes after the files.
@@ -164,7 +166,9 @@ pub fn load(project: &Path, given: Given) -> Result<Loaded, &'static str> {
     let (mut images, mut videos) = (None, None);
     let (mut flags, mut every) = (Flags::default(), false);
     let mut addresses = BTreeMap::<String, Address>::new();
+    let mut providers = Vec::new();
     for document in documents {
+        providers.extend(document.providers);
         for (id, own) in document.addresses {
             let known = addresses.entry(id).or_default();
             known.base = own.base.or(known.base.take());
@@ -235,6 +239,7 @@ pub fn load(project: &Path, given: Given) -> Result<Loaded, &'static str> {
             timezone,
             shell,
             addresses,
+            providers,
             skills: Skills::new(skills),
             commands: Commands::new(commands),
             model: model.map(|own| (own.provider, own.model)),

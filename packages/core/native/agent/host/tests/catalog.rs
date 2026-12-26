@@ -369,3 +369,78 @@ async fn an_account_says_which_models_and_speeds_it_opens() {
     drop(server);
     task.abort();
 }
+
+#[tokio::test]
+async fn providers_of_the_user_are_asked_as_written() {
+    let log = Arc::new(Mutex::new(Vec::<(String, HeaderMap, Value)>::new()));
+    let heard = log.clone();
+    let refuse = move |uri: axum::http::Uri, headers: HeaderMap, Json(body): Json<Value>| async move {
+        heard
+            .lock()
+            .unwrap()
+            .push((uri.path().to_owned(), headers, body));
+        StatusCode::BAD_REQUEST
+    };
+    let app = Router::new().fallback(post(refuse));
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let task = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+    let home = tempfile::tempdir().unwrap();
+    let home = home.path().canonicalize().unwrap();
+    let at = |name: &str| format!("http://127.0.0.1:{port}/{name}/v1");
+    let config = json!({"snapshot":false,
+        "provider":{"older":{"npm":"@ai-sdk/openai-compatible","name":"Older",
+            "options":{"baseURL":at("older"),"apiKey":"k-old","headers":{"X-Old":"1"}},
+            "models":{"a":{"name":"Model A","tool_call":true,"limit":{"context":90000,"output":800},
+                    "options":{"custom":7},"variants":{"deep":{"reasoningEffort":"xhigh"}}},
+                "gone":{"status":"deprecated"}}}},
+        "providers":{"newer":{"package":"@opencode/ai/providers/minimax/chat",
+            "settings":{"baseURL":at("newer")},
+            "models":{"m":{"modelID":"real","settings":{"reasoningEffort":"low"},"body":{"top":1}}}},
+            "unknown":{"package":"aisdk:nobody-has-this","models":{"m":{}}}}});
+    std::fs::create_dir_all(home.join(".config/opencode")).unwrap();
+    let file = home.join(".config/opencode/opencode.json");
+    std::fs::write(file, config.to_string()).unwrap();
+    let server = Server::open(&home, port, None);
+    let mut models = server.models().await;
+    models.sort();
+    assert_eq!(models, ["a", "m"]);
+    let own = server.get("model").await;
+    let own = own.as_array().unwrap();
+    let own = own.iter().find(|own| own["id"] == "a").unwrap();
+    assert_eq!(own["name"], "Model A");
+    assert_eq!(own["limit"], json!({"context":90000,"output":800}));
+    assert_eq!(own["variants"][0]["id"], "deep");
+
+    for (session, provider, id, variant) in [
+        ("ses_old", "older", "a", Some("deep")),
+        ("ses_new", "newer", "m", None),
+    ] {
+        let mut model = json!({"providerID":provider,"id":id});
+        if let Some(variant) = variant {
+            model["variant"] = json!(variant);
+        }
+        let body = json!({"id":session,"title":"Mine","model":model});
+        server.post("session", body).await;
+        let path = format!("session/{session}/prompt");
+        server.post(&path, json!({"text":"go"})).await;
+        let path = format!("experimental/session/{session}/wait");
+        server.post(&path, json!({})).await;
+    }
+    let log = log.lock().unwrap();
+    let (path, headers, body) = &log[0];
+    assert_eq!(path, "/older/v1/chat/completions");
+    assert_eq!(headers["authorization"], "Bearer k-old");
+    assert_eq!(headers["x-old"], "1");
+    assert_eq!(body["custom"], 7);
+    assert_eq!(body["reasoning_effort"], "xhigh");
+    let (path, headers, body) = &log[1];
+    assert_eq!(path, "/newer/v1/chat/completions");
+    // Asked without an account, since nothing says it needs one.
+    assert!(!headers.contains_key("authorization"));
+    assert_eq!(body["model"], "real");
+    assert_eq!(body["reasoning_effort"], "low");
+    assert_eq!(body["top"], 1);
+    drop(server);
+    task.abort();
+}

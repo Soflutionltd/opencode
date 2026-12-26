@@ -35,6 +35,15 @@ pub async fn catalog(host: &Shared) -> Result<BTreeMap<String, Value>, Failure> 
             info["integrationID"] = json!(integration);
             info["name"] = json!(host.integration_name(integration));
         }
+        // One made from another goes by its name, unless it has its own.
+        let own = host.setup.providers.iter().filter(|(own, _)| own == id);
+        let own = own.map(|(_, own)| own).collect::<Vec<_>>();
+        let canonical = own.iter().rev().find_map(|own| own.canonical.as_ref());
+        if let Some(canonical) = canonical
+            && own.iter().all(|own| own.name.is_none())
+        {
+            info["name"] = json!(host.integration_name(canonical));
+        }
         if let Some(name) = super::nearby::named(id) {
             info["name"] = json!(name);
         }

@@ -106,6 +106,33 @@ impl Catalog {
         }
     }
 
+    /// As the catalog has it, but for how it is asked.
+    pub(super) fn known(&self, id: &str, api: super::api::Api) -> super::catalog::Model {
+        super::catalog::Model {
+            id: id.into(),
+            name: self.name.clone().unwrap_or_else(|| id.into()),
+            family: self.family.clone(),
+            api,
+            base: String::new(),
+            released: self.released as i64,
+            context: self.context.get(),
+            input: self.input,
+            media: self.media.clone(),
+            output: self.output,
+            tools: self.tools,
+            status: self.status.clone().unwrap_or_else(|| "active".into()),
+            cost: self.cost.clone(),
+            free: self.free,
+            variants: vec![],
+            preferred: None,
+            traits: Default::default(),
+        }
+    }
+
+    pub(super) fn released(&self) -> u64 {
+        self.released
+    }
+
     pub(super) fn family(&self) -> Option<&str> {
         self.family.as_deref()
     }

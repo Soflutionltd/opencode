@@ -109,6 +109,18 @@ impl Endpoint {
         }
     }
 
+    /// As the catalog has it. None for a model that is not asked over the network.
+    pub(super) fn known(&self) -> Option<super::catalog::Model> {
+        let remote = self.remote.as_ref()?;
+        let (api, base) = remote.reach();
+        let mut own = self.catalog.as_ref()?.known(&self.id, api);
+        own.base = base.unwrap_or_default().into();
+        own.traits = remote.traits.clone();
+        own.variants.clone_from(&self.variants);
+        own.preferred.clone_from(&self.preferred);
+        Some(own)
+    }
+
     pub(super) fn has(&self, variant: &str) -> bool {
         variant == "default" || self.variant(variant).is_some()
     }
@@ -235,6 +247,10 @@ impl Models {
                 .or_insert_with(|| policies.denies(Action::Provider, provider));
             !*denied
         };
+        let configured = setup.providers.iter();
+        let configured = configured.filter(|(id, _)| !policies.denies(Action::Provider, id));
+        let configured = configured.map(|(id, own)| (id.as_str(), own));
+        let configured = configured.collect::<Vec<_>>();
         let listed = catalog
             .models
             .iter()
@@ -244,20 +260,27 @@ impl Models {
                 let own = plan.and_then(|plan| plan.models.get(&entry.id));
                 own.unwrap_or(entry).clone()
             });
-        let mut known = self.configured(policies);
-        known.extend(listed);
-        if let Some(claude) = &self.claude
-            && !policies.denies(Action::Provider, super::claude::ID)
-        {
-            known.extend(claude.models());
-        }
+        let mut listed = listed.collect::<Vec<_>>();
         let mut near = self.nearby.models(setup);
         near.retain(|entry| {
             !policies.denies(Action::Provider, &entry.provider)
                 && !policies.integration(&entry.provider, None)
                 && own(&entry)
         });
-        known.extend(near);
+        let mut known = self.configured(policies);
+        let mut last = near;
+        if !configured.is_empty() {
+            listed.append(&mut last);
+            listed = super::own::apply(&configured, listed);
+            listed.retain(|entry| own(&entry));
+        }
+        known.extend(listed);
+        if let Some(claude) = &self.claude
+            && !policies.denies(Action::Provider, super::claude::ID)
+        {
+            known.extend(claude.models());
+        }
+        known.extend(last);
         known
     }
 }

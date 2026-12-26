@@ -6,6 +6,7 @@ use crate::{
     compaction::{self, Buffer},
     edits::{Effect, Rule},
     mcp::{Config, Settings, Timeouts},
+    own,
     policies::Statement,
 };
 use indexmap::IndexMap;
@@ -47,6 +48,7 @@ pub struct Document {
     pub timezone: Option<String>,
     pub shell: Option<String>,
     pub addresses: Vec<(String, Address)>,
+    pub providers: Vec<(String, own::Provider)>,
 }
 
 /// Behavior clients adapt to.
@@ -613,6 +615,40 @@ impl Reader<'_> {
         }
     }
 
+    /// Providers in both forms. The new one wins over the older one of the same name.
+    fn providers(&mut self, fields: &Fields) -> Vec<(String, own::Provider)> {
+        let mut found = IndexMap::new();
+        for part in ["provider", "providers"] {
+            for (path, id, raw) in self.map(fields, part) {
+                let Some(mut value) = self.value::<Value>(&path, &raw) else {
+                    continue;
+                };
+                if part == "provider" {
+                    value = own::renewed(value);
+                }
+                let Ok(own) = own::Provider::deserialize(&value) else {
+                    self.skipped.push(path);
+                    continue;
+                };
+                if own.identity.is_some() {
+                    self.skipped
+                        .push(format!("{path} (identities are not supported yet)"));
+                    continue;
+                }
+                if own.discovery.is_some() {
+                    let what = "models are not looked for at a gateway yet";
+                    self.skipped.push(format!("{path}.discovery ({what})"));
+                }
+                for package in own.foreign(&id) {
+                    self.skipped
+                        .push(format!("{path} ({package} is not supported)"));
+                }
+                found.insert(id, own);
+            }
+        }
+        found.into_iter().collect()
+    }
+
     /// Only where providers answer and with which key.
     fn addresses(&mut self, fields: &Fields) -> Vec<(String, Address)> {
         let mut found = Vec::new();
@@ -778,6 +814,7 @@ impl Document {
             timezone: reader.field(&fields, "timezone"),
             shell: reader.field(&fields, "shell"),
             addresses: reader.addresses(&fields),
+            providers: reader.providers(&fields),
             flags,
             every_flag: reader.field(&experimental, "all_flags"),
             images: reader.field(&experimental, "image_generate"),

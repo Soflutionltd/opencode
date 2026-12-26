@@ -722,7 +722,7 @@ what a conversation uses from its next prompt on.
 
 Compared with the main server, a change of these files needs a reload or a restart, except for
 the instructions. Organization accounts, `config/project/<id>` and
-`OPENCODE_CONFIG_CONTENT` are not used. `providers`, `plugins`,
+`OPENCODE_CONFIG_CONTENT` are not used. `plugins`,
 `references`, `formatter`, `lsp`, `shell`, `tool_output`,
 `websearch`, `warming` and the agent `summary` are accepted
 and have nothing to act on yet.
@@ -915,9 +915,18 @@ could keep their prompt cache through it.
 
 Models served by Ollama, LM Studio and vLLM are found without an account, as on the main server: their usual addresses
 on this computer are asked every 30 seconds what they have, and `providers.<id>.settings` (`baseURL`, `apiKey`) names
-another address or a key. The rest of `providers` is not read yet. A server that stops answering keeps its models until it answers again. Unlike the main
+another address or a key. A server that stops answering keeps its models until it answers again. Unlike the main
 server, an Ollama model that cannot use tools is not given any, since Ollama refuses them; decision models of LM Studio
 are not listed, and a key is only read from the configuration. With `catalog.port` only written addresses are asked.
+
+`providers` adds providers and models or changes those of the catalog, in the order of the files, and the older
+`provider` form is read too. Their addresses, keys, headers, bodies, settings, limits, prices, abilities and variants
+are used, and a setting the API of a model does not know is sent as it is written. A configured provider needs no
+account: the key is that of an account, of a variable in `env`, or `settings.apiKey`, and none is sent without one.
+`timeout`, `headerTimeout` and `chunkTimeout` say how long to wait; without them, 300 seconds for an answer to start
+(600 for Gemini and DeepSeek) and 900 between two pieces. Left out, with a line in the log for the first three: packages
+this server has no equivalent for, `identity`, `discovery` at a gateway, `tls`, `encoding`, providers' own compaction,
+and image or video models. Unlike the main server, a model said to have no tools is not given any.
 
 Speeds and other modes of a model (`-fast`, `-ultrafast`, `-flex`, `-pro`) are listed as models of their own, with their
 prices and what they add to requests. A ChatGPT account costs nothing per token. What it opens comes from the

@@ -70,6 +70,12 @@ impl Kind {
     }
 }
 
+/// Where a provider this file knows answers, unless the user says otherwise.
+pub fn usual(provider: &str) -> Option<&'static str> {
+    let own = KINDS.into_iter().find(|own| own.id() == provider);
+    own.map(Kind::usual)
+}
+
 /// The name of a provider this file knows.
 pub fn named(provider: &str) -> Option<&'static str> {
     let own = KINDS.into_iter().find(|own| own.id() == provider);

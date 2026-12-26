@@ -8,7 +8,7 @@ use super::{
     generate,
     interactive::{Frame, Kind, kind, refusal},
     live::{Kind as Block, Piece},
-    usage, variants,
+    own, usage, variants,
 };
 use arccode_agent_engine::provider::{self, Decision, Reconnect};
 use arccode_server::{
@@ -52,6 +52,9 @@ pub struct Traits {
     pub body: Value,
     #[serde(default)]
     pub headers: std::collections::BTreeMap<String, String>,
+    /// As the user configures them.
+    #[serde(default)]
+    pub settings: serde_json::Map<String, Value>,
 }
 
 /// Takes either a key or the integration whose account to use.
@@ -66,6 +69,9 @@ pub struct Remote {
     pub(super) integration: Option<String>,
     #[serde(skip)]
     pub(super) traits: Traits,
+    /// Whether it can be asked without an account, as the user configured it.
+    #[serde(skip)]
+    pub(super) open: bool,
 }
 
 // Never follow a redirect: provider keys travel in headers reqwest does not strip.
@@ -160,6 +166,7 @@ impl Remote {
             base: Some(base),
             key: None,
             integration: Some(integration.into()),
+            open: false,
         }
     }
 
@@ -171,7 +178,19 @@ impl Remote {
             base: Some(base),
             key: Some(key),
             integration: None,
+            open: false,
         }
+    }
+
+    /// Where the user says it answers, and the key to use without an account.
+    pub(super) fn own(&mut self, base: Option<String>, key: Option<Secret>) {
+        self.base = base;
+        self.key = key;
+        self.open = true;
+    }
+
+    pub(super) fn reach(&self) -> (Api, Option<&str>) {
+        (self.api, self.base.as_deref())
     }
 
     /// Speaks OpenAI's own API, the only one a ChatGPT account opens.
@@ -187,14 +206,33 @@ impl Remote {
         let provider = self.api.provider(&endpoint.provider, own.or(codex));
         let mut traits = self.traits.clone();
         if self.api.wire == Wire::Chat && remembers(&endpoint.provider) {
-            traits.capabilities.affinity = Some(true);
+            traits.capabilities.affinity.get_or_insert(true);
+        }
+        // Others that speak as OpenAI does may refuse a field they do not know.
+        let official = |base: &str| base.starts_with("https://api.openai.com/");
+        if self.api.vendor == Vendor::Openai && !own.is_none_or(official) {
+            traits.capabilities.store.get_or_insert(false);
         }
         let definition = ModelDefinition::api(self.api.wire.name())
             .capabilities(traits.capabilities)
             .compatibility(traits.compatibility);
-        let provider = provider.api_key(access.key.clone());
+        let provider = if access.key.expose().is_empty() {
+            provider.no_auth()
+        } else {
+            provider.api_key(access.key.clone())
+        };
         let model = provider.try_model_with(self.name(endpoint), definition);
         model.map_err(|_| rejected(endpoint, "provider"))
+    }
+
+    /// How long to wait, as configured. False waits for ever.
+    fn limit(&self, name: &str) -> Option<Timeout> {
+        match self.traits.settings.get(name)? {
+            Value::Bool(false) => Some(Timeout::Disabled),
+            own => Some(Timeout::Duration(Duration::from_millis(
+                own.as_u64().filter(|own| *own > 0)?,
+            ))),
+        }
     }
 
     /// What the provider calls the model.
@@ -284,15 +322,29 @@ impl Remote {
         let client = client
             .as_ref()
             .map_err(|_| rejected(endpoint, "provider"))?;
+        // These can wait long before they start to answer.
+        let family = endpoint.catalog.as_ref().and_then(|own| own.family());
+        let slow =
+            family.is_some_and(|own| own.starts_with("gemini") || own.starts_with("deepseek"));
+        let patience = Timeout::Duration(Duration::from_secs(if slow { 600 } else { 300 }));
+        let variant = endpoint.variant(asked);
         let mut options = HttpOptions::default().timeout(TimeoutConfig {
-            total: None,
-            headers: Some(Timeout::Duration(Duration::from_secs(120))),
-            chunk: Some(Timeout::Duration(Duration::from_secs(300))),
+            total: self.limit("timeout"),
+            headers: self.limit("headerTimeout").or(Some(patience)),
+            // Some models send nothing for minutes while they think.
+            chunk: self
+                .limit("chunkTimeout")
+                .or(Some(Timeout::Duration(Duration::from_secs(900)))),
         });
-        for (name, value) in self.api.courtesy(self.base.as_deref()) {
+        // A provider of the user is not told more than the user says.
+        let courtesy = self.api.courtesy(self.base.as_deref());
+        for (name, value) in courtesy.iter().filter(|_| !self.open) {
             options = options.header(*name, *value);
         }
         for (name, value) in &self.traits.headers {
+            options = options.header(name, value);
+        }
+        for (name, value) in variant.iter().flat_map(|own| &own.headers) {
             options = options.header(name, value);
         }
         // Before what an account needs, which must win.
@@ -302,13 +354,22 @@ impl Remote {
             }
             options.body = (!extra.body.is_empty()).then(|| extra.body.clone().into());
         }
-        let variant = endpoint.variant(asked);
-        let mut settings = variant.map_or_else(Default::default, |own| own.settings.clone());
-        if self.brief(self.name(endpoint)) && frame.is_some() {
-            settings.insert("textVerbosity".into(), json!("low"));
+        let mut settings = self.traits.settings.clone();
+        if let Some(own) = variant {
+            own::merge(&mut settings, &own.settings);
         }
-        let request = variants::apply(request, self.api, &settings)
+        if self.brief(self.name(endpoint)) && frame.is_some() {
+            settings.entry("textVerbosity").or_insert(json!("low"));
+        }
+        let (request, rest) = variants::apply(request, self.api, &settings)
             .map_err(|_| rejected(endpoint, "invalid_request"))?;
+        let request = if rest.is_empty() {
+            request
+        } else {
+            let mut extra = HttpOptions::default();
+            extra.body = Some(rest.into());
+            request.http(extra)
+        };
         let request = if self.traits.body.is_object() {
             let mut extra = HttpOptions::default();
             extra.body = Some(self.traits.body.clone());
@@ -345,7 +406,7 @@ impl Remote {
         if let Some(limits) = endpoint
             .catalog
             .as_ref()
-            .filter(|_| self.api.vendor != Vendor::Openai)
+            .filter(|_| endpoint.provider != "openai" && access.plan.is_none())
         {
             request = request.max_tokens(room(limits, size).into());
         }

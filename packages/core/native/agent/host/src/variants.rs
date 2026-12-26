@@ -24,7 +24,7 @@ use opencode_ai::{
 use regex::Regex;
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use serde_json::{Map, Value, json};
-use std::sync::LazyLock;
+use std::{collections::BTreeMap, sync::LazyLock};
 
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
 pub struct Variant {
@@ -34,6 +34,8 @@ pub struct Variant {
     /// Added to the request as it is.
     #[serde(default, skip_serializing_if = "Map::is_empty")]
     pub body: Map<String, Value>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub headers: BTreeMap<String, String>,
 }
 
 impl Variant {
@@ -42,6 +44,7 @@ impl Variant {
             id: id.into(),
             settings: fields(settings),
             body: Map::new(),
+            headers: BTreeMap::new(),
         }
     }
 
@@ -50,6 +53,7 @@ impl Variant {
             id: id.into(),
             settings: Map::new(),
             body: fields(body),
+            headers: BTreeMap::new(),
         }
     }
 
@@ -165,6 +169,88 @@ impl Reasoning {
 }
 
 impl Subject<'_> {
+    /// Those of a model whose abilities nobody told.
+    pub fn usual(&self) -> Vec<Variant> {
+        const SHORT: &[&str] = &["low", "high", "max"];
+        const LAST: &[&str] = &["high", "max"];
+        const MOST: &[&str] = &["low", "medium", "high"];
+        const ALL: &[&str] = &["none", "minimal", "low", "medium", "high", "xhigh"];
+        let id = self.id.to_lowercase();
+        let has = |all: &[&str]| all.iter().any(|own| id.contains(own));
+        let claude = || match Claude::of(self.id) {
+            Claude {
+                major: 4, minor: 6, ..
+            } => &["low", "medium", "high", "max"][..],
+            _ => &["low", "medium", "high", "xhigh", "max"],
+        };
+        let efforts = match (self.api.vendor, self.api.wire) {
+            (Vendor::Alibaba, wire @ (Wire::Chat | Wire::Messages)) => {
+                let fixed = ["-thinking", "qwq", "deepseek-r1", "minimax-m2"];
+                if wire == Wire::Chat && has(&fixed) {
+                    return vec![];
+                }
+                if has(&["glm", "deepseek"]) {
+                    LAST
+                } else {
+                    &["low", "medium", "xhigh"]
+                }
+            }
+            (Vendor::Deepseek, _) => SHORT,
+            (Vendor::Minimax, Wire::Messages) => return self.offer(Support::Toggle),
+            (Vendor::Moonshot, Wire::Chat) if has(&["k2.5", "k2-5", "k2.6", "k2-6"]) => {
+                return self.offer(Support::Toggle);
+            }
+            (Vendor::Moonshot, Wire::Chat | Wire::Messages) => SHORT,
+            (Vendor::Zai | Vendor::ZaiCodingPlan, Wire::Chat) => {
+                if has(&["glm-5.2", "glm-5-2", "glm-5p2", "glm5.2"])
+                    && self.api.vendor == Vendor::Zai
+                {
+                    LAST
+                } else {
+                    let older = self.offer(Support::Toggle);
+                    if !older.is_empty() {
+                        return older;
+                    }
+                    SHORT
+                }
+            }
+            (Vendor::ZaiCodingPlan, Wire::Messages) => {
+                if has(&["glm-5.3", "glm-5-3", "glm-5p3"]) {
+                    SHORT
+                } else {
+                    LAST
+                }
+            }
+            (Vendor::OpenaiCompatible, Wire::Chat) if self.provider == "nvidia" => {
+                if has(&["deepseek-v4"]) {
+                    &["none", "high", "max"]
+                } else if has(&["kimi-k3"]) {
+                    SHORT
+                } else if has(&["qwen", "gemma", "nemotron"]) {
+                    return self.offer(Support::Toggle);
+                } else {
+                    MOST
+                }
+            }
+            (Vendor::Vercel, Wire::Messages) if !self.id.starts_with("anthropic/") => MOST,
+            (_, Wire::Messages) => claude(),
+            (Vendor::Vercel, Wire::Responses) if self.id.starts_with("openai/gpt-") => ALL,
+            (
+                Vendor::Digitalocean
+                | Vendor::OpenaiCompatible
+                | Vendor::Openrouter
+                | Vendor::Venice
+                | Vendor::Vercel
+                | Vendor::Xai,
+                Wire::Responses,
+            ) => MOST,
+            (_, Wire::Responses) => ALL,
+            _ => MOST,
+        };
+        let efforts = efforts.iter().map(|own| (*own).to_owned());
+        self.offer(Support::Effort(&efforts.collect::<Vec<_>>()))
+    }
+
     fn offer(&self, support: Support) -> Vec<Variant> {
         match (self.api.vendor, self.api.wire) {
             (Vendor::Alibaba, Wire::Chat) => self.alibaba(support),
@@ -590,49 +676,71 @@ pub fn concise(id: &str) -> bool {
     !other && NAMES.as_ref().is_some_and(|own| own.is_match(&id))
 }
 
-/// Asks for a variant. Its body is for the caller, who has other fields to add.
+/// Asks with these settings. What its API does not know is for the caller, to send as it is.
 pub fn apply(
     request: Request,
     api: Api,
     settings: &Map<String, Value>,
-) -> Result<Request, serde_json::Error> {
+) -> Result<(Request, Map<String, Value>), serde_json::Error> {
     if settings.is_empty() {
-        return Ok(request);
+        return Ok((request, Map::new()));
     }
-    fn read<T: DeserializeOwned>(settings: Map<String, Value>) -> Result<T, serde_json::Error> {
-        serde_json::from_value(settings.into())
+    fn read<T: DeserializeOwned + Serialize + Into<ProviderOptions>>(
+        settings: Map<String, Value>,
+    ) -> Result<(ProviderOptions, Map<String, Value>), serde_json::Error> {
+        let mut rest = settings.clone();
+        let known = serde_json::from_value::<T>(settings.into())?;
+        let read = serde_json::to_value(&known)?;
+        rest.retain(|name, own| {
+            read.get(name).is_none() && !own.is_null() && !super::own::option(name)
+        });
+        Ok((known.into(), rest))
     }
     let mut settings = settings.clone();
-    let options: ProviderOptions = match (api.vendor, api.wire) {
-        (Vendor::Alibaba, Wire::Chat) => read::<AlibabaChatOptions>(settings)?.into(),
-        (Vendor::Openrouter, Wire::Chat) => read::<OpenRouterOptions>(settings)?.into(),
-        (Vendor::Moonshot, Wire::Chat) => read::<MoonshotChatOptions>(settings)?.into(),
-        (Vendor::Minimax, Wire::Chat) => read::<MiniMaxChatOptions>(settings)?.into(),
-        (Vendor::Venice, Wire::Chat) => read::<VeniceOptions>(settings)?.into(),
-        (Vendor::Groq, _) => read::<GroqOptions>(settings)?.into(),
-        (Vendor::Xai, _) => read::<XaiResponsesOptions>(settings)?.into(),
-        (Vendor::Zai | Vendor::ZaiCodingPlan, Wire::Chat) => {
-            read::<ZaiChatOptions>(settings)?.into()
-        }
+    super::own::spelled(api, &mut settings);
+    let given = settings.clone();
+    let (options, mut rest) = match (api.vendor, api.wire) {
+        (Vendor::Alibaba, Wire::Chat) => read::<AlibabaChatOptions>(settings)?,
+        (Vendor::Openrouter, Wire::Chat) => read::<OpenRouterOptions>(settings)?,
+        (Vendor::Moonshot, Wire::Chat) => read::<MoonshotChatOptions>(settings)?,
+        (Vendor::Minimax, Wire::Chat) => read::<MiniMaxChatOptions>(settings)?,
+        (Vendor::Venice, Wire::Chat) => read::<VeniceOptions>(settings)?,
+        (Vendor::Groq, _) => read::<GroqOptions>(settings)?,
+        (Vendor::Xai, _) => read::<XaiResponsesOptions>(settings)?,
+        (Vendor::Zai | Vendor::ZaiCodingPlan, Wire::Chat) => read::<ZaiChatOptions>(settings)?,
         // Its Claude models take Anthropic's settings.
         (Vendor::Vercel, Wire::Messages | Wire::Chat) if !settings.contains_key("effort") => {
-            read::<VercelAiGatewayOptions>(settings)?.into()
+            read::<VercelAiGatewayOptions>(settings)?
         }
-        (_, Wire::Responses) => read::<OpenAiResponsesOptions>(settings)?.into(),
+        (_, Wire::Responses) => read::<OpenAiResponsesOptions>(settings)?,
         (_, Wire::Messages) => {
             if let Some(Value::Object(thinking)) = settings.get_mut("thinking")
                 && let Some(tokens) = thinking.remove("budgetTokens")
             {
                 thinking.insert("budget_tokens".into(), tokens);
             }
-            read::<AnthropicOptions>(settings)?.into()
+            read::<AnthropicOptions>(settings)?
         }
-        (_, Wire::Gemini) => read::<GeminiOptions>(settings)?.into(),
-        (_, Wire::Chat) => read::<OpenAiChatOptions>(settings)?.into(),
-        (_, Wire::Mistral) => read::<MistralOptions>(settings)?.into(),
-        (_, Wire::Cohere) => read::<CohereOptions>(settings)?.into(),
+        (_, Wire::Gemini) => read::<GeminiOptions>(settings)?,
+        (_, Wire::Chat) => read::<OpenAiChatOptions>(settings)?,
+        (_, Wire::Mistral) => read::<MistralOptions>(settings)?,
+        (_, Wire::Cohere) => read::<CohereOptions>(settings)?,
     };
-    Ok(request.provider_options(options))
+    // Chat providers whose own options leave these out are sent them as OpenAI names them.
+    if matches!(options, ProviderOptions::MiniMaxChat(_)) {
+        for (name, wire) in [
+            ("reasoningEffort", "reasoning_effort"),
+            ("textVerbosity", "verbosity"),
+            ("serviceTier", "service_tier"),
+            ("safetyIdentifier", "safety_identifier"),
+        ] {
+            rest.remove(name);
+            if let Some(own) = given.get(name) {
+                rest.insert(wire.into(), own.clone());
+            }
+        }
+    }
+    Ok((request.provider_options(options), rest))
 }
 
 #[cfg(test)]
