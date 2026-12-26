@@ -2,6 +2,10 @@
 
 Release notes for OpenCode V2, newest first.
 
+## Soflution Desktop 0.0.110 (2026-12-26)
+
+- The Rust service keeps the windows of GPT and Claude models as short as the main server does, which spares ChatGPT and Claude plans, and helps providers find the prompts they already read. The installed app still uses the main server.
+
 ## Soflution Desktop 0.0.109 (2026-12-26)
 
 - The Rust service brings the conversations over when the main server was closed normally. It only managed while that server left its journal behind. The installed app still uses the main server.

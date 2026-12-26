@@ -235,9 +235,16 @@ fn refused(message: &str) -> Failure {
     )
 }
 
-async fn saved(host: &Host) -> Result<Vec<Credential>, Failure> {
-    host.read(|db| db.credentials().map_err(|_| unavailable()))
-        .await
+pub async fn saved(host: &Host) -> Result<Vec<Credential>, Failure> {
+    let saved = host
+        .read(|db| db.credentials().map_err(|_| unavailable()))
+        .await?;
+    let own = saved.iter().rfind(|item| item.integration == "openai");
+    let signed = own.is_some_and(|item| Method::of(&item.value).is_some());
+    host.models
+        .signed
+        .store(signed, std::sync::atomic::Ordering::Relaxed);
+    Ok(saved)
 }
 
 fn describe(host: &Host, integration: &str, kind: &Kind, saved: &[Credential]) -> Value {
@@ -882,32 +889,75 @@ pub struct Access {
     /// Set when the key is a ChatGPT account's token rather than an API key.
     pub plan: Option<Plan>,
     /// The conversation asking, unless the request stands alone.
-    pub session: Option<String>,
+    pub session: Option<Asking>,
+}
+
+/// A conversation that asks a model.
+#[derive(Clone)]
+pub struct Asking {
+    id: String,
+    /// The one it works for.
+    parent: Option<String>,
+    /// The one whose prompts start as its own do, for the caches of providers.
+    group: String,
+}
+
+impl Asking {
+    async fn read(host: &Host, id: &str) -> Result<Self, Failure> {
+        let own = id.to_owned();
+        let origin = host.read(move |db| db.origin(&own).map_err(|_| unavailable()));
+        let (parent, fork) = origin.await?;
+        let id = id.to_owned();
+        Ok(Self {
+            group: parent.clone().or(fork).unwrap_or_else(|| id.clone()),
+            parent,
+            id,
+        })
+    }
+
+    /// What providers find their prompt cache with. They only take 64 letters.
+    pub fn affinity(&self) -> &str {
+        let bare = self
+            .group
+            .strip_prefix("ses_")
+            .filter(|own| own.len() == 64);
+        bare.unwrap_or(&self.group)
+    }
 }
 
 impl Access {
     /// What goes with each request besides the key.
     pub fn headers(&self, provider: &str) -> Vec<(&'static str, String)> {
         let mut headers = Vec::new();
-        // ChatGPT finds its prompt cache with these, as with its own client.
-        let named: &[&str] = match &self.plan {
-            // It serves nobody who does not say which conversation asks.
+        if let Some(own) = &self.session {
+            headers.push(("x-opencode-session-id", own.id.clone()));
+            for name in ["x-session-affinity", "x-session-id", "x-opencode-session"] {
+                headers.push((name, own.group.clone()));
+            }
+            if let Some(parent) = &own.parent {
+                headers.push(("x-opencode-parent-session-id", parent.clone()));
+                headers.push(("x-parent-session-id", parent.clone()));
+            }
+            // ChatGPT finds its prompt cache with these, as with its own client.
+            if self.plan.is_some() {
+                headers.push(("session-id", own.group.clone()));
+            }
+            if matches!(self.plan, Some(Plan::Sharing)) {
+                headers.push(("thread-id", own.id.clone()));
+                headers.push(("x-client-request-id", own.id.clone()));
+            }
+        }
+        match &self.plan {
             None if provider.starts_with(OPENCODE) => {
                 headers.push(("x-opencode-client", "arccode".into()));
-                &["x-opencode-session"]
             }
-            None => &[],
-            Some(Plan::Sharing) => &["session-id", "thread-id", "x-client-request-id"],
             Some(Plan::Codex(workspace)) => {
                 headers.push(("originator", OPENCODE.into()));
                 let workspace = workspace.clone();
                 headers.extend(workspace.map(|own| ("chatgpt-account-id", own)));
-                &["session-id"]
             }
-        };
-        let session = self.session.iter();
-        let named = session.flat_map(|sid| named.iter().map(move |name| (*name, sid.clone())));
-        headers.extend(named);
+            _ => {}
+        }
         headers
     }
 }
@@ -930,10 +980,14 @@ pub async fn enter(
     session: Option<&str>,
     free: bool,
 ) -> Result<Access, Failure> {
+    let asking = match session.filter(|own| !own.is_empty()) {
+        Some(id) => Some(Asking::read(host, id).await?),
+        None => None,
+    };
     let ready = |key: &str, plan| Access {
         key: Secret::new(key),
         plan,
-        session: session.map(str::to_owned),
+        session: asking.clone(),
     };
     let fail = |message: &str| {
         Failure(
@@ -1119,11 +1173,11 @@ impl Opened {
 
 /// Models that can answer now: those without an account of their own, and those connected.
 pub async fn ready(host: &Host) -> Result<Vec<Arc<Endpoint>>, Failure> {
-    let mut entries = host.models.all(&host.setup);
     if offered(host).is_empty() {
-        return Ok(entries);
+        return Ok(host.models.all(&host.setup));
     }
     let opened = Opened::read(host).await?;
+    let mut entries = host.models.all(&host.setup);
     let plan = opened.plan.as_ref().and_then(|(_, list)| list.as_ref());
     let configured = host.models.configured(&host.setup.policies).len();
     let mut position = 0;

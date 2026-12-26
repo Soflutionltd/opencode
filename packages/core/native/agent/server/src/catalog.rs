@@ -132,6 +132,14 @@ impl Store {
             .optional()
             .map(|text| text.and_then(|text| serde_json::from_str(&text).ok()))
     }
+    /// The conversation it works for, and the one it was copied from.
+    pub fn origin(&self, id: &str) -> Result<(Option<String>, Option<String>)> {
+        let query = "SELECT parent_id,fork_session_id FROM session_v2 WHERE id=?";
+        let mut query = self.0.prepare_cached(query)?;
+        let found = query.query_row([id], |row| Ok((row.get(0)?, row.get(1)?)));
+        Ok(found.optional()?.unwrap_or_default())
+    }
+
     pub fn session_exists(&self, id: &str) -> Result<bool> {
         self.0
             .prepare_cached("SELECT 1 FROM session_v2 WHERE id=?")?

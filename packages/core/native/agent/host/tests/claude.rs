@@ -275,7 +275,7 @@ async fn the_user_connects_the_account_of_the_program() {
     server.connect().await;
     let models = server.models(2).await;
     assert_eq!(models[0]["name"], "Claude Opus 5");
-    assert_eq!(models[0]["limit"]["context"], 500_000);
+    assert_eq!(models[0]["limit"]["context"], 432_000);
     assert_eq!(models[0]["family"], "claude-opus");
     assert_eq!(models[0]["variants"][1]["id"], "high");
     // Whether an address is that of the account signed in now.

@@ -481,6 +481,13 @@ async fn accounts_connect_renew_expire_and_leave() {
     assert_eq!(granted()["grant_type"], "refresh_token");
     let (_, packed, body) = asked();
     assert!(packed && body["session"] == "ses_key" && body["workspace"] == "workspace");
+    assert_eq!(body["prompt_cache_key"], "ses_key");
+    // A copy starts with the same prompts, which the provider still knows.
+    let (_, copy) = server.send("POST", "session/ses_key/fork", json!({})).await;
+    let copy = copy["data"]["id"].as_str().unwrap().to_owned();
+    server.ask(&copy, "more").await;
+    let (_, _, body) = asked();
+    assert!(body["session"] == "ses_key" && body["prompt_cache_key"] == "ses_key");
     let account = server.get("credential").await[0]["id"].clone();
     let path = format!("credential/{}", account.as_str().unwrap());
     server.send("DELETE", &path, Value::Null).await;

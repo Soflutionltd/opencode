@@ -135,6 +135,8 @@ pub struct Models {
     pub(super) nearby: Nearby,
     pub(super) slots: Semaphore,
     pub(super) workers: Semaphore,
+    /// Whether OpenAI is used through a ChatGPT account, whose long prompts use it up faster.
+    pub(super) signed: std::sync::atomic::AtomicBool,
     /// Set when Claude subscriptions can be used.
     pub(super) claude: Option<Arc<super::claude::Claude>>,
 }
@@ -195,6 +197,7 @@ impl Models {
             catalog,
             slots: Semaphore::new(64),
             workers: Semaphore::new(4),
+            signed: false.into(),
             claude: None,
         })
     }
@@ -216,7 +219,8 @@ impl Models {
     /// Every model these policies leave. A configured one hides its catalog entry.
     pub fn all(&self, setup: &Setup) -> Vec<Arc<Endpoint>> {
         let policies = &setup.policies;
-        let listed = self.catalog.current();
+        let catalog = self.catalog.current();
+        let signed = self.signed.load(std::sync::atomic::Ordering::Relaxed);
         let own = |entry: &&Arc<Endpoint>| {
             let same = |own: &Arc<Endpoint>| own.provider == entry.provider && own.id == entry.id;
             !self.entries.iter().any(same)
@@ -229,12 +233,17 @@ impl Models {
                 .or_insert_with(|| policies.denies(Action::Provider, provider));
             !*denied
         };
-        let listed = listed
+        let listed = catalog
             .models
             .iter()
-            .filter(|entry| open(entry) && own(entry));
+            .filter(|entry| open(entry) && own(entry))
+            .map(|entry| {
+                let less =
+                    (signed && entry.provider == "openai").then(|| catalog.signed.get(&entry.id));
+                less.flatten().unwrap_or(entry).clone()
+            });
         let mut known = self.configured(policies);
-        known.extend(listed.cloned());
+        known.extend(listed);
         if let Some(claude) = &self.claude
             && !policies.denies(Action::Provider, super::claude::ID)
         {

@@ -119,7 +119,9 @@ impl Model {
             name,
             own.map(|own| format!("claude-{}", own.to_lowercase())),
             self.hidden == Some(true),
-            self.context_window.unwrap_or(UNKNOWN),
+            self.context_window
+                .unwrap_or(UNKNOWN)
+                .min(crate::catalog::CLAUDE),
             cost,
         );
         Endpoint::claude(ID, &self.id, &self.efforts, catalog)

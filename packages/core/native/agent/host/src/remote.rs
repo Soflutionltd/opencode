@@ -298,6 +298,10 @@ impl Remote {
         for (name, value) in access.headers(&endpoint.provider) {
             options = options.header(name, value);
         }
+        let request = match &access.session {
+            Some(own) => request.affinity(own.affinity()),
+            None => request,
+        };
         // Measured before the request is built: the limit is part of it.
         let size = frame.and_then(|frame| frame.size).unwrap_or_else(|| {
             let body = serde_json::to_vec(&request.messages).map_or(0, |body| body.len());

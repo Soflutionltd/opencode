@@ -95,14 +95,99 @@ pub struct Loaded {
     /// Those that do not chat, newest first.
     pub makers: Vec<Arc<Maker>>,
     pub plans: BTreeMap<String, BTreeSet<String>>,
+    /// Those of OpenAI that a ChatGPT account asks less of, by name.
+    pub signed: BTreeMap<String, Arc<Endpoint>>,
+}
+
+/// Claude models take a million tokens, and every step pays for all of them again. Anthropic's own
+/// program works in about this much.
+pub const CLAUDE: u32 = 432_000;
+
+impl Model {
+    /// Leaves out the part of the window that costs more: longer prompts have a higher price, or use
+    /// up a ChatGPT plan faster. As `openai-context-caps.ts` and `claude-context-caps.ts` do.
+    fn capped(mut self, provider: &str, signed: bool) -> Self {
+        let window = |own: &Self| match own.input {
+            0 => own.context,
+            input => input.min(own.context),
+        };
+        let openai = provider == "openai";
+        let parts = self.id.strip_prefix("gpt-").map(|own| {
+            let (version, rest) = own.split_once('-').unwrap_or((own, ""));
+            let kind = rest.split(|c: char| !c.is_alphanumeric()).next();
+            let digits = version
+                .split(|c: char| !c.is_ascii_digit() && c != '.')
+                .next();
+            let mut digits = digits.unwrap_or_default().split('.');
+            let mut number = || digits.next().and_then(|own| own.parse::<u32>().ok());
+            ((number(), number()), kind.unwrap_or_default())
+        });
+        let large = parts
+            .is_some_and(|((major, _), kind)| major.is_some() && matches!(kind, "sol" | "terra"));
+        let input = if openai && (signed || large) {
+            match parts {
+                Some(_) if self.id.contains("-astra") => Some(272_000),
+                Some(((Some(major), minor), _)) if (major, minor.unwrap_or_default()) < (6, 1) => {
+                    Some(272_000)
+                }
+                _ => Some(500_000),
+            }
+        } else {
+            self.standard()
+        };
+        if let Some(input) = input.filter(|input| *input < window(&self)) {
+            self.context = self.context.min(input.saturating_add(self.output));
+            self.input = input;
+        }
+        let claude = self
+            .family
+            .as_ref()
+            .is_some_and(|own| own.starts_with("claude"));
+        if claude && window(&self) > CLAUDE {
+            self.context = CLAUDE;
+        }
+        self
+    }
+
+    /// Where the first price increase of a GPT model starts, whoever sells it.
+    fn standard(&self) -> Option<u32> {
+        let family = self.family.as_deref().unwrap_or_default();
+        let named =
+            |own: &str| own.starts_with("gpt-") || own.contains("/gpt-") || own.contains(".gpt-");
+        if family != "gpt" && !family.starts_with("gpt-") && !named(&self.id) {
+            return None;
+        }
+        let base = self.cost.iter().find(|own| own["tier"].is_null())?;
+        let dearer = |own: &&Value| {
+            let prices = ["/input", "/output", "/cache/read", "/cache/write"];
+            let price = |own: &Value, path: &str| own.pointer(path).and_then(Value::as_f64);
+            prices
+                .into_iter()
+                .any(|path| price(own, path) > price(base, path))
+        };
+        let tiers = self
+            .cost
+            .iter()
+            .filter(|own| !own["tier"].is_null())
+            .filter(dearer);
+        let sizes = tiers.filter_map(|own| own["tier"]["size"].as_u64()?.try_into().ok());
+        sizes.filter(|size| *size > 0).min()
+    }
 }
 
 impl From<Saved> for Loaded {
     fn from(saved: Saved) -> Self {
         let mut models = Vec::new();
+        let mut signed = BTreeMap::new();
         let mut providers = BTreeMap::new();
         for mut provider in saved.providers {
             for model in std::mem::take(&mut provider.models) {
+                if provider.id == "openai" {
+                    let own =
+                        Endpoint::listed(&provider.id, model.clone().capped(&provider.id, true));
+                    signed.insert(model.id.clone(), Arc::new(own));
+                }
+                let model = model.capped(&provider.id, false);
                 models.push((model.released, Endpoint::listed(&provider.id, model)));
             }
             providers.insert(provider.id.clone(), provider);
@@ -118,6 +203,7 @@ impl From<Saved> for Loaded {
                 .map(|(_, model)| Arc::new(model))
                 .collect(),
             plans: saved.plans,
+            signed,
         }
     }
 }
@@ -229,6 +315,8 @@ pub async fn follow(host: Shared) {
         eprintln!("ArcCode cannot refresh the model catalog");
         return;
     };
+    // Tells whether a ChatGPT account is used before the first conversation goes on.
+    let _ = super::connect::saved(&host).await;
     loop {
         match host.models.catalog.refresh(&http).await {
             Ok(true) => host.listed(),
@@ -602,6 +690,55 @@ fn cost(text: Option<Text>) -> Vec<Value> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn windows_stop_where_prompts_cost_more() {
+        let cost = |tier: Option<u64>| {
+            let mut own = json!({"input":1.0,"output":5.0,"cache":{"read":0.1,"write":0.0}});
+            if let Some(size) = tier {
+                own["tier"] = json!({"type":"context","size":size});
+                own["input"] = json!(2.0);
+            }
+            own
+        };
+        let limits = |provider: &str, id: &str, family: &str, signed: bool| {
+            let model = json!({"id":id,"name":id,"family":family,"api":"openai","base":"https://a.example",
+                "released":0,"context":1_050_000,"input":922_000,"media":[],"output":128_000,"tools":true,
+                "status":"active","cost":[cost(None),cost(Some(272_000))],"free":false,"variants":[],"preferred":null});
+            let model = serde_json::from_value::<Model>(model).unwrap();
+            let model = model.capped(provider, signed);
+            (model.context, model.input)
+        };
+        assert_eq!(
+            limits("openai", "gpt-6.3-astra", "gpt-astra", true),
+            (400_000, 272_000)
+        );
+        assert_eq!(
+            limits("openai", "gpt-6.2-sol", "gpt-sol", true),
+            (628_000, 500_000)
+        );
+        assert_eq!(
+            limits("openai", "gpt-6.2-sol", "gpt-sol", false),
+            (628_000, 500_000)
+        );
+        assert_eq!(
+            limits("openai", "gpt-6-luna", "gpt-luna", true),
+            (400_000, 272_000)
+        );
+        assert_eq!(
+            limits("openai", "gpt-6.2-luna", "gpt-luna", false),
+            (400_000, 272_000)
+        );
+        assert_eq!(
+            limits("other", "openai/gpt-6.2-sol", "", false),
+            (400_000, 272_000)
+        );
+        assert_eq!(limits("openai", "o5", "o", false), (1_050_000, 922_000));
+        assert_eq!(
+            limits("any", "claude-opus-5-6", "claude-opus", false),
+            (432_000, 922_000)
+        );
+    }
 
     #[test]
     fn only_usable_models_are_kept() {
