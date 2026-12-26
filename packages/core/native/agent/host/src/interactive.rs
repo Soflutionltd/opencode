@@ -86,7 +86,10 @@ pub async fn create(State(host): State<Shared>, Json(input): Json<Session>) -> R
         return Err(invalid());
     }
     let sid = key(input.id, "ses")?;
-    let endpoint = generate::select(&host.models, input.model)?;
+    let endpoint = match input.model {
+        None => super::connect::preferred(&host).await?,
+        chosen => generate::select(&host.models, chosen)?,
+    };
     let model = json!({"providerID":endpoint.provider,"id":endpoint.id,"variant":"default"});
     let title = input.title.unwrap_or_default();
     let attributes = super::edits::attributes(input.metadata, input.permissions)?;
@@ -542,8 +545,16 @@ async fn infer(
         return Ok(Answer::Text(text).into());
     }
     if let Some(remote) = &endpoint.remote {
+        let access = super::connect::access(host, endpoint, remote, Some(sid)).await?;
         let message = remote
-            .step(endpoint, step, tools, prompt, preview(host, sid, mid))
+            .step(
+                endpoint,
+                &access,
+                step,
+                tools,
+                prompt,
+                preview(host, sid, mid),
+            )
             .await?;
         return Ok(Turn {
             text: message.text(),
@@ -706,6 +717,7 @@ mod tests {
         let (jobs, mut queue) = tokio::sync::mpsc::channel::<Task>(1);
         let host = Host {
             auth: Arc::new(Auth::new(&"a".repeat(32))),
+            accounts: Default::default(),
             project: "global".into(),
             projects: Default::default(),
             models: Arc::new(generate::Models::new(vec![]).unwrap()),

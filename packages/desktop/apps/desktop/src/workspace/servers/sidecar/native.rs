@@ -131,7 +131,7 @@ fn launch(inspect: bool) -> Result<Service, String> {
     }
     if launch["localModels"]
         .as_array()
-        .is_some_and(|models| models.iter().any(|model| !model["remote"].is_null()))
+        .is_some_and(|models| models.iter().any(|model| !model["remote"]["apiKey"].is_null()))
     {
         return Err("Provider keys are not accepted in the native profile".into());
     }

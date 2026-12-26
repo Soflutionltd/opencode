@@ -1,7 +1,9 @@
-//! Direct provider connections. Credentials arrive over the private launch pipe and stay in memory.
-use super::{Failure, extensions::Tools, generate};
+//! Direct provider connections. A key arrives over the private launch pipe and stays in memory, or
+//! comes from an account the user connected.
+use super::{Failure, connect::Access, extensions::Tools, generate};
 use arccode_server::conversation::Step;
 use axum::http::StatusCode;
+use opencode_ai::transport::{TransportError, middleware_fn};
 use opencode_ai::{
     AiError, AiErrorReason, AssistantMessage, Client, FinishReason, HttpOptions, Message, Model,
     Request, ReqwestTransport, Secret, StreamEvent, SystemPart, TextPart, Timeout, TimeoutConfig,
@@ -30,6 +32,7 @@ enum Api {
     OpenaiCompatible,
 }
 
+/// Takes either a key or the integration whose account to use.
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Remote {
@@ -37,26 +40,60 @@ pub struct Remote {
     #[serde(rename = "baseURL")]
     base: Option<String>,
     #[serde(rename = "apiKey")]
-    key: Secret,
+    pub(super) key: Option<Secret>,
+    pub(super) integration: Option<String>,
 }
 
 // Never follow a redirect: provider keys travel in headers reqwest does not strip.
-static CLIENT: LazyLock<Result<Client, ()>> = LazyLock::new(|| {
+static HTTP: LazyLock<Result<Arc<ReqwestTransport>, ()>> = LazyLock::new(|| {
     let http = reqwest::Client::builder()
         .redirect(reqwest::redirect::Policy::none())
         .retry(reqwest::retry::never())
         .pool_max_idle_per_host(4)
         .build()
         .map_err(|_| ())?;
+    Ok(Arc::new(ReqwestTransport::new(http)))
+});
+static CLIENT: LazyLock<Result<Client, ()>> = LazyLock::new(|| {
     Client::builder()
-        .transport(Arc::new(ReqwestTransport::new(http)))
+        .transport(HTTP.clone()?)
         .build()
         .map_err(|_| ())
 });
+// ChatGPT accounts refuse uncompressed requests over about 1 MiB.
+static COMPRESSED: LazyLock<Result<Client, ()>> = LazyLock::new(|| {
+    Client::builder()
+        .transport(HTTP.clone()?)
+        .middleware(middleware_fn(|mut request, next| async move {
+            if let Some(body) = &request.body {
+                let packed = zstd::bulk::compress(body, 3)
+                    .map_err(|_| TransportError::new("Cannot compress the request"))?;
+                request.body = Some(packed.into());
+                request.set_header("content-encoding", "zstd");
+            }
+            next.run(request).await
+        }))
+        .build()
+        .map_err(|_| ())
+});
+/// Answers of a ChatGPT account that trying again cannot change.
+const SHARING: [&str; 7] = [
+    "usage_limit_exceeded",
+    "subscription_sharing_user_not_eligible",
+    "subscription_sharing_unsupported_capability",
+    "subscription_sharing_route_not_supported",
+    "subscription_sharing_invalid_user",
+    "chatpass_v2_scope_not_authorized",
+    "chatpass_v2_invalid_authorization_context",
+];
 
 impl Remote {
     pub fn valid(&self) -> bool {
-        let key = self.key.expose();
+        let source = match (&self.key, &self.integration) {
+            (Some(key), None) => key.expose(),
+            (None, Some(id)) => id,
+            _ => return false,
+        };
         let endpoint = match &self.base {
             None => self.api != Api::OpenaiCompatible,
             Some(base) => Url::parse(base).is_ok_and(|url| {
@@ -71,13 +108,18 @@ impl Remote {
                     }
             }),
         };
-        endpoint && !key.trim().is_empty() && !key.chars().any(char::is_control)
+        endpoint && !source.trim().is_empty() && !source.chars().any(char::is_control)
     }
 
-    fn model(&self, provider: &str, id: &str) -> Model {
+    /// Speaks OpenAI's own API, the only one a ChatGPT account opens.
+    pub fn responses(&self) -> bool {
+        self.api == Api::Openai
+    }
+
+    fn model(&self, access: &Access, provider: &str, id: &str) -> Model {
         macro_rules! build {
             ($handle:expr) => {{
-                let handle = $handle.api_key(self.key.clone());
+                let handle = $handle.api_key(access.key.clone());
                 match &self.base {
                     Some(base) => handle.base_url(base.clone()),
                     None => handle,
@@ -100,16 +142,19 @@ impl Remote {
     pub async fn text(
         &self,
         endpoint: &generate::Endpoint,
+        access: &Access,
         prompt: String,
     ) -> Result<String, Failure> {
-        let request = Request::prompt(self.model(&endpoint.provider, &endpoint.id), prompt);
-        Ok(self.send(endpoint, request, |_| {}).await?.text())
+        let request = Request::prompt(self.model(access, &endpoint.provider, &endpoint.id), prompt);
+        let request = self.send(endpoint, access, request, |_| {});
+        Ok(request.await?.text())
     }
 
     /// One model step of a session.
     pub async fn step(
         &self,
         endpoint: &generate::Endpoint,
+        access: &Access,
         step: &Step,
         tools: &Tools,
         prompt: Option<&str>,
@@ -120,30 +165,40 @@ impl Remote {
             .chain(prompt.map(|_| step.guidance.as_str()));
         let system = system.filter(|text| !text.is_empty()).map(SystemPart::new);
         let request = Request::messages(
-            self.model(&endpoint.provider, &endpoint.id),
+            self.model(access, &endpoint.provider, &endpoint.id),
             history(step).ok_or_else(|| rejected(endpoint, "invalid_history"))?,
         )
         .system_parts(system)
         .tools(tools.definitions.iter().map(definition));
-        self.send(endpoint, request, emit).await
+        self.send(endpoint, access, request, emit).await
     }
 
     /// Retries only before the first visible output.
     async fn send(
         &self,
         endpoint: &generate::Endpoint,
+        access: &Access,
         request: Request,
         mut emit: impl FnMut(&str),
     ) -> Result<AssistantMessage, Failure> {
-        let client = CLIENT
+        let client = if access.chatgpt { &COMPRESSED } else { &CLIENT };
+        let client = client
             .as_ref()
             .map_err(|_| rejected(endpoint, "provider"))?;
-        let mut request = request.http(HttpOptions::default().timeout(TimeoutConfig {
+        let mut options = HttpOptions::default().timeout(TimeoutConfig {
             total: None,
             headers: Some(Timeout::Duration(Duration::from_secs(120))),
             chunk: Some(Timeout::Duration(Duration::from_secs(300))),
-        }));
-        if let Some(limits) = &endpoint.catalog {
+        });
+        if let Some(sid) = access.session.as_ref().filter(|_| access.chatgpt) {
+            // ChatGPT finds its prompt cache with these, as with its own client.
+            for name in ["session-id", "thread-id", "x-client-request-id"] {
+                options = options.header(name, sid);
+            }
+        }
+        let mut request = request.http(options);
+        // OpenAI counts a requested limit against rate limits, and ChatGPT refuses one.
+        if let Some(limits) = endpoint.catalog.as_ref().filter(|_| !self.responses()) {
             request = request.max_tokens(limits.output.get().into());
         }
         let mut attempt = 0;
@@ -159,6 +214,18 @@ impl Remote {
                 Err(Stop::Rejected(reason)) => return Err(rejected(endpoint, reason)),
                 Err(Stop::Provider(error)) => error,
             };
+            let body = error.body().unwrap_or_default();
+            let sharing = SHARING
+                .iter()
+                .find(|code| access.chatgpt && body.contains(**code));
+            if let Some(code) = sharing {
+                let reason = if *code == SHARING[0] {
+                    "quota_exceeded"
+                } else {
+                    "invalid_request"
+                };
+                return Err(rejected(endpoint, reason));
+            }
             let delay = error
                 .retry_after()
                 .unwrap_or(Duration::from_secs(1 << attempt));
@@ -305,6 +372,17 @@ mod tests {
         serde_json::from_value::<Remote>(json!({"api":api,"baseURL":base,"apiKey":key}))
             .unwrap()
             .valid()
+    }
+
+    #[test]
+    fn a_connection_has_one_source_of_access() {
+        let valid = |value: Value| serde_json::from_value::<Remote>(value).unwrap().valid();
+        assert!(valid(json!({"api":"openai","integration":"openai"})));
+        assert!(!valid(json!({"api":"openai"})));
+        assert!(!valid(json!({"api":"openai","integration":" "})));
+        assert!(!valid(
+            json!({"api":"openai","integration":"openai","apiKey":"key"})
+        ));
     }
 
     #[test]

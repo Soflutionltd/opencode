@@ -25,6 +25,9 @@ fn catalog(host: &Shared) -> BTreeMap<&str, Value> {
     for entry in &host.models.entries {
         let id = entry.provider.as_str();
         let mut info = json!({"id":id,"name":id,"activation":"enabled","package":"arccode:local"});
+        if let Some(integration) = entry.remote.as_ref().and_then(|r| r.integration.as_ref()) {
+            info["integrationID"] = json!(integration);
+        }
         if let Some(client) = &entry.client {
             let canonical = client.provider();
             let name = if canonical == "codex" {

@@ -4,7 +4,9 @@ mod accounts;
 mod auth;
 mod blobs;
 mod builtin;
+mod chatgpt;
 mod clients;
+mod connect;
 mod desktop;
 mod edits;
 mod events;
@@ -54,6 +56,7 @@ struct Host {
     feed: events::Feed,
     terminals: terminal::Terminals,
     models: Arc<generate::Models>,
+    accounts: Arc<connect::Accounts>,
     interactive: Option<Arc<tokio::sync::Mutex<interactive::StateMap>>>,
     sources: Vec<extensions::Source>,
     /// Set when the built-in tools are on.
@@ -276,6 +279,33 @@ fn router(host: Shared) -> Router {
             .route("/api/config", get(desktop::config))
             .route("/api/agent", get(desktop::agents))
             .route("/api/agent/{id}", get(desktop::agent))
+            .route("/api/integration", get(connect::list))
+            .route("/api/integration/{integration}", get(connect::one))
+            .route(
+                "/api/integration/{integration}/connect/key",
+                post(connect::key),
+            )
+            .route(
+                "/api/integration/{integration}/connect/oauth",
+                post(connect::sign_in),
+            )
+            .route(
+                "/api/integration/{integration}/connect/oauth/{attempt}",
+                get(connect::status).delete(connect::cancel),
+            )
+            .route(
+                "/api/integration/{integration}/connect/oauth/{attempt}/complete",
+                post(connect::complete),
+            )
+            .route(
+                "/api/credential",
+                get(connect::credentials).post(connect::create),
+            )
+            .route(
+                "/api/credential/{id}",
+                axum::routing::patch(connect::rename).delete(connect::remove),
+            )
+            .route("/api/credential/{id}/activate", post(connect::activate))
             .route("/api/provider", get(accounts::list))
             .route("/api/provider/{provider}", get(accounts::one))
             .route(
@@ -351,6 +381,9 @@ struct Start {
     #[serde(default, rename = "localModels")]
     local_models: Vec<generate::Endpoint>,
     interactive: Option<interactive::Profile>,
+    /// A port of this computer that stands in for OpenAI's sign-in, for fixtures.
+    #[serde(rename = "signInPort")]
+    sign_in_port: Option<std::num::NonZeroU16>,
 }
 
 #[tokio::main(flavor = "current_thread")]
@@ -497,6 +530,7 @@ async fn run() -> Result<(), &'static str> {
         shells: shell::Shells::new(outputs.join("global")),
         plugins: Default::default(),
         auth: Arc::new(auth),
+        accounts: Arc::new(connect::Accounts::new(chatgpt::Issuer(start.sign_in_port))),
         models: Arc::new(models),
         epoch: format!("{:032x}", u128::from_be_bytes(epoch)),
         address: address.clone(),
@@ -555,6 +589,7 @@ async fn run() -> Result<(), &'static str> {
     if let Some(lock) = &host.interactive {
         interactive::drained(lock).await;
     }
+    host.accounts.stop().await;
     for item in std::iter::once(&host).chain(host.projects.values()) {
         item.shells.stop().await;
     }

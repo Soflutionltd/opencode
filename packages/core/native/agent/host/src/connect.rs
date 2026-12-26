@@ -1,0 +1,836 @@
+//! Connecting providers: keys, the ChatGPT sign-in and the accounts they save.
+use super::{
+    Failure, Host, Reply, Shared,
+    chatgpt::{self, Issuer, Received, Renewal, SignIn},
+    failure,
+    generate::Endpoint,
+    invalid,
+    remote::Remote,
+    terminal::Scope,
+    unavailable,
+};
+use arccode_server::credentials::{Credential, Removed};
+use axum::{
+    Json,
+    extract::{Path, Query, State},
+    http::StatusCode,
+};
+use opencode_ai::Secret;
+use serde::Deserialize;
+use serde_json::{Value, json};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    future::Future,
+    sync::{Mutex, MutexGuard, PoisonError},
+    time::Duration,
+};
+use tokio::{
+    sync::oneshot,
+    task::{AbortHandle, JoinSet},
+};
+
+/// How long a browser sign-in may take, and how long its result can be read.
+const LIFETIME: i64 = 10 * 60 * 1000;
+const KEPT: Duration = Duration::from_secs(60);
+/// Tokens are renewed this long before they end.
+const MARGIN: i64 = 5 * 60 * 1000;
+
+#[derive(Default)]
+pub struct Accounts {
+    issuer: Issuer,
+    attempts: Mutex<BTreeMap<String, Attempt>>,
+    renewing: tokio::sync::Mutex<()>,
+    tasks: Mutex<JoinSet<()>>,
+}
+
+struct Attempt {
+    integration: String,
+    created: i64,
+    status: Status,
+    callback: chatgpt::Callback,
+    task: AbortHandle,
+}
+
+#[derive(PartialEq)]
+enum Status {
+    Pending,
+    /// The account is being saved: too late to cancel.
+    Saving,
+    Complete,
+    Failed(String),
+    Expired,
+}
+
+fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
+    mutex.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+impl Accounts {
+    pub fn new(issuer: Issuer) -> Self {
+        Self {
+            issuer,
+            ..Self::default()
+        }
+    }
+
+    fn spawn(&self, task: impl Future<Output = ()> + Send + 'static) -> AbortHandle {
+        let mut tasks = lock(&self.tasks);
+        while tasks.try_join_next().is_some() {}
+        tasks.spawn(task)
+    }
+
+    /// Runs to its end even when the caller goes away, such as an interrupted session.
+    async fn finish<T: Send + 'static>(
+        &self,
+        work: impl Future<Output = T> + Send + 'static,
+    ) -> Result<T, Failure> {
+        let (send, receive) = oneshot::channel();
+        self.spawn(async move {
+            let _ = send.send(work.await);
+        });
+        receive.await.map_err(|_| unavailable())
+    }
+
+    /// Cancels sign-ins and waits for what must not be lost, such as a renewed token.
+    pub async fn stop(&self) {
+        for attempt in lock(&self.attempts).values() {
+            if attempt.status != Status::Saving {
+                attempt.task.abort();
+            }
+        }
+        let mut tasks = std::mem::take(&mut *lock(&self.tasks));
+        while tasks.join_next().await.is_some() {}
+    }
+
+    fn settle(&self, key: &str, status: Status) {
+        if let Some(attempt) = lock(&self.attempts).get_mut(key) {
+            attempt.status = status;
+        }
+    }
+}
+
+fn name(integration: &str) -> &str {
+    match integration {
+        "openai" => "OpenAI",
+        "anthropic" => "Anthropic",
+        "google" => "Google",
+        other => other,
+    }
+}
+
+fn variables(integration: &str) -> &'static [&'static str] {
+    match integration {
+        "openai" => &["OPENAI_API_KEY"],
+        "anthropic" => &["ANTHROPIC_API_KEY"],
+        "google" => &[
+            "GOOGLE_API_KEY",
+            "GOOGLE_GENERATIVE_AI_API_KEY",
+            "GEMINI_API_KEY",
+        ],
+        _ => &[],
+    }
+}
+
+fn set(variable: &str) -> Option<String> {
+    std::env::var(variable)
+        .ok()
+        .filter(|key| !key.trim().is_empty())
+}
+
+fn rejected(value: &Value) -> bool {
+    value["metadata"]["rejected"] == true
+}
+
+fn usable(value: &Value) -> bool {
+    match value["type"].as_str() {
+        Some("key") => true,
+        Some("oauth") => value["methodID"] == chatgpt::METHOD && !rejected(value),
+        _ => false,
+    }
+}
+
+/// Integrations the configured models connect through. The value tells if ChatGPT can sign in.
+fn offered(host: &Host) -> BTreeMap<&str, bool> {
+    let mut found = BTreeMap::new();
+    for remote in host.models.entries.iter().filter_map(|e| e.remote.as_ref()) {
+        if let Some(id) = remote.integration.as_deref() {
+            *found.entry(id).or_default() |= id == "openai" && remote.responses();
+        }
+    }
+    found
+}
+
+fn known(host: &Host, integration: &str) -> Result<bool, Failure> {
+    offered(host).get(integration).copied().ok_or_else(|| {
+        Failure(
+            StatusCode::NOT_FOUND,
+            json!({"_tag":"IntegrationNotFoundError","integrationID":integration,"message":format!("Integration not found: {integration}")}),
+        )
+    })
+}
+
+fn refused(message: &str) -> Failure {
+    Failure(
+        StatusCode::BAD_REQUEST,
+        json!({"_tag":"InvalidRequestError","message":message,"kind":"integration_authorization"}),
+    )
+}
+
+async fn saved(host: &Host) -> Result<Vec<Credential>, Failure> {
+    host.read(|db| db.credentials().map_err(|_| unavailable()))
+        .await
+}
+
+fn describe(integration: &str, chatgpt: bool, saved: &[Credential]) -> Value {
+    let mut methods = vec![json!({"type":"key"})];
+    let names = variables(integration);
+    if !names.is_empty() {
+        methods.push(json!({"type":"env","names":names}));
+    }
+    if chatgpt {
+        methods.push(json!({"id":chatgpt::METHOD,"type":"oauth","label":"Sign in with ChatGPT"}));
+    }
+    let own = saved.iter().rev();
+    let own = own.filter(|item| item.integration == integration);
+    let mut connections = own
+        .map(|item| {
+            let mut info = json!({"type":"credential","id":item.id,"label":item.label,"method":item.value["type"]});
+            if rejected(&item.value) {
+                info["status"] = json!({"status":"needs_auth","message":chatgpt::EXPIRED});
+            }
+            info
+        })
+        .collect::<Vec<_>>();
+    let present = names.iter().filter(|name| set(name).is_some());
+    connections.extend(present.map(|name| json!({"type":"env","name":name})));
+    json!({"id":integration,"name":name(integration),"methods":methods,"connections":connections})
+}
+
+pub async fn list(State(host): State<Shared>, Query(scope): Query<Scope>) -> Reply {
+    let host = scope.select(&host)?;
+    let saved = saved(&host).await?;
+    let mut data = offered(&host)
+        .into_iter()
+        .map(|(id, chatgpt)| describe(id, chatgpt, &saved))
+        .collect::<Vec<_>>();
+    data.sort_by_key(|item| item["name"].as_str().unwrap_or_default().to_lowercase());
+    Ok(Json(
+        json!({"location":{"directory":host.feed.directory},"data":data}),
+    ))
+}
+
+pub async fn one(
+    State(host): State<Shared>,
+    Path(integration): Path<String>,
+    Query(scope): Query<Scope>,
+) -> Reply {
+    let host = scope.select(&host)?;
+    let chatgpt = known(&host, &integration)?;
+    let data = describe(&integration, chatgpt, &saved(&host).await?);
+    Ok(Json(
+        json!({"location":{"directory":host.feed.directory},"data":data}),
+    ))
+}
+
+impl Host {
+    /// Tells clients an account changed, and that models may have come or gone with it.
+    fn connected(&self, integration: &str, key: &str, switched: Option<Option<&str>>) {
+        let body = json!({"integrationID":integration,"credentialID":key});
+        self.feed.send("credential.updated", &body);
+        if let Some(next) = switched {
+            self.switched(integration, next);
+        }
+    }
+
+    fn switched(&self, integration: &str, next: Option<&str>) {
+        let body = json!({"integrationID":integration,"credentialID":next});
+        self.feed.send("credential.switched", &body);
+        for feed in std::iter::once(&self.feed).chain(self.projects.values().map(|p| &p.feed)) {
+            feed.send("provider.updated", &json!({}));
+            feed.send("model.updated", &json!({}));
+        }
+    }
+
+    fn removed(&self, key: &str, removed: Removed) {
+        let next = removed.switched.as_ref().map(Option::as_deref);
+        self.connected(&removed.integration, key, next);
+    }
+
+    /// Saves an account. Without a name it takes the integration's, numbered from the second on.
+    async fn save(
+        &self,
+        integration: String,
+        label: Option<String>,
+        value: Value,
+        replace: bool,
+    ) -> Result<(), Failure> {
+        let (added, removed) = self
+            .persist(move |db| {
+                let own = db.credentials().map_err(|_| unavailable())?;
+                let own = own
+                    .into_iter()
+                    .filter(|item| item.integration == integration);
+                let own = own.collect::<Vec<_>>();
+                let expired = own.iter().filter(|item| replace && rejected(&item.value));
+                let expired = expired.collect::<Vec<_>>();
+                let label = label
+                    .or_else(|| expired.first().map(|item| item.label.clone()))
+                    .unwrap_or_else(|| {
+                        let base = name(&integration);
+                        (1..)
+                            .map(|n| {
+                                if n == 1 {
+                                    base.into()
+                                } else {
+                                    format!("{base} {n}")
+                                }
+                            })
+                            .find(|label| own.iter().all(|item| item.label != *label))
+                            .unwrap_or_default()
+                    });
+                let added = db
+                    .add_credential(None, &integration, &label, value, true)
+                    .map_err(|_| unavailable())?;
+                let mut removed = Vec::new();
+                for item in expired {
+                    let gone = db.remove_credential(&item.id).map_err(|_| unavailable())?;
+                    removed.extend(gone.map(|gone| (item.id.clone(), gone)));
+                }
+                Ok((added.credential, removed))
+            })
+            .await?;
+        self.connected(&added.integration, &added.id, Some(Some(&added.id)));
+        for (key, gone) in removed {
+            self.removed(&key, gone);
+        }
+        Ok(())
+    }
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct KeyInput {
+    key: String,
+    #[serde(default)]
+    answer: serde_json::Map<String, Value>,
+    label: Option<String>,
+}
+
+pub async fn key(
+    State(host): State<Shared>,
+    Path(integration): Path<String>,
+    Query(scope): Query<Scope>,
+    Json(input): Json<KeyInput>,
+) -> Result<StatusCode, Failure> {
+    scope.select(&host)?;
+    known(&host, &integration)?;
+    if !input.answer.is_empty() {
+        return Err(refused("Key method does not accept a form answer"));
+    }
+    let key = input.key.trim();
+    if key.is_empty() || key.chars().any(char::is_control) {
+        return Err(refused("The key is empty or contains invalid characters"));
+    }
+    let value = json!({"type":"key","key":key});
+    host.save(integration, input.label, value, false).await?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct SignInInput {
+    #[serde(rename = "methodID")]
+    method: String,
+    // A method without a form ignores its answers, as on the main server.
+    #[serde(default, rename = "answer")]
+    _answer: Value,
+    label: Option<String>,
+}
+
+pub async fn sign_in(
+    State(host): State<Shared>,
+    Path(integration): Path<String>,
+    Query(scope): Query<Scope>,
+    Json(input): Json<SignInInput>,
+) -> Reply {
+    let directory = scope.select(&host)?.feed.directory.clone();
+    if !known(&host, &integration)? || input.method != chatgpt::METHOD {
+        return Err(refused("Unknown sign-in method"));
+    }
+    let wanted = integration.clone();
+    let mut bytes = [0; 16];
+    getrandom::fill(&mut bytes).map_err(|_| unavailable())?;
+    // A version 4 UUID, kept so OpenAI recognizes this computer.
+    bytes[6] = bytes[6] & 0x0f | 0x40;
+    bytes[8] = bytes[8] & 0x3f | 0x80;
+    let hex = format!("{:032x}", u128::from_be_bytes(bytes));
+    let fresh = format!(
+        "urn:uuid:{}-{}-{}-{}-{}",
+        &hex[..8],
+        &hex[8..12],
+        &hex[12..16],
+        &hex[16..20],
+        &hex[20..]
+    );
+    let (computer, active) = host
+        .persist(move |db| {
+            let computer = db.native_setting("native:chatgpt-computer", &fresh);
+            let saved = db.credentials().map_err(|_| unavailable())?;
+            let active = saved.into_iter().rfind(|item| item.integration == wanted);
+            Ok((computer.map_err(|_| unavailable())?, active))
+        })
+        .await?;
+    let expired = active.map(|item| item.value).filter(rejected);
+    let started = SignIn::start(host.accounts.issuer.clone(), &computer, expired.as_ref())
+        .await
+        .map_err(|reason| refused(&reason))?;
+    let key = super::interactive::key(None, "con")?;
+    let created = chatgpt::now();
+    let data = json!({"attemptID":key,"url":started.url,"mode":"auto","paste":true,
+        "instructions":"Complete authorization in your browser. This window will close automatically.",
+        "time":{"created":created,"expires":created+LIFETIME}});
+    let callback = started.callback.clone();
+    // The attempt is listed before its task can look for it.
+    let mut attempts = lock(&host.accounts.attempts);
+    let task = host.accounts.spawn(attempt(
+        host.clone(),
+        key.clone(),
+        integration.clone(),
+        input.label,
+        started,
+    ));
+    attempts.insert(
+        key,
+        Attempt {
+            integration,
+            created,
+            status: Status::Pending,
+            callback,
+            task,
+        },
+    );
+    drop(attempts);
+    Ok(Json(
+        json!({"location":{"directory":directory},"data":data}),
+    ))
+}
+
+async fn attempt(
+    host: Shared,
+    key: String,
+    integration: String,
+    label: Option<String>,
+    started: SignIn,
+) {
+    let accounts = &host.accounts;
+    started
+        .serve(async |pending, received| {
+            let limit = Duration::from_millis(LIFETIME as u64);
+            let Ok(received) = tokio::time::timeout(limit, received).await else {
+                return accounts.settle(&key, Status::Expired);
+            };
+            let Ok(Received { answer, page }) = received else {
+                return accounts.settle(&key, Status::Failed("Authorization failed".into()));
+            };
+            let result = async {
+                let value = pending.exchange(answer?).await?;
+                accounts.settle(&key, Status::Saving);
+                let saving = host.save(integration, label, value, true).await;
+                saving.map_err(|_| "The account could not be saved".to_owned())
+            }
+            .await;
+            let status = match &result {
+                Ok(()) => Status::Complete,
+                Err(reason) => Status::Failed(reason.clone()),
+            };
+            accounts.settle(&key, status);
+            if let Some(page) = page {
+                let _ = page.send(result);
+            }
+        })
+        .await;
+    tokio::time::sleep(KEPT).await;
+    lock(&accounts.attempts).remove(&key);
+}
+
+fn attempt_missing(integration: &str, key: &str) -> Failure {
+    Failure(
+        StatusCode::NOT_FOUND,
+        json!({"_tag":"IntegrationAttemptNotFoundError","integrationID":integration,"attemptID":key,"message":format!("OAuth attempt not found: {key}")}),
+    )
+}
+
+pub async fn status(
+    State(host): State<Shared>,
+    Path((integration, key)): Path<(String, String)>,
+    Query(scope): Query<Scope>,
+) -> Reply {
+    let directory = scope.select(&host)?.feed.directory.clone();
+    let attempts = lock(&host.accounts.attempts);
+    let found = attempts
+        .get(&key)
+        .filter(|item| item.integration == integration)
+        .ok_or_else(|| attempt_missing(&integration, &key))?;
+    let mut data = json!({"time":{"created":found.created,"expires":found.created+LIFETIME}});
+    data["status"] = json!(match &found.status {
+        Status::Pending | Status::Saving => "pending",
+        Status::Complete => "complete",
+        Status::Failed(_) => "failed",
+        Status::Expired => "expired",
+    });
+    if let Status::Failed(reason) = &found.status {
+        data["message"] = json!(reason);
+    }
+    Ok(Json(
+        json!({"location":{"directory":directory},"data":data}),
+    ))
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Paste {
+    code: Option<String>,
+}
+
+pub async fn complete(
+    State(host): State<Shared>,
+    Path((integration, key)): Path<(String, String)>,
+    Query(scope): Query<Scope>,
+    Json(input): Json<Paste>,
+) -> Result<StatusCode, Failure> {
+    scope.select(&host)?;
+    let attempts = lock(&host.accounts.attempts);
+    let found = attempts
+        .get(&key)
+        .filter(|item| item.integration == integration)
+        .ok_or_else(|| attempt_missing(&integration, &key))?;
+    if found.status == Status::Pending {
+        let text = input.code.ok_or_else(|| {
+            Failure(
+                StatusCode::BAD_REQUEST,
+                json!({"_tag":"InvalidRequestError","message":"Authorization code is required","kind":"integration_code_required"}),
+            )
+        })?;
+        found.callback.paste(&text).map_err(refused)?;
+    }
+    Ok(StatusCode::NO_CONTENT)
+}
+
+pub async fn cancel(
+    State(host): State<Shared>,
+    Path((integration, key)): Path<(String, String)>,
+    Query(scope): Query<Scope>,
+) -> Result<StatusCode, Failure> {
+    scope.select(&host)?;
+    let mut attempts = lock(&host.accounts.attempts);
+    let pending = attempts
+        .get(&key)
+        .is_some_and(|item| item.integration == integration && item.status == Status::Pending);
+    if pending && let Some(attempt) = attempts.remove(&key) {
+        attempt.task.abort();
+    }
+    Ok(StatusCode::NO_CONTENT)
+}
+
+fn entry(item: &Credential, active: bool) -> Value {
+    json!({"id":item.id,"integrationID":item.integration,"label":item.label,"active":active,"value":item.value})
+}
+
+/// Every account with its secret, for clients that move accounts, as on the main server.
+pub async fn credentials(State(host): State<Shared>) -> Reply {
+    let saved = saved(&host).await?;
+    let used = saved
+        .iter()
+        .map(|item| (&item.integration, &item.id))
+        .collect::<BTreeMap<_, _>>();
+    let data = saved
+        .iter()
+        .map(|item| entry(item, used[&item.integration] == &item.id))
+        .collect::<Vec<_>>();
+    Ok(Json(json!({"data":data})))
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Create {
+    id: Option<String>,
+    #[serde(rename = "integrationID")]
+    integration: String,
+    label: Option<String>,
+    value: Value,
+    activate: Option<bool>,
+}
+
+fn well_formed(value: &Value) -> bool {
+    let text = |name: &str| value[name].is_string();
+    let metadata = value["metadata"].is_null() || value["metadata"].is_object();
+    metadata
+        && match value["type"].as_str() {
+            Some("key") => text("key"),
+            Some("external") => text("methodID"),
+            Some("oauth") => {
+                text("methodID")
+                    && text("access")
+                    && text("refresh")
+                    && value["expires"].as_i64().is_some_and(|at| at >= 0)
+            }
+            _ => false,
+        }
+}
+
+pub async fn create(State(host): State<Shared>, Json(input): Json<Create>) -> Reply {
+    if input.integration.trim().is_empty() || !well_formed(&input.value) {
+        return Err(invalid());
+    }
+    let key = super::interactive::key(input.id, "cred")?;
+    let activate = input.activate.unwrap_or(true);
+    let added = host
+        .persist(move |db| {
+            if db.credential(&key).map_err(|_| unavailable())?.is_some() {
+                let message = format!("Credential already exists: {key}");
+                return Err(Failure(
+                    StatusCode::CONFLICT,
+                    json!({"_tag":"ConflictError","resource":key,"message":message}),
+                ));
+            }
+            let label = input.label.as_deref().unwrap_or("default");
+            db.add_credential(Some(key), &input.integration, label, input.value, activate)
+                .map_err(|_| unavailable())
+        })
+        .await?;
+    let item = &added.credential;
+    let switched = added.activated.then_some(Some(item.id.as_str()));
+    host.connected(&item.integration, &item.id, switched);
+    Ok(Json(json!({"data":entry(item, added.activated)})))
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Rename {
+    label: String,
+}
+
+pub async fn rename(
+    State(host): State<Shared>,
+    Path(key): Path<String>,
+    Json(input): Json<Rename>,
+) -> Result<StatusCode, Failure> {
+    let id = key.clone();
+    let changed = host
+        .persist(move |db| {
+            db.label_credential(&id, &input.label)
+                .map_err(|_| unavailable())
+        })
+        .await?;
+    if let Some(integration) = changed {
+        host.connected(&integration, &key, None);
+    }
+    Ok(StatusCode::NO_CONTENT)
+}
+
+pub async fn activate(
+    State(host): State<Shared>,
+    Path(key): Path<String>,
+) -> Result<StatusCode, Failure> {
+    let id = key.clone();
+    let changed = host
+        .persist(move |db| db.activate_credential(&id).map_err(|_| unavailable()))
+        .await?;
+    if let Some(integration) = changed {
+        host.switched(&integration, Some(&key));
+    }
+    Ok(StatusCode::NO_CONTENT)
+}
+
+/// Signs out at the provider first, then forgets the account.
+pub async fn remove(
+    State(host): State<Shared>,
+    Path(key): Path<String>,
+) -> Result<StatusCode, Failure> {
+    let owner = host.clone();
+    let work = async move {
+        // A renewal under way would make the token to revoke obsolete.
+        let _turn = owner.accounts.renewing.lock().await;
+        let id = key.clone();
+        let found = owner
+            .persist(move |db| db.credential(&id).map_err(|_| unavailable()))
+            .await?;
+        let Some(found) = found else {
+            return Ok(());
+        };
+        if found.value["methodID"] == chatgpt::METHOD {
+            chatgpt::revoke(&owner.accounts.issuer, &found.value).await;
+        }
+        let id = key.clone();
+        let gone = owner
+            .persist(move |db| db.remove_credential(&id).map_err(|_| unavailable()))
+            .await?;
+        if let Some(gone) = gone {
+            owner.removed(&key, gone);
+        }
+        Ok(())
+    };
+    host.accounts.finish(work).await??;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+/// What a model request authenticates with.
+pub struct Access {
+    pub key: Secret,
+    /// The key is a ChatGPT account's token rather than an API key.
+    pub chatgpt: bool,
+    /// The conversation asking, unless the request stands alone.
+    pub session: Option<String>,
+}
+
+pub async fn access(
+    host: &Shared,
+    endpoint: &Endpoint,
+    remote: &Remote,
+    session: Option<&str>,
+) -> Result<Access, Failure> {
+    let ready = |key: &str, chatgpt| Access {
+        key: Secret::new(key),
+        chatgpt,
+        session: session.map(str::to_owned),
+    };
+    let fail = |message: &str| {
+        Failure(
+            StatusCode::BAD_GATEWAY,
+            json!({"_tag":"ProviderRequestError","providerID":endpoint.provider,"reason":"authentication","message":message}),
+        )
+    };
+    let Some(integration) = &remote.integration else {
+        let key = remote.key.as_ref().ok_or_else(unavailable)?;
+        return Ok(ready(key.expose(), false));
+    };
+    let saved = saved(host).await?;
+    let Some(account) = saved
+        .into_iter()
+        .rfind(|item| item.integration == *integration)
+    else {
+        return variables(integration)
+            .iter()
+            .find_map(|name| set(name))
+            .map(|key| ready(&key, false))
+            .ok_or_else(|| fail(&format!("Connect {} first", name(integration))));
+    };
+    let value = &account.value;
+    match value["type"].as_str() {
+        Some("key") => Ok(ready(value["key"].as_str().unwrap_or_default(), false)),
+        Some("oauth") if value["methodID"] == chatgpt::METHOD && remote.responses() => {
+            let value = if due(value) {
+                let worker = host.clone();
+                let work = renew(worker, account.id);
+                host.accounts.finish(work).await??
+            } else {
+                Ok(account.value)
+            };
+            let value = value.map_err(|reason| fail(&reason))?;
+            if rejected(&value) {
+                return Err(fail(chatgpt::EXPIRED));
+            }
+            Ok(ready(value["access"].as_str().unwrap_or_default(), true))
+        }
+        _ => Err(fail("This kind of account is not supported yet")),
+    }
+}
+
+fn due(value: &Value) -> bool {
+    let end = value["expires"].as_i64().unwrap_or_default();
+    end != 0 && end <= chatgpt::now() + MARGIN
+}
+
+/// Renews an account once for everyone waiting. The inner error is for the user.
+async fn renew(host: Shared, key: String) -> Result<Result<Value, String>, Failure> {
+    let _turn = host.accounts.renewing.lock().await;
+    let id = key.clone();
+    let found = host
+        .persist(move |db| db.credential(&id).map_err(|_| unavailable()))
+        .await?;
+    let Some(found) = found else {
+        return Ok(Err(
+            "This account was removed. Send your message again.".into()
+        ));
+    };
+    let before = found.value;
+    if !due(&before) {
+        return Ok(Ok(before));
+    }
+    let after = match chatgpt::renew(&host.accounts.issuer, &before).await {
+        Renewal::Renewed(value) => value,
+        // Kept without its tokens, so no other account takes over unnoticed.
+        Renewal::Refused => {
+            let mut value = before.clone();
+            value["access"] = json!("");
+            value["refresh"] = json!("");
+            value["expires"] = json!(0);
+            value["metadata"]["rejected"] = json!(true);
+            value
+        }
+        // The current token still works for a few minutes.
+        Renewal::Failed(_) if before["expires"].as_i64() > Some(chatgpt::now()) => {
+            return Ok(Ok(before));
+        }
+        Renewal::Failed(reason) => {
+            return Ok(Err(format!(
+                "ChatGPT sign-in could not be renewed: {reason}"
+            )));
+        }
+    };
+    let id = key.clone();
+    let value = host
+        .persist(move |db| {
+            db.renew_credential(&id, &before, &after)
+                .map_err(|_| unavailable())
+        })
+        .await?;
+    let Some(value) = value else {
+        return Ok(Err(
+            "This account was removed. Send your message again.".into()
+        ));
+    };
+    if rejected(&value) {
+        host.connected(&found.integration, &key, Some(Some(&key)));
+    }
+    Ok(Ok(value))
+}
+
+/// Models that can answer now: those without an account of their own, and those connected.
+pub async fn ready(host: &Host) -> Result<Vec<&Endpoint>, Failure> {
+    let entries = host.models.entries.iter();
+    let offered = offered(host);
+    if offered.is_empty() {
+        return Ok(entries.collect());
+    }
+    let saved = saved(host).await?;
+    let connected = offered
+        .into_keys()
+        .filter(|id| {
+            let active = saved.iter().rfind(|item| item.integration == *id);
+            active.map_or_else(
+                || variables(id).iter().any(|name| set(name).is_some()),
+                |item| usable(&item.value),
+            )
+        })
+        .collect::<BTreeSet<_>>();
+    Ok(entries
+        .filter(|entry| {
+            let remote = entry.remote.as_ref();
+            remote
+                .and_then(|remote| remote.integration.as_deref())
+                .is_none_or(|id| connected.contains(id))
+        })
+        .collect())
+}
+
+/// The model of a new conversation when none is chosen.
+pub async fn preferred(host: &Host) -> Result<&Endpoint, Failure> {
+    ready(host).await?.into_iter().next().ok_or_else(|| {
+        failure(
+            StatusCode::SERVICE_UNAVAILABLE,
+            "ServiceUnavailableError",
+            "Connect a provider first",
+        )
+    })
+}

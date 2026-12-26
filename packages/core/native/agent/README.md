@@ -265,8 +265,42 @@ omitted from the message API. `catalog.output` caps the reply length.
 Throttling and temporary failures are retried up to three times, only
 before the first visible text. Failures carry `ProviderRequestError` with
 a category such as `authentication`, `rate_limit` or `context_overflow`.
-Provider messages are not exposed. Subscription sign-in, attachments,
-variants and usage reporting are not supported on this path yet.
+Provider messages are not exposed. Attachments, variants and usage reporting
+are not supported on this path yet.
+
+### Connected accounts
+
+Replace `apiKey` with `integration` to use an account the user connects, for
+example `remote: { api: "openai", integration: "openai" }`. The desktop accepts
+these entries in `native.json`, since they hold no secret. A model is listed
+once its integration has a usable account or, without any account, one of its
+usual environment variables.
+
+`GET /api/integration` lists the integrations of the configured models, their
+methods and connections. `POST /api/integration/{id}/connect/key` saves a key.
+`POST /api/integration/openai/connect/oauth` starts "Sign in with ChatGPT" and
+returns the page to open. The browser comes back to a temporary loopback port.
+Poll the attempt for the result, paste the final address with `/complete` when
+the browser runs elsewhere, or delete the attempt to cancel it. It lasts ten
+minutes. `/api/credential` lists, adds, renames, activates and removes
+accounts, with the main server's routes, shapes and events. Its list includes
+the secrets, as on the main server.
+
+The identity token's signature, issuer, client, nonce and expiry are checked
+before anything is saved. Accounts are stored like the main server's, in clear
+in the profile's database, readable by the user only. A token is renewed five
+minutes before it ends, once for all waiting conversations. An interrupted
+conversation or a shutdown does not abandon a renewal. A sign-in ended by
+OpenAI stays selected and asks to connect again, so another account never
+takes over unnoticed. Removing an account signs it out at OpenAI first.
+
+Compared with the main server, the older Codex sign-ins, Google and Claude
+subscriptions, other providers' own sign-ins, keys that need a form, command
+and external methods and the managed connection policy are missing. Models come
+from the launch configuration instead of the catalog, so a model outside the
+ChatGPT plan is listed and fails when used.
+`signInPort` in the launch object replaces OpenAI's sign-in with a loopback
+port, for fixtures.
 
 ### Live events and terminals
 
@@ -369,8 +403,8 @@ window. It launches a disposable server with temporary storage, no extension
 activation and no terminals. It does not open the profile's database.
 
 Desktop integration still needs the existing service for legacy profiles,
-persistent terminal handoff and snapshots, full permissions, account sign-in
-and renewal, provider streaming and the full plugin lifecycle.
+persistent terminal handoff and snapshots, full permissions, the model catalog
+and remaining sign-ins, provider streaming and the full plugin lifecycle.
 Keep live profiles on the existing service until compatibility is verified.
 
 ### Measurement

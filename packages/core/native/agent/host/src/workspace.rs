@@ -299,6 +299,7 @@ pub async fn terminals(input: String) -> Result<()> {
     let mut terminals = terminal::Terminals::default();
     terminals.enabled = true;
     let host = Arc::new(Host {
+        accounts: Default::default(),
         auth: Arc::new(Auth::new(&config.password)),
         project: "global".into(),
         projects: Default::default(),

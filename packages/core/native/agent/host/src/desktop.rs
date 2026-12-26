@@ -47,10 +47,9 @@ fn model(host: &Shared, entry: &super::generate::Endpoint) -> Result<Value, supe
 
 pub async fn models(State(host): State<Shared>, Query(filter): Query<Filter>) -> Reply {
     let host = host.at(filter.directory.as_deref())?;
-    let entries = host
-        .models
-        .entries
-        .iter()
+    let entries = super::connect::ready(&host)
+        .await?
+        .into_iter()
         .filter(|_| {
             filter
                 .types
@@ -66,10 +65,11 @@ pub async fn models(State(host): State<Shared>, Query(filter): Query<Filter>) ->
 
 pub async fn preferred(State(host): State<Shared>, Query(scope): Query<Scope>) -> Reply {
     let host = scope.select(&host)?;
-    let entry = host.models.entries.first().ok_or_else(super::unavailable)?;
-    Ok(Json(
-        json!({"location":{"directory":host.feed.directory},"data":model(&host,entry)?}),
-    ))
+    let mut reply = json!({"location":{"directory":host.feed.directory}});
+    if let Some(entry) = super::connect::ready(&host).await?.first() {
+        reply["data"] = model(&host, entry)?;
+    }
+    Ok(Json(reply))
 }
 
 fn build() -> Value {

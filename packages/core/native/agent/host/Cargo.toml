@@ -1,6 +1,6 @@
 [package]
 name = "arccode-host"
-version = "0.0.68"
+version = "0.0.69"
 edition = "2024"
 publish = false
 license = "MIT"
@@ -24,7 +24,9 @@ getrandom = "0.4"
 hmac = "0.12"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
+ring = "0.17"
 sha2 = "0.10"
+zstd = { version = "0.13", default-features = false }
 similar = "2.7.0"
 subtle = "2.6"
 tokio = { version = "1.55", features = ["rt", "net", "macros", "time", "sync", "fs", "io-util", "process"] }

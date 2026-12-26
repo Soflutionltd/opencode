@@ -145,10 +145,14 @@ pub(super) fn select(models: &Models, requested: Option<Model>) -> Result<&Endpo
 pub async fn text(State(host): State<Shared>, input: Result<Json<Input>, JsonRejection>) -> Reply {
     let Json(input) = input.map_err(|_| invalid())?;
     let models = &host.models;
-    let entry = select(models, input.model)?;
+    let entry = match input.model {
+        None if host.interactive.is_some() => super::connect::preferred(&host).await?,
+        chosen => select(models, chosen)?,
+    };
     let _slot = models.slots.try_acquire().map_err(|_| unavailable())?;
     if let Some(remote) = &entry.remote {
-        let text = remote.text(entry, input.prompt).await?;
+        let access = super::connect::access(&host, entry, remote, None).await?;
+        let text = remote.text(entry, &access, input.prompt).await?;
         return Ok(Json(json!({"data":{"text":text}})));
     }
     let text = local::generate(

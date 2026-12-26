@@ -106,6 +106,7 @@ impl Host {
                 project: key.clone(),
                 projects: Default::default(),
                 auth: self.auth.clone(),
+                accounts: self.accounts.clone(),
                 feed: self.feed.scoped(item.directory),
                 terminals,
                 sources: item.sources,
