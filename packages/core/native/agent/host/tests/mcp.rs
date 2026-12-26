@@ -474,13 +474,13 @@ async fn resources_are_listed_and_read_and_a_refusing_server_says_why() {
     assert_eq!(read["resources"], json!(["My fixture:note://1"]));
     let messages = server.settle("ses_resources").await;
     let shown = |index| {
-        state(&messages, index)["content"][0]["text"]
-            .as_str()
-            .unwrap()
+        // These are for programs, so a note comes first.
+        let content = state(&messages, index)["content"].as_array().unwrap();
+        content.last().unwrap()["text"].as_str().unwrap()
     };
     assert!(shown(1).contains("note://1") && !shown(1).contains("ui://"));
     assert_eq!(shown(2), "[Resource note://1]\na note");
-    assert_eq!(shown(3), "Unknown tool: My_fixture_gone");
+    assert!(shown(3).starts_with("No tool named \"My_fixture_gone\""));
     let servers = server.get("mcp").await;
     let error = |index: usize| servers[index]["status"]["error"].as_str().unwrap();
     assert!(error(0).contains("refused"), "{servers}");

@@ -240,6 +240,8 @@ fn doc(schema: &Value, pad: &str) -> String {
 }
 
 struct Render<'a> {
+    /// On several lines, with the descriptions.
+    pretty: bool,
     known: &'a Definitions,
     depth: usize,
     seen: &'a BTreeSet<String>,
@@ -355,27 +357,48 @@ impl Render<'_> {
         let needed = |name: &str| required.is_some_and(|own| own.contains(&json!(name)));
         let pad = "  ".repeat(self.depth + 1);
         let all = schema["properties"].as_object().into_iter().flatten();
+        let more = &schema["additionalProperties"];
         let mut lines = all
             .map(|(name, own)| {
                 let mark = if needed(name) { "" } else { "?" };
                 let kind = inner.deeper(own);
+                if !self.pretty {
+                    return format!("{}{mark}: {kind}", key(name));
+                }
                 format!("{}{pad}{}{mark}: {kind},", doc(own, &pad), key(name))
             })
             .collect::<Vec<_>>();
-        let more = &schema["additionalProperties"];
         if more.is_object() {
-            lines.push(format!("{pad}[key: string]: {},", inner.deeper(more)));
+            let own = format!("[key: string]: {}", inner.deeper(more));
+            lines.push(if self.pretty {
+                format!("{pad}{own},")
+            } else {
+                own
+            });
         }
         if lines.is_empty() {
             return "{}".into();
+        }
+        if !self.pretty {
+            return format!("{{ {} }}", lines.join("; "));
         }
         format!("{{\n{}\n{}}}", lines.join("\n"), "  ".repeat(self.depth))
     }
 }
 
 pub fn typescript(schema: &Value) -> String {
+    render(schema, true)
+}
+
+/// The same on one line, without descriptions.
+pub fn compact(schema: &Value) -> String {
+    render(schema, false)
+}
+
+fn render(schema: &Value, pretty: bool) -> String {
     let (known, seen) = (&Definitions::new(), &BTreeSet::new());
     Render {
+        pretty,
         known,
         depth: 0,
         seen,

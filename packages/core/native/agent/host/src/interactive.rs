@@ -6,7 +6,7 @@ use super::{
     codemode,
     compaction::{self, Reason},
     extensions::Tools,
-    generate, goals, invalid,
+    generate, goals, inputs, invalid,
     live::{Live, Piece},
     mcp::Offer,
     permissions::Approvals,
@@ -1037,7 +1037,18 @@ async fn run(
         return Err(unavailable());
     }
     if builtin.is_some() {
-        tools.definitions.extend(arccode_tools::definitions());
+        // GPT edits with patches, the others with replacements. Both would only confuse them.
+        let hidden: &[&str] = if patches(&selected.id) {
+            &["edit", "write"]
+        } else {
+            &["patch"]
+        };
+        let own = arccode_tools::definitions().into_iter();
+        let own = own.filter(|tool| {
+            let name = tool["function"]["name"].as_str().unwrap_or_default();
+            !hidden.contains(&name)
+        });
+        tools.definitions.extend(own);
         tools.definitions.push(arccode_tools::shell::definition());
         tools.definitions.push(super::question::definition());
         if host.setup.automations {
@@ -1293,7 +1304,7 @@ async fn run(
         };
         let calls = turn.calls.iter();
         let calls =
-            calls.map(async |call| (call, perform(host, sid, &mid, builtin, &kit, call).await));
+            calls.map(async |call| (call, begin(host, sid, &mid, builtin, &kit, call).await));
         let mut calls = calls.collect::<FuturesUnordered<_>>();
         let mut stopped = None;
         while let Some((call, state)) = calls.next().await {
@@ -1560,6 +1571,63 @@ pub struct Kit<'a> {
     edits: Mutex<()>,
 }
 
+/// As `packages/core/src/tool/model-policy.ts` tells.
+fn patches(model: &str) -> bool {
+    let id = model.to_lowercase();
+    id.contains("gpt-") && !id.contains("oss") && !id.contains("gpt-4")
+}
+
+#[test]
+fn only_recent_gpt_models_edit_with_patches() {
+    assert!(patches("gpt-6.2-sol") && patches("openai/GPT-5"));
+    for other in ["gpt-4.1", "gpt-oss-120b", "claude-opus-5-6", "gemini-3-pro"] {
+        assert!(!patches(other), "{other}");
+    }
+}
+
+impl Kit<'_> {
+    /// Whether a tool is one of this service, whose inputs are checked here. Servers check their own.
+    pub fn owns(&self, name: &str) -> bool {
+        !self.tools.has(name) && !self.offer.has(name)
+    }
+}
+
+/// The recorded state of a call as the model wrote it. What is wrong without a doubt is put right first.
+async fn begin(
+    host: &Shared,
+    sid: &str,
+    mid: &str,
+    builtin: Option<&arccode_tools::Root>,
+    kit: &Kit<'_>,
+    call: &Call,
+) -> Result<Value, Failure> {
+    let Some((name, wanted, expression)) = builtin.and_then(|_| kit.wanted(&call.name)) else {
+        return perform(host, sid, mid, builtin, kit, call).await;
+    };
+    let fixed = Call {
+        id: call.id.clone(),
+        name: name.to_owned(),
+        input: inputs::mend(name, &call.input, wanted),
+    };
+    let own = kit.owns(name) && !super::skills::addressed(&fixed);
+    let checked = if own {
+        inputs::check(name, &fixed.input, wanted, expression.is_some())
+    } else {
+        Ok(())
+    };
+    let mut state = match checked {
+        Ok(()) => perform(host, sid, mid, builtin, kit, &fixed).await?,
+        Err(reason) => skipped(&call.input, &reason),
+    };
+    if expression.is_some() || call.name != name {
+        inputs::noted(
+            &mut state,
+            &inputs::note(&call.name, name, expression.as_deref()),
+        );
+    }
+    Ok(state)
+}
+
 /// The recorded state of one call. An error ends the execution.
 pub async fn perform(
     host: &Shared,
@@ -1602,12 +1670,11 @@ pub async fn perform(
             return super::peers::execute(host, sid, mid, call).await;
         }
         // These come and go, so one that is not offered now is unknown.
-        let mut offered = tools.definitions.iter();
-        let offered = offered.any(|tool| tool["function"]["name"] == *call.name);
-        if studio::named(&call.name) && offered {
+        let offered = || kit.wanted(&call.name).is_some();
+        if studio::named(&call.name) && offered() {
             return studio::execute(host, sid, mid, call).await;
         }
-        if super::browser::tools::named(&call.name) && offered {
+        if super::browser::tools::named(&call.name) && offered() {
             return super::browser::tools::execute(host, sid, mid, call).await;
         }
         if call.name == super::agents::NAME {
@@ -1618,7 +1685,10 @@ pub async fn perform(
         }
         // A server can take a tool away between two calls.
         if !tools.has(&call.name) {
-            let reason = format!("Unknown tool: {}", call.name);
+            let reason = format!(
+                "No tool named \"{}\" is currently available. Please use a tool from the available tool list.",
+                call.name
+            );
             return Ok(skipped(&call.input, &reason));
         }
     }

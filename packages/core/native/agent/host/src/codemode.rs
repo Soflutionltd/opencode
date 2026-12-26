@@ -4,7 +4,7 @@
 use super::{
     Failure, Shared,
     access::Access,
-    automations, browser,
+    automations, browser, inputs,
     interactive::{Call, Kit, perform, skipped},
     live,
     mcp::{self, Offer},
@@ -23,7 +23,7 @@ use tokio::{
 
 pub mod catalog;
 pub mod fetch;
-mod schema;
+pub mod schema;
 mod search;
 
 pub const NAME: &str = "execute";
@@ -621,7 +621,21 @@ pub async fn execute(
                     continue;
                 };
                 let row = Some(rows.start(&path, &input));
-                let input = if input.is_null() { json!({}) } else { input };
+                let wanted = kit.wanted(&name);
+                let mut input = match wanted {
+                    Some((_, wanted, _)) => inputs::mend(&name, &input, wanted),
+                    None => input,
+                };
+                if let Some((_, wanted, _)) = wanted.filter(|_| kit.owns(&name))
+                    && let Err(reason) = inputs::check(&name, &input, wanted, true)
+                {
+                    program.answer(id, Err(reason.into()));
+                    rows.end(row, false);
+                    continue;
+                }
+                if input.is_null() {
+                    input = json!({});
+                }
                 // Its approvals show on the program's own call.
                 let inner = Call {
                     id: call.id.clone(),
@@ -699,6 +713,23 @@ fn name(kit: &Kit<'_>, inventory: &Inventory, path: &str) -> Option<String> {
     let joined = path.replacen('.', "_", 1);
     let own = direct.find(|own| (*own == path || *own == joined) && *own != NAME)?;
     Some(own.to_owned())
+}
+
+impl Kit<'_> {
+    /// The tool a model names at the top level, with how programs write it when only they can call it.
+    pub fn wanted(&self, called: &str) -> Option<(&str, &Value, Option<String>)> {
+        let direct = |name: &str| {
+            let mut all = self.tools.definitions.iter().map(|tool| &tool["function"]);
+            let own = all.find(|own| own["name"] == *name)?;
+            Some((own["name"].as_str()?, &own["parameters"], None))
+        };
+        let own = direct(called).or_else(|| direct(inputs::alias(called)?));
+        own.or_else(|| {
+            let mut items = self.inventory?.items.iter();
+            let own = items.find(|own| own.id == called || own.path == called)?;
+            Some((&*own.id, &own.input, Some(expression(&own.path))))
+        })
+    }
 }
 
 /// How a program knows a tool.

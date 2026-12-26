@@ -2,6 +2,10 @@
 
 Release notes for OpenCode V2, newest first.
 
+## Soflution Desktop 0.0.106 (2026-12-26)
+
+- The Rust service repairs small mistakes in the calls of models, such as a number written as text or the name of a tool from another program, and says exactly what is wrong with the others. GPT models get the patch tool alone, and the others edit and write. The installed app still uses the main server.
+
 ## Soflution Desktop 0.0.105 (2026-12-26)
 
 - The Rust service classifies content and makes images and videos beside the conversation, and goes on waiting for a video after a restart. The free models of OpenCode work without an account, and paid ones are no longer shown as free. Agents that cannot run programs can use the browser. The installed app still uses the main server.

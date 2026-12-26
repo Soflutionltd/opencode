@@ -9,7 +9,7 @@ use super::{
     automations::main,
     builtin::{Halt, approve},
     codemode::Item,
-    edits, files,
+    edits, files, inputs,
     interactive::{self, Call, skipped},
     studio, unavailable,
 };
@@ -228,95 +228,35 @@ pub fn definitions() -> Vec<Value> {
     tools.collect()
 }
 
-/// What is wrong with a field, if anything.
-fn wrong(wanted: &Value, given: &Value) -> Option<String> {
-    if let Some(known) = wanted["enum"].as_array() {
-        let names = known.iter().map(Value::to_string).collect::<Vec<_>>();
-        return (!known.contains(given)).then(|| format!("Expected {}", names.join(" | ")));
-    }
-    let kind = wanted["type"].as_str().unwrap_or_default();
-    let fits = match kind {
-        "string" => given.is_string(),
-        "boolean" => given.is_boolean(),
-        _ => given.as_f64().is_some_and(|own| own.fract() == 0.0),
-    };
-    if !fits {
-        return Some(format!("Expected {kind}"));
-    }
-    if let Some(text) = given.as_str() {
-        if let Some(start) = wanted["pattern"].as_str().map(|own| &own[1..])
-            && !text.starts_with(start)
-        {
-            return Some(format!("Expected a string starting with \"{start}\""));
-        }
-        let short = wanted["minLength"].is_u64() && text.is_empty();
-        return short.then(|| "Expected a value with a length of at least 1".into());
-    }
-    let (value, least) = (given.as_f64()?, wanted["minimum"].as_f64()?);
-    match wanted["maximum"].as_f64() {
-        Some(most) if value < least || value > most => {
-            Some(format!("Expected a value between {least} and {most}"))
-        }
-        None if value < least => Some(format!("Expected a value greater than or equal to {least}")),
-        _ => None,
-    }
-}
-
-/// What a tool is given, checked. Fields it does not know are left out.
+/// What a tool is given, once more after its texts are trimmed: other projects are told the message itself.
 fn read<T: DeserializeOwned>(call: &Call) -> Result<T, Halt> {
     let tools = all();
     let own = tools.iter().find(|own| direct(own.path) == call.name);
     let own = own.ok_or_else(unavailable)?;
-    let given = &call.input;
-    let (mut kept, mut issues, mut signature) = (json!({}), Vec::new(), Vec::new());
-    if !given.is_object() && !given.is_null() {
-        issues.push("- root: Expected object".into());
-    }
-    let known = own.input["properties"].as_object();
-    for (name, wanted) in known.into_iter().flatten() {
-        let needed = own.input["required"].as_array();
-        let needed = needed.is_some_and(|all| all.iter().any(|own| own == name));
-        let kind = match wanted["enum"].as_array() {
-            Some(names) => names.iter().map(Value::to_string).collect::<Vec<_>>(),
-            None => vec![
-                wanted["type"]
-                    .as_str()
-                    .unwrap_or_default()
-                    .replace("integer", "number"),
-            ],
-        };
-        let mark = if needed { "" } else { "?" };
-        signature.push(format!("{name}{mark}: {}", kind.join(" | ")));
-        let mut value = given[name].clone();
-        // Other projects are told the message itself.
-        if own.path.starts_with("project.")
-            && let Some(text) = value.as_str()
+    let mut given = call.input.clone();
+    let mut wanted = own.input.clone();
+    if own.path.starts_with("project.") {
+        for field in wanted["properties"].as_object_mut().into_iter().flatten() {
+            field.1["minLength"] = json!(1);
+        }
+        for value in given
+            .as_object_mut()
+            .into_iter()
+            .flat_map(|own| own.values_mut())
         {
-            value = text.trim().into();
-        }
-        let short = own.path.starts_with("project.") && value == "";
-        let issue = match value {
-            Value::Null if needed => Some("Missing key".into()),
-            // Models fill in fields they do not use.
-            Value::Null => None,
-            _ if short => Some("Expected a value with a length of at least 1".into()),
-            _ => wrong(wanted, &value),
-        };
-        if let Some(issue) = issue {
-            issues.push(format!("- {name}: {issue}"));
-        } else if !value.is_null() {
-            kept[name] = value;
+            if let Some(text) = value.as_str().map(str::trim) {
+                *value = text.into();
+            }
         }
     }
-    if issues.is_empty() {
-        return T::deserialize(kept).map_err(|error| Halt::Refused(error.to_string()));
+    if let Some(fields) = given.as_object_mut() {
+        fields.retain(|_, value| !value.is_null());
     }
-    Err(Halt::Refused(format!(
-        "Invalid arguments for tool \"{}\":\n{}\n\nExpected input: {{ {} }}\n\nArguments provided:\n{given:#}\n\nUpdate the arguments and call the tool again.",
-        call.name,
-        issues.join("\n"),
-        signature.join("; ")
-    )))
+    if given.is_null() {
+        given = json!({});
+    }
+    inputs::check(&call.name, &given, &wanted, true).map_err(Halt::Refused)?;
+    T::deserialize(given).map_err(|error| Halt::Refused(error.to_string()))
 }
 
 fn refused<T>(reason: impl Into<String>) -> Result<T, Halt> {

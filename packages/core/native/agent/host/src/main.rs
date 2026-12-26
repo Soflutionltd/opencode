@@ -28,6 +28,7 @@ mod generate;
 mod goals;
 mod guidance;
 mod identity;
+mod inputs;
 mod interactive;
 mod jobs;
 mod live;

@@ -667,8 +667,8 @@ async fn built_in_tools_ask_before_changes_and_survive_mistakes() {
     assert_eq!(
         names,
         [
-            "read", "glob", "grep", "write", "edit", "patch", "shell", "question", "execute",
-            "skill", "subagent"
+            "read", "glob", "grep", "write", "edit", "shell", "question", "execute", "skill",
+            "subagent"
         ]
     );
 
@@ -4753,4 +4753,64 @@ async fn images_and_videos_are_made_beside_the_conversation() {
     assert_eq!(messages.matches("Saved video").count(), 1);
     drop(server);
     task.abort();
+}
+
+#[tokio::test]
+async fn calls_with_small_mistakes_run_and_the_others_say_what_was_expected() {
+    let mut fixture = scripted_project().await;
+    let settings = fixture.home.join("settings");
+    std::fs::create_dir(&settings).unwrap();
+    let options =
+        json!({"snapshot":false,"permissions":[{"action":"*","resource":"*","effect":"allow"}]});
+    std::fs::write(settings.join("opencode.json"), options.to_string()).unwrap();
+    fixture.config["interactive"]["config"] = json!({"directory":settings});
+    std::fs::create_dir(fixture.project.join("sub")).unwrap();
+    std::fs::write(fixture.project.join("sub/a.txt"), "one\ntwo\nthree").unwrap();
+    let server = Server::open(&fixture.home, &fixture.config);
+    fixture.run(vec![
+        (
+            "bash",
+            json!({"command":"pwd","cwd":"sub","timeout":"5000"}),
+        ),
+        ("read", json!("{\"path\":\"sub/a.txt\",\"limit\":\"1\"}")),
+        ("read", json!({"limit":1})),
+        ("opencode_models", json!({"limit":"500"})),
+        ("opencode.models", json!({"type":"video"})),
+        ("nothing", json!({})),
+    ]);
+    server.prompt("ses_slips", "go").await;
+    let messages = server.settle("ses_slips").await;
+    let calls = messages.as_array().unwrap().iter();
+    let calls = calls.filter(|own| own["type"] == "assistant");
+    let calls = calls.flat_map(|own| own["content"].as_array().unwrap());
+    let calls = calls.filter(|part| part["type"] == "tool");
+    let texts = calls.map(|part| {
+        let content = part["state"]["content"].as_array().unwrap().iter();
+        content
+            .map(|own| own["text"].as_str().unwrap())
+            .collect::<Vec<_>>()
+            .join("\n")
+    });
+    let texts = texts.collect::<Vec<_>>();
+    assert!(texts[0].contains("There is no \"bash\" tool, so this ran as \"shell\""));
+    assert!(texts[0].contains("/sub\n"), "{}", texts[0]);
+    assert!(
+        texts[1].contains("1: one") && !texts[1].contains("two"),
+        "{}",
+        texts[1]
+    );
+    assert!(texts[2].starts_with("Invalid arguments for tool \"read\":\n- path: Missing key\n"));
+    assert!(texts[3].contains("- limit: Expected a value between 1 and 100"));
+    assert!(
+        texts[3].contains("Expected input: { query?: string;"),
+        "{}",
+        texts[3]
+    );
+    assert!(
+        texts[4].contains("as tools.opencode.models(input)"),
+        "{}",
+        texts[4]
+    );
+    assert!(texts[4].contains("\"total\":0"), "{}", texts[4]);
+    assert!(texts[5].starts_with("No tool named \"nothing\""));
 }

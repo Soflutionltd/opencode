@@ -1083,6 +1083,12 @@ impl Offer {
         definitions
     }
 
+    /// Whether a server gives this tool.
+    pub fn has(&self, name: &str) -> bool {
+        let mut tools = self.tools.iter();
+        tools.any(|(_, tools, index)| tools[*index].definition["function"]["name"] == *name)
+    }
+
     /// Those programs call.
     pub fn items(&self) -> Vec<Item> {
         let tools = self.tools.iter();

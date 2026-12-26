@@ -789,6 +789,16 @@ These clients and streaming models do not receive extension tools, even
 when a non-streaming loopback model uses them in the same profile. The stateless generation endpoint
 supports loopback ports and direct provider connections.
 
+### Calls with mistakes
+
+What a model gives to a tool is compared with its schema, as on the main server. Where the schema leaves no doubt the
+input is repaired: numbers and booleans written as text, lists and objects written as JSON, a value alone where a list
+is wanted, empty fields and fields that do not exist. A call of `bash` runs `shell`, and a tool only programs can call
+runs when it is called directly. The result then says how to call it next time. What cannot be repaired is refused with
+each problem, and programs also get the type that was expected. MCP servers check their own inputs.
+
+GPT-5 and later models are offered `patch`, the others `edit` and `write`.
+
 ### Direct provider connections
 
 Replace `port` with `remote: { api, baseURL?, apiKey }` to call a provider
