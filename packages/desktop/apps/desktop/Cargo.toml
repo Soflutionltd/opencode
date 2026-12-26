@@ -1,6 +1,6 @@
 [package]
 name = "opencode-desktop"
-version = "0.0.62"
+version = "0.0.63"
 description = "OpenCode (Rune), the native Rune desktop client for OpenCode"
 edition.workspace = true
 license.workspace = true
@@ -177,6 +177,7 @@ browser-pane = { path = "../../crates/browser-pane", features = ["engine"] }
 # `RUNE_GPU_BACKEND=wgpu` stays available without a rebuild.
 rune = { workspace = true, features = ["metal-backend", "metal-wgsl-compiler", "ogg-audio", "wgpu-metal-fallback"] }
 libc = "0.2"
+window-capture-macos = { path = "../../crates/window-capture-macos" }
 
 [target.'cfg(target_os = "linux")'.dependencies]
 browser-pane = { path = "../../crates/browser-pane", features = ["engine"] }

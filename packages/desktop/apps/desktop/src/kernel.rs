@@ -405,6 +405,7 @@ fn register_core_systems(b: &mut KernelBuilder<App>) {
     crate::view::arc::access::register(b);
     crate::view::arc::guide::register(b);
     crate::view::arc::chat::register(b);
+    crate::view::arc::capture::register(b);
     b.schedule(stage::REACT_SHELL, "arc.restore_policy", |s, _, _| crate::view::arc::access::restore(s));
     b.schedule(stage::REACT_SHELL, "arc.resume", |s, _, tx| crate::view::arc::resume::load(s, tx));
     b.register_slot(&WORKING_STAMP);

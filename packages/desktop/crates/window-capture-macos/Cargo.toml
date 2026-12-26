@@ -1,0 +1,14 @@
+[package]
+name = "window-capture-macos"
+version = "0.0.1"
+description = "Captures the frontmost window of another macOS app: its image and the text it exposes to assistive technologies"
+edition.workspace = true
+license.workspace = true
+publish = false
+
+[target.'cfg(target_os = "macos")'.dependencies]
+core-foundation = "0.10"
+
+[lints.rust]
+unsafe_op_in_unsafe_fn = "deny"
+unused_must_use = "deny"

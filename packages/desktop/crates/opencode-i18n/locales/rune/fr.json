@@ -49,6 +49,8 @@
   "rune.arc.freeReset": "Réinitialisation gratuite disponible",
   "rune.arc.freeResetUntil": "À utiliser avant le {{time}}.",
   "rune.arc.freeResetUse": "Ouvrir pour réinitialiser",
+  "rune.arc.capture": "Joindre la fenêtre d’une autre app",
+  "rune.arc.captureAbout": "Ajoute à votre message la fenêtre au premier plan, avec son image et son texte",
   "rune.arc.ask": "Demander l’approbation",
   "rune.arc.auto": "Approbation automatique",
   "rune.arc.access": "Autorisations",

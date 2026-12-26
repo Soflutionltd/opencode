@@ -49,6 +49,8 @@
   "rune.arc.freeReset": "Free limit reset available",
   "rune.arc.freeResetUntil": "Use it before {{time}}.",
   "rune.arc.freeResetUse": "Open to reset for free",
+  "rune.arc.capture": "Attach another app’s window",
+  "rune.arc.captureAbout": "Adds the window in front to your message, with its image and text",
   "rune.arc.ask": "Ask for approval",
   "rune.arc.auto": "Auto-approve",
   "rune.arc.access": "Approvals",

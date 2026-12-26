@@ -78,6 +78,7 @@ members = [
     "crates/update-delta",
     "crates/ureq-web",
     "crates/win-install",
+    "crates/window-capture-macos",
 ]
 exclude = ["apps/browser-engine", "apps/office-engine", "crates/office-preview", "tools/terminal-wasm"]
 

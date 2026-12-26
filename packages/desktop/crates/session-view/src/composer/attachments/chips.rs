@@ -39,6 +39,7 @@ mod ops {
 
     pub(super) trait ChipsOps: 'static {
         fn quote_chips(&self, p: &Pal) -> Vec<El>;
+        fn own_chip(&self, p: &Pal, file: &Attachment) -> Option<Option<El>>;
         fn attachments(&self) -> &[Attachment];
         fn path_attachments(&self) -> &[PathAttachment];
         fn uploading(&self) -> Vec<(String, String, u32)>;
@@ -59,6 +60,7 @@ mod ops {
 
     impl<S: ComposerHost> ChipsOps for S {
         fn quote_chips(&self, p: &Pal) -> Vec<El> { <S as ComposerHost>::composer_quote_chips(self, p) }
+        fn own_chip(&self, p: &Pal, file: &Attachment) -> Option<Option<El>> { <S as ComposerHost>::composer_own_chip(self, p, file) }
         fn attachments(&self) -> &[Attachment] { <S as ComposerHost>::composer_attachments(self) }
         fn path_attachments(&self) -> &[PathAttachment] { <S as ComposerHost>::composer_path_attachments(self) }
         fn uploading(&self) -> Vec<(String, String, u32)> { <S as ComposerHost>::composer_uploading(self) }
@@ -140,6 +142,10 @@ fn chips_inner(s: &dyn ops::ChipsOps, p: &Pal) -> Option<El> {
         .child_exit(Transition::none())
         .children(quotes);
     for f in files {
+        if let Some(own) = s.own_chip(p, f) {
+            r = r.children(own);
+            continue;
+        }
         let id = identity(f);
         let att_key = opencode_kit::prompt::inline_attachment_key(f);
         let active = active_att.as_deref() == Some(att_key.as_str());

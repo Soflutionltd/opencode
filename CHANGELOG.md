@@ -2,6 +2,10 @@
 
 Release notes for OpenCode V2, newest first.
 
+## Soflution Desktop 0.0.63 (2026-12-26)
+
+- Attach the window of another app to a message with Control+Option+C on macOS: its image, and the text the app exposes. Nothing is sent before Send, and the keys can be changed in Settings > Shortcuts.
+
 ## Soflution Desktop 0.0.62 (2026-12-26)
 
 - Resume a conversation automatically once the usage limit that stopped it resets. A bar over the composer shows when, with Cancel and Resume. The wait survives an app restart, ends if the conversation continues another way, and stops after five resumes in a row that hit a limit.

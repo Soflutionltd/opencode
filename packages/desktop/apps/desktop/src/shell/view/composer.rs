@@ -376,6 +376,7 @@ impl ComposerHost for App {
         let files = &mut self.composer_ext.attach.files;
         if let Some(index) = files.iter().position(|f| crate::attachments::identity(f) == id) {
             let file = files.remove(index);
+            super::arc::capture::on_removed(files, &file);
             crate::attachments::undo::remove(self, index, crate::attachments::undo::File::Inline(file));
         }
     }
@@ -529,6 +530,9 @@ impl ComposerHost for App {
             chips.extend(crate::add_selection::chips(self, p));
         }
         chips
+    }
+    fn composer_own_chip(&self, p: &Pal, file: &Attachment) -> Option<Option<El>> {
+        super::arc::capture::chip(self, p, &attach_queue(self).files, file)
     }
     fn composer_has_extra_payload(&self) -> bool {
         self.kernel.slots.get(&crate::quote::QUOTE).any()

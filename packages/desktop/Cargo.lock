@@ -1000,7 +1000,7 @@ dependencies = [
 
 [[package]]
 name = "opencode-desktop"
-version = "0.0.62"
+version = "0.0.63"
 dependencies = [
  "arc-settings-macos",
  "base64",
@@ -1098,6 +1098,7 @@ dependencies = [
  "wasm-bindgen-futures",
  "web-sys",
  "win-install",
+ "window-capture-macos",
  "windows-sys 0.61.2",
 ]
 
@@ -4265,6 +4266,13 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "c2a7b1c03c876122aa43f3020e6c3c3ee5c05081c9a00739faf7503aeba10d22"
 dependencies = [
  "windows-sys 0.52.0",
+]
+
+[[package]]
+name = "window-capture-macos"
+version = "0.0.1"
+dependencies = [
+ "core-foundation",
 ]
 
 [[package]]

@@ -519,6 +519,9 @@ pub trait ComposerHost: TimelineHost {
     /// The upload card's cancel.
     fn composer_cancel_upload(&mut self, _id: &str) {}
     fn composer_quote_chips(&self, _p: &Pal) -> Vec<El> { Vec::new() }
+    /// The chip the host draws itself for `file`: `Some(None)` when another chip already stands for
+    /// it, `None` for the usual one.
+    fn composer_own_chip(&self, _p: &Pal, _file: &Attachment) -> Option<Option<El>> { None }
     fn composer_has_extra_payload(&self) -> bool { false }
 
     /// The key of the suggestion row the composer's popover highlights (`@`, `/`), which the
