@@ -5,6 +5,7 @@ use super::{
     access::{Wanted, access},
     agents::{self, Agent},
     builtin::{self, Halt},
+    codemode::Item,
     config::Mode,
     failure,
     interactive::{self, Call, skipped},
@@ -1122,11 +1123,52 @@ struct Named {
 /// The recorded state of a call. An error ends the execution.
 pub async fn execute(host: &Shared, sid: &str, mid: &str, call: &Call) -> Result<Value, Failure> {
     match manage(host, sid, mid, call).await {
-        Ok(text) => Ok(json!({"status":"completed","input":call.input,
+        Ok((text, _)) => Ok(json!({"status":"completed","input":call.input,
             "content":[{"type":"text","text":text}]})),
         Err(Stop::Ended(failure)) if failure.0 != StatusCode::NOT_FOUND => Err(failure),
         Err(stop) => Ok(skipped(&call.input, &stop.reason())),
     }
+}
+
+/// What a program gets from one of them.
+pub async fn nested(host: &Shared, sid: &str, mid: &str, call: &Call) -> Result<Value, String> {
+    let done = manage(host, sid, mid, call).await;
+    done.map(|(_, value)| value).map_err(|stop| stop.reason())
+}
+
+pub const ABOUT: &str = "Schedule recurring or one-off jobs (cron jobs, timers, reminders). Each one runs a prompt or a shell command at a time, every interval or on a cron. Use these when the user asks you to schedule, remind, repeat or check back on something, instead of waiting, sleeping or polling.";
+
+/// The same tools for programs.
+pub fn items() -> Vec<Item> {
+    let text = || json!({"type":"string"});
+    let view = json!({"type":"object","required":["id","name","status","trigger","action","tz"],"properties":{
+        "id":text(),"name":text(),"status":text(),"tz":text(),"sessionID":text(),
+        "trigger":{"type":"object"},"action":{"type":"object"},"nextDueAt":text(),"expires":text(),
+        "timeout":text(),"runCount":{"type":"number"},"lastRunAt":text(),"lastOutcome":text(),"lastOutput":text()}});
+    let tools = definitions().into_iter().map(|tool| {
+        let own = &tool["function"];
+        let text = |key: &str| own[key].as_str().unwrap_or_default().to_owned();
+        let id = text("name");
+        let verb = id.strip_prefix(PREFIX).unwrap_or(&id).to_owned();
+        let output = match verb.as_str() {
+            "list" => json!({"type":"object","required":["now","automations"],
+                "properties":{"now":{"type":"string"},"automations":{"type":"array","items":view}}}),
+            "delete" => json!({"type":"object","required":["id","removed"],
+                "properties":{"id":{"type":"string"},"removed":{"type":"boolean"}}}),
+            _ => view.clone(),
+        };
+        Item {
+            path: format!("automation.{verb}"),
+            description: text("description").replace(PREFIX, "automation."),
+            input: serde_json::from_str(&own["parameters"].to_string().replace(PREFIX, "automation."))
+                .unwrap_or_else(|_| own["parameters"].clone()),
+            output,
+            id,
+            pinned: false,
+            order: 0,
+        }
+    });
+    tools.collect()
 }
 
 fn input<T: for<'de> Deserialize<'de>>(call: &Call) -> Result<T, Stop> {
@@ -1138,7 +1180,7 @@ fn input<T: for<'de> Deserialize<'de>>(call: &Call) -> Result<T, Stop> {
     T::deserialize(given).map_err(|error| wrong(format!("Invalid tool input: {error}")))
 }
 
-async fn manage(host: &Shared, sid: &str, mid: &str, call: &Call) -> Result<String, Stop> {
+async fn manage(host: &Shared, sid: &str, mid: &str, call: &Call) -> Result<(String, Value), Stop> {
     if !host.setup.automations {
         return Err(Stop::Disabled);
     }
@@ -1151,18 +1193,20 @@ async fn manage(host: &Shared, sid: &str, mid: &str, call: &Call) -> Result<Stri
             changes: input(call)?,
         };
         let own = create(&main, input, Some((mid, call))).await?;
-        return Ok(format!("Created: {}", summary(&own)));
+        return Ok((format!("Created: {}", summary(&own)), view(&own)));
     }
     if verb == "list" {
         let all = main.read(|db| db.automations().map_err(|_| unavailable()));
         let all = all.await?;
         let all = all.iter().filter(|own| own.project == host.project);
-        let mut lines = vec![format!("Now: {}", schedule::iso(now()))];
+        let now = schedule::iso(now());
+        let value = json!({"now":now,"automations":all.clone().map(view).collect::<Vec<_>>()});
+        let mut lines = vec![format!("Now: {now}")];
         lines.extend(all.map(summary));
         if lines.len() == 1 {
             lines.push("No automations.".into());
         }
-        return Ok(lines.join("\n"));
+        return Ok((lines.join("\n"), value));
     }
     let Named { id } = input(call)?;
     let own = find(&main, &id).await?;
@@ -1179,10 +1223,26 @@ async fn manage(host: &Shared, sid: &str, mid: &str, call: &Call) -> Result<Stri
         "resume" => ("Resumed", resume(&main, &id).await?),
         _ => {
             discard(&main, &id).await?;
-            return Ok(format!("Deleted automation {id}."));
+            let value = json!({"id":id,"removed":true});
+            return Ok((format!("Deleted automation {id}."), value));
         }
     };
-    Ok(format!("{done}: {}", summary(&own)))
+    Ok((format!("{done}: {}", summary(&own)), view(&own)))
+}
+
+const TIMES: [&str; 3] = ["expires", "nextDueAt", "lastRunAt"];
+
+/// An automation as programs read it, with times in its own zone.
+fn view(own: &Automation) -> Value {
+    let mut view = own.describe(false);
+    if let Some(fields) = view.as_object_mut() {
+        for (name, value) in fields {
+            if let Some(at) = value.as_i64().filter(|_| TIMES.contains(&name.as_str())) {
+                *value = json!(schedule::shown(at, &own.tz));
+            }
+        }
+    }
+    view
 }
 
 /// One line about an automation, with times in its own zone.

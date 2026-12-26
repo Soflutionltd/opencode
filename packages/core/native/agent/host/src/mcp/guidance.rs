@@ -10,7 +10,14 @@ fn entries(servers: &[&Value]) -> String {
         let lines = text.split('\n').map(|line| format!("    {line}"));
         let lines = lines.collect::<Vec<_>>().join("\n");
         let name = server["server"].as_str().unwrap_or_default();
-        format!("  <server name=\"{name}\">\n{lines}\n  </server>")
+        let mut through = String::new();
+        if server["codemode"] != false {
+            let tools = Value::from(super::plain(name));
+            through = format!(
+                "    Use tools from this server through `execute` under `tools[{tools}]`.\n"
+            );
+        }
+        format!("  <server name=\"{name}\">\n{through}{lines}\n  </server>")
     });
     servers.collect::<Vec<_>>().join("\n")
 }
@@ -40,7 +47,8 @@ mod tests {
 
     #[test]
     fn only_what_changed_is_told_again() {
-        let server = |name: &str, text: &str| json!({"server":name,"instructions":text});
+        let server =
+            |name: &str, text: &str| json!({"server":name,"instructions":text,"codemode":false});
         let before = json!([server("a", "one"), server("b", "two\nlines")]);
         assert_eq!(
             LISTING.render(None, Some(&before)).unwrap(),

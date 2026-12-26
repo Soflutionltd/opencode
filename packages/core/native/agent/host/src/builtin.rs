@@ -50,6 +50,14 @@ pub enum Halt {
     /// Ends the execution.
     Ended(Failure),
 }
+impl Halt {
+    pub fn reason(self) -> String {
+        match self {
+            Self::Refused(reason) => reason,
+            Self::Ended(failure) => super::codemode::reason(&failure),
+        }
+    }
+}
 impl From<Failure> for Halt {
     fn from(failure: Failure) -> Self {
         Self::Ended(failure)

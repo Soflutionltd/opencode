@@ -2,6 +2,7 @@
 //! Behaves as `packages/core/src/mcp` does.
 use super::{
     Failure, Host, Reply, Shared,
+    codemode::{Inventory, Item},
     events::Feed,
     failure,
     forms::Forms,
@@ -45,7 +46,7 @@ pub mod oauth;
 mod run;
 pub mod skills;
 mod web;
-pub use run::execute;
+pub use run::{execute, nested};
 
 /// How long a model call may wait for a server that is still connecting, counted from when it began.
 const PATIENCE: Duration = Duration::from_secs(2);
@@ -79,7 +80,6 @@ impl Timeouts {
     }
 }
 
-/// Fields of the main server's configuration that change nothing here, such as `codemode`, are accepted.
 #[derive(Deserialize, Clone)]
 #[serde(tag = "type", rename_all = "lowercase")]
 pub enum Config {
@@ -90,6 +90,8 @@ pub enum Config {
         environment: BTreeMap<String, String>,
         #[serde(default)]
         disabled: bool,
+        /// Whether its tools are offered through `execute`, as they are unless this says no.
+        codemode: Option<bool>,
         #[serde(default)]
         timeout: Timeouts,
         protocol: Option<Protocol>,
@@ -100,7 +102,6 @@ pub enum Config {
         headers: HashMap<String, String>,
         oauth: Option<Accounts>,
         identity: Option<String>,
-        /// Whether the main server may offer its tools through code. This service offers them plainly.
         codemode: Option<bool>,
         #[serde(default)]
         disabled: bool,
@@ -122,6 +123,22 @@ impl Config {
     pub fn disabled(&self) -> bool {
         match self {
             Self::Local { disabled, .. } | Self::Remote { disabled, .. } => *disabled,
+        }
+    }
+
+    fn coded(&self) -> bool {
+        match self {
+            Self::Local {
+                codemode, command, ..
+            } => codemode.unwrap_or_else(|| {
+                // This one runs programs itself.
+                !command.starts_with(&["executor".into(), "mcp".into()])
+            }),
+            Self::Remote { codemode, url, .. } => codemode.unwrap_or_else(|| {
+                let own = url.strip_prefix("https://executor.sh/");
+                let own = own.and_then(|own| own.trim_end_matches('/').strip_suffix("/mcp"));
+                own.is_none_or(|own| own.is_empty() || own.contains('/'))
+            }),
         }
     }
 }
@@ -158,6 +175,8 @@ pub struct Tool {
     /// The name the server knows.
     own: String,
     definition: Value,
+    /// What it says it returns.
+    output: Option<Value>,
 }
 
 #[derive(Clone)]
@@ -185,6 +204,8 @@ struct State {
     /// The last list. It outlives a lost connection, which the next call restores.
     tools: Option<Arc<Vec<Tool>>>,
     instructions: Option<String>,
+    /// Whether it has resources to read.
+    resources: bool,
     /// The last list, kept as the tools are. Nothing until there was one.
     skills: Option<Vec<Arc<Served>>>,
     /// Prompts, which are commands for the user.
@@ -200,6 +221,7 @@ impl State {
     fn forget(&mut self) {
         self.tools = None;
         self.instructions = None;
+        self.resources = false;
         self.skills = None;
         self.confirmed.clear();
         self.prompts.clear();
@@ -267,6 +289,7 @@ impl Server {
                 retry: None,
                 tools: None,
                 instructions: None,
+                resources: false,
                 skills: None,
                 confirmed: vec![],
                 prompts: vec![],
@@ -363,6 +386,20 @@ fn plain(name: &str) -> String {
         .collect()
 }
 
+fn item(path: String, definition: &Value, output: Value) -> Item {
+    let own = &definition["function"];
+    let text = |key: &str| own[key].as_str().unwrap_or_default().to_owned();
+    Item {
+        path,
+        id: text("name"),
+        description: text("description"),
+        input: own["parameters"].clone(),
+        output,
+        pinned: false,
+        order: 0,
+    }
+}
+
 /// A listed tool as providers accept it, or nothing when it cannot be offered.
 fn tool(server: &str, listed: &Value) -> Option<Tool> {
     let own = listed["name"].as_str().filter(|name| !name.is_empty())?;
@@ -390,6 +427,10 @@ fn tool(server: &str, listed: &Value) -> Option<Tool> {
             "description":listed["description"].as_str().unwrap_or_default(),"parameters":schema}}),
         own: own.into(),
         name,
+        output: listed
+            .get("outputSchema")
+            .filter(|own| own.is_object())
+            .cloned(),
     })
 }
 
@@ -612,6 +653,7 @@ impl Servers {
                 let client = Arc::new(client);
                 server.state.send_modify(|state| {
                     state.instructions = client.instructions.clone();
+                    state.resources = client.resources;
                     state.tools = Some(Arc::new(tools));
                     if !client.skills {
                         state.skills = Some(vec![]);
@@ -892,13 +934,20 @@ impl Servers {
     pub fn offer(&self, taken: &[&str]) -> Offer {
         let (mut names, mut tools, mut resources) = (BTreeSet::new(), Vec::new(), false);
         // The tool of a client goes before one of the same name.
+        let mut coded = BTreeSet::new();
         let clients = self.clients.offered().into_iter();
         let mut offered = clients
             .map(|client| (client.server, client.tools))
             .collect::<Vec<_>>();
+        coded.extend(offered.iter().map(|(server, _)| server.clone()));
         for server in self.all() {
-            resources |= server.client().is_some_and(|client| client.resources);
-            let listed = server.state.borrow().tools.clone();
+            let state = server.state.borrow();
+            resources |= state.resources && !matches!(state.phase, Phase::Disabled);
+            let listed = state.tools.clone();
+            drop(state);
+            if server.config.coded() {
+                coded.insert(server.name.clone());
+            }
             offered.extend(listed.map(|listed| (server.name.clone(), listed)));
         }
         offered.sort_by_cached_key(|(server, _)| (server.to_lowercase(), server.clone()));
@@ -914,14 +963,23 @@ impl Servers {
                 }
             }
         }
-        Offer { tools, resources }
+        Offer {
+            tools,
+            resources,
+            coded,
+        }
     }
 
     /// The instructions of the servers a model can reach.
-    pub fn guidance(&self) -> Seen {
+    pub fn guidance(&self, inventory: Option<&Inventory>) -> Seen {
         let clients = self.clients.offered();
-        let own =
-            |name: &str, text: &str| json!({"server":name,"instructions":text,"codemode":false});
+        let own = |name: &str, text: &str| {
+            let mut own = json!({"server":name,"instructions":text});
+            if !inventory.is_some_and(|all| all.covers(&plain(name))) {
+                own["codemode"] = json!(false);
+            }
+            own
+        };
         let mut shown = clients
             .iter()
             .filter(|client| !client.tools.is_empty())
@@ -1007,18 +1065,43 @@ impl Servers {
 pub struct Offer {
     tools: Vec<(String, Arc<Vec<Tool>>, usize)>,
     resources: bool,
+    /// The servers whose tools go through `execute`.
+    coded: BTreeSet<String>,
 }
 
 impl Offer {
-    pub fn definitions(&self) -> Vec<Value> {
+    /// Those called directly: all of them without `execute`.
+    pub fn definitions(&self, execute: bool) -> Vec<Value> {
         let tools = self.tools.iter();
         let mut definitions = tools
+            .filter(|(server, ..)| !(execute && self.coded.contains(server)))
             .map(|(_, tools, index)| tools[*index].definition.clone())
             .collect::<Vec<_>>();
-        if self.resources {
+        if self.resources && !execute {
             definitions.extend(run::resource_tools());
         }
         definitions
+    }
+
+    /// Those programs call.
+    pub fn items(&self) -> Vec<Item> {
+        let tools = self.tools.iter();
+        let tools = tools.filter(|(server, ..)| self.coded.contains(server));
+        let mut items = tools
+            .map(|(server, tools, index)| {
+                let tool = &tools[*index];
+                let path = format!("{}.{}", plain(server), plain(&tool.own));
+                let output = tool.output.clone().unwrap_or_else(|| json!({}));
+                item(path, &tool.definition, output)
+            })
+            .collect::<Vec<_>>();
+        if self.resources {
+            let [list, read] = run::resource_tools();
+            let [listed, contents] = run::resource_outputs();
+            items.push(item("opencode.list_mcp_resources".into(), &list, listed));
+            items.push(item("opencode.read_mcp_resource".into(), &read, contents));
+        }
+        items
     }
 
     fn find(&self, name: &str) -> Option<(&str, &str)> {
@@ -1028,6 +1111,12 @@ impl Offer {
             .map(|(server, tools, index)| (server, &tools[*index]));
         let (server, tool) = tools.find(|(_, tool)| tool.name == name)?;
         Some((server, &tool.own))
+    }
+
+    /// Whether it says what it returns.
+    fn typed(&self, name: &str) -> bool {
+        let mut tools = self.tools.iter().map(|(_, tools, index)| &tools[*index]);
+        tools.any(|tool| tool.name == name && tool.output.is_some())
     }
 }
 

@@ -621,22 +621,8 @@ async fn built_in_tools_ask_before_changes_and_survive_mistakes() {
     assert_eq!(
         names,
         [
-            "read",
-            "glob",
-            "grep",
-            "write",
-            "edit",
-            "patch",
-            "shell",
-            "question",
-            "automation_create",
-            "automation_update",
-            "automation_list",
-            "automation_pause",
-            "automation_resume",
-            "automation_delete",
-            "skill",
-            "subagent"
+            "read", "glob", "grep", "write", "edit", "patch", "shell", "question", "execute",
+            "skill", "subagent"
         ]
     );
 

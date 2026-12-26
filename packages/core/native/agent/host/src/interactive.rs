@@ -3,6 +3,7 @@ use super::{
     access::Wanted,
     agents::Agent,
     builtin::{Halt, approve},
+    codemode,
     compaction::{self, Reason},
     extensions::Tools,
     generate, goals, invalid,
@@ -1081,6 +1082,7 @@ async fn run(
         if host.setup.automations {
             tools.definitions.extend(super::automations::definitions());
         }
+        tools.definitions.push(codemode::definition());
         if !super::skills::all(host).await?.is_empty() {
             tools.definitions.push(super::skills::definition());
         }
@@ -1116,9 +1118,21 @@ async fn run(
             }
             _ => Offer::default(),
         };
-        tools.definitions.extend(offer.definitions());
-        if builtin.is_some() {
+        let mut inventory = None;
+        if builtin.is_none() {
+            tools.definitions.extend(offer.definitions(false));
+        } else {
             let access = super::access::access(host, sid).await?;
+            if !access.closed(codemode::NAME)? {
+                inventory = Some(codemode::Inventory::gather(host, &access, &offer)?);
+                let direct = |tool: &Value| {
+                    let name = tool["function"]["name"].as_str().unwrap_or_default();
+                    !super::automations::named(name)
+                };
+                tools.definitions.retain(direct);
+            }
+            let coded = inventory.is_some();
+            tools.definitions.extend(offer.definitions(coded));
             tools
                 .definitions
                 .extend(super::agents::definition(&host.setup.agents, &access)?);
@@ -1283,14 +1297,18 @@ async fn run(
                 usage: turn.usage,
             });
         }
+        let kit = Kit {
+            tools: &tools,
+            offer: &offer,
+            agent: &agent.id,
+            inventory: inventory.as_ref(),
+        };
         let mut stopped = None;
         for (index, call) in turn.calls.iter().enumerate() {
             // Every call needs a result, or the provider rejects the stored history.
             let state = match &stopped {
                 Some(_) => skipped(&call.input, "Not run because an earlier call stopped"),
-                None => match perform(host, sid, &mid, builtin, (&tools, &offer, &agent.id), call)
-                    .await
-                {
+                None => match perform(host, sid, &mid, builtin, &kit, call).await {
                     Ok(state) => state,
                     Err(error) => {
                         let text = match error.1["message"].as_str() {
@@ -1527,16 +1545,34 @@ pub async fn infer(
         .map_err(|_| unavailable())
 }
 
+/// What the calls of one step can reach.
+pub struct Kit<'a> {
+    pub tools: &'a Tools,
+    pub offer: &'a Offer,
+    agent: &'a str,
+    /// What programs can call, when the agent can run them.
+    pub inventory: Option<&'a codemode::Inventory>,
+}
+
 /// The recorded state of one call. An error ends the execution.
-async fn perform(
+pub async fn perform(
     host: &Shared,
     sid: &str,
     mid: &str,
     builtin: Option<&arccode_tools::Root>,
-    (tools, offer, agent): (&Tools, &Offer, &str),
+    kit: &Kit<'_>,
     call: &Call,
 ) -> Result<Value, Failure> {
+    let Kit {
+        tools,
+        offer,
+        agent,
+        ..
+    } = *kit;
     if let Some(root) = builtin {
+        if call.name == codemode::NAME {
+            return codemode::execute(host, sid, mid, builtin, kit, call).await;
+        }
         if super::skills::addressed(call) {
             return super::skills::view(host, sid, mid, call).await;
         }

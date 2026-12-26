@@ -1,14 +1,24 @@
 [package]
 name = "arccode-extension"
-version = "0.0.97"
+version = "0.0.98"
 edition = "2024"
 publish = false
 license = "MIT"
 
 [dependencies]
 boa_engine = { version = "=0.22.0", default-features = false }
+jiff = "1.1.1"
+oxc_allocator = "=0.159.0"
+oxc_ast = "=0.159.0"
+oxc_ast_visit = "=0.159.0"
+oxc_parser = "=0.159.0"
+oxc_semantic = "=0.159.0"
+oxc_span = "=0.159.0"
+oxc_syntax = "=0.159.0"
+percent-encoding = "2.3"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
+url = "2.5"
 rustix = { version = "1.1", features = ["process"] }
 
 [dev-dependencies]

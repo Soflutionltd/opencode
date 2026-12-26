@@ -12,6 +12,7 @@ mod catalog;
 mod chatgpt;
 mod claude;
 mod clients;
+mod codemode;
 mod commands;
 mod compaction;
 mod config;

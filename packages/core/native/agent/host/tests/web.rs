@@ -177,7 +177,7 @@ async fn fixture(extra: Value) -> Fixture {
     tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
     let dirs = [tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap()];
     let [home, project] = [0, 1].map(|index: usize| dirs[index].path().canonicalize().unwrap());
-    let mut server = json!({"type":"remote","url":format!("http://127.0.0.1:{port}/mcp"),"headers":{"X-Team":"blue"},"protocol":"legacy"});
+    let mut server = json!({"type":"remote","codemode":false,"url":format!("http://127.0.0.1:{port}/mcp"),"headers":{"X-Team":"blue"},"protocol":"legacy"});
     server
         .as_object_mut()
         .unwrap()
@@ -476,16 +476,18 @@ async fn a_server_that_says_no_is_not_asked_again() {
         server.get("mcp").await[0]["status"].clone()
     };
     let base = format!("http://127.0.0.1:{}", fixture.port);
-    let gone = add(json!({"type":"remote","url":format!("{base}/nothing")})).await;
+    let gone = add(json!({"type":"remote","codemode":false,"url":format!("{base}/nothing")})).await;
     assert!(gone["error"].as_str().unwrap().contains("404"), "{gone}");
-    let wrong = add(json!({"type":"remote","url":"nowhere"})).await;
+    let wrong = add(json!({"type":"remote","codemode":false,"url":"nowhere"})).await;
     assert_eq!(wrong["error"], "Invalid MCP server URL");
     // Without accounts, there is nothing to connect.
     fixture.remote.lock().unwrap().closed = true;
-    let closed = add(json!({"type":"remote","url":format!("{base}/mcp"),"oauth":false})).await;
+    let closed =
+        add(json!({"type":"remote","codemode":false,"url":format!("{base}/mcp"),"oauth":false}))
+            .await;
     assert_eq!(closed["status"], "needs_auth");
     assert!(server.get("mcp").await[0]["integrationID"].is_null());
     fixture.remote.lock().unwrap().token = "fixed".into();
-    let open = add(json!({"type":"remote","url":format!("{base}/mcp"),"headers":{"Authorization":"Bearer fixed"}})).await;
+    let open = add(json!({"type":"remote","codemode":false,"url":format!("{base}/mcp"),"headers":{"Authorization":"Bearer fixed"}})).await;
     assert_eq!(open["status"], "connected", "{open}");
 }

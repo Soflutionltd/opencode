@@ -3,6 +3,7 @@
 mod editor;
 mod hooks;
 mod legacy;
+mod program;
 mod schema;
 use boa_engine::{
     Context, JsNativeError, JsObject, JsValue, Module, NativeFunction, Source,
@@ -25,6 +26,7 @@ type Reply<T> = Result<T, &'static str>;
 #[derive(Deserialize)]
 #[serde(tag = "op", rename_all = "lowercase", deny_unknown_fields)]
 enum Request {
+    Run(program::Run),
     Open {
         source: String,
         legacy_id: Option<String>,
@@ -241,16 +243,16 @@ impl Registry {
     }
 }
 
-fn read(reader: &mut impl BufRead) -> Reply<Option<Request>> {
+fn read(reader: &mut impl BufRead, limit: usize) -> Reply<Option<Request>> {
     let mut buffer = Vec::new();
     let size = reader
-        .take((LIMIT + 1) as u64)
+        .take((limit + 1) as u64)
         .read_until(b'\n', &mut buffer)
         .map_err(|_| "read")?;
     if size == 0 {
         return Ok(None);
     }
-    if size > LIMIT || buffer.last() != Some(&b'\n') {
+    if size > limit || buffer.last() != Some(&b'\n') {
         return Err("size");
     }
     serde_json::from_slice(&buffer)
@@ -280,13 +282,17 @@ fn serve() -> Reply<()> {
     )
     .map_err(|_| "limits")?;
     let mut reader = io::stdin().lock();
-    let Some(Request::Open {
-        source,
-        legacy_id,
-        modules,
-    }) = read(&mut reader)?
-    else {
-        return Err("open");
+    let (source, legacy_id, modules) = match read(&mut reader, program::LIMIT)? {
+        Some(Request::Run(run)) => {
+            drop(reader);
+            return program::serve(run).map_err(|_| "write");
+        }
+        Some(Request::Open {
+            source,
+            legacy_id,
+            modules,
+        }) if source.len() < LIMIT => (source, legacy_id, modules),
+        _ => return Err("open"),
     };
     let loader = Rc::new(MapModuleLoader::new());
     let mut ctx = Context::builder()
@@ -321,9 +327,9 @@ fn serve() -> Reply<()> {
     }
     send(json!({"id":id}))?;
     let mut registry = Registry::default();
-    while let Some(request) = read(&mut reader)? {
+    while let Some(request) = read(&mut reader, LIMIT)? {
         match request {
-            Request::Open { .. } => return Err("open"),
+            Request::Open { .. } | Request::Run(_) => return Err("open"),
             Request::Setup { options } => send(registry.setup(&plugin, options, &mut ctx)?)?,
             Request::Call {
                 name,

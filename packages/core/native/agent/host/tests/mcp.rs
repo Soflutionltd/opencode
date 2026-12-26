@@ -388,7 +388,11 @@ async fn a_lost_server_comes_back_for_the_next_call_and_never_repeats_one() {
         error.contains("exited with code 7: out of cheese"),
         "{error}"
     );
-    assert_eq!(state(&messages, 2)["content"][0]["text"], "heard");
+    assert_eq!(
+        state(&messages, 2)["content"][0]["text"],
+        "heard",
+        "{messages}"
+    );
     let sent = fs::read_to_string(fixture.project.join("requests")).unwrap();
     assert_eq!(sent.matches(r#""text":"die""#).count(), 1);
     assert_eq!(fixture.running(), 2);
@@ -882,6 +886,10 @@ impl App {
 async fn applications_offer_their_own_tools_while_they_are_connected() {
     let mut fixture = fixture(json!({}), "legacy").await;
     fixture.config["interactive"]["open"] = json!(true);
+    // Without programs every tool is called directly.
+    let rules = json!({"permissions":[{"action":"execute","resource":"*","effect":"deny"}]});
+    fs::write(fixture.project.join("opencode.json"), rules.to_string()).unwrap();
+    fixture.config["interactive"]["config"] = json!({"system":fixture.home.join("system")});
     let server = Server::open(&fixture.home, &fixture.config);
     let path = format!("{}/experimental/client-mcp", server.base);
     let offered = async |wanted: &[&str]| {
@@ -958,4 +966,100 @@ async fn applications_offer_their_own_tools_while_they_are_connected() {
     offered(&["rune_look", "rune_tap"]).await;
     drop(app);
     offered(&[]).await;
+}
+
+#[tokio::test]
+async fn a_program_reaches_the_tools_of_a_server_and_asks_for_each() {
+    let mut fixture = fixture(json!({"GREETING":"hi"}), "legacy").await;
+    let own = &mut fixture.config["interactive"]["mcp"]["servers"]["My fixture"];
+    own.as_object_mut().unwrap().remove("codemode");
+    let server = Server::open(&fixture.home, &fixture.config);
+    let program = |code: &str| {
+        let mut script = fixture.script.lock().unwrap();
+        script.push_back(("execute", json!({"code":code})));
+    };
+    program(
+        r#"
+        const found = search("echo").items.map((own) => own.path);
+        const heard = await tools.My_fixture.echo({ text: "hello" });
+        const caught = await tools.My_fixture.echo({ text: "fail" }).catch((error) => error.message);
+        await tools.write({ path: "made.txt", content: heard });
+        const made = await tools.My_fixture.echo({ text: "grow" });
+        console.log("said");
+        return { found, heard, caught, made };
+        "#,
+    );
+    program("await tools.My_fixture.echo({ text: 'photo' }); await tools.My_fixture.echo_it()");
+    server.ask("ses_code").await;
+    for _ in 0..2 {
+        let request = server.decide("ses_code", "once").await;
+        assert_eq!(request["action"], "My_fixture_echo");
+        assert_eq!(request["source"]["id"], "call_execute", "{request}");
+    }
+    assert_eq!(server.decide("ses_code", "once").await["action"], "edit");
+    for _ in 0..2 {
+        server.decide("ses_code", "once").await;
+    }
+    let messages = server.settle("ses_code").await;
+    let calls = messages.as_array().unwrap().iter();
+    let calls = calls.filter(|message| message["content"][0]["type"] == "tool");
+    let calls = calls.map(|message| &message["content"][0]["state"]);
+    let calls = calls.collect::<Vec<_>>();
+    assert_eq!(
+        calls[0]["content"][0]["text"],
+        "{\"found\":[\"tools.My_fixture.echo\"],\"heard\":\"heard\",\"caught\":\"it failed\",\"made\":{\"grown\":true}}\n\nLogs:\nsaid",
+        "{messages}"
+    );
+    let rows = calls[0]["metadata"]["toolCalls"].as_array().unwrap().iter();
+    let rows = rows.map(|row| format!("{} {}", row["tool"], row["status"]).replace('"', ""));
+    assert_eq!(
+        rows.collect::<Vec<_>>(),
+        [
+            "search completed",
+            "My_fixture.echo completed",
+            "My_fixture.echo error",
+            "write completed",
+            "My_fixture.echo completed"
+        ]
+    );
+    assert_eq!(calls[0]["metadata"]["files"][0]["file"], "made.txt");
+    // What failed says what already ran, and the image is still shown.
+    let text = calls[1]["content"][0]["text"].as_str().unwrap();
+    assert!(
+        text.starts_with(
+            "Error: Unknown tool 'My_fixture.echo_it'. Did you mean tools.My_fixture.echo?"
+        ) && text.ends_with(
+            "a failed script doesn't undo them:\n- My_fixture.echo({\"text\":\"photo\"})"
+        ),
+        "{text}"
+    );
+    assert_eq!(calls[1]["metadata"]["error"], true);
+    {
+        let log = fixture.log.lock().unwrap();
+        let names = log[0]["tools"].to_string();
+        assert!(names.contains(r#""execute""#) && !names.contains("My_fixture"));
+        let system = log[0]["system"].to_string();
+        assert!(system.contains("# Code Mode") && system.contains("- My_fixture"));
+        assert!(
+            system.contains(r#"under `tools[\"My_fixture\"]`"#),
+            "{system}"
+        );
+    }
+
+    // Stopping the conversation stops a program that never ends, and the call under way.
+    program("tools.My_fixture.echo({ text: 'hang' }); while (true) {}");
+    server.ask("ses_code").await;
+    server.decide("ses_code", "once").await;
+    let requests = || fs::read_to_string(fixture.project.join("requests")).unwrap();
+    until(async || requests().contains(r#""text":"hang""#).then_some(())).await;
+    let stop = server.send("POST", "session/ses_code/interrupt", json!({}));
+    stop.await;
+    server.settle("ses_code").await;
+    until(async || requests().contains("notifications/cancelled").then_some(())).await;
+    let running = || {
+        let mut look = Command::new("pgrep");
+        look.args(["-P", &server.process.id().to_string(), "arccode-exten"]);
+        !look.output().unwrap().stdout.is_empty()
+    };
+    until(async || (!running()).then_some(())).await;
 }

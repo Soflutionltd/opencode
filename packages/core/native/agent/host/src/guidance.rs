@@ -1,7 +1,7 @@
 //! What the model is told before and beside the conversation: how to work, the project's own
 //! instruction files, the date and where it runs. Texts match the main server's.
 use super::{
-    Failure, Shared,
+    Failure, Shared, codemode,
     config::{Instructions, Source},
     mcp::guidance as mcp,
     skills, unavailable,
@@ -317,6 +317,9 @@ fn show<'a>(files: impl IntoIterator<Item = &'a Value>) -> String {
 }
 
 fn render(key: &str, before: Option<&Value>, after: Option<&Value>) -> Option<String> {
+    if key == codemode::catalog::KEY {
+        return codemode::catalog::render(before, after);
+    }
     if key == mcp::KEY {
         return mcp::LISTING.render(before, after);
     }
@@ -463,15 +466,34 @@ pub async fn current(host: &Shared, sid: &str) -> Result<Option<Guidance>, Failu
         servers.settle().await;
     }
     let known = skills::all(host).await?;
-    let known = match super::access::access(host, sid).await {
-        Ok(access) => skills::guidance(&known, &access),
-        Err(_) => Seen::Unknown,
+    let access = super::access::access(host, sid).await;
+    let access = access.as_ref().ok();
+    let known = access.map(|access| skills::guidance(&known, access));
+    // Those shared between projects come first.
+    let known = (skills::KEY, known.unwrap_or(Seen::Unknown));
+    guidance.sources.insert(0, known);
+    let inventory = match access {
+        Some(access) if !access.closed(codemode::NAME)? => {
+            let offer = host
+                .mcp
+                .as_ref()
+                .map(|servers| servers.offer(&codemode::taken()));
+            let offer = offer.unwrap_or_default();
+            Some(codemode::Inventory::gather(host, access, &offer)?)
+        }
+        _ => None,
     };
-    guidance.sources.insert(0, (skills::KEY, known));
     if let Some(servers) = &host.mcp {
-        // First, as it is the same in every project.
-        guidance.sources.insert(0, (mcp::KEY, servers.guidance()));
+        let told = servers.guidance(inventory.as_ref());
+        guidance.sources.insert(0, (mcp::KEY, told));
     }
+    let catalog = match (&inventory, access) {
+        (Some(all), _) => Seen::Value(codemode::catalog::build(all)),
+        (None, Some(_)) => Seen::Nothing,
+        (None, None) => Seen::Unknown,
+    };
+    let catalog = (codemode::catalog::KEY, catalog);
+    guidance.sources.insert(0, catalog);
     Ok(Some(guidance))
 }
 

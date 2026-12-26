@@ -2,6 +2,10 @@
 
 Release notes for OpenCode V2, newest first.
 
+## Soflution Desktop 0.0.98 (2026-12-26)
+
+- The Rust service can run programs that chain tool calls, searches and web requests, each call with its own approval. MCP servers are reached this way unless their configuration says otherwise. The installed app still uses the main server.
+
 ## Soflution Desktop 0.0.97 (2026-12-26)
 
 - The Rust service runs goals set with /goal, and tells whether an account is the one whose limits are shown.

@@ -381,7 +381,7 @@ this service puts in a new session, the answers are the same.
 `sessionID`, `descendants`, `kind` and `status` choose among them. They leave the list when they end, as their
 result is then a message, so only `running` ones are found. `experimental.job.updated` tells when one begins and
 ends. `POST /api/experimental/job/{id}/cancel` stops one. The conversation it worked for is told and goes on, unless
-`quiet=true`. The main server's `cancel` tool, part of its unfinished Code Mode, is not offered to models.
+`quiet=true`. The main server's `cancel` tool, part of its unfinished `full_codemode`, is not offered to models.
 
 `POST /api/experimental/location/scratch` makes a folder for a conversation without a project. `/api/experimental/flag`
 gives `no_project` and `sidebar_multi_select` as the `experimental` part of the configuration sets them, and
@@ -406,6 +406,33 @@ server, whose storage keys are used too. Deleting the conversation or going back
 forks start without one. Six scenarios were run on both servers with the same scripted model: the requests, verdicts
 and stored goals are the same, apart from the wording of provider errors.
 
+### Programs
+
+With `tools: true` models get `execute`, which runs one JavaScript or TypeScript program that calls
+tools, looks for them with `search` and makes requests with `fetch`. It behaves as the main server's
+Code Mode without `full_codemode`:
+
+- MCP servers are reached only this way unless their configuration says `codemode: false`. So are the
+  servers of applications, the automation tools and MCP resources. When the rules deny `execute`,
+  everything is offered as direct tools again.
+- The model is told what exists in the `core/codemode` instructions, which list the namespaces. It gets
+  signatures from `search`. A later change is told as a difference.
+- Every nested call asks for the same approval as a direct one, shown on the `execute` call. A refused
+  or failed call is an error the program can catch. `fetch` needs `webfetch` for its address, and each
+  redirect is checked against the rules.
+- The answer lists its calls in `metadata.toolCalls` and changed files in `metadata.files`. Long text is
+  cut and saved as for shells.
+
+Each program runs in its own `arccode-extension` process (Boa), with no environment, files or network.
+It only sends requests to the server, and it ends with the call or when the conversation is stopped.
+`oxc` removes the types in place, so errors keep the lines the model wrote.
+
+Differences: what a program gets is sorted by field name, `read` and `shell` called from a program give
+their text instead of an object, `using` declarations and `Intl` are missing, and a few things the main
+server refuses work (`globalThis`, `in`, private members). `opencode://` addresses, `generate_image`,
+`generate_video`, `classify`, `cd` and the session tools are not there yet. The calls are shown once the
+program has ended, not while it runs.
+
 ### Servers run by applications
 
 An application opens `/api/experimental/client-mcp?name=…` as a WebSocket and answers MCP requests on it, one message
@@ -429,7 +456,7 @@ while the last one still waits. Times missed while the service was stopped run o
 pauses its automation and tells the conversation that made it. The service reads the times again at least every
 30 seconds, and sleeps when no automation waits for a time.
 
-Two kinds are refused with a message for now: programs for Code Mode (`code`) and MCP events (`event`).
+Two kinds are refused with a message for now: programs (`code`) and MCP events (`event`).
 
 ### Deleting a conversation
 
@@ -662,8 +689,8 @@ in alphabetical order.
 and `disconnect`, change servers until the restart. `mcp.status.changed`,
 `mcp.tools.changed` and `mcp.resources.changed` say when to read again.
 
-Compared with the main server, `identity` is refused with a message, `codemode`
-and `pool` change nothing (tools are always offered directly, one connection per
+Compared with the main server, `identity` is refused with a message, `pool`
+changes nothing (one connection per
 project). Prompts, skills, events,
 apps and servers hosted by a client are not supported. Files models
 cannot be shown are saved to a file. Tool lists are not kept
