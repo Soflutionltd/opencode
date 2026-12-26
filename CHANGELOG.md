@@ -2,6 +2,10 @@
 
 Release notes for OpenCode V2, newest first.
 
+## Soflution Desktop 0.0.119 (2026-12-26)
+
+- Automations can run a program without a model in the Rust service, approved once with the tools it names.
+
 ## Soflution Desktop 0.0.118 (2026-12-26)
 
 - The Plan agent works in the Rust service, and copies of a conversation know the original goes on.

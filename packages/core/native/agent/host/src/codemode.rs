@@ -21,6 +21,7 @@ use tokio::{
     time::Instant,
 };
 
+pub mod alone;
 pub mod catalog;
 pub mod fetch;
 pub mod schema;
@@ -180,11 +181,16 @@ impl Inventory {
             .any(|(first, _)| first == namespace)
     }
 
-    /// The names, one inside the other.
-    fn tree(&self) -> Value {
+    /// The names, one inside the other, with only some of them when `paths` says which.
+    fn tree(&self, paths: Option<&[String]>) -> Value {
         let mut tree = json!({});
-        for item in &self.items {
-            let path = item.path.split('.');
+        let items = self.items.iter().map(|item| &item.path);
+        let all = match paths {
+            Some(paths) => paths.iter().collect::<Vec<_>>(),
+            None => items.collect(),
+        };
+        for path in all {
+            let path = path.split('.');
             path.fold(&mut tree, |above, name| &mut above[name]);
         }
         fn fill(own: &mut Value) {
@@ -347,6 +353,8 @@ enum Asked {
 
 #[derive(Deserialize)]
 struct Done {
+    #[serde(default)]
+    value: Value,
     text: Option<String>,
     error: Option<Wrong>,
     #[serde(default)]
@@ -363,13 +371,19 @@ struct Wrong {
     suggestions: Vec<String>,
 }
 
+/// Why a program failed, with what could help.
+fn told_reason(error: &Wrong) -> String {
+    let hints = error.suggestions.iter();
+    let hints = hints.filter(|hint| !error.message.contains(*hint));
+    let lines = std::iter::once(&error.message).chain(hints);
+    lines.cloned().collect::<Vec<_>>().join("\n")
+}
+
 impl Done {
     fn text(&self, rows: &Rows) -> String {
         let mut parts = Vec::new();
         if let Some(error) = &self.error {
-            let mut lines = vec![error.message.clone()];
-            let hints = error.suggestions.iter();
-            lines.extend(hints.filter(|hint| !error.message.contains(*hint)).cloned());
+            let mut lines = vec![told_reason(error)];
             lines.extend(rows.told(error.kind == "ToolFailure"));
             parts.push(lines.join("\n").trim().to_owned());
         } else {
@@ -537,15 +551,64 @@ pub async fn execute(
             return Ok(skipped(&call.input, &reason));
         }
     };
-    let run =
-        json!({"op":"run","code":input.code,"tools":inventory.tree(),"globals":{"sessionID":sid}});
-    let mut program = match Program::start(&run) {
-        Ok(program) => program,
+    let run = json!({"op":"run","code":input.code,"tools":inventory.tree(None),"globals":{"sessionID":sid}});
+    let ran = self::run(host, (sid, mid, call), builtin, kit, &run, None).await;
+    let Ran {
+        done,
+        rows,
+        files,
+        changes,
+    } = match ran {
+        Ok(ran) => ran,
         Err(error) => {
             let reason = format!("The program could not start: {error}");
             return Ok(skipped(&call.input, &reason));
         }
     };
+    let shared = host.clone();
+    let text = done.text(&rows);
+    let shown = tokio::task::spawn_blocking(move || shared.shells.show(text)).await;
+    let shown = shown.map_err(|_| unavailable())?;
+    let (shown, file) = match shown {
+        Ok(shown) => shown,
+        Err(error) => {
+            let reason = format!("The result could not be saved: {error}");
+            return Ok(skipped(&call.input, &reason));
+        }
+    };
+    let mut metadata = told(&rows, &changes);
+    metadata["truncated"] = json!(shown.truncated);
+    if done.error.is_some() {
+        metadata["error"] = json!(true);
+    }
+    if let Some(file) = file {
+        metadata["outputPath"] = json!(file);
+    }
+    let mut content = vec![json!({"type":"text","text":shown.text})];
+    content.extend(files.into_values().flatten());
+    Ok(json!({"status":"completed","input":call.input,"metadata":metadata,"content":content}))
+}
+
+/// What came of a program.
+struct Ran {
+    done: Done,
+    rows: Rows,
+    files: BTreeMap<u64, Vec<Value>>,
+    changes: Changes,
+}
+
+/// Runs a program to its end. With `only`, it can call nothing but these.
+async fn run(
+    host: &Shared,
+    (sid, mid, call): (&str, &str, &Call),
+    builtin: Option<&arccode_tools::Root>,
+    kit: &Kit<'_>,
+    first: &Value,
+    only: Option<&[String]>,
+) -> io::Result<Ran> {
+    let none = Inventory::default();
+    let inventory = kit.inventory.unwrap_or(&none);
+    let mut program = Program::start(first)?;
     let mut rows = Rows::default();
     let mut files = BTreeMap::new();
     let mut changes = Changes::default();
@@ -608,7 +671,9 @@ pub async fn execute(
                 input,
             }) => {
                 let path = path.join(".");
-                let Some(name) = name(kit, inventory, &path) else {
+                let known = only.is_none_or(|only| only.contains(&path));
+                let name = known.then(|| name(kit, inventory, &path)).flatten();
+                let Some(name) = name else {
                     let (message, hint) = search::missing(inventory, &path);
                     let kind = "UnknownTool";
                     program.answer(
@@ -649,6 +714,7 @@ pub async fn execute(
             }
             None => {
                 break Done {
+                    value: Value::Null,
                     text: None,
                     error: Some(Wrong {
                         kind: "ExecutionFailure".into(),
@@ -670,28 +736,12 @@ pub async fn execute(
             row.status = "interrupted";
         }
     }
-    let shared = host.clone();
-    let text = done.text(&rows);
-    let shown = tokio::task::spawn_blocking(move || shared.shells.show(text)).await;
-    let shown = shown.map_err(|_| unavailable())?;
-    let (shown, file) = match shown {
-        Ok(shown) => shown,
-        Err(error) => {
-            let reason = format!("The result could not be saved: {error}");
-            return Ok(skipped(&call.input, &reason));
-        }
-    };
-    let mut metadata = told(&rows, &changes);
-    metadata["truncated"] = json!(shown.truncated);
-    if done.error.is_some() {
-        metadata["error"] = json!(true);
-    }
-    if let Some(file) = file {
-        metadata["outputPath"] = json!(file);
-    }
-    let mut content = vec![json!({"type":"text","text":shown.text})];
-    content.extend(files.into_values().flatten());
-    Ok(json!({"status":"completed","input":call.input,"metadata":metadata,"content":content}))
+    Ok(Ran {
+        done,
+        rows,
+        files,
+        changes,
+    })
 }
 
 /// What a program did, as clients show it.

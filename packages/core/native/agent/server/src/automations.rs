@@ -127,6 +127,7 @@ pub struct Run {
     pub trigger: Trigger,
     /// The time it answers to. `None` when the user started it.
     pub due: Option<i64>,
+    pub state: Value,
 }
 
 /// What came of a run.
@@ -135,6 +136,10 @@ pub struct Note {
     pub outcome: &'static str,
     pub output: Option<String>,
     pub message: Option<String>,
+    /// What the program keeps for its next run, unless the user changed it meanwhile.
+    pub state: Option<Value>,
+    /// Whether the program says there is nothing left to do.
+    pub done: bool,
 }
 
 impl Note {
@@ -142,7 +147,7 @@ impl Note {
         Self {
             outcome,
             output: Some(output.into()),
-            message: None,
+            ..Self::default()
         }
     }
 }
@@ -176,7 +181,9 @@ impl Automation {
 
     fn noted(&mut self, note: Note) {
         self.outcome = Some(note.outcome.into());
-        self.output = note.output.or(self.output.take());
+        // A run that says nothing clears what the last one said.
+        let output = note.output.or(self.output.take());
+        self.output = output.filter(|text| !text.is_empty());
         self.message = note.message.or(self.message.take());
     }
 
@@ -199,6 +206,7 @@ impl Automation {
             runs: self.runs,
             trigger: self.trigger.clone(),
             due,
+            state: self.state.clone(),
         })
     }
 
@@ -209,6 +217,10 @@ impl Automation {
         if self.runs != run.runs || self.status == Status::Done || paused && ran.is_none() {
             return None;
         }
+        if let Some(state) = note.state.clone().filter(|_| self.state == run.state) {
+            self.state = state;
+        }
+        let done = note.done && self.trigger == run.trigger;
         self.noted(note);
         if let Some(ran) = ran {
             self.runs += 1;
@@ -216,7 +228,9 @@ impl Automation {
         }
         self.updated = ended;
         self.retry = None;
-        if run.due.is_some() && self.trigger == run.trigger {
+        if done {
+            self.end();
+        } else if run.due.is_some() && self.trigger == run.trigger {
             let next = self.following(ended);
             if self.finished(next) {
                 self.end();

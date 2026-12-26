@@ -5,7 +5,7 @@ use super::{
     access::{Wanted, access},
     agents::{self, Agent},
     builtin::{self, Halt},
-    codemode::Item,
+    codemode::{Item, alone},
     config::Mode,
     failure,
     interactive::{self, Call, skipped},
@@ -22,16 +22,23 @@ use axum::{
     http::StatusCode,
 };
 use serde::{Deserialize, Deserializer};
-use serde_json::{Value, json};
+use serde_json::{Map, Value, json};
 use std::{
     collections::{BTreeMap, BTreeSet},
     path::{Path as Folder, PathBuf},
     sync::{Arc, Mutex},
     time::Duration,
 };
-use tokio::sync::Notify;
+use tokio::{
+    sync::{Notify, Semaphore},
+    task::{AbortHandle, JoinHandle},
+};
 
 const MINUTE: i64 = 60_000;
+/// The shortest interval of a program, which costs no model.
+const BRIEF: i64 = 15_000;
+/// How many programs run at once.
+const PROGRAMS: usize = 4;
 /// How often the times are read again while there is something to wait for, as clocks can jump.
 const LOOK: i64 = 30_000;
 /// How long one waits in a folder whose configuration turns automations off, and after a failure.
@@ -44,7 +51,6 @@ const PREFIX: &str = "automation_";
 pub const CHILD: &str = "ses_aut_";
 
 /// Shared by every folder of the service.
-#[derive(Default)]
 pub struct Timers {
     /// Rings when something was created or changed.
     bell: Notify,
@@ -52,6 +58,30 @@ pub struct Timers {
     turn: tokio::sync::Mutex<()>,
     /// The commands under way.
     running: Mutex<BTreeMap<String, usize>>,
+    /// The programs under way. One that has not ended is not started again.
+    programs: Mutex<BTreeMap<String, AbortHandle>>,
+    places: Semaphore,
+}
+
+impl Default for Timers {
+    fn default() -> Self {
+        Self {
+            bell: Notify::default(),
+            turn: tokio::sync::Mutex::default(),
+            running: Mutex::default(),
+            programs: Mutex::default(),
+            places: Semaphore::new(PROGRAMS),
+        }
+    }
+}
+
+impl Timers {
+    /// Stops the programs with the service. What they did not finish is not recorded.
+    pub fn stop(&self) {
+        for program in std::mem::take(&mut *locked(&self.programs)).into_values() {
+            program.abort();
+        }
+    }
 }
 
 enum Stop {
@@ -278,7 +308,7 @@ async fn subagent(
     Ok((agent, chosen))
 }
 
-fn first(trigger: &Trigger, zone: &jiff::tz::TimeZone, now: i64) -> Result<i64, Stop> {
+fn first(trigger: &Trigger, zone: &jiff::tz::TimeZone, now: i64, code: bool) -> Result<i64, Stop> {
     match trigger {
         Trigger::At { at, .. } => {
             let time = schedule::time(at, zone, now);
@@ -291,7 +321,10 @@ fn first(trigger: &Trigger, zone: &jiff::tz::TimeZone, now: i64) -> Result<i64, 
         Trigger::Every { every, .. } => {
             let length = schedule::duration(every);
             let length = length.ok_or_else(|| wrong(format!("Invalid duration: {every}")))?;
-            if length < MINUTE {
+            if code && length < BRIEF {
+                return Err(wrong("every must be at least 15 seconds"));
+            }
+            if !code && length < MINUTE {
                 return Err(wrong("every must be at least 1 minute"));
             }
             Ok(now + length)
@@ -310,7 +343,7 @@ fn first(trigger: &Trigger, zone: &jiff::tz::TimeZone, now: i64) -> Result<i64, 
 async fn resolve(
     main: &Shared,
     owner: Option<&Owner>,
-    (name, project, trigger): (&str, &str, &Trigger),
+    (host, name, project, trigger): (&Shared, &str, &str, &Trigger),
     action: Action,
     approved: bool,
     caller: Caller<'_>,
@@ -358,10 +391,22 @@ async fn resolve(
             }
             Ok(Action::Shell { command })
         }
-        Action::Code { .. } if approved => Ok(action),
-        Action::Code { .. } => Err(wrong(
-            "Code automations are not available in this service yet. Use a prompt or shell action.",
-        )),
+        Action::Code { code, args } => {
+            let owner = owner.ok_or_else(|| wrong("A code action needs a session"))?;
+            if !approved {
+                let plan = alone::plan(host, &owner.sid, &code).await;
+                let plan = plan.map_err(|unready| match unready {
+                    alone::Unready::Wrong(reason) => wrong(reason),
+                    alone::Unready::Missing(path) => {
+                        wrong(format!("Unknown Code Mode tool: {path}"))
+                    }
+                    alone::Unready::Ended(failure) => failure.into(),
+                })?;
+                let about = json!({"automation":name,"trigger":trigger,"unattended":true});
+                plan.authorize(host, &owner.sid, caller, &about).await?;
+            }
+            Ok(Action::Code { code, args })
+        }
     }
 }
 
@@ -456,6 +501,9 @@ async fn prepare(
     };
     let (tz, zone) = schedule::zone(zone).map_err(wrong)?;
     let at = now();
+    let action = changes.action.or_else(|| Some(previous?.action.clone()));
+    let action = action.ok_or_else(|| wrong("An automation needs an action"))?;
+    let code = matches!(action, Action::Code { .. });
     let first = match (&mut trigger, kept) {
         (Trigger::At { .. } | Trigger::Event { .. }, Some(_)) => None,
         (Trigger::At { at: text, tz }, None) => {
@@ -463,13 +511,13 @@ async fn prepare(
                 at: text.clone(),
                 tz: tz.clone(),
             };
-            let first = first(&given, &zone, at)?;
+            let first = first(&given, &zone, at, code)?;
             if schedule::relative(text).is_some() {
                 *text = schedule::iso(first);
             }
             Some(first)
         }
-        (trigger, _) => Some(first(trigger, &zone, at)?),
+        (trigger, _) => Some(first(trigger, &zone, at, code)?),
     };
     let (expires, ending) = match changes.expires {
         None => (previous.and_then(|own| own.expires), None),
@@ -481,8 +529,6 @@ async fn prepare(
         }
         Some(Limit::Off(_)) => return Err(wrong("Invalid time")),
     };
-    let action = changes.action.or_else(|| Some(previous?.action.clone()));
-    let action = action.ok_or_else(|| wrong("An automation needs an action"))?;
     let timeout = match changes.timeout {
         None => previous.and_then(|own| own.timeout.clone()),
         Some(Limit::Off(false)) if previous.is_some() => None,
@@ -506,7 +552,7 @@ async fn prepare(
         .or_else(|| owner?.row["project_id"].as_str())
         .unwrap_or(&host.project);
     let approved = kept.is_some_and(|own| own.action == action);
-    let about = (name.as_str(), project, &trigger);
+    let about = (&host, name.as_str(), project, &trigger);
     let action = resolve(main, owner, about, action, approved, caller).await?;
     let session = owner.map(|owner| owner.sid.clone());
     let edit = Edit {
@@ -710,10 +756,7 @@ async fn fire(main: &Shared, own: &Automation, run: Run, started: i64) -> Result
         } => (prompt, to),
         Action::Prompt { .. } => return Err(wrong("The prompt has no target")),
         Action::Shell { command } => return launch(main, own, command, run, started).await,
-        Action::Code { .. } => {
-            let text = "Code automations are not available in this service yet";
-            return Err(wrong(text));
-        }
+        Action::Code { .. } => return Err(wrong("A program runs apart")),
     };
     let place = target(main, own, to).await?;
     let last = own.message.clone();
@@ -734,28 +777,214 @@ async fn fire(main: &Shared, own: &Automation, run: Run, started: i64) -> Result
         });
         return settled.await.map(|_| ());
     }
-    let number = own.runs + 1;
-    let mid = format!("msg_{}_{number}", own.id);
+    let mid = format!("msg_{}_{}", own.id, own.runs + 1);
+    let note = Note {
+        outcome,
+        output: Some(sent(to, &place.sid)),
+        message: Some(mid.clone()),
+        ..Note::default()
+    };
+    let payload = message(own, &run, started, prompt);
+    interactive::deliver(&place.host, place.sid, mid, payload, true).await?;
+    let settle = move |own: Automation| own.settle(&run, now(), Some(started), note);
+    change(main, &own.id, settle).await.map(|_| ())
+}
+
+/// What a run tells about the prompt it sent.
+fn sent(to: &Target, sid: &str) -> String {
+    match to {
+        Target::Session { .. } => format!("Prompted {sid}"),
+        Target::Subagent { .. } => format!("Started subagent {sid}"),
+    }
+}
+
+/// The message of a run.
+fn message(own: &Automation, run: &Run, started: i64, prompt: &str) -> Value {
+    let late = run.due.is_some_and(|due| started - due >= LATE);
     let how = if run.due.is_some() {
         "schedule"
     } else {
         "manual"
     };
-    let payload = json!({"text":prompt,"description":label(&own.name),"metadata":{
-        "source":"automation","automation":{"id":own.id,"name":own.name,"run":number,
-            "dueAt":run.due.unwrap_or(started),"late":late,"trigger":how}}});
-    let verb = match to {
-        Target::Session { .. } => "Prompted",
-        Target::Subagent { .. } => "Started subagent",
+    json!({"text":prompt,"description":label(&own.name),"metadata":{
+        "source":"automation","automation":{"id":own.id,"name":own.name,"run":own.runs + 1,
+            "dueAt":run.due.unwrap_or(started),"late":late,"trigger":how}}})
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Helper {
+    subagent: String,
+    model: Option<String>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Sending {
+    prompt: String,
+    to: Option<Helper>,
+}
+
+/// What a program returns when it returns something.
+#[derive(Deserialize, Default)]
+#[serde(deny_unknown_fields)]
+struct Returned {
+    #[serde(default, deserialize_with = "given")]
+    state: Option<Value>,
+    #[serde(default)]
+    done: bool,
+    send: Option<Sending>,
+}
+
+fn returned(value: Value) -> Result<Returned, String> {
+    let told = |reason: &str| {
+        format!("An automation must return nothing or {{ state?, done?, send? }}: {reason}")
     };
-    let note = Note {
-        outcome,
-        output: Some(format!("{verb} {}", place.sid)),
-        message: Some(mid.clone()),
+    if value.is_null() {
+        return Ok(Returned::default());
+    }
+    let own = Returned::deserialize(value).map_err(|error| told(&error.to_string()))?;
+    if let Some(send) = &own.send {
+        if send.prompt.trim().is_empty() {
+            return Err(told("send.prompt is empty"));
+        }
+        if send
+            .to
+            .as_ref()
+            .is_some_and(|to| to.subagent.trim().is_empty())
+        {
+            return Err(told("send.to.subagent is empty"));
+        }
+    }
+    Ok(own)
+}
+
+/// Runs a program and records what came of it, with what it sends.
+async fn compute(main: &Shared, own: &Automation, run: Run, started: i64) -> Result<(), Stop> {
+    let Action::Code { code, args } = &own.action else {
+        return Err(wrong("Not a program"));
     };
-    interactive::deliver(&place.host, place.sid, mid, payload, true).await?;
+    let _place = main.timers.places.acquire().await;
+    let creator = "The session that authorized this automation's tools";
+    let place = owner(main, own.session.as_deref()).await?;
+    let place = place.ok_or_else(|| wrong(format!("{creator} no longer exists")))?;
+    if place.row["project_id"] != *own.project {
+        return Err(wrong(format!("{creator} moved to another project")));
+    }
+    let directory = PathBuf::from(&own.directory);
+    if !directory.is_dir() {
+        let text = format!("Directory no longer exists: {}", own.directory);
+        return Err(wrong(text));
+    }
+    let host = main.at(Some(&directory)).await?;
+    // Nothing ran, or not to its end: the time passes, and the run is not counted.
+    let missed = async |outcome, reason: String| {
+        let (run, note) = (run.clone(), Note::new(outcome, bounded(reason)));
+        let settle = move |own: Automation| own.settle(&run, now(), None, note);
+        change(main, &own.id, settle).await.map(|_| ())
+    };
+    let plan = match alone::plan(&host, &place.sid, code).await {
+        Ok(plan) => plan,
+        Err(alone::Unready::Wrong(reason)) => return missed("failed", reason).await,
+        Err(alone::Unready::Missing(path)) => {
+            return missed("skipped", format!("skipped: {path} unavailable")).await;
+        }
+        Err(alone::Unready::Ended(failure)) => return Err(failure.into()),
+    };
+    let mid = format!("msg_{}_{}", own.id, own.runs + 1);
+    let mut input = Map::new();
+    input.insert("state".into(), own.state.clone());
+    input.insert("now".into(), json!(started));
+    input.insert("runs".into(), json!(own.runs));
+    input.insert("args".into(), args.clone().unwrap_or_default());
+    let limit = own.timeout.as_deref().and_then(schedule::duration);
+    let limit = limit.map(|limit| Duration::from_millis(limit.unsigned_abs()));
+    let ended = plan.run(&host, &place.sid, &mid, input, limit).await?;
+    let Some(ended) = ended else {
+        let length = own.timeout.as_deref().unwrap_or_default();
+        return missed("failed", format!("Timed out after {length}")).await;
+    };
+    let logs = (!ended.logs.is_empty()).then(|| ended.logs.join("\n"));
+    let with = |text: String| match &logs {
+        Some(logs) => format!("{text}\n{logs}"),
+        None => text,
+    };
+    let own_end = match ended.value.and_then(returned) {
+        Ok(own) => own,
+        Err(reason) => return missed("failed", with(reason)).await,
+    };
+    let late = run.due.is_some_and(|due| started - due >= LATE);
+    let mut note = Note {
+        outcome: if late { "late" } else { "fired" },
+        output: Some(logs.clone().map(bounded).unwrap_or_default()),
+        message: None,
+        state: own_end.state,
+        done: own_end.done,
+    };
+    if let Some(send) = own_end.send {
+        let to = match send.to {
+            None => Target::Session {
+                session: place.sid.clone(),
+            },
+            Some(Helper { subagent, model }) => Target::Subagent { subagent, model },
+        };
+        let place = target(main, own, &to).await?;
+        // The name without an end is that of its calls.
+        let mid = format!("{mid}_send");
+        note.output = Some(bounded(with(sent(&to, &place.sid))));
+        note.message = Some(mid.clone());
+        let payload = message(own, &run, started, &send.prompt);
+        interactive::deliver(&place.host, place.sid, mid, payload, true).await?;
+    }
     let settle = move |own: Automation| own.settle(&run, now(), Some(started), note);
     change(main, &own.id, settle).await.map(|_| ())
+}
+
+/// Runs a program beside the others. `None` when it already runs.
+fn begin(main: &Shared, own: Automation, run: Run, started: i64) -> Option<JoinHandle<()>> {
+    let mut programs = locked(&main.timers.programs);
+    if programs.contains_key(&own.id) {
+        return None;
+    }
+    let (id, main) = (own.id.clone(), main.clone());
+    let task = tokio::spawn(async move {
+        let scheduled = run.due.is_some();
+        let done = compute(&main, &own, run, started).await;
+        if let Err(stop) = done
+            && let Err(stop) = unfinished(&main, &own, stop, started, scheduled).await
+        {
+            let reason = stop.reason();
+            eprintln!("ArcCode could not record how an automation ended: {reason}");
+        }
+        locked(&main.timers.programs).remove(&own.id);
+        main.timers.bell.notify_one();
+    });
+    programs.insert(id, task.abort_handle());
+    Some(task)
+}
+
+/// Records why a run could not be done.
+async fn unfinished(
+    main: &Shared,
+    own: &Automation,
+    stop: Stop,
+    started: i64,
+    scheduled: bool,
+) -> Result<(), Stop> {
+    match stop {
+        Stop::Missing(_) => return Ok(()),
+        Stop::Invalid(reason) => return halt(main, own, &reason).await,
+        _ => {}
+    }
+    let (runs, note) = (own.runs, Note::new("failed", bounded(stop.reason())));
+    let record = move |own: Automation| {
+        if scheduled {
+            own.defer(runs, started + AGAIN, note, started)
+        } else {
+            own.note(runs, note, now())
+        }
+    };
+    change(main, &own.id, record).await.map(|_| ())
 }
 
 fn bounded(mut text: String) -> String {
@@ -851,32 +1080,35 @@ async fn scheduled(main: &Shared, key: &str, from: i64) -> Result<(), Stop> {
         change(main, key, wait).await?;
         return Ok(());
     }
+    if matches!(own.action, Action::Code { .. }) {
+        begin(main, own, run, started);
+        return Ok(());
+    }
     match fire(main, &own, run, started).await {
-        Ok(()) | Err(Stop::Missing(_)) => Ok(()),
-        Err(Stop::Invalid(reason)) => halt(main, &own, &reason).await,
-        Err(stop) => {
-            let note = Note::new("failed", bounded(stop.reason()));
-            let wait = move |own: Automation| own.defer(runs, started + AGAIN, note, started);
-            change(main, key, wait).await.map(|_| ())
-        }
+        Ok(()) => Ok(()),
+        Err(stop) => unfinished(main, &own, stop, started, true).await,
     }
 }
 
 async fn manual(main: &Shared, key: &str) -> Result<Automation, Stop> {
-    let _turn = main.timers.turn.lock().await;
+    let turn = main.timers.turn.lock().await;
     let own = find(main, key).await?;
     if own.status != Status::Active {
         return Err(wrong("Resume the automation before running it"));
     }
     let run = own.claim(None);
     let run = run.ok_or_else(|| wrong("An event automation runs only when its event arrives"))?;
-    match fire(main, &own, run, now()).await {
-        Ok(()) => {}
-        Err(Stop::Invalid(reason)) => halt(main, &own, &reason).await?,
-        Err(stop) => {
-            let (runs, note) = (own.runs, Note::new("failed", bounded(stop.reason())));
-            change(main, key, move |own| own.note(runs, note, now())).await?;
-        }
+    let started = now();
+    if matches!(own.action, Action::Code { .. }) {
+        let program = begin(main, own, run, started);
+        drop(turn);
+        let program = program.ok_or_else(|| wrong("The automation is already running"))?;
+        // Deleting it stops it.
+        let _ = program.await;
+        return find(main, key).await;
+    }
+    if let Err(stop) = fire(main, &own, run, started).await {
+        unfinished(main, &own, stop, started, false).await?;
     }
     find(main, key).await
 }
@@ -911,7 +1143,8 @@ pub async fn follow(main: Shared) {
 }
 
 fn describe(main: &Shared, own: &Automation) -> Value {
-    own.describe(locked(&main.timers.running).contains_key(&own.id))
+    let command = locked(&main.timers.running).contains_key(&own.id);
+    own.describe(command || locked(&main.timers.programs).contains_key(&own.id))
 }
 
 #[derive(Deserialize)]
@@ -1032,6 +1265,9 @@ async fn discard(main: &Shared, key: &str) -> Result<(), Stop> {
     let id = key.to_owned();
     let removed = main.persist(move |db| db.remove_automation(&id).map_err(|_| unavailable()));
     removed.await?;
+    if let Some(program) = locked(&main.timers.programs).remove(key) {
+        program.abort();
+    }
     Ok(())
 }
 
@@ -1044,6 +1280,8 @@ pub async fn remove(
     Ok(StatusCode::NO_CONTENT)
 }
 
+const CODE: &str = r#"Code Mode JavaScript run at each time without a model, 32 KB of output at most. Call tools statically as tools.<ns>.<tool>(...) or tools["ns-name"].tool(...); each is approved once here, to run unattended. A shell command still running at its timeout is stopped and the call throws. Receives input = { state, now, runs, args } (also globals): state starts null, now is epoch ms, runs counts earlier runs. Return nothing, or { state?, done?, send? }. state is JSON kept for the next run; done: true stops for good; send: { prompt } prompts this session, and send: { prompt, to: { subagent, model? } } starts a child that does not report back. Omit send to stay quiet. A rejected send keeps neither state nor done. Example: if (runs < 2) return; return { done: true, send: { prompt: "Three checks elapsed. Review the build." } }"#;
+
 /// The tools that let the model manage the automations of its project.
 pub fn definitions() -> Vec<Value> {
     let text = |about: &str| json!({"type":"string","description":about});
@@ -1055,14 +1293,15 @@ pub fn definitions() -> Vec<Value> {
     let tz = json!({"type":"string"});
     let trigger = json!({"description":"When it runs. tz is an IANA time zone, by default the configured one, then the computer's.","anyOf":[
         shape(json!(["type", "at"]), json!({"type":kind("at"),"at":text("\"in 20 minutes\", \"2026-10-27T09:00\" or an instant with an offset"),"tz":tz})),
-        shape(json!(["type", "every"]), json!({"type":kind("every"),"every":text("Such as \"1 hour\", at least \"1 minute\""),"tz":tz})),
+        shape(json!(["type", "every"]), json!({"type":kind("every"),"every":text("Such as \"1 hour\", at least \"1 minute\", or \"15 seconds\" for code"),"tz":tz})),
         shape(json!(["type", "cron"]), json!({"type":kind("cron"),"cron":text("Such as \"0 9 * * 1-5\""),"tz":tz}))]});
     let action = json!({"description":"What it does.","anyOf":[
         shape(json!(["type", "prompt"]), json!({"type":kind("prompt"),"prompt":text("The message the target receives, with enough context to act on it without this conversation"),
             "to":shape(json!([]), json!({"session":text("An existing session, by default this one"),"subagent":text("An agent that starts in a new child session at each run"),"model":text("For the subagent: providerID/modelID")}))})),
-        shape(json!(["type", "shell"]), json!({"type":kind("shell"),"command":text("Runs without a model, once approved here")}))]});
+        shape(json!(["type", "shell"]), json!({"type":kind("shell"),"command":text("Runs without a model, once approved here")})),
+        shape(json!(["type", "code"]), json!({"type":kind("code"),"code":text(CODE),"args":{"description":"JSON passed to every run as input.args"}}))]});
     let expires = "When it stops for good: a time, or \"in 8 hours\"";
-    let timeout = "The longest a shell command may run, such as \"10 minutes\"";
+    let timeout = "The longest a shell command or a program may run, such as \"10 minutes\"";
     let name = "A short label shown in lists";
     let or_false = |about: &str| json!({"description":format!("{about}. false removes it"),"anyOf":[{"type":"string"},{"type":"boolean","enum":[false]}]});
     let one = || shape(json!(["id"]), json!({"id":text("From automation_list")}));
@@ -1073,11 +1312,12 @@ pub fn definitions() -> Vec<Value> {
     vec![
         tool(
             "create",
-            "Create an automation that runs a prompt or a shell command once at a set time, on an interval or on a cron. Use it when the user asks you to schedule, remind, repeat or check back on something, instead of waiting, sleeping or polling.",
+            "Create an automation that runs a prompt, a shell command or a program once at a set time, on an interval or on a cron. Use it when the user asks you to schedule, remind, repeat or check back on something, instead of waiting, sleeping or polling.",
             shape(
                 json!(["name", "trigger", "action"]),
                 json!({"name":text(name),"trigger":trigger,
-                "action":action,"expires":text(expires),"timeout":text(timeout)}),
+                "action":action,"expires":text(expires),"timeout":text(timeout),
+                "state":{"description":"The first input.state of a program, null by default"}}),
             ),
         ),
         tool(
@@ -1087,7 +1327,8 @@ pub fn definitions() -> Vec<Value> {
                 json!(["id"]),
                 json!({"id":text("From automation_list"),"name":text(name),
                 "trigger":{"type":"object"},"action":{"type":"object"},
-                "expires":or_false(expires),"timeout":or_false(timeout)}),
+                "expires":or_false(expires),"timeout":or_false(timeout),
+                "state":{"description":"Replaces what the program kept. null resets it"}}),
             ),
         ),
         tool(
@@ -1136,7 +1377,7 @@ pub async fn nested(host: &Shared, sid: &str, mid: &str, call: &Call) -> Result<
     done.map(|(_, value)| value).map_err(|stop| stop.reason())
 }
 
-pub const ABOUT: &str = "Schedule recurring or one-off jobs (cron jobs, timers, reminders). Each one runs a prompt or a shell command at a time, every interval or on a cron. Use these when the user asks you to schedule, remind, repeat or check back on something, instead of waiting, sleeping or polling.";
+pub const ABOUT: &str = "Schedule recurring or one-off jobs (cron jobs, timers, reminders). Each one runs a prompt, a shell command or a program at a time, every interval or on a cron. Use these when the user asks you to schedule, remind, repeat or check back on something, instead of waiting, sleeping or polling.";
 
 /// The same tools for programs.
 pub fn items() -> Vec<Item> {
@@ -1175,7 +1416,7 @@ fn input<T: for<'de> Deserialize<'de>>(call: &Call) -> Result<T, Stop> {
     // Models fill in fields they do not use.
     let mut given = call.input.clone();
     if let Some(fields) = given.as_object_mut() {
-        fields.retain(|_, value| !value.is_null() && value != "");
+        fields.retain(|name, value| name == "state" || !value.is_null() && value != "");
     }
     T::deserialize(given).map_err(|error| wrong(format!("Invalid tool input: {error}")))
 }

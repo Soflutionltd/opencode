@@ -1299,13 +1299,7 @@ async fn run(
             return Err(unavailable());
         }
         live.called(&turn.calls);
-        let kit = Kit {
-            tools: &tools,
-            offer: &offer,
-            agent: &agent.id,
-            inventory: inventory.as_ref(),
-            edits: Mutex::default(),
-        };
+        let kit = Kit::new(&tools, &offer, &agent.id, inventory.as_ref());
         let calls = turn.calls.iter();
         let calls =
             calls.map(async |call| (call, begin(host, sid, &mid, builtin, &kit, call).await));
@@ -1589,7 +1583,22 @@ fn only_recent_gpt_models_edit_with_patches() {
     }
 }
 
-impl Kit<'_> {
+impl<'a> Kit<'a> {
+    pub fn new(
+        tools: &'a Tools,
+        offer: &'a Offer,
+        agent: &'a str,
+        inventory: Option<&'a codemode::Inventory>,
+    ) -> Self {
+        Self {
+            tools,
+            offer,
+            agent,
+            inventory,
+            edits: Mutex::default(),
+        }
+    }
+
     /// Whether a tool is one of this service, whose inputs are checked here. Servers check their own.
     pub fn owns(&self, name: &str) -> bool {
         !self.tools.has(name) && !self.offer.has(name)

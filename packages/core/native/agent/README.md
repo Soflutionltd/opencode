@@ -537,6 +537,13 @@ while the last one still waits. Times missed while the service was stopped run o
 pauses its automation and tells the conversation that made it. The service reads the times again at least every
 30 seconds, and sleeps when no automation waits for a time.
 
+A program (`code`) runs at each time without a model, at least every 15 seconds. The tools it names are found before it
+is approved, so it must write them out (`tools.server.tool(...)`), and it can call no others. One approval covers them:
+each run asks nobody, and what a rule about some resources, an administrator or the access settings of the user want
+asked is refused. It gets `state`, `now`, `runs` and `args`, and returns nothing or `{ state?, done?, send? }`. Four run
+at once, one never twice. A run that fails, or that the service stops, keeps nothing and is not counted. Automations
+started by MCP events are refused with a message.
+
 Two kinds are refused with a message for now: programs (`code`) and MCP events (`event`).
 
 ### Deleting a conversation

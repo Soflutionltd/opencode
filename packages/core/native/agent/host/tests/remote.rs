@@ -3764,7 +3764,7 @@ async fn automations_start_by_themselves() {
             cron.clone(),
             json!({"type":"code","code":"return"}),
             json!({}),
-            "Code automations are not available in this service yet. Use a prompt or shell action.",
+            "Permission denied: execute (*)",
         ),
     ] {
         let mut body =
@@ -3880,6 +3880,212 @@ async fn automations_start_by_themselves() {
         .await;
     assert_eq!(status, StatusCode::NOT_FOUND);
     assert_eq!(error["_tag"], "AutomationNotFoundError");
+}
+
+#[tokio::test]
+async fn an_automation_runs_a_program_without_a_model() {
+    let mut fixture = scripted_project().await;
+    fixture.config["interactive"]["open"] = json!(true);
+    std::fs::write(fixture.project.join(".env"), "KEY=1\n").unwrap();
+    let server = Server::open(&fixture.home, &fixture.config);
+    let base = "experimental/automation";
+    let ask = async |method: &str, path: &str, body: Value| {
+        let (status, reply) = server.send(method, &format!("{base}{path}"), body).await;
+        (status.as_u16(), reply)
+    };
+    server.prompt("ses_code", "hello").await;
+    server.settle("ses_code").await;
+    let cron = json!({"type":"cron","cron":"0 9 * * mon"});
+    let body = |code: &str| json!({"sessionID":"ses_code","name":"x","trigger":cron,"action":{"type":"code","code":code}});
+
+    // What a program reaches is known before anything is approved.
+    for (code, reason) in [
+        (
+            "const t = tools; t.shell({})",
+            "not alias or pass the tools object. (line 1, column 11)",
+        ),
+        (
+            "tools[now]()",
+            "not with dynamic bracket expressions. (line 1, column 7)",
+        ),
+        (
+            "await tools.automation.create({})",
+            "Tool automation.create cannot be used inside an automation",
+        ),
+        (
+            "await tools.nothing.here({})",
+            "Unknown Code Mode tool: nothing.here",
+        ),
+        ("return (", "SyntaxError: "),
+    ] {
+        let (status, error) = ask("POST", "", body(code)).await;
+        assert_eq!(status, 400, "{error}");
+        let told = error["message"].as_str().unwrap();
+        assert!(told.contains(reason), "{told}");
+    }
+    let mut quick = body("return");
+    quick["trigger"] = json!({"type":"every","every":"10 seconds"});
+    let (_, error) = ask("POST", "", quick).await;
+    assert_eq!(error["message"], "every must be at least 15 seconds");
+
+    // The user approves its tools once, whatever they will be called with.
+    let code = "const seen = (state ?? 0) + 1;\nconsole.log(`run ${input.runs} ${args.name}`);\nconst text = await tools.shell({ command: `echo ${seen} >> seen; cat seen` });\nif (seen < 2) return { state: seen };\nreturn { state: seen, done: true, send: { prompt: `Seen ${text}` } };";
+    let made = json!({"name":"Count","trigger":cron,"action":{"type":"code","code":code,"args":{"name":"Bob"}}});
+    fixture.run(vec![("automation_create", made)]);
+    server.prompt("ses_code", "count").await;
+    let request = server.answer("ses_code", json!({"decision":"once"})).await;
+    assert_eq!(request["action"], "shell");
+    assert_eq!(request["resources"], json!(["*"]));
+    assert_eq!(request["metadata"]["code"], code);
+    assert_eq!(request["metadata"]["tools"], json!(["shell"]));
+    assert!(request["save"].as_array().is_none_or(Vec::is_empty));
+    server.settle("ses_code").await;
+    let (_, all) = ask("GET", "?sessionID=ses_code", json!(null)).await;
+    let path = format!("/{}", all["data"][0]["id"].as_str().unwrap());
+    let run = async || {
+        let (status, own) = ask("POST", &format!("{path}/run"), json!(null)).await;
+        assert_eq!(status, 200, "{own}");
+        own["data"].clone()
+    };
+    let own = run().await;
+    assert_eq!((&own["state"], &own["runCount"]), (&json!(1), &json!(1)));
+    assert_eq!(own["lastOutput"], "run 0 Bob");
+    let own = run().await;
+    assert_eq!((&own["state"], &own["status"]), (&json!(2), &json!("done")));
+    assert_eq!(own["lastOutput"], "Prompted ses_code\nrun 1 Bob");
+    let messages = server.settle("ses_code").await;
+    let sent = messages.as_array().unwrap().iter();
+    let sent =
+        sent.filter(|message| message["text"] == "Seen 1\n2\n" || message["text"] == "Seen 1\n2");
+    assert_eq!(sent.count(), 1, "{messages}");
+
+    // Nobody can answer for what was not approved. What fails keeps nothing.
+    let settle = async |asked: &str| {
+        let mut rules = ["execute", "shell"]
+            .map(|own| json!({"action":own,"resource":"*","effect":"allow"}))
+            .to_vec();
+        rules.push(json!({"action":"shell","resource":asked,"effect":"ask"}));
+        let path = "session/ses_code";
+        let (status, error) = server
+            .send("PATCH", path, json!({"permissions":rules}))
+            .await;
+        assert!(status.is_success(), "{error}");
+    };
+    // An approval does not stand for what the user wants to be asked each time.
+    settle("git push*").await;
+    let (status, error) = ask("POST", "", body("await tools.shell({command:'ls'})")).await;
+    assert_eq!(status, 403);
+    assert_eq!(error["message"], "Permission denied: shell (*, git push*)");
+    let open = json!({"permissions":[{"action":"*","resource":"*","effect":"allow"}]});
+    let alone = "and nobody is present to give it";
+    for (code, more, outcome, output) in [
+        (
+            "return await tools.shell({command:'git push'})",
+            json!({}),
+            "failed",
+            alone,
+        ),
+        (
+            "await tools.read({path:'.env'})",
+            json!({}),
+            "failed",
+            alone,
+        ),
+        (
+            "await globalThis.tools['glob']({pattern:'*'})",
+            json!({}),
+            "failed",
+            "Unknown tool",
+        ),
+        (
+            "while (true);",
+            json!({"timeout":"1 second"}),
+            "failed",
+            "Timed out after 1 second",
+        ),
+        (
+            "await tools.shell({command:'sleep 9', timeout:100})",
+            json!({}),
+            "failed",
+            "The command was stopped after 100 ms",
+        ),
+        (
+            "return 'x'.repeat(40000)",
+            json!({}),
+            "failed",
+            "exceeded the 32768-byte output limit",
+        ),
+        (
+            "console.log('a'); return { sate: 1 }",
+            json!({}),
+            "failed",
+            "return nothing or { state?, done?, send? }",
+        ),
+        (
+            "const a = await tools.read({path:'seen'})",
+            json!({}),
+            "fired",
+            "",
+        ),
+    ] {
+        let mut wanted = body(code);
+        for (key, value) in more.as_object().unwrap() {
+            wanted[key] = value.clone();
+        }
+        server.send("PATCH", "session/ses_code", open.clone()).await;
+        let (status, made) = ask("POST", "", wanted).await;
+        assert_eq!(status, 200, "{code}: {made}");
+        settle("git push*").await;
+        let id = made["data"]["id"].as_str().unwrap();
+        let (_, own) = ask("POST", &format!("/{id}/run"), json!(null)).await;
+        let own = &own["data"];
+        assert_eq!(own["lastOutcome"], outcome, "{code}: {own}");
+        assert!(
+            own["lastOutput"].as_str().unwrap_or("").contains(output),
+            "{own}"
+        );
+        assert_eq!(own["runCount"], i32::from(outcome == "fired"));
+        assert!(own["state"].is_null());
+    }
+
+    settle("nothing").await;
+    let (status, _) = ask("POST", "", body("await tools.shell({command:'ls'})")).await;
+    assert_eq!(status, 403);
+    server.send("PATCH", "session/ses_code", open).await;
+
+    // A program under way does not hold the others, is not started twice, and ends with its automation.
+    let (_, long) = ask(
+        "POST",
+        "",
+        body("const a = await tools.shell({command:'sleep 60', timeout:60000})"),
+    )
+    .await;
+    let long = format!("/{}", long["data"]["id"].as_str().unwrap());
+    let order = format!("{long}/run");
+    let watch = async {
+        while ask("GET", &long, json!(null)).await.1["data"]["running"] != true {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        let (status, error) = ask("POST", &order, json!(null)).await;
+        assert_eq!(
+            (status, &error["message"]),
+            (400, &json!("The automation is already running"))
+        );
+        run_quick(&server, body("return")).await;
+        assert_eq!(ask("DELETE", &long, json!(null)).await.0, 204);
+    };
+    let ((status, _), ()) = tokio::join!(ask("POST", &order, json!(null)), watch);
+    assert_eq!(status, 404);
+}
+
+async fn run_quick(server: &Server, body: Value) {
+    let (_, made) = server.send("POST", "experimental/automation", body).await;
+    let path = format!(
+        "experimental/automation/{}/run",
+        made["data"]["id"].as_str().unwrap()
+    );
+    let (_, own) = server.send("POST", &path, json!(null)).await;
+    assert_eq!(own["data"]["lastOutcome"], "fired");
 }
 
 #[tokio::test]

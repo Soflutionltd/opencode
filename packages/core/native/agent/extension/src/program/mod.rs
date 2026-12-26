@@ -1,6 +1,7 @@
 //! Runs one program of the model. It has no access to the machine: its tools, its requests and its
 //! searches are messages to the host, which decides what each may do.
 mod blocks;
+mod scan;
 mod strip;
 
 use boa_engine::{
@@ -560,6 +561,29 @@ fn outcome(mut run: Run) -> Value {
 }
 
 /// Tells which of these can be read as scripts. None of them runs.
+/// Tells which tools a program names, or why it cannot be known.
+pub fn scan(code: &str) -> io::Result<()> {
+    let refused = |error: Value| json!({ "error": error["message"] });
+    if code.trim().is_empty() {
+        return send(&json!({ "error": "Code cannot be empty." }));
+    }
+    let blocks = match blocks::parse(code) {
+        Ok(blocks) => blocks,
+        Err((line, reason)) => {
+            let message = format!("SyntaxError: {reason}\n    at {PLACE}{line}:1");
+            return send(&json!({ "error": message }));
+        }
+    };
+    if let Err(mut own) = strip::prepare(&blocks.code) {
+        own.message = blocks.explain(&own.message);
+        return send(&refused(unreadable(code, &own)));
+    }
+    send(&match scan::scan(&blocks.code) {
+        Ok(found) => json!({ "tools": found.tools, "fetch": found.fetch }),
+        Err(own) => json!({ "error": own.message }),
+    })
+}
+
 pub fn compile(scripts: Vec<String>) -> io::Result<()> {
     let read = move || {
         let mut ctx = Context::default();

@@ -30,6 +30,9 @@ enum Request {
     Compile {
         scripts: Vec<String>,
     },
+    Scan {
+        code: String,
+    },
     Open {
         source: String,
         legacy_id: Option<String>,
@@ -293,6 +296,7 @@ fn serve() -> Reply<()> {
         Some(Request::Compile { scripts }) => {
             return program::compile(scripts).map_err(|_| "write");
         }
+        Some(Request::Scan { code }) => return program::scan(&code).map_err(|_| "write"),
         Some(Request::Open {
             source,
             legacy_id,
@@ -335,7 +339,12 @@ fn serve() -> Reply<()> {
     let mut registry = Registry::default();
     while let Some(request) = read(&mut reader, LIMIT)? {
         match request {
-            Request::Open { .. } | Request::Run(_) | Request::Compile { .. } => return Err("open"),
+            Request::Open { .. }
+            | Request::Run(_)
+            | Request::Compile { .. }
+            | Request::Scan { .. } => {
+                return Err("open");
+            }
             Request::Setup { options } => send(registry.setup(&plugin, options, &mut ctx)?)?,
             Request::Call {
                 name,

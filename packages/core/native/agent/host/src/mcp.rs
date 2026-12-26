@@ -1110,6 +1110,12 @@ impl Offer {
         items
     }
 
+    /// The server and the tool behind a name, as the access settings write them.
+    pub fn origin(&self, name: &str) -> Option<String> {
+        let (server, tool) = self.find(name)?;
+        Some(format!("{server}.{tool}"))
+    }
+
     fn find(&self, name: &str) -> Option<(&str, &str)> {
         let mut tools = self
             .tools

@@ -22,6 +22,7 @@ use serde_json::{Value, json};
 use std::{
     io,
     path::{Path as Folder, PathBuf},
+    sync::Arc,
 };
 
 /// The access settings the user manages in ArcCode.
@@ -152,6 +153,21 @@ impl Controlled {
     }
 }
 
+tokio::task_local! {
+    /// What was approved beforehand for work nobody watches.
+    static GRANTED: Arc<[Rule]>;
+}
+
+/// Does work that asks nobody: what these rules do not allow is refused.
+pub async fn alone<T>(rules: Vec<Rule>, work: impl Future<Output = T>) -> T {
+    GRANTED.scope(rules.into(), work).await
+}
+
+/// Whether nobody watches this work.
+pub fn unwatched() -> bool {
+    GRANTED.try_with(|_| ()).is_ok()
+}
+
 /// Everything that decides for one session, read once for a call that checks several resources.
 pub struct Access {
     pub agent: String,
@@ -165,6 +181,8 @@ pub struct Access {
     own: usize,
     /// Whether the tools of an attached browser are offered.
     pub browser: bool,
+    /// What stands for the answers of the user when nobody is there.
+    granted: Option<Arc<[Rule]>>,
 }
 
 pub async fn access(host: &Shared, sid: &str) -> Result<Access, Failure> {
@@ -228,6 +246,7 @@ pub async fn access(host: &Shared, sid: &str) -> Result<Access, Failure> {
         control,
         own,
         browser: false,
+        granted: GRANTED.try_with(Arc::clone).ok(),
     };
     access.browser = host.browsers.attached(sid) && !access.closed(browser::tools::ACTION)?;
     let effect = if access.browser {
@@ -248,6 +267,11 @@ const BROWSER: [(&str, &str); 2] = [
     (browser::tools::ACTION, "*"),
     (super::skills::NAME, browser::SKILL),
 ];
+
+/// Whether a pattern covers every resource.
+fn universal(pattern: &str) -> bool {
+    matches!(pattern.trim_start_matches('*'), "" | " *")
+}
 
 impl Access {
     /// Whether the agent cannot do this unless a rule allows it.
@@ -281,10 +305,17 @@ impl Access {
     /// The last matching rule per resource. Deny wins across resources, and what the user always
     /// allows only settles what would ask.
     pub fn effect(&self, action: &str, resources: &[String]) -> Result<Effect, Failure> {
-        self.weigh(action, resources, &self.saved)
+        self.weigh(action, resources, &self.saved, &[])
     }
 
-    fn weigh(&self, action: &str, resources: &[String], saved: &[Rule]) -> Result<Effect, Failure> {
+    /// `granted` wins over the rules, `saved` only answers what they would ask.
+    fn weigh(
+        &self,
+        action: &str,
+        resources: &[String],
+        saved: &[Rule],
+        granted: &[Rule],
+    ) -> Result<Effect, Failure> {
         let action = action.replace('\\', "/");
         let resources = resources
             .iter()
@@ -294,7 +325,7 @@ impl Access {
             .iter()
             .map(|resource| self.initial(&action, resource))
             .collect::<Vec<_>>();
-        let layers = [(&self.rules[..], false), (saved, true)];
+        let layers = [(&self.rules[..], false), (saved, true), (granted, false)];
         for (rule, saved) in layers
             .into_iter()
             .flat_map(|(rules, saved)| rules.iter().map(move |rule| (rule, saved)))
@@ -343,6 +374,30 @@ impl Access {
         })
     }
 
+    /// The rules about some resources of this action only that still count.
+    pub fn scoped(&self, action: &str) -> Result<Vec<Rule>, Failure> {
+        let mut scoped = Vec::new();
+        for rule in &self.rules {
+            if !rule.covers(action)? {
+                continue;
+            }
+            if universal(&rule.resource) {
+                scoped.clear();
+            } else {
+                scoped.push(rule.clone());
+            }
+        }
+        Ok(scoped)
+    }
+
+    /// Why this is refused without asking anyone.
+    pub fn refusal(&self, wanted: &Wanted) -> Result<Option<String>, Failure> {
+        Ok(match self.judge(wanted)?.0 {
+            Verdict::Deny(reason) => Some(reason),
+            _ => None,
+        })
+    }
+
     /// Whether a rule may still deny this action for some resource.
     pub fn denies(&self, action: &str) -> Result<bool, Failure> {
         Ok(self.reach(action)?.1)
@@ -362,7 +417,7 @@ impl Access {
                 continue;
             }
             let denies = rule.effect == Effect::Deny;
-            if matches!(rule.resource.trim_start_matches('*'), "" | " *") {
+            if universal(&rule.resource) {
                 (open, denied) = (!denies, denies);
             } else {
                 open |= !denies;
@@ -386,7 +441,7 @@ impl Access {
         } = *wanted;
         let unsaved = self.policies.unsaved(action, resources, wanted.save);
         let saved = if unsaved { &[][..] } else { &self.saved };
-        let mut base = self.weigh(action, resources, saved)?;
+        let mut base = self.weigh(action, resources, saved, &[])?;
         let opaque = action == "shell" && metadata["reason"].is_string();
         let policy = self.policies.tool(action, resources, opaque);
         // A denial of the rules says which one.
@@ -396,6 +451,13 @@ impl Access {
             base = Effect::Deny;
         } else if forced {
             base = Effect::Ask;
+        }
+        if let Some(granted) = self.granted.as_ref().filter(|_| base == Effect::Ask) {
+            // What an administrator wants confirmed cannot be granted beforehand.
+            if forced || self.weigh(action, resources, saved, granted)? != Effect::Allow {
+                return Ok((nobody(action), action.into(), "engine".into()));
+            }
+            base = Effect::Allow;
         }
         let mut about = metadata.clone();
         if let Some(fields) = about.as_object_mut() {
@@ -459,6 +521,10 @@ impl Access {
         let effect = match outcome {
             "deny" | "reject" => "deny",
             "allow" => "allow",
+            // The approval given beforehand answers what ArcCode asks by itself, or what the
+            // conversation always accepts. What the user wants to be asked needs the user.
+            "delegate" if self.granted.is_some() => "allow",
+            "ask" if self.granted.is_some() && origin == "builtin" && !required => "allow",
             _ => "ask",
         };
         let origin = if matches!(outcome, "confirm" | "reject" | "delegate") {
@@ -468,6 +534,9 @@ impl Access {
         } else {
             "engine"
         };
+        if effect == "ask" && self.granted.is_some() {
+            return Ok((nobody(action), target, origin.into()));
+        }
         let reason = format!("{target} ({origin})");
         let revision = choice.and_then(|choice| choice.revision);
         let revision = revision.filter(|revision| *revision != 0);
@@ -526,6 +595,12 @@ impl Access {
         }
         Ok(verdict)
     }
+}
+
+fn nobody(action: &str) -> Verdict {
+    Verdict::Deny(format!(
+        "Permission {action} needs approval, and nobody is present to give it"
+    ))
 }
 
 #[derive(Deserialize)]
@@ -615,6 +690,7 @@ mod tests {
             control: None,
             own: 0,
             browser: false,
+            granted: None,
         }
     }
 

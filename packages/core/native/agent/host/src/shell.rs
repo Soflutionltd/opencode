@@ -599,6 +599,19 @@ pub async fn execute(host: &Shared, sid: &str, mid: &str, call: &Call, request: 
     };
     live::progress(&host.feed, sid, call, &json!({"shellID":run.id}));
     let mut elapsed = None;
+    if !request.background && super::access::unwatched() {
+        // Nobody would hear of it later.
+        let limit = request.timeout.unwrap_or_default();
+        let mut waiting = Waiting(Some(&run));
+        let ended = tokio::time::timeout(Duration::from_millis(limit), run.wait()).await;
+        waiting.0 = None;
+        if ended.is_err() {
+            run.stop(Reason::Timeout);
+            run.wait().await;
+            let reason = format!("The command was stopped after {limit} ms");
+            return skipped(&call.input, &reason);
+        }
+    }
     if !request.background {
         let limit = request.timeout.unwrap_or_default();
         let mut waiting = Waiting(Some(&run));

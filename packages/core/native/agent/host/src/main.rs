@@ -1076,6 +1076,7 @@ async fn run() -> Result<(), &'static str> {
     if let Some(lock) = &host.interactive {
         interactive::drained(lock).await;
     }
+    host.timers.stop();
     host.left().await;
     for task in following {
         task.abort();
