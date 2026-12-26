@@ -2,6 +2,10 @@
 
 Release notes for OpenCode V2, newest first.
 
+## Soflution Desktop 0.0.115 (2026-12-26)
+
+- In the Rust service, a change of model, agent or instructions, the end of the work and an automatic summary are no longer shown twice in an open conversation.
+
 ## Soflution Desktop 0.0.114 (2026-12-26)
 
 - The app is built without npm on the machine when the Rocketwright engine of an earlier app with the same pins is given in ARCCODE_ROCKETWRIGHT_ENGINE.

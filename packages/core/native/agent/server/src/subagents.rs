@@ -189,7 +189,7 @@ impl Store {
             let recorded = event(&tx, sid, kind, at, &body)?;
             let mut row = body.clone();
             row["time"] = json!({"created":at});
-            message(&tx, sid, &id("msg")?, shown, recorded.seq, at, row)?;
+            message(&tx, sid, &recorded.message(), shown, recorded.seq, at, row)?;
             body["sessionID"] = json!(sid);
             records.push((recorded, body));
         }

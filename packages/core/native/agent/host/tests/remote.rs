@@ -315,6 +315,20 @@ async fn endpoint() -> (u16, Log, tokio::task::JoinHandle<()>) {
     (port, log, task)
 }
 
+/// Clients that follow the events show these messages under the name of their event. With another one,
+/// they would be shown twice.
+fn named_by_events(home: &Path, kinds: &[&str]) {
+    let db = rusqlite::Connection::open(home.join("interactive.sqlite")).unwrap();
+    for kind in kinds {
+        const ALL: &str = "SELECT count(*),count(event.id) FROM session_message message LEFT JOIN event ON event.id=replace(message.id,'msg_','evt_') WHERE message.type=? AND coalesce(json_extract(message.data,'$.reason'),'')<>'manual'";
+        let count = db.query_row(ALL, [kind], |row| {
+            Ok((row.get::<_, i64>(0)?, row.get::<_, i64>(1)?))
+        });
+        let (all, named) = count.unwrap();
+        assert!(all > 0 && named == all, "{kind}: {named} of {all}");
+    }
+}
+
 fn database(home: &Path) -> String {
     let db = rusqlite::Connection::open(home.join("interactive.sqlite")).unwrap();
     let mut events = db.prepare("SELECT data FROM event ORDER BY rowid").unwrap();
@@ -569,9 +583,20 @@ async fn scripted(State((script, log)): State<(Script, Log)>, Json(body): Json<V
         index.and_then(|index| script.remove(index))
     };
     let next = next.map(|(name, input)| (name.trim_start_matches("child:"), input));
-    let Some((name, input)) = next else {
+    let Some((mut name, mut input)) = next else {
         return reply(&[text("done")], "end_turn");
     };
+    // An answer that waits for the test to add the next ones.
+    if name == "late" {
+        let next = loop {
+            let next = script.lock().unwrap().pop_front();
+            if let Some(next) = next {
+                break next;
+            }
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        };
+        (name, input) = next;
+    }
     match name {
         "say" => return reply(&[text(input.as_str().unwrap())], "end_turn"),
         "refuse" => {
@@ -1422,6 +1447,8 @@ async fn a_subagent_works_beside_the_conversation_and_reports_to_it() {
             .to_string()
             .contains("Subagent depth limit reached (2)")
     );
+    drop(server);
+    named_by_events(&fixture.home, &["agent-switched", "idle"]);
 }
 
 #[tokio::test]
@@ -1904,6 +1931,8 @@ async fn long_conversations_are_summed_up() {
     );
     assert!(count() >= before + 3);
     assert!(last().contains("last question"));
+    drop(server);
+    named_by_events(&fixture.home, &["compaction", "idle"]);
 }
 
 #[tokio::test]
@@ -3747,13 +3776,14 @@ async fn a_goal_goes_on_until_a_reviewer_finds_it_met() {
     server.settle("ses_goal").await;
     let found = goal(&server, "ses_goal").await;
     assert_eq!(found["reason"], "Stopped by the user", "{found}");
-    fixture.run(vec![("say", json!("Hm")), judged("continue", "d")]);
+    fixture.run(vec![("say", json!("Hm")), ("late", json!({}))]);
     order(&server, "ses_goal", "resume").await;
+    server.prompt("ses_goal", "please stop").await;
     fixture.run(vec![
+        judged("continue", "d"),
         ("say", json!("Fine")),
         judged("paused", "Asked to stop"),
     ]);
-    server.prompt("ses_goal", "please stop").await;
     server.settle("ses_goal").await;
     let found = goal(&server, "ses_goal").await;
     assert_eq!(found["reason"], "Asked to stop", "{found}");

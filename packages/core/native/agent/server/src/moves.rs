@@ -58,7 +58,7 @@ fn apply(db: &Connection, sid: &str, payload: &Value) -> Result<(Recorded, Value
     let mut row = payload.clone();
     row["previous"] = previous;
     row["time"] = json!({"created":at});
-    let mid = recorded.id.replacen("evt_", "msg_", 1);
+    let mid = recorded.message();
     message(db, sid, &mid, "location-switched", recorded.seq, at, row)?;
     db.execute(
         "UPDATE session_v2 SET directory=?,project_id=?,path=?,time_updated=? WHERE id=?",

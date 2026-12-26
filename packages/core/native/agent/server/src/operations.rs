@@ -252,13 +252,12 @@ impl Store {
         let tx = self.0.transaction()?;
         let at = now();
         let body = json!({"sessionID":sid,"shell":info});
-        // Clients that follow the events name the message this way.
         let key = match mid {
             Some(mid) => mid.replacen("msg_", "evt_", 1),
             None => id("evt")?,
         };
         let recorded = event_as(&tx, sid, key, "session.shell.started", at, &body)?;
-        let mid = recorded.id.replacen("evt_", "msg_", 1);
+        let mid = recorded.message();
         let row = json!({"metadata":{"background":true},"shellID":info["id"],"command":info["command"],
             "status":"running","time":{"created":at}});
         message(&tx, sid, &mid, "shell", recorded.seq, at, row)?;

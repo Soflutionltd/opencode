@@ -3,7 +3,7 @@
 //! Uses the main server's tables and hashes (`packages/core/src/session/instruction-state.ts`).
 use super::{
     compaction::start,
-    conversation::{Recorded, event, id, message, now},
+    conversation::{Recorded, event, message, now},
 };
 use rusqlite::{Connection, OptionalExtension, Result, params};
 use serde_json::{Map, Value, json};
@@ -132,7 +132,15 @@ pub(super) fn sync(
         let about = format!("Instructions updated: {}", sources.join(", "));
         let notice = json!({"text":text,"description":about,"time":{"created":at},
             "metadata":{"notice":"instructions","instructionSources":sources,"instructionDelta":delta}});
-        message(db, sid, &id("msg")?, "system", recorded.seq, at, notice)?;
+        message(
+            db,
+            sid,
+            &recorded.message(),
+            "system",
+            recorded.seq,
+            at,
+            notice,
+        )?;
     }
     Ok(Some((recorded, body)))
 }

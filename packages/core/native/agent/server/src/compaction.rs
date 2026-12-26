@@ -2,7 +2,7 @@
 //! given the latest summary, the text of the messages kept beside it, and what came after.
 use super::{
     Store, attached,
-    conversation::{Admission, Recorded, Step, enqueue, event, id, message, now},
+    conversation::{Admission, Recorded, Step, enqueue, event, message, now},
     instructions::{self, Guidance},
     moves::{BEFORE, told},
     usage::Usage,
@@ -180,16 +180,23 @@ pub(super) fn due(db: &Connection, sid: &str, idle: bool) -> Result<Option<Strin
 }
 
 /// Opens the message that shows a compaction.
-fn open(db: &Connection, sid: &str, mid: &str, manual: bool, at: i64) -> Result<(Recorded, Value)> {
-    let reason = if manual { "manual" } else { "auto" };
+/// Without the user's request, the message is named after the event.
+fn open(
+    db: &Connection,
+    sid: &str,
+    asked: Option<&str>,
+    at: i64,
+) -> Result<(String, (Recorded, Value))> {
+    let reason = if asked.is_some() { "manual" } else { "auto" };
     let mut body = json!({"sessionID":sid,"reason":reason});
-    if manual {
+    if let Some(mid) = asked {
         body["inputID"] = json!(mid);
     }
     let recorded = event(db, sid, "session.compaction.started", at, &body)?;
     let row = json!({"status":"running","reason":reason,"summary":"","time":{"created":at}});
-    message(db, sid, mid, "compaction", recorded.seq, at, row)?;
-    Ok((recorded, body))
+    let mid = asked.map_or_else(|| recorded.message(), str::to_owned);
+    message(db, sid, &mid, "compaction", recorded.seq, at, row)?;
+    Ok((mid, (recorded, body)))
 }
 
 /// Takes the user's request out of the inbox and opens its message.
@@ -202,7 +209,7 @@ pub(super) fn deliver(
     let taken = event(db, sid, "session.inbox.delivered", at, &json!({"id":mid}))?;
     db.execute("DELETE FROM session_inbox WHERE id=?", [mid])?;
     let told = json!({"sessionID":sid,"inboxID":mid});
-    Ok([(taken, told), open(db, sid, mid, true, at)?])
+    Ok([(taken, told), open(db, sid, Some(mid), at)?.1])
 }
 
 fn close(
@@ -316,10 +323,9 @@ impl Store {
     /// Opens a compaction the service decided on.
     pub fn start_compaction(&mut self, sid: &str) -> Result<(String, (Recorded, Value))> {
         let tx = self.0.transaction()?;
-        let mid = id("msg")?;
-        let opened = open(&tx, sid, &mid, false, now())?;
+        let opened = open(&tx, sid, None, now())?;
         tx.commit()?;
-        Ok((mid, opened))
+        Ok(opened)
     }
 
     pub fn end_compaction(

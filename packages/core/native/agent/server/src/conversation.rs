@@ -126,6 +126,14 @@ pub struct Recorded {
     pub kind: &'static str,
 }
 
+impl Recorded {
+    /// The message it adds. Clients that follow the events name it this way, and would show it twice
+    /// under another name.
+    pub(super) fn message(&self) -> String {
+        self.id.replacen("evt_", "msg_", 1)
+    }
+}
+
 pub(super) fn event(
     db: &Connection,
     sid: &str,
@@ -185,8 +193,7 @@ pub(super) fn synthetic(
     body["sessionID"] = json!(sid);
     let recorded = event(db, sid, "session.synthetic", at, &body)?;
     row["time"] = json!({"created":at});
-    // Clients that follow the events name it this way.
-    let mid = recorded.id.replacen("evt_", "msg_", 1);
+    let mid = recorded.message();
     message(db, sid, &mid, "synthetic", recorded.seq, at, row)?;
     Ok((recorded, body))
 }
@@ -431,10 +438,12 @@ fn waiting(db: &Connection, query: &str, sid: &str) -> Result<Vec<(String, Strin
 }
 
 fn idle(db: &Connection, sid: &str, outcome: &str, at: i64) -> Result<Recorded> {
-    let mid = id("msg")?;
-    let recorded = event(
+    let key = id("evt")?;
+    let mid = key.replacen("evt_", "msg_", 1);
+    let recorded = event_as(
         db,
         sid,
+        key,
         match outcome {
             "succeeded" => "session.execution.succeeded",
             "failed" => "session.execution.failed",
@@ -747,8 +756,7 @@ impl Store {
         let at = now();
         body["sessionID"] = json!(sid);
         let recorded = event(&tx, sid, "session.skill.activated", at, &body)?;
-        // Clients that follow the events name it this way.
-        let mid = recorded.id.replacen("evt_", "msg_", 1);
+        let mid = recorded.message();
         let row = json!({"skill":body["id"],"name":body["name"],"text":body["text"],"time":{"created":at}});
         message(&tx, sid, &mid, "skill", recorded.seq, at, row)?;
         tx.commit()?;
