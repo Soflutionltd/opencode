@@ -2,6 +2,10 @@
 
 Release notes for OpenCode V2, newest first.
 
+## Soflution Desktop 0.0.100 (2026-12-26)
+
+- The Rust service drives the browser of the app: its 43 tools, its skill, file exchange and connections to the pages, with the same commands and rules as before. What an attached browser allows now ends with it, also after a crash.
+
 ## Soflution Desktop 0.0.99 (2026-12-26)
 
 - The Rust service shows each reply as it is made, with its thoughts, the calls being written and those that run. Independent calls run together, a dropped connection is retried without losing the conversation, and refusing an action stops the work instead of reporting an error. The installed app still uses the main server.

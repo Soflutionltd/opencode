@@ -606,6 +606,7 @@ async fn drain(first: &Shared, sid: &str, mut stop: watch::Receiver<bool>) -> Re
                 host.persist(move |db| db.take_move(&owner, idle).map_err(|_| unavailable()));
             let moved = moved.await?;
             if !moved.is_empty() {
+                host.browsers.leave(sid);
                 for (recorded, body) in moved {
                     host.feed.committed(sid, recorded, body);
                 }
@@ -1085,6 +1086,11 @@ async fn run(
                 tools.definitions.retain(direct);
             }
             let coded = inventory.is_some();
+            if access.browser && !coded {
+                tools
+                    .definitions
+                    .extend(super::browser::tools::definitions());
+            }
             tools.definitions.extend(offer.definitions(coded));
             tools
                 .definitions
@@ -1092,11 +1098,7 @@ async fn run(
             let mut kept = Vec::with_capacity(tools.definitions.len());
             for tool in tools.definitions.drain(..) {
                 let name = tool["function"]["name"].as_str().unwrap_or_default();
-                let action = match name {
-                    "write" | "patch" => "edit",
-                    name => name,
-                };
-                if !access.closed(action)? {
+                if !access.closed(codemode::action(name))? {
                     kept.push(tool);
                 }
             }
@@ -1564,6 +1566,9 @@ pub async fn perform(
         if super::automations::named(&call.name) {
             return super::automations::execute(host, sid, mid, call).await;
         }
+        if super::browser::tools::named(&call.name) && tools.has(&call.name) {
+            return super::browser::tools::execute(host, sid, mid, call).await;
+        }
         if call.name == super::agents::NAME {
             return super::agents::execute(host, sid, mid, call).await;
         }
@@ -1695,6 +1700,7 @@ mod tests {
             mcp: None,
             access: Default::default(),
             timers: Default::default(),
+            browsers: Default::default(),
             shells: Default::default(),
             snapshots: Default::default(),
             names: Default::default(),

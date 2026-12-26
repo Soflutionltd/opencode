@@ -2136,9 +2136,9 @@ async fn skills_are_listed_loaded_and_given_with_a_prompt() {
     let names = names.map(|skill| skill["id"].as_str().unwrap());
     assert_eq!(
         names.collect::<Vec<_>>(),
-        ["opencode", "report", "tidy", "closed"]
+        ["opencode", "report", "browser", "tidy", "closed"]
     );
-    assert_eq!(known[2]["description"], "Tidies files");
+    assert_eq!(known[3]["description"], "Tidies files");
 
     fixture.run(vec![
         ("skill", json!({"id":"tidy"})),
@@ -3896,4 +3896,235 @@ async fn a_goal_waits_for_commands_and_survives_a_summary() {
     let told = messages.as_array().unwrap().iter();
     let told = told.filter(|item| item["metadata"]["reminder"] == true);
     assert_eq!(told.count(), 1);
+}
+
+/// Answers what a conversation asks of its browser, as the app would, and notes it.
+async fn desk(base: String, answer: impl Fn(&Value) -> Option<Value>, log: Log) {
+    let http = reqwest::Client::builder().no_proxy().build().unwrap();
+    let events = http.get(format!(
+        "{base}/event?types=rpc.experimental.browser.control"
+    ));
+    let events = events.basic_auth("opencode", Some(PASSWORD)).send();
+    let mut events = events.await.unwrap();
+    let mut text = String::new();
+    while let Ok(Some(bytes)) = events.chunk().await {
+        text.push_str(std::str::from_utf8(&bytes).unwrap());
+        while let Some((frame, rest)) = text.split_once("\n\n") {
+            let frame = frame.strip_prefix("data: ").unwrap_or("null").to_owned();
+            text = rest.to_owned();
+            let event = serde_json::from_str::<Value>(&frame).unwrap_or_default();
+            let control = &event["data"];
+            if control["type"] != "command" {
+                log.lock().unwrap().push(json!({"told":control["type"]}));
+                continue;
+            }
+            let call = async |method: &str, more: Value| {
+                let mut input = json!({"sessionID":"ses_web","connectionID":control["connectionID"],"requestID":control["requestID"]});
+                input
+                    .as_object_mut()
+                    .unwrap()
+                    .extend(more.as_object().unwrap().clone());
+                let path = format!("{base}/rpc/experimental.browser/{method}");
+                let own = http.post(path).basic_auth("opencode", Some(PASSWORD));
+                let own = own.json(&json!({"input":input})).send().await.unwrap();
+                own.json::<Value>().await.unwrap()
+            };
+            let command = call("command", json!({})).await["output"].take();
+            let outcome = answer(&command["action"]);
+            log.lock().unwrap().push(command);
+            if let Some(outcome) = outcome {
+                assert_eq!(call("result", json!({"outcome":outcome})).await, json!({}));
+            }
+        }
+    }
+}
+
+#[tokio::test]
+async fn the_browser_of_the_app_is_driven_while_it_is_attached() {
+    const PIXEL: &str = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==";
+    let mut fixture = scripted_project().await;
+    fixture.config["interactive"]["permissions"] =
+        json!([{"action":"browser","resource":"hover","effect":"deny"}]);
+    std::fs::write(fixture.project.join("page.html"), "<p>").unwrap();
+    let server = Server::open(&fixture.home, &fixture.config);
+    let id = format!("tab_{}", "a".repeat(36));
+    let tab = json!({"id":id,"url":"https://a.test/","title":"A","loading":false,"canGoBack":false,"canGoForward":false,"generation":7});
+    let rpc = async |method: &str, input: Value| {
+        let path = format!("rpc/experimental.browser/{method}");
+        server.send("POST", &path, json!({"input":input})).await
+    };
+    let answer = |shown: Value| {
+        move |action: &Value| {
+            let value = match action["type"].as_str().unwrap() {
+                "click" if action["ref"] == "e2" => {
+                    return Some(json!({"type":"failure","code":"stale_ref","message":"Gone."}));
+                }
+                "evaluate" if action["script"] == "forever" => return None,
+                "evaluate" => json!({"tab":shown,"value":action["script"]}),
+                "preview" => {
+                    json!({"path":action["path"],"tabID":shown["id"],"url":"oc-preview://a/","tab":shown})
+                }
+                "screenshot" => {
+                    let file = json!({"id":format!("file_{}", "b".repeat(36)),"name":"../a.png","mime":"image/png","data":PIXEL});
+                    return Some(
+                        json!({"type":"success","result":{"value":{"tab":shown},"files":[file]}}),
+                    );
+                }
+                _ => shown.clone(),
+            };
+            Some(json!({"type":"success","result":{"value":value,"files":[]}}))
+        }
+    };
+    let log = Log::default();
+    let app = tokio::spawn(desk(server.base.clone(), answer(tab.clone()), log.clone()));
+    server.prompt("ses_web", "hello").await;
+    server.settle("ses_web").await;
+    let first = fixture.log.lock().unwrap()[0].to_string();
+    assert!(!first.contains("In-app") && !first.contains("in-app browser"));
+
+    let attach = |name: &str| {
+        let path = format!("{}/rpc/experimental.browser/attach", server.base);
+        let own = server
+            .http
+            .post(path)
+            .basic_auth("opencode", Some(PASSWORD));
+        let input = json!({"sessionID":"ses_web","connectionID":name,"version":4});
+        tokio::spawn(own.json(&json!({"input":input})).send())
+    };
+    let told = async |count: usize| {
+        for _ in 0..500 {
+            let log = log.lock().unwrap().clone();
+            if log.iter().filter(|own| own["told"] == "attached").count() == count {
+                return;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        panic!("never attached");
+    };
+    let before = attach("one");
+    told(1).await;
+    let line = attach("two");
+    told(2).await;
+    let replaced = before
+        .await
+        .unwrap()
+        .unwrap()
+        .json::<Value>()
+        .await
+        .unwrap();
+    assert_eq!(replaced, json!({"output":"replaced"}));
+    let state = |name: &str| json!({"sessionID":"ses_web","connectionID":name,"state":{"tabs":[tab],"focusedTabID":id}});
+    assert_eq!(rpc("state", state("one")).await.1["type"], "unavailable");
+    assert_eq!(
+        rpc("state", state("two")).await,
+        (StatusCode::OK, json!({}))
+    );
+
+    let run = async |code: &str| {
+        let code = format!("const tabID = '{id}'; const own = tools.browser; {code}");
+        fixture.run(vec![("execute", json!({"code":code}))]);
+        server.prompt("ses_web", "go").await;
+    };
+    let last = async || {
+        let messages = server.settle("ses_web").await;
+        let mut parts = messages.as_array().unwrap().iter().rev();
+        let own = parts
+            .find(|own| own["content"][0]["type"] == "tool")
+            .unwrap();
+        own["content"][0]["state"].clone()
+    };
+    run("await own.click({tabID, ref:'e1'}); await own.tabs.open({path:'page.html'}); return (await own.evaluate({tabID, script:'return 1'})).value").await;
+    let done = last().await;
+    assert_eq!(
+        done["content"][0]["text"], "(async () => {\nreturn 1\n})()",
+        "{done}"
+    );
+    let told = fixture.log.lock().unwrap().last().unwrap().to_string();
+    assert!(
+        told.contains("<id>browser</id>") || told.contains("&lt;id&gt;browser&lt;/id&gt;"),
+        "{told}"
+    );
+    let commands = log.lock().unwrap().clone();
+    let click = json!({"action":{"type":"click","tabID":id,"ref":"e1"},"files":[],"generation":7});
+    assert!(commands.contains(&click), "{commands:?}");
+
+    for (code, reason) in [
+        ("own.click({tabID, ref:'e2'})", "[browser.stale_ref] Gone."),
+        (
+            "own.hover({tabID, ref:'e1'})",
+            "[browser.denied] browser.hover is denied",
+        ),
+        (
+            "own.click({tabID, ref:'e1', at:2})",
+            "Valid parameters: tabID, ref, button, count, modifiers",
+        ),
+        (
+            "own.tabs.open({url:'/etc/hosts'})",
+            "is a local file, not a web address",
+        ),
+        (
+            "own.tabs.open({path:'../a.html'})",
+            "cannot show a file outside",
+        ),
+        (
+            "own.back({tabID:'tab_'+'c'.repeat(36)})",
+            "[browser.tab_unavailable]",
+        ),
+    ] {
+        run(&format!("await {code}")).await;
+        let done = last().await;
+        let text = done["content"][0]["text"].as_str().unwrap();
+        assert!(text.contains(reason), "{code}: {text}");
+    }
+
+    // Saving what a page gives is a change like another.
+    run("return (await own.screenshot({tabID})).files[0].path").await;
+    for action in ["external_directory", "edit"] {
+        let asked = server.answer("ses_web", json!({"decision":"once"})).await;
+        assert_eq!(asked["action"], action, "{asked}");
+    }
+    let done = last().await;
+    assert_eq!(done["content"][1]["mime"], "image/png", "{done}");
+    let saved = Path::new(done["content"][0]["text"].as_str().unwrap()).to_owned();
+    assert!(
+        saved.starts_with(&fixture.home) && saved.ends_with("0/.._a.png"),
+        "{saved:?}"
+    );
+    assert!(saved.exists());
+
+    // The app is told to stop, and hanging up ends what the browser allowed.
+    run("await own.evaluate({tabID, script:'forever'})").await;
+    let waits = |name: &str| {
+        let log = log.lock().unwrap();
+        log.iter()
+            .any(|own| own["told"] == name || own["action"]["script"] == name)
+    };
+    let until = async |name: &str| {
+        for _ in 0..500 {
+            if waits(name) {
+                return;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        panic!("no {name}");
+    };
+    until("forever").await;
+    server.post("session/ses_web/interrupt", json!({})).await;
+    until("cancel").await;
+    server.settle("ses_web").await;
+    line.abort();
+    for _ in 0..500 {
+        if rpc("state", state("two")).await.0 != StatusCode::OK {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    run("await own.back({tabID})").await;
+    let done = last().await;
+    let text = done["content"][0]["text"].as_str().unwrap();
+    assert!(text.contains("Unknown tool"), "{text}");
+    let gone = server.send("DELETE", "session/ses_web", json!({})).await;
+    assert_eq!(gone.0, StatusCode::NO_CONTENT);
+    assert!(!saved.exists());
+    app.abort();
 }

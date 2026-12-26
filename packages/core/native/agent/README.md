@@ -437,9 +437,29 @@ program runs, at most every 100 ms.
 
 An application opens `/api/experimental/client-mcp?name=…` as a WebSocket and answers MCP requests on it, one message
 for each frame. Models get its tools as those of any server, for as long as it is connected. This is how the desktop
-offers its browser and its own controls. The last connection to come serves a name until it leaves. A tool goes before
+offers its own controls. The last connection to come serves a name until it leaves. A tool goes before
 one of a configured server with the same name, and `/api/mcp` does not list these servers. They stay when a folder is
 read again, where the main server makes them connect once more. Browsers ask for a ticket first, on `…/token`.
+
+### The browser of the app
+
+The desktop attaches its browser to a conversation with `POST /api/rpc/experimental.browser/attach`, which lasts as long
+as the request does. Models then get the 43 `browser.*` tools through `execute`, or directly when the rules deny it, and
+the `browser` skill. The app hears of each command by the event `rpc.experimental.browser.control`, reads it with
+`command` and answers with `result`. Commands, results and messages are those of the main server, compared on 110
+exchanges with the same scripted model and the same scripted app.
+
+- Rules about `browser` name the tools (`click`, `tabs.open`), and `preview` is showing a file of the project. A denial
+  refuses the call before it tells anything. An agent that is denied all of them is not offered any.
+- Files go to pages with the approvals of reading them, and come back with those of changing files. They are saved in
+  `<dataDir>/browser`, 5 MB at a time, and go with the conversation.
+- `tunnel.open`, `.read`, `.write` and `.close` carry the connections of a browser on another computer.
+
+The main server writes what an attached browser allows into the rules of the session, and removes it later. Here it is
+never written: it ends with the attachment, also after a crash, and such rules in an imported history are left out.
+Wrong arguments are named with their place but without repeating the whole signature, and tools that match a search
+equally well come by name. The
+faster WebSocket tunnel, off by default there, does not exist: `tunnel.ticket` says it is disabled.
 
 ### Automations
 

@@ -130,6 +130,9 @@ async fn carry(host: &Shared, sid: &str, to: &Folder, when: When) -> Result<Vec<
         .await?;
     // Clients that show the folder it leaves have to hear of it.
     let feed = target.feed.scoped(from);
+    if !running && !told.is_empty() {
+        host.browsers.leave(sid);
+    }
     for (recorded, body) in told {
         feed.committed(sid, recorded, body);
     }

@@ -645,13 +645,13 @@ async fn skills_of_a_server_are_checked_and_approved_by_version() {
 
     let known = until(async || {
         let known = server.get("skill").await;
-        (known.as_array().unwrap().len() == 4).then_some(known)
+        (known.as_array().unwrap().len() == 5).then_some(known)
     })
     .await;
-    assert_eq!(known[2]["id"], "My fixture:tidy");
-    assert_eq!(known[2]["path"], "skill://My fixture:tidy/SKILL.md");
+    assert_eq!(known[3]["id"], "My fixture:tidy");
+    assert_eq!(known[3]["path"], "skill://My fixture:tidy/SKILL.md");
     assert_eq!(
-        (&known[2]["description"], &known[2]["content"]),
+        (&known[3]["description"], &known[3]["content"]),
         (&json!("Tidies"), &json!(""))
     );
 
@@ -716,7 +716,7 @@ async fn skills_of_a_server_are_checked_and_approved_by_version() {
     server.settle("ses_change").await;
     until(async || {
         let known = server.get("skill").await;
-        (known[2]["description"] == "Tidies more" && known.as_array()?.len() == 3).then_some(())
+        (known[3]["description"] == "Tidies more" && known.as_array()?.len() == 4).then_some(())
     })
     .await;
     call("skill", json!({"id":"My fixture:tidy"}));

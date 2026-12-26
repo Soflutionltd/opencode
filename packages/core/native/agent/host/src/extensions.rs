@@ -254,6 +254,7 @@ pub async fn call(
     let host = scope.select(&host).await?;
     match rpc.as_str() {
         super::goals::RPC => super::goals::call(&host, &method, &asked.input).await,
+        super::browser::RPC => super::browser::call(&host, &method, &asked.input).await,
         super::quota::CHATGPT | super::quota::CLAUDE => {
             super::quota::call(&host, &rpc, &method, asked.input).await
         }

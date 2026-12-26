@@ -1,7 +1,7 @@
 //! Decides what an action needs: the rules of the configuration and the session, what the user always
 //! allows, and the access settings of ArcCode. Behaves as `packages/core/src/permission.ts` does.
 use super::{
-    Failure, Reply, Shared,
+    Failure, Reply, Shared, browser,
     edits::{Effect, Rule, glob, rules},
     failure, invalid,
     policies::{BLOCKED, Policies, Tool},
@@ -141,6 +141,10 @@ pub struct Access {
     saved: Vec<Rule>,
     policies: Policies,
     control: Option<Controlled>,
+    /// How many of the rules are the user's own. Those after come with an attached browser.
+    own: usize,
+    /// Whether the tools of an attached browser are offered.
+    pub browser: bool,
 }
 
 pub async fn access(host: &Shared, sid: &str) -> Result<Access, Failure> {
@@ -157,8 +161,14 @@ pub async fn access(host: &Shared, sid: &str) -> Result<Access, Failure> {
     let agent = host.setup.agents.find(&standing.agent);
     all.extend(agent.iter().flat_map(|agent| agent.rules.iter().cloned()));
     if !standing.permissions.is_null() {
-        all.extend(rules(&standing.permissions)?);
+        let own = rules(&standing.permissions)?.into_iter();
+        // The main server writes down what an attached browser allows. Here that ends with it.
+        all.extend(own.filter(|rule| {
+            let browser = (&*rule.action, &*rule.resource);
+            rule.effect != Effect::Allow || !BROWSER.contains(&browser)
+        }));
     }
+    let own = all.len();
     let text = |item: &Value, key: &str| item[key].as_str().unwrap_or_default().to_owned();
     let saved = saved.iter().map(|item| Rule {
         action: text(item, "action"),
@@ -184,15 +194,35 @@ pub async fn access(host: &Shared, sid: &str) -> Result<Access, Failure> {
             })?)
         }
     };
-    Ok(Access {
+    let mut access = Access {
         // An agent that is gone can do nothing.
         only: agent.map_or(Some(&[]), |agent| agent.only),
         rules: all,
         saved: saved.collect(),
         policies: host.access.policies.clone(),
         control,
-    })
+        own,
+        browser: false,
+    };
+    access.browser = host.browsers.attached(sid) && !access.closed(browser::tools::ACTION)?;
+    let effect = if access.browser {
+        Effect::Allow
+    } else {
+        Effect::Deny
+    };
+    access.rules.extend(BROWSER.map(|(action, resource)| Rule {
+        action: action.into(),
+        resource: resource.into(),
+        effect,
+    }));
+    Ok(access)
 }
+
+/// The tools of the browser, and the skill that explains them.
+const BROWSER: [(&str, &str); 2] = [
+    (browser::tools::ACTION, "*"),
+    (super::skills::NAME, browser::SKILL),
+];
 
 impl Access {
     /// Whether the agent cannot do this unless a rule allows it.
@@ -267,6 +297,21 @@ impl Access {
             Effect::Ask
         } else {
             Effect::Allow
+        })
+    }
+
+    /// Whether the user's own rules deny a resource, and if so whether they deny every one.
+    pub fn barred(&self, action: &str, resource: &str) -> Result<Option<bool>, Failure> {
+        let mut last = None;
+        for rule in &self.rules[..self.own] {
+            if rule.covers(action)? && glob(&rule.resource, cfg!(windows))?.is_match(resource) {
+                last = Some(rule);
+            }
+        }
+        Ok(match last {
+            Some(rule) if rule.effect == Effect::Deny => Some(rule.resource == "*"),
+            None if self.withheld(action) => Some(true),
+            _ => None,
         })
     }
 
@@ -539,6 +584,8 @@ mod tests {
             saved,
             policies: Policies::default(),
             control: None,
+            own: 0,
+            browser: false,
         }
     }
 

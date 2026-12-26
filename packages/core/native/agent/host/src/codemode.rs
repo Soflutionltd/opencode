@@ -4,7 +4,7 @@
 use super::{
     Failure, Shared,
     access::Access,
-    automations,
+    automations, browser,
     interactive::{Call, Kit, perform, skipped},
     live,
     mcp::{self, Offer},
@@ -33,6 +33,8 @@ const FRAME: u64 = 64 * 1024 * 1024;
 const SHOWN: usize = 1_000_000;
 const TEXT: usize = 16_000;
 const PREVIEW: usize = 200;
+/// How long reading a script may take.
+const COMPILE: std::time::Duration = std::time::Duration::from_secs(5);
 const LISTED: usize = 10;
 const CHANGES: usize = 50;
 /// The most text the shown changes take, in bytes.
@@ -91,6 +93,15 @@ impl Item {
     }
 }
 
+/// What rules call a tool.
+pub fn action(id: &str) -> &str {
+    match id {
+        "write" | "patch" => "edit",
+        id if browser::tools::named(id) => browser::tools::ACTION,
+        id => id,
+    }
+}
+
 /// How a program writes a path.
 fn expression(path: &str) -> String {
     path.split('.').fold("tools".into(), |made, name| {
@@ -120,6 +131,10 @@ impl Inventory {
             found.extend(automations::items());
             about.insert("automation".into(), automations::ABOUT.into());
         }
+        if access.browser {
+            found.extend(browser::tools::items());
+            about.insert("browser".into(), browser::tools::ABOUT.into());
+        }
         let served = offer.items();
         if served.iter().any(|item| item.path.starts_with("opencode.")) {
             let own = "Tools for managing OpenCode itself, such as reading MCP resources.";
@@ -128,7 +143,7 @@ impl Inventory {
         found.extend(served);
         let mut items = BTreeMap::new();
         for (order, mut item) in found.into_iter().enumerate() {
-            if !access.closed(&item.id)? {
+            if !access.closed(action(&item.id))? {
                 item.order = order;
                 items.entry(item.path.clone()).or_insert(item);
             }
@@ -682,6 +697,20 @@ fn name(kit: &Kit<'_>, inventory: &Inventory, path: &str) -> Option<String> {
     Some(own.to_owned())
 }
 
+/// How a program knows a tool.
+fn path<'a>(kit: &'a Kit<'_>, call: &'a Call) -> &'a str {
+    let mut all = kit.inventory.iter().flat_map(|own| &own.items);
+    let own = all.find(|item| item.id == call.name);
+    own.map_or(&call.name, |item| &item.path)
+}
+
+/// Which of these scripts can be read as they are.
+pub async fn compiles(scripts: &[&str]) -> Option<Vec<bool>> {
+    let mut program = Program::start(&json!({"op":"compile","scripts":scripts})).ok()?;
+    let told = tokio::time::timeout(COMPILE, program.receive.recv()).await;
+    serde_json::from_slice(&told.ok()??).ok()
+}
+
 /// Boxed by name, as what it runs can reach this again.
 fn nested<'a>(
     host: &'a Shared,
@@ -696,6 +725,25 @@ fn nested<'a>(
             let done = automations::nested(host, sid, mid, call).await?;
             return Ok(Found {
                 value: done,
+                ..Found::default()
+            });
+        }
+        if browser::tools::named(&call.name) {
+            let found = browser::tools::nested(host, sid, mid, call).await;
+            let (value, files) = found.map_err(|stop| match stop {
+                browser::tools::Stop::Halt(halt) => halt.reason().into(),
+                browser::tools::Stop::Input(reason) => Trouble {
+                    kind: "InvalidToolInput",
+                    message: format!("Invalid input for tool '{}': {reason}", path(kit, call)),
+                    hint: Some(
+                        "The signature may have changed. Use search to get the current signature."
+                            .into(),
+                    ),
+                },
+            })?;
+            return Ok(Found {
+                value,
+                files,
                 ..Found::default()
             });
         }

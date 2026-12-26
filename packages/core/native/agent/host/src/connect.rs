@@ -569,6 +569,23 @@ impl Started {
     }
 }
 
+/// A random version 4 UUID.
+pub fn uuid() -> Result<String, Failure> {
+    let mut bytes = [0; 16];
+    getrandom::fill(&mut bytes).map_err(|_| unavailable())?;
+    bytes[6] = bytes[6] & 0x0f | 0x40;
+    bytes[8] = bytes[8] & 0x3f | 0x80;
+    let hex = format!("{:032x}", u128::from_be_bytes(bytes));
+    Ok(format!(
+        "{}-{}-{}-{}-{}",
+        &hex[..8],
+        &hex[8..12],
+        &hex[12..16],
+        &hex[16..20],
+        &hex[20..]
+    ))
+}
+
 /// Starts one of the ChatGPT sign-ins. The inner error is for the user.
 async fn openai(
     host: &Shared,
@@ -576,20 +593,8 @@ async fn openai(
     method: Method,
 ) -> Result<Result<SignIn, String>, Failure> {
     let integration = integration.to_owned();
-    let mut bytes = [0; 16];
-    getrandom::fill(&mut bytes).map_err(|_| unavailable())?;
-    // A version 4 UUID, kept so OpenAI recognizes this computer.
-    bytes[6] = bytes[6] & 0x0f | 0x40;
-    bytes[8] = bytes[8] & 0x3f | 0x80;
-    let hex = format!("{:032x}", u128::from_be_bytes(bytes));
-    let fresh = format!(
-        "urn:uuid:{}-{}-{}-{}-{}",
-        &hex[..8],
-        &hex[8..12],
-        &hex[12..16],
-        &hex[16..20],
-        &hex[20..]
-    );
+    // Kept so OpenAI recognizes this computer.
+    let fresh = format!("urn:uuid:{}", uuid()?);
     let (computer, active) = host
         .persist(move |db| {
             let computer = db.native_setting("native:chatgpt-computer", &fresh);

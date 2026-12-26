@@ -47,6 +47,7 @@ const ENTRIES: usize = 20_000;
 const LIMIT: u64 = 4 * 1024 * 1024;
 
 const ABOUT: &str = "Use this skill for any question about OpenCode itself, including how OpenCode works, using or configuring it, migrating from V1 to V2, troubleshooting it, developing plugins or integrations, using the OpenCode SDK, clients, server, or API, and contributing to the OpenCode codebase. Also use it for OpenCode agents, commands, skills, tools, permissions, MCP servers, providers, models, themes, keybinds, formatters, the CLI, TUI, desktop app, and web app.";
+const BROWSER: &str = "Use the in-app browser: open and read pages, click and fill forms, take screenshots, check console and network logs, and profile performance and memory. Load it before your first browser tool call.";
 const REPORT: &str = "Use when the user wants to report an opencode issue or bug. Collect standard diagnostics, add user-specific reproduction context, and publish the issue with GitHub CLI.";
 
 #[derive(Debug, PartialEq)]
@@ -259,7 +260,7 @@ type Known = HashMap<PathBuf, (Stamp, Option<Arc<Skill>>)>;
 #[derive(Default)]
 pub struct Skills {
     sources: Vec<PathBuf>,
-    own: OnceLock<[Arc<Skill>; 2]>,
+    own: OnceLock<[Arc<Skill>; 3]>,
     known: Mutex<Known>,
     /// The last list, to say when it changes.
     last: Mutex<Option<Vec<Arc<Skill>>>>,
@@ -310,7 +311,7 @@ impl Skills {
 }
 
 /// The skills that come with the service, as `packages/core/src/plugin/skill.ts` adds them.
-fn built_in(plugins: &[String]) -> [Skill; 2] {
+fn built_in(plugins: &[String]) -> [Skill; 3] {
     let system = rustix::system::uname();
     let text = |value: &std::ffi::CStr| value.to_string_lossy().into_owned();
     let platform = match env::consts::OS {
@@ -359,6 +360,13 @@ fn built_in(plugins: &[String]) -> [Skill; 2] {
             include_str!("../../../../src/plugin/skill/opencode.md").into(),
         ),
         skill("report", "Report", REPORT, report),
+        // Only told while a browser is attached.
+        skill(
+            super::browser::SKILL,
+            "Browser",
+            BROWSER,
+            super::browser::skill(),
+        ),
     ]
 }
 
@@ -805,7 +813,7 @@ mod tests {
         let skills = Skills::new(vec![root.join("a"), root.join("b"), root.join("none")]);
         let found = skills.all(&[]);
         let names = found.keys().map(String::as_str).collect::<Vec<_>>();
-        assert_eq!(names, ["opencode", "report", "quiet", "tidy"]);
+        assert_eq!(names, ["opencode", "report", "browser", "quiet", "tidy"]);
         assert_eq!(found["quiet"].auto, Some(false));
         let tidy = &found["tidy"];
         assert_eq!((&*tidy.name, &*tidy.body), ("tidy", "Second."));

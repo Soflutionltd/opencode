@@ -559,6 +559,24 @@ fn outcome(mut run: Run) -> Value {
     done
 }
 
+/// Tells which of these can be read as scripts. None of them runs.
+pub fn compile(scripts: Vec<String>) -> io::Result<()> {
+    let read = move || {
+        let mut ctx = Context::default();
+        let own = scripts.iter().map(|own| {
+            let source = Source::from_bytes(own.as_bytes());
+            boa_engine::Script::parse(source, None, &mut ctx).is_ok()
+        });
+        own.collect::<Vec<_>>()
+    };
+    let read = std::thread::Builder::new()
+        .stack_size(1024 * 1024 * 1024)
+        .spawn(read)?
+        .join()
+        .unwrap_or_default();
+    send(&json!(read))
+}
+
 pub fn serve(run: Run) -> io::Result<()> {
     // Built-ins calling back into the program, such as `map`, use this thread's own stack.
     let done = std::thread::Builder::new()

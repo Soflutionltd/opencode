@@ -6,7 +6,7 @@ mod edit;
 mod files;
 pub mod media;
 mod patch;
-mod path;
+pub mod path;
 mod read;
 mod search;
 pub mod shell;

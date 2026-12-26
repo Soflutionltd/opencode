@@ -7,6 +7,7 @@ mod attach;
 mod auth;
 mod automations;
 mod blobs;
+mod browser;
 mod builtin;
 mod catalog;
 mod chatgpt;
@@ -106,6 +107,7 @@ struct Host {
     mcp: Option<Arc<mcp::Servers>>,
     shells: Arc<shell::Shells>,
     timers: Arc<automations::Timers>,
+    browsers: Arc<browser::Browsers>,
     snapshots: Arc<snapshots::Snapshots>,
     /// Of its files, for searches.
     names: Arc<files::Index>,
@@ -387,7 +389,10 @@ fn router(host: Shared) -> Router {
             .route("/api/plugin/gui", get(extensions::gui))
             .route("/api/plugin/check", post(extensions::check))
             .route("/api/plugin/update", post(extensions::update))
-            .route("/api/rpc/{rpc}/{method}", post(extensions::call))
+            .route(
+                "/api/rpc/{rpc}/{method}",
+                post(extensions::call).layer(DefaultBodyLimit::max(browser::BODY)),
+            )
             .route("/api/experimental/job", get(jobs::list))
             .route("/api/experimental/job/{id}/cancel", post(jobs::cancel))
             .route("/api/experimental/flag", get(jobs::flags))
@@ -905,6 +910,7 @@ async fn run() -> Result<(), &'static str> {
         mcp,
         shells: Arc::new(shell::Shells::new(outputs.join(&project))),
         timers: Default::default(),
+        browsers: Arc::new(browser::Browsers::new(start.data_dir.join("browser"))),
         project,
         snapshots: Arc::new(snapshots),
         names: Default::default(),

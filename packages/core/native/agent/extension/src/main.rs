@@ -27,6 +27,9 @@ type Reply<T> = Result<T, &'static str>;
 #[serde(tag = "op", rename_all = "lowercase", deny_unknown_fields)]
 enum Request {
     Run(program::Run),
+    Compile {
+        scripts: Vec<String>,
+    },
     Open {
         source: String,
         legacy_id: Option<String>,
@@ -287,6 +290,9 @@ fn serve() -> Reply<()> {
             drop(reader);
             return program::serve(run).map_err(|_| "write");
         }
+        Some(Request::Compile { scripts }) => {
+            return program::compile(scripts).map_err(|_| "write");
+        }
         Some(Request::Open {
             source,
             legacy_id,
@@ -329,7 +335,7 @@ fn serve() -> Reply<()> {
     let mut registry = Registry::default();
     while let Some(request) = read(&mut reader, LIMIT)? {
         match request {
-            Request::Open { .. } | Request::Run(_) => return Err("open"),
+            Request::Open { .. } | Request::Run(_) | Request::Compile { .. } => return Err("open"),
             Request::Setup { options } => send(registry.setup(&plugin, options, &mut ctx)?)?,
             Request::Call {
                 name,
