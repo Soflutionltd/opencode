@@ -29,12 +29,10 @@ pub enum Action {
     Mcp,
     #[serde(rename = "plugin.use")]
     Plugin,
+    #[serde(rename = "skill.use")]
+    Skill,
     /// About features this service does not have.
-    #[serde(
-        rename = "skill.use",
-        alias = "websearch.use",
-        alias = "experimental.server.pair"
-    )]
+    #[serde(rename = "websearch.use", alias = "experimental.server.pair")]
     Absent,
 }
 
@@ -89,7 +87,7 @@ impl Policies {
                 && let Some((kind, rest)) = resource.split_once(':')
                 && let Some(own) = match kind {
                     "mcp" => Some(Action::Mcp),
-                    "skill" => Some(Action::Absent),
+                    "skill" => Some(Action::Skill),
                     "plugin" => Some(Action::Plugin),
                     _ => None,
                 }
@@ -205,8 +203,11 @@ mod tests {
             ("mcp.use", "McpHub", "allow"),
             ("integration.use", "plugin:/tmp/*", "deny"),
             ("integration.use", "openai#team", "deny"),
-            ("skill.use", "*", "deny"),
+            ("integration.use", "skill:*", "deny"),
+            ("skill.use", "Hub:*", "allow"),
         ]);
+        assert!(found.denies(Action::Skill, "report"));
+        assert!(!found.denies(Action::Skill, "Hub:tidy"));
         assert!(found.denies(Action::Mcp, "github"));
         assert!(!found.denies(Action::Mcp, "McpHub"));
         assert!(found.plugin(Path::new("/tmp/a.js")));

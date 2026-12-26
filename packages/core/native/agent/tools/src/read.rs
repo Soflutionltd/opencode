@@ -65,6 +65,19 @@ impl Read {
         })
     }
 
+    /// Reads `path`, which was typed as something else and exists.
+    pub fn view(input: Input, path: &Path) -> Result<Output, Failure> {
+        if input.limit == Some(0) {
+            return Err("Limit must be a positive integer".into());
+        }
+        let target = Target {
+            absolute: path.to_owned(),
+            resource: input.path.clone(),
+            external: None,
+        };
+        Self { input, target }.run(|_| false)
+    }
+
     pub fn run(self, readable: impl Fn(&str) -> bool) -> Result<Output, Failure> {
         let shown = &self.input.path;
         let path = &self.target.absolute;

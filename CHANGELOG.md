@@ -2,6 +2,10 @@
 
 Release notes for OpenCode V2, newest first.
 
+## Soflution Desktop 0.0.82 (2026-12-26)
+
+- Use skills from the isolated Rust service: the model loads them when a task calls for them, and the user can add them to a prompt. Folders of ArcCode, Claude and other agents are read. The standard service is unchanged.
+
 ## Soflution Desktop 0.0.81 (2026-12-26)
 
 - Send files and images from the isolated Rust service: attached to a prompt, read by the model or returned by MCP servers. Large images are made to fit, and files are stored once. The standard service is unchanged.

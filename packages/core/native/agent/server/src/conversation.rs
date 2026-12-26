@@ -542,6 +542,20 @@ impl Store {
         Ok(admission)
     }
 
+    /// Adds a skill to the conversation, also while the model works.
+    pub fn activate_skill(&mut self, sid: &str, mut body: Value) -> Result<(Recorded, Value)> {
+        let tx = self.0.transaction()?;
+        let at = now();
+        body["sessionID"] = json!(sid);
+        let recorded = event(&tx, sid, "session.skill.activated", at, &body)?;
+        // Clients that follow the events name it this way.
+        let mid = recorded.id.replacen("evt_", "msg_", 1);
+        let row = json!({"skill":body["id"],"name":body["name"],"text":body["text"],"time":{"created":at}});
+        message(&tx, sid, &mid, "skill", recorded.seq, at, row)?;
+        tx.commit()?;
+        Ok((recorded, body))
+    }
+
     pub fn next_native(&mut self, sid: &str, guidance: Option<&Guidance>) -> Result<Option<Step>> {
         let tx = self.0.transaction()?;
         // Notices come with the prompt that follows them, instead of costing a model call each.
@@ -551,7 +565,9 @@ impl Store {
             Some(_) => vec![],
             None => waiting(&tx, ordering, sid)?,
         };
-        if asked.is_none() && waiting.is_empty() {
+        // A skill the user activated is something to act on until a run ends after it.
+        let activated = "SELECT 1 FROM session_message WHERE session_id=?1 AND type='skill' AND seq>(SELECT coalesce(max(seq),0) FROM session_message WHERE session_id=?1 AND type='idle')";
+        if asked.is_none() && waiting.is_empty() && !tx.prepare_cached(activated)?.exists([sid])? {
             return Ok(None);
         }
         let at = now();
@@ -734,7 +750,8 @@ impl Store {
             body["sessionID"] = json!(sid);
             let recorded = event(&tx, sid, "session.synthetic", at, &body)?;
             notice["time"] = json!({"created":at});
-            message(&tx, sid, &id("msg")?, "synthetic", recorded.seq, at, notice)?;
+            let mid = recorded.id.replacen("evt_", "msg_", 1);
+            message(&tx, sid, &mid, "synthetic", recorded.seq, at, notice)?;
             noted.push((recorded, body));
         }
         tx.commit()?;

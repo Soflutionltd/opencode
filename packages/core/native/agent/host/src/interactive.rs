@@ -215,7 +215,7 @@ pub struct Prompt {
     #[serde(default)]
     agents: Vec<super::attach::Named>,
     #[serde(default)]
-    skills: Vec<Value>,
+    skills: Vec<super::skills::Named>,
 }
 
 pub async fn prompt(
@@ -228,17 +228,10 @@ pub async fn prompt(
     let mid = key(input.id, "msg")?;
     let delivery = input.delivery.unwrap_or_else(|| "steer".into());
     if !matches!(delivery.as_str(), "steer" | "queue")
-        || input.text.trim().is_empty() && input.files.is_empty()
+        || input.text.trim().is_empty() && input.files.is_empty() && input.skills.is_empty()
         || input.text.len() > 128 * 1024
     {
         return Err(invalid());
-    }
-    if !input.skills.is_empty() {
-        let message = "Skills are not available on this server yet";
-        return Err(Failure(
-            StatusCode::BAD_REQUEST,
-            json!({"_tag":"InvalidRequestError","message":message,"field":"skills"}),
-        ));
     }
     let mut payload = json!({"text":input.text});
     if !input.files.is_empty() {
@@ -246,6 +239,9 @@ pub async fn prompt(
     }
     if !input.agents.is_empty() {
         payload["agents"] = json!(input.agents);
+    }
+    if !input.skills.is_empty() {
+        payload["skills"] = super::skills::attach(&host, input.skills).await?.into();
     }
     // Once an admission starts, losing the HTTP client must not lose the wake.
     tokio::spawn(async move {
@@ -426,7 +422,7 @@ pub fn wake(state: &mut StateMap, host: &Shared, sid: String) {
 
 async fn drain(host: &Shared, sid: &str, mut stop: watch::Receiver<bool>) -> Result<(), Failure> {
     loop {
-        let guidance = super::guidance::current(host).await?;
+        let guidance = super::guidance::current(host, sid).await?;
         let step = {
             let mut state = host.live()?.lock().await;
             if state.stopping {
@@ -720,6 +716,9 @@ async fn run(
         tools.definitions.extend(arccode_tools::definitions());
         tools.definitions.push(arccode_tools::shell::definition());
         tools.definitions.push(super::question::definition());
+        if !super::skills::all(host).await?.is_empty() {
+            tools.definitions.push(super::skills::definition());
+        }
     }
     let agent = host.setup.agents.find(&step.agent).ok_or_else(invalid)?;
     let prompt = builtin.map(|_| {
@@ -862,7 +861,7 @@ async fn run(
             super::builtin::reads(root, &turn.calls, &parts)
         });
         let notice = super::guidance::after(host, sid, reads).await?;
-        let guidance = super::guidance::current(host).await?;
+        let guidance = super::guidance::current(host, sid).await?;
         let owner = sid.to_owned();
         let settled = Settled {
             text: (!turn.text.is_empty()).then_some(turn.text),
@@ -897,7 +896,7 @@ async fn shorten(
     asked: Option<String>,
 ) -> Result<Step, Failure> {
     compaction::compact(host, sid, endpoint, step, frame, reason, asked).await?;
-    let guidance = super::guidance::current(host).await?;
+    let guidance = super::guidance::current(host, sid).await?;
     let owner = sid.to_owned();
     host.persist(move |db| {
         db.resume_native(&owner, guidance.as_ref())
@@ -1050,6 +1049,12 @@ async fn perform(
     call: &Call,
 ) -> Result<Value, Failure> {
     if let Some(root) = builtin {
+        if super::skills::addressed(call) {
+            return super::skills::view(host, sid, mid, call).await;
+        }
+        if call.name == super::skills::NAME {
+            return super::skills::execute(host, sid, mid, call).await;
+        }
         if arccode_tools::NAMES.contains(&call.name.as_str()) {
             return super::builtin::execute(host, sid, mid, root, call).await;
         }

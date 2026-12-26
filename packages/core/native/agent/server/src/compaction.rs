@@ -72,7 +72,7 @@ pub(super) fn rows(db: &Connection, sid: &str, from: i64, to: i64) -> Result<Vec
             data: serde_json::from_str(&text).map_err(|_| rusqlite::Error::InvalidQuery)?,
         })
     };
-    db.prepare_cached("SELECT seq,id,type,data FROM session_message WHERE session_id=? AND seq>=? AND seq<? AND type IN ('user','synthetic','system','assistant','compaction') ORDER BY seq")?
+    db.prepare_cached("SELECT seq,id,type,data FROM session_message WHERE session_id=? AND seq>=? AND seq<? AND type IN ('user','synthetic','skill','system','assistant','compaction') ORDER BY seq")?
         .query_map(params![sid, from, to], read)?
         .collect()
 }
@@ -85,15 +85,24 @@ fn said(row: &Row) -> String {
             let files = row.data["files"].as_array().into_iter().flatten();
             let lines = (!text.is_empty()).then(|| text.to_owned()).into_iter();
             let lines = lines.chain(files.map(attached::named));
-            format!("[User]: {}", lines.collect::<Vec<_>>().join("\n"))
+            let told = format!("[User]: {}", lines.collect::<Vec<_>>().join("\n"));
+            let skills = row.data["skills"].as_array().into_iter().flatten();
+            let skills = skills.filter(|skill| skill["text"].is_string()).map(skill);
+            skills.chain([told]).collect::<Vec<_>>().join("\n")
         }
         "synthetic" => format!("[Synthetic context]: {text}"),
+        "skill" => skill(&row.data),
         "assistant" => {
             let parts = row.data["content"].as_array().into_iter().flatten();
             parts.filter_map(part).collect::<Vec<_>>().join("\n")
         }
         _ => String::new(),
     }
+}
+
+fn skill(own: &Value) -> String {
+    let field = |name: &str| own[name].as_str().unwrap_or_default();
+    format!("[Skill activated: {}]\n{}", field("name"), field("text"))
 }
 
 fn part(part: &Value) -> Option<String> {

@@ -7,6 +7,7 @@ use super::{
     edits::Rule,
     mcp,
     policies::{Policies, Statement},
+    skills::Skills,
 };
 use arccode_settings::store;
 use document::Document;
@@ -20,7 +21,7 @@ use std::{
 
 mod document;
 mod instructions;
-mod markdown;
+pub mod markdown;
 mod scan;
 pub use document::{Entry, Mode, Request, Selection};
 pub use instructions::{Instructions, Source};
@@ -46,6 +47,7 @@ pub struct Setup {
     pub policies: Policies,
     pub agents: Agents,
     pub instructions: Arc<Instructions>,
+    pub skills: Skills,
     /// The provider and the model of new conversations.
     pub model: Option<(String, String)>,
     pub compaction: compaction::Settings,
@@ -98,6 +100,7 @@ pub fn load(project: &Path, given: Given) -> Result<Loaded, &'static str> {
     }
     policies.extend(given.policies.iter().cloned());
     let documents = files.common.into_iter().chain(files.managed);
+    let mut skills = files.skills;
 
     let mut permissions = Vec::new();
     let mut settings = mcp::Settings::default();
@@ -113,6 +116,17 @@ pub fn load(project: &Path, given: Given) -> Result<Loaded, &'static str> {
             if !sources.contains(&source) {
                 sources.push(source);
             }
+        }
+        for source in document.skills {
+            if source.starts_with("https://") || source.starts_with("http://") {
+                eprintln!("ArcCode configuration: skills at an address are not read yet: {source}");
+                continue;
+            }
+            let rest = source.strip_prefix("~/").zip(home.as_deref());
+            skills.push(match rest {
+                Some((rest, home)) => home.join(rest),
+                None => project.join(source),
+            });
         }
         depth = document.depth.unwrap_or(depth);
         default = document.agent.or(default);
@@ -138,6 +152,7 @@ pub fn load(project: &Path, given: Given) -> Result<Loaded, &'static str> {
             agents: Agents::new(entries, default, depth),
             instructions: Arc::new(Instructions::new(own, sources, control)),
             compaction,
+            skills: Skills::new(skills),
             model: model.map(|Selection { provider, model }| (provider, model)),
         },
         permissions,
@@ -150,6 +165,8 @@ pub fn load(project: &Path, given: Given) -> Result<Loaded, &'static str> {
 struct Files {
     common: Vec<Document>,
     managed: Vec<Document>,
+    /// Folders of skills, those of other agents first.
+    skills: Vec<PathBuf>,
 }
 
 struct Reader<'a> {
@@ -230,7 +247,31 @@ fn read(project: &Path, launch: &Launch, own: Option<&Path>, home: Option<&Path>
     common.extend(direct.filter(fresh).filter_map(|path| reader.file(&path)));
     let inner = folders.iter().map(|folder| folder.join(".opencode"));
     common.extend(inner.filter(fresh).flat_map(|path| reader.folder(&path)));
-    Files { common, managed }
+
+    let others = [".claude", ".agents"].into_iter().flat_map(|name| {
+        let above = folders.iter().map(move |folder| folder.join(name));
+        let own = home.map(|home| home.join(name));
+        own.into_iter().chain(above.filter(fresh))
+    });
+    let mut skills = Vec::new();
+    for folder in others.filter_map(|folder| real(&folder.join("skills"))) {
+        if !skills.contains(&folder) {
+            skills.push(folder);
+        }
+    }
+    let inner = folders.iter().map(|folder| folder.join(".opencode"));
+    let own = own
+        .map(Path::to_owned)
+        .into_iter()
+        .chain(inner.filter(fresh));
+    for folder in own.chain([system.to_owned()]) {
+        skills.extend(["skill", "skills"].map(|name| folder.join(name)));
+    }
+    Files {
+        common,
+        managed,
+        skills,
+    }
 }
 
 /// What a company sets on its Macs.

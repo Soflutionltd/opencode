@@ -35,7 +35,7 @@ const RECORDINGS: [&str; 15] = [
 
 #[derive(Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
-struct Mention {
+pub struct Mention {
     start: f64,
     end: f64,
     text: String,

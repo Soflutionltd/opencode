@@ -200,7 +200,7 @@ impl Access {
         self.only.is_some_and(|only| !only.contains(&action))
     }
 
-    /// Reading and searching the project needs no approval, except for files that usually hold
+    /// Loading a skill, reading and searching the project needs no approval, except for files that usually hold
     /// secrets. Changes and paths outside the project always ask. ArcCode's settings ask for those
     /// themselves, so with them everything else starts allowed, as in the main server.
     fn initial(&self, action: &str, resource: &str) -> Effect {
@@ -211,8 +211,8 @@ impl Access {
         let name = name.to_lowercase();
         let secret =
             (name.ends_with(".env") || name.contains(".env.")) && !name.ends_with(".env.example");
-        let open =
-            self.control.is_some() || matches!(action, "read" | "glob" | "grep" | "question");
+        let open = self.control.is_some()
+            || matches!(action, "read" | "glob" | "grep" | "question" | "skill");
         if open && !(action == "read" && secret) {
             Effect::Allow
         } else {

@@ -4,7 +4,7 @@ use super::{
     Failure, Shared,
     config::{Instructions, Source},
     mcp::guidance as mcp,
-    unavailable,
+    skills, unavailable,
 };
 use arccode_server::instructions::{Guidance, Seen};
 use arccode_tools::Root;
@@ -121,6 +121,59 @@ fn fill(prompt: &str, tools: &[&str]) -> String {
     let lines = lines.iter().filter(|(name, _)| tools.contains(name));
     let lines = lines.map(|(_, line)| *line).collect::<Vec<_>>();
     prompt.replacen("${OPENCODE_TOOL_GUIDANCE}", &lines.join("\n"), 1)
+}
+
+/// How a list of named things is told, and what changed in it.
+pub struct Listing {
+    /// The field that names one.
+    pub key: &'static str,
+    pub whole: fn(&[&Value]) -> String,
+    pub entries: fn(&[&Value]) -> String,
+    pub gone: &'static str,
+    pub replaced: &'static str,
+    pub added: &'static str,
+    pub changed: &'static str,
+    pub removed: fn(&str) -> String,
+}
+
+impl Listing {
+    pub fn render(&self, before: Option<&Value>, after: Option<&Value>) -> Option<String> {
+        let Some(after) = after else {
+            return Some(self.gone.into());
+        };
+        let after = after.as_array()?;
+        let all = after.iter().collect::<Vec<_>>();
+        let Some(before) = before else {
+            return Some((self.whole)(&all));
+        };
+        let before = before.as_array()?;
+        let same = |list: &[Value], item: &Value| {
+            let other = list.iter().find(|other| other[self.key] == item[self.key]);
+            other.map(|other| other == item)
+        };
+        let pick = |state| {
+            all.iter()
+                .copied()
+                .filter(move |item| same(before, item) == state)
+        };
+        let mut parts = Vec::new();
+        for (state, text) in [(None, self.added), (Some(false), self.changed)] {
+            let items = pick(state).collect::<Vec<_>>();
+            if !items.is_empty() {
+                parts.push(format!("{text}\n{}", (self.entries)(&items)));
+            }
+        }
+        let removed = before.iter().filter(|item| same(after, item).is_none());
+        let removed = removed.filter_map(|item| item[self.key].as_str());
+        let removed = removed.collect::<Vec<_>>().join(", ");
+        if !removed.is_empty() {
+            parts.push((self.removed)(&removed));
+        }
+        if parts.is_empty() {
+            parts.push(format!("{}\n{}", self.replaced, (self.whole)(&all)));
+        }
+        Some(parts.join("\n"))
+    }
 }
 
 enum Found {
@@ -265,7 +318,10 @@ fn show<'a>(files: impl IntoIterator<Item = &'a Value>) -> String {
 
 fn render(key: &str, before: Option<&Value>, after: Option<&Value>) -> Option<String> {
     if key == mcp::KEY {
-        return mcp::render(before, after);
+        return mcp::LISTING.render(before, after);
+    }
+    if key == skills::KEY {
+        return skills::LISTING.render(before, after);
     }
     let changed = before.is_some();
     let Some(after) = after else {
@@ -393,8 +449,8 @@ async fn blocking<T: Send + 'static>(
     done.map(Some).map_err(|_| unavailable())
 }
 
-/// What applies now, for sessions that have the built-in tools.
-pub async fn current(host: &Shared) -> Result<Option<Guidance>, Failure> {
+/// What applies now to a session that has the built-in tools.
+pub async fn current(host: &Shared, sid: &str) -> Result<Option<Guidance>, Failure> {
     let configured = host.setup.instructions.clone();
     if host.tools.is_some() {
         configured.fetch().await;
@@ -403,6 +459,12 @@ pub async fn current(host: &Shared) -> Result<Option<Guidance>, Failure> {
     let Some(mut guidance) = observed.await? else {
         return Ok(None);
     };
+    let known = skills::all(host).await?;
+    let known = match super::access::access(host, sid).await {
+        Ok(access) => skills::guidance(&known, &access),
+        Err(_) => Seen::Unknown,
+    };
+    guidance.sources.insert(0, (skills::KEY, known));
     if let Some(servers) = &host.mcp {
         servers.settle().await;
         // First, as it is the same in every project.

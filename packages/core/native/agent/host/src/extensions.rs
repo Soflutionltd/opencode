@@ -9,6 +9,12 @@ pub struct Source {
     bundle: Result<Bundle>,
 }
 
+impl Source {
+    pub fn label(&self) -> String {
+        self.path.display().to_string()
+    }
+}
+
 struct Bundle {
     text: String,
     modules: BTreeMap<String, String>,

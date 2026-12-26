@@ -40,9 +40,12 @@ fn file_path(file: &Value) -> Option<String> {
     Some(path?.to_string_lossy().into_owned())
 }
 
-/// The text of a user message with its text files, and the media to show with it.
+/// The text of a user message with its skills and text files, and the media to show with it.
 pub(super) fn user(message: &Value) -> (String, Vec<Value>) {
-    let mut text = message["text"].as_str().unwrap_or_default().to_owned();
+    let own = message["skills"].as_array().into_iter().flatten();
+    let own = own.filter_map(|skill| skill["text"].as_str());
+    let own = own.chain(message["text"].as_str().filter(|text| !text.is_empty()));
+    let mut text = own.collect::<Vec<_>>().join("\n\n");
     let mut media = Vec::new();
     for file in message["files"].as_array().into_iter().flatten() {
         let mime = file["mime"].as_str().unwrap_or_default();

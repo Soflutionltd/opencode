@@ -32,6 +32,7 @@ mod question;
 mod read;
 mod remote;
 mod shell;
+mod skills;
 mod terminal;
 mod titles;
 mod usage;
@@ -298,6 +299,15 @@ fn router(host: Shared) -> Router {
             .route("/api/config", get(desktop::config))
             .route("/api/agent", get(agents::list))
             .route("/api/agent/{id}", get(agents::one))
+            .route("/api/skill", get(skills::list))
+            .route(
+                "/api/experimental/skill/{skill}/file/{*file}",
+                get(skills::file),
+            )
+            .route(
+                "/api/experimental/session/{session}/skill",
+                post(skills::activate),
+            )
             .route("/api/mcp", get(mcp::list))
             .route("/api/mcp/resource", get(mcp::catalog))
             .route(

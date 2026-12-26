@@ -602,7 +602,8 @@ async fn built_in_tools_ask_before_changes_and_survive_mistakes() {
     assert_eq!(
         names,
         [
-            "read", "glob", "grep", "write", "edit", "patch", "shell", "question", "subagent"
+            "read", "glob", "grep", "write", "edit", "patch", "shell", "question", "skill",
+            "subagent"
         ]
     );
 
@@ -1993,8 +1994,131 @@ async fn files_go_with_a_prompt_and_images_are_shown() {
         let reply = reply.json::<Value>().await.unwrap();
         assert!(reply["message"].as_str().unwrap().contains(message));
     }
-    let wrong = server
-        .post(path, json!({"text":"x","skills":[{"id":"a","name":"a"}]}))
-        .await;
-    assert_eq!(wrong.status(), StatusCode::BAD_REQUEST);
+}
+
+#[tokio::test]
+async fn skills_are_listed_loaded_and_given_with_a_prompt() {
+    let mut fixture = scripted_project().await;
+    let (home, project) = (fixture.home.clone(), fixture.project.clone());
+    let write = |path: std::path::PathBuf, text: &str| {
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(path, text).unwrap();
+    };
+    let skill = |about: &str, body: &str| format!("---\ndescription: {about}\n---\n{body}");
+    write(
+        home.join(".claude/skills/tidy/SKILL.md"),
+        &skill("Overridden", "Old."),
+    );
+    write(
+        project.join(".opencode/skills/tidy/SKILL.md"),
+        &skill("Tidies files", "Sort first."),
+    );
+    write(project.join(".opencode/skills/tidy/list.txt"), "a");
+    write(
+        project.join("extra/secret/SKILL.md"),
+        &skill("Never", "Hidden."),
+    );
+    write(
+        project.join("extra/closed/SKILL.md"),
+        &skill("Closed", "Closed."),
+    );
+    let rules = json!({"skills":["extra"],
+        "permissions":[{"action":"skill","resource":"closed","effect":"deny"}],
+        "policies":[{"action":"skill.use","resource":"secret","effect":"deny"}]});
+    write(project.join("opencode.json"), &rules.to_string());
+    fixture.config["interactive"]["config"] = json!({"system":home.join("system")});
+    let server = Server::open(&home, &fixture.config);
+
+    let known = server.get("skill").await;
+    let names = known.as_array().unwrap().iter();
+    let names = names.map(|skill| skill["id"].as_str().unwrap());
+    assert_eq!(
+        names.collect::<Vec<_>>(),
+        ["opencode", "report", "tidy", "closed"]
+    );
+    assert_eq!(known[2]["description"], "Tidies files");
+
+    fixture.run(vec![
+        ("skill", json!({"id":"tidy"})),
+        ("skill", json!({"id":"closed"})),
+        ("skill", json!({"id":"secret"})),
+        (
+            "read",
+            json!({"path":"skill://opencode/SKILL.md","limit":1}),
+        ),
+        ("read", json!({"path":"skill://opencode/other.md"})),
+        ("read", json!({"path":"skill://opencode/"})),
+    ]);
+    server.prompt("ses_skill", "go").await;
+    let messages = server.settle("ses_skill").await;
+    let text = result(&messages[1]);
+    assert!(text.contains("# Skill: tidy\n\nSort first."), "{text}");
+    assert!(text.contains("tidy/list.txt</file>"));
+    assert!(result(&messages[2]).contains("blocks skill on closed"));
+    assert_eq!(result(&messages[3]), "Unable to load skill secret");
+    let text = result(&messages[4]);
+    assert!(
+        text.starts_with("Read file skill://opencode/SKILL.md, lines 1-1"),
+        "{text}"
+    );
+    assert_eq!(
+        result(&messages[5]),
+        "File not found: skill://opencode/other.md"
+    );
+    assert!(result(&messages[6]).ends_with("entries 1-1\nSKILL.md"));
+    let sent = fixture.log.lock().unwrap()[0].clone();
+    assert!(sent["tools"].to_string().contains("\"skill\""));
+    let system = sent["system"].to_string();
+    assert!(system.contains("<id>tidy</id>") && system.contains("<id>report</id>"));
+    assert!(!system.contains("<id>closed</id>") && !system.contains("<id>secret</id>"));
+
+    // New and removed skills are told at the next prompt, without a restart.
+    write(
+        project.join("extra/fresh/SKILL.md"),
+        &skill("New one", "Fresh."),
+    );
+    std::fs::remove_dir_all(project.join(".opencode/skills/tidy")).unwrap();
+    let ask = |skills: Value| {
+        let body = json!({"text":"","skills":skills});
+        server.send("POST", "session/ses_skill/prompt", body)
+    };
+    let (status, error) = ask(json!([{"id":"none"}])).await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+    assert_eq!(error["_tag"], "SkillNotFoundError");
+    assert_eq!(
+        ask(json!([{"id":"fresh"},{"id":"fresh"}])).await.0,
+        StatusCode::OK
+    );
+    let messages = server.settle("ses_skill").await;
+    let messages = messages.as_array().unwrap();
+    let change = messages.iter().find(|item| item["type"] == "system");
+    let change = change.unwrap()["text"].as_str().unwrap();
+    assert!(change.contains("previously listed:\n  <skill>\n    <id>fresh</id>"));
+    assert!(change.contains("same ID:\n  <skill>\n    <id>tidy</id>"));
+    let given = messages.iter().rfind(|item| item["type"] == "user");
+    let given = &given.unwrap()["skills"];
+    assert!(given[0]["text"].as_str().unwrap().contains("Fresh."));
+    assert!(given[1]["text"].is_null());
+
+    // The user can also start one by itself.
+    let start = |id: &str, resume: bool| {
+        let path = "experimental/session/ses_skill/skill";
+        server.send("POST", path, json!({"id":id,"resume":resume}))
+    };
+    let count = || fixture.log.lock().unwrap().len();
+    let before = count();
+    assert_eq!(start("none", true).await.0, StatusCode::NOT_FOUND);
+    assert_eq!(start("fresh", false).await.0, StatusCode::NO_CONTENT);
+    assert_eq!(count(), before);
+    assert_eq!(start("tidy", true).await.0, StatusCode::NO_CONTENT);
+    let messages = server.settle("ses_skill").await;
+    let messages = messages.as_array().unwrap();
+    assert_eq!(count(), before + 1);
+    let kinds = messages.iter().rev().take(4).map(|item| &item["type"]);
+    assert_eq!(
+        kinds.collect::<Vec<_>>(),
+        ["idle", "assistant", "skill", "skill"]
+    );
+    let sent = fixture.log.lock().unwrap().last().unwrap()["messages"].to_string();
+    assert!(sent.contains("Fresh.") && sent.contains("Old."));
 }

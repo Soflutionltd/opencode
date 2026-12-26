@@ -86,7 +86,7 @@ fn describe(base: &Path, path: &PathBuf, primary: bool) -> Option<(String, Entry
     Some((name, entry))
 }
 
-fn parse(text: &str) -> Option<(Mapping, &str)> {
+pub fn parse(text: &str) -> Option<(Mapping, &str)> {
     let text = text.strip_prefix('\u{feff}').unwrap_or(text);
     let Some(rest) = text
         .strip_prefix("---")

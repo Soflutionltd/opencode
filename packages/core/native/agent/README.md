@@ -206,7 +206,7 @@ the request stays the same and cached. Reading a file adds the instruction
 files between it and the project's folder, once per session.
 
 Compared with the main server, formatters do not run after a change, and `machine:`
-and `skill://` paths are unknown.
+paths are unknown.
 
 #### Files and images
 
@@ -227,8 +227,29 @@ is replaced by a line of text, and the newest message is always whole. The main 
 these limits from refusals instead.
 
 Compared with the main server, a PDF that needs a password is not recognized, the model is not
-told where a pasted file is stored, `skills` are refused, and files stay after their messages
-are gone.
+told where a pasted file is stored, and files stay after their messages are gone.
+
+#### Skills
+
+The model is told the skills that have a description, and loads one with the `skill` tool, which
+asks under the action `skill` with the skill's ID. It needs no approval by default. A skill is a
+folder with a `SKILL.md`, or a Markdown file at the top of a folder of skills. These are looked
+for in `.claude/skills` and `.agents/skills`, of the home folder and from the top folder down to
+the project, then in `skill/` and `skills/` of every configuration folder, then in the paths of
+`skills` in the configuration files. The last of a name wins. `opencode` and `report` come with
+the service. Without `config`, they are the only ones.
+
+The folders are checked before every model call, and files that did not change are not read
+again. The model is told what was added, changed or removed. `autoinvoke: false` hides a skill
+from the model until the user names it, and the policy `skill.use` withholds it from both.
+
+`skills` of a prompt holds `{ id, mention? }`, and the message keeps the text it was given.
+`GET /api/skill` lists them, `/api/experimental/skill/{id}/file/SKILL.md` gives the text of one,
+and `POST /api/experimental/session/{session}/skill` adds one to a conversation and starts a run
+unless `resume` is false.
+
+Compared with the main server, skills at an address and those of MCP servers are missing, and
+`skill.updated` is only sent when something asks for the list.
 
 `shell` runs a command with the user's shell, or zsh or bash when that is fish
 or nu, in its own process group and without a terminal. The script is split into
@@ -308,8 +329,8 @@ what is kept.
 nothing else can allow what they deny. `tool.use`, `experimental.tool.auto` and
 `experimental.permission.save` limit actions. `mcp.use`, `plugin.use`,
 `provider.use`, `integration.use` and `integration.connect` withhold servers,
-extensions, models and accounts. Statements about skills, web search and pairing are
-accepted and have nothing to act on, since this service has none of them.
+extensions, models and accounts, and `skill.use` skills. Statements about web search and pairing
+are accepted and have nothing to act on, since this service has none of them.
 
 Compared with the main server, plugin hooks do not take part.
 
@@ -353,7 +374,7 @@ folder down to the project, and last what the administrator manages (`system` st
 for the system's folder in tests). What the launch object gives comes after them.
 Without `config`, no configuration file is read.
 
-`permissions`, `policies`, `mcp`, `agents`, `default_agent`, `model`, `instructions`,
+`permissions`, `policies`, `mcp`, `agents`, `default_agent`, `model`, `instructions`, `skills`,
 `experimental.subagent_depth` and `experimental.mcp_timeout` apply, also under their
 first-version names, with `{env:}` and `{file:}`. Agents can be Markdown files in
 `agents/` or `modes/`. For policies the order is reversed, so a project cannot lift what
@@ -367,7 +388,7 @@ what a conversation uses from its next prompt on.
 
 Compared with the main server, a change of these files needs a restart, except for the
 instructions. Model variants, organization accounts, `config/project/<id>` and
-`OPENCODE_CONFIG_CONTENT` are not used. `providers`, `commands`, `skills`, `plugins`,
+`OPENCODE_CONFIG_CONTENT` are not used. `providers`, `commands`, `plugins`,
 `references`, `formatter`, `lsp`, `shell`, `snapshots`, `tool_output`,
 `websearch`, `warming` and the agent `summary` are accepted
 and have nothing to act on yet.

@@ -96,6 +96,11 @@ pub fn open(root: &Root, name: &str, input: &Value) -> Option<Result<Call, Failu
     Some(call)
 }
 
+/// Reads a file or folder that stands for the address `input` names. Asks for nothing.
+pub fn view(input: &Value, path: &std::path::Path) -> Result<Output, Failure> {
+    read::Read::view(parse(input)?, path)
+}
+
 fn parse<T: DeserializeOwned>(input: &Value) -> Result<T, Failure> {
     T::deserialize(input).map_err(|error| format!("Invalid tool input: {error}"))
 }

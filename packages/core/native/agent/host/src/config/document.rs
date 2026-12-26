@@ -26,6 +26,8 @@ pub struct Document {
     pub compaction: compaction::Settings,
     pub agents: Vec<(String, Entry)>,
     pub instructions: Vec<String>,
+    /// Folders of skills, and addresses.
+    pub skills: Vec<String>,
     /// The agent of new conversations.
     pub agent: Option<String>,
     pub model: Option<Selection>,
@@ -574,6 +576,20 @@ impl Reader<'_> {
         }
     }
 
+    /// A list, or paths and addresses apart in older files.
+    fn skills(&mut self, fields: &Fields) -> Vec<String> {
+        let apart = fields
+            .get("skills")
+            .filter(|raw| raw.get().starts_with('{'));
+        if apart.is_none() {
+            return self.list(fields, "skills");
+        }
+        let own = self.field::<Fields>(fields, "skills").unwrap_or_default();
+        let mut found = self.list(&own, "paths");
+        found.extend(self.list::<String>(&own, "urls"));
+        found
+    }
+
     fn agents(&mut self, fields: &Fields) -> Vec<(String, Entry)> {
         let mut found = IndexMap::new();
         for (part, primary) in [("agent", false), ("mode", true)] {
@@ -650,6 +666,7 @@ impl Document {
             compaction: reader.compaction(&fields),
             agents: reader.agents(&fields),
             instructions: reader.list(&fields, "instructions"),
+            skills: reader.skills(&fields),
             agent: reader.field(&fields, "default_agent"),
             model: reader.field(&fields, "model"),
             depth,
