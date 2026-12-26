@@ -87,6 +87,9 @@ impl Tools {
         self.workers.push(worker);
         Ok(key)
     }
+    pub fn has(&self, name: &str) -> bool {
+        self.routes.contains_key(name)
+    }
     pub fn has_active(&self) -> bool {
         !self.workers.is_empty()
     }

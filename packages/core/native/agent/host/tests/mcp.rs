@@ -1,0 +1,469 @@
+//! Local MCP servers in a session: a scripted model against a small server of the older protocol.
+use axum::{
+    Json, Router,
+    extract::State,
+    http::{StatusCode, header},
+    response::{IntoResponse, Response},
+    routing::post,
+};
+use serde_json::{Value, json};
+use std::{
+    collections::VecDeque,
+    fs,
+    io::{BufRead, BufReader, Write},
+    path::{Path, PathBuf},
+    process::{Child, Command, Stdio},
+    sync::{Arc, Mutex},
+    time::Duration,
+};
+
+const PASSWORD: &str = "fixture-launch-password-0123456789abcdef";
+type Log = Arc<Mutex<Vec<Value>>>;
+type Script = Arc<Mutex<VecDeque<(&'static str, Value)>>>;
+
+/// Runs with the system shell, so the tests need nothing installed. It answers by request ID, notes
+/// its number and its child's in `pids`, and drops dead when asked to.
+const SERVER: &str = r##"
+echo "$$" >> pids; sleep 600 & echo "$!" >> pids
+[ -n "$REFUSE" ] && { echo "no license" >&2; exit 3; }
+say() { printf '%s\n' "$1"; }
+tools='{"name":"echo","description":"Echo","inputSchema":{"type":"object","properties":{"text":{"type":"string"}}}},{"name":"broken","inputSchema":"no"}'
+while IFS= read -r line; do
+  printf '%s\n' "$line" >> requests
+  id=$(printf '%s' "$line" | sed -n 's/.*"id":\([0-9]*\).*/\1/p')
+  case "$MODERN$line" in
+    1*'"method":"server/discover"'*) say "{\"jsonrpc\":\"2.0\",\"id\":$id,\"result\":{\"resultType\":\"complete\",\"supportedVersions\":[\"2026-07-28\"],\"capabilities\":{\"tools\":{\"listChanged\":true}},\"ttlMs\":0,\"cacheScope\":\"private\",\"_meta\":{\"io.modelcontextprotocol/serverInfo\":{\"name\":\"f\",\"title\":\"Newer\",\"version\":\"1\"}}}}";;
+    1*'"method":"subscriptions/listen"'*)
+      meta="\"_meta\":{\"io.modelcontextprotocol/subscriptionId\":$id}"
+      say "{\"jsonrpc\":\"2.0\",\"method\":\"notifications/subscriptions/acknowledged\",\"params\":{$meta,\"notifications\":{\"toolsListChanged\":true}}}"
+      tools='{"name":"second","inputSchema":{"type":"object"}}'
+      say "{\"jsonrpc\":\"2.0\",\"method\":\"notifications/tools/list_changed\",\"params\":{$meta}}";;
+    *'"method":"server/discover"'*) say "{\"jsonrpc\":\"2.0\",\"id\":$id,\"error\":{\"code\":-32601,\"message\":\"unknown\"}}";;
+    *'"method":"initialize"'*) say "{\"jsonrpc\":\"2.0\",\"id\":$id,\"result\":{\"protocolVersion\":\"2025-06-18\",\"capabilities\":{\"tools\":{\"listChanged\":true},\"resources\":{}},\"serverInfo\":{\"name\":\"f\",\"title\":\"Fixture\",\"version\":\"1\"},\"instructions\":\"Say $GREETING\"}}";;
+    *'"method":"tools/list"'*) say "{\"jsonrpc\":\"2.0\",\"id\":$id,\"result\":{\"tools\":[$tools]}}";;
+    *'"method":"resources/list"'*) say "{\"jsonrpc\":\"2.0\",\"id\":$id,\"result\":{\"resources\":[{\"name\":\"Note\",\"uri\":\"note://1\"},{\"name\":\"View\",\"uri\":\"ui://1\"}]}}";;
+    *'"method":"resources/templates/list"'*) say "{\"jsonrpc\":\"2.0\",\"id\":$id,\"error\":{\"code\":-32601,\"message\":\"unknown\"}}";;
+    *'"method":"resources/read"'*) say "{\"jsonrpc\":\"2.0\",\"id\":$id,\"result\":{\"contents\":[{\"uri\":\"note://1\",\"text\":\"a note\"}]}}";;
+    *'"text":"die"'*) echo "out of cheese" >&2; exit 7;;
+    *'"text":"fail"'*) say "{\"jsonrpc\":\"2.0\",\"id\":$id,\"result\":{\"isError\":true,\"content\":[{\"type\":\"text\",\"text\":\"it failed\"}]}}";;
+    *'"text":"hang"'*) ;;
+    *'"text":"picture"'*) say "{\"jsonrpc\":\"2.0\",\"id\":$id,\"result\":{\"content\":[{\"type\":\"image\",\"data\":\"aGk=\",\"mimeType\":\"image/png\"}]}}";;
+    *'"text":"long"'*) say "{\"jsonrpc\":\"2.0\",\"id\":$id,\"result\":{\"content\":[{\"type\":\"text\",\"text\":\"$(printf 'x%.0s' $(seq 60000))\"}]}}";;
+    *'"text":"grow"'*)
+      tools='{"name":"echo","inputSchema":{"type":"object"}},{"name":"second","inputSchema":{"type":"object"}}'
+      say '{"jsonrpc":"2.0","method":"notifications/tools/list_changed"}'
+      say "{\"jsonrpc\":\"2.0\",\"id\":$id,\"result\":{\"content\":[],\"structuredContent\":{\"grown\":true}}}";;
+    *'"method":"tools/call"'*) say "{\"jsonrpc\":\"2.0\",\"id\":$id,\"result\":{\"content\":[{\"type\":\"text\",\"text\":\"heard\"}]}}";;
+  esac
+done
+"##;
+
+struct Server {
+    process: Child,
+    base: String,
+    http: reqwest::Client,
+}
+
+impl Drop for Server {
+    fn drop(&mut self) {
+        self.stop();
+    }
+}
+
+impl Server {
+    fn open(home: &Path, config: &Value) -> Self {
+        let mut process = Command::new(env!("CARGO_BIN_EXE_arccode-server"))
+            .env_clear()
+            .env("HOME", home)
+            .env("PATH", "/usr/bin:/bin")
+            .current_dir(home)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .spawn()
+            .unwrap();
+        writeln!(process.stdin.as_mut().unwrap(), "{config}").unwrap();
+        let mut line = String::new();
+        BufReader::new(process.stdout.take().unwrap())
+            .read_line(&mut line)
+            .unwrap();
+        let ready: Value = serde_json::from_str(&line).unwrap();
+        Self {
+            process,
+            base: format!("{}/api", ready["url"].as_str().unwrap()),
+            http: reqwest::Client::builder()
+                .no_proxy()
+                .timeout(Duration::from_secs(20))
+                .build()
+                .unwrap(),
+        }
+    }
+
+    fn stop(&mut self) {
+        drop(self.process.stdin.take());
+        for _ in 0..800 {
+            if self.process.try_wait().unwrap().is_some() {
+                return;
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        let _ = self.process.kill();
+        let _ = self.process.wait();
+    }
+
+    async fn send(&self, method: &str, path: &str, body: Value) -> StatusCode {
+        let method = method.parse().unwrap();
+        let request = self.http.request(method, format!("{}/{path}", self.base));
+        let request = request.basic_auth("opencode", Some(PASSWORD)).json(&body);
+        request.send().await.unwrap().status()
+    }
+
+    async fn get(&self, path: &str) -> Value {
+        let request = self.http.get(format!("{}/{path}", self.base));
+        let reply = request.basic_auth("opencode", Some(PASSWORD)).send().await;
+        let reply = reply.unwrap().error_for_status().unwrap();
+        reply.json::<Value>().await.unwrap()["data"].take()
+    }
+
+    async fn ask(&self, sid: &str) {
+        self.send("POST", "session", json!({"id":sid})).await;
+        let path = format!("session/{sid}/prompt");
+        let sent = self.send("POST", &path, json!({"text":"go"})).await;
+        assert_eq!(sent, StatusCode::OK);
+    }
+
+    async fn settle(&self, sid: &str) -> Value {
+        let path = format!("experimental/session/{sid}/wait");
+        self.send("POST", &path, json!({})).await;
+        self.get(&format!("session/{sid}/message?order=asc")).await
+    }
+
+    /// Answers the next request and returns it.
+    async fn decide(&self, sid: &str, decision: &str) -> Value {
+        let path = format!("session/{sid}/permission");
+        let request = until(async || {
+            let pending = self.get(&path).await;
+            pending[0]["id"].is_string().then(|| pending[0].clone())
+        })
+        .await;
+        let reply = format!("{path}/{}/reply", request["id"].as_str().unwrap());
+        self.send("POST", &reply, json!({"decision":decision}))
+            .await;
+        request
+    }
+
+    async fn status(&self, wanted: &str) -> Value {
+        until(async || {
+            let servers = self.get("mcp").await;
+            (servers[0]["status"]["status"] == wanted).then(|| servers[0].clone())
+        })
+        .await
+    }
+}
+
+async fn until<T>(check: impl AsyncFn() -> Option<T>) -> T {
+    let found = tokio::time::timeout(Duration::from_secs(15), async {
+        loop {
+            if let Some(found) = check().await {
+                return found;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    });
+    found.await.unwrap()
+}
+
+/// Answers with the next scripted call, then with text once the script is over.
+async fn scripted(State((script, log)): State<(Script, Log)>, Json(body): Json<Value>) -> Response {
+    log.lock().unwrap().push(body);
+    let next = script.lock().unwrap().pop_front();
+    let (start, delta, stop) = match next {
+        Some((name, input)) => (
+            json!({"type":"tool_use","id":format!("call_{name}"),"name":name,"input":{}}),
+            json!({"type":"input_json_delta","partial_json":input.to_string()}),
+            "tool_use",
+        ),
+        None => (
+            json!({"type":"text","text":""}),
+            json!({"type":"text_delta","text":"done"}),
+            "end_turn",
+        ),
+    };
+    let body = [
+        json!({"type":"message_start","message":{"id":"msg_1","type":"message","role":"assistant","content":[],"model":"m","usage":{"input_tokens":1,"output_tokens":1}}}),
+        json!({"type":"content_block_start","index":0,"content_block":start}),
+        json!({"type":"content_block_delta","index":0,"delta":delta}),
+        json!({"type":"content_block_stop","index":0}),
+        json!({"type":"message_delta","delta":{"stop_reason":stop},"usage":{"output_tokens":2}}),
+        json!({"type":"message_stop"}),
+    ];
+    let body = body
+        .iter()
+        .map(|event| {
+            format!(
+                "event: {}\ndata: {event}\n\n",
+                event["type"].as_str().unwrap()
+            )
+        })
+        .collect::<String>();
+    ([(header::CONTENT_TYPE, "text/event-stream")], body).into_response()
+}
+
+struct Fixture {
+    script: Script,
+    log: Log,
+    config: Value,
+    home: PathBuf,
+    project: PathBuf,
+    _dirs: [tempfile::TempDir; 2],
+}
+
+async fn fixture(environment: Value, protocol: &str) -> Fixture {
+    let (script, log) = (Script::default(), Log::default());
+    let app = Router::new()
+        .route("/v1/messages", post(scripted))
+        .with_state((script.clone(), log.clone()));
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let port = listener.local_addr().unwrap().port();
+    tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+    let dirs = [tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap()];
+    let [home, project] = [0, 1].map(|index: usize| dirs[index].path().canonicalize().unwrap());
+    fs::write(project.join("server.sh"), SERVER).unwrap();
+    let config = json!({"database":home.join("interactive.sqlite"),"dataDir":home,"password":PASSWORD,
+        "localModels":[{"providerID":"anthropic","id":"claude-test","remote":{"api":"anthropic","baseURL":format!("http://127.0.0.1:{port}/v1"),"apiKey":"k"}}],
+        "interactive":{"directory":project,"tools":true,"mcp":{"timeout":{"catalog":5000},"servers":{
+            "My fixture":{"type":"local","command":["/bin/sh","server.sh"],"environment":environment,"codemode":false,"protocol":protocol}}}}});
+    Fixture {
+        script,
+        log,
+        config,
+        home,
+        project,
+        _dirs: dirs,
+    }
+}
+
+impl Fixture {
+    fn call(&self, text: &str) {
+        let mut script = self.script.lock().unwrap();
+        script.push_back(("My_fixture_echo", json!({"text":text})));
+    }
+
+    /// The processes started so far that still run.
+    fn running(&self) -> usize {
+        let pids = fs::read_to_string(self.project.join("pids")).unwrap_or_default();
+        let alive = |pid: &&str| {
+            let mut check = Command::new("kill");
+            check.args(["-0", pid]).stderr(Stdio::null());
+            check.status().unwrap().success()
+        };
+        pids.lines().filter(alive).count()
+    }
+
+    fn offered(&self) -> Vec<String> {
+        let log = self.log.lock().unwrap();
+        let tools = log.last().unwrap()["tools"].as_array().unwrap().iter();
+        let names = tools.map(|tool| tool["name"].as_str().unwrap().to_owned());
+        names
+            .filter(|name| name.contains("fixture") || name.contains("mcp"))
+            .collect()
+    }
+}
+
+fn state(messages: &Value, index: usize) -> &Value {
+    &messages[index]["content"][0]["state"]
+}
+
+#[tokio::test]
+async fn approved_calls_reach_the_server_and_mistakes_reach_the_model() {
+    let fixture = fixture(json!({"GREETING":"bonjour"}), "legacy").await;
+    let mut server = Server::open(&fixture.home, &fixture.config);
+    for text in ["hello", "fail", "picture", "long", "grow"] {
+        fixture.call(text);
+    }
+    server.ask("ses_calls").await;
+    let request = server.decide("ses_calls", "once").await;
+    assert_eq!(request["action"], "My_fixture_echo");
+    assert_eq!(request["resources"], json!(["*"]));
+    assert_eq!(request["metadata"]["arcMcp"], "My fixture.echo");
+    for _ in 0..4 {
+        server.decide("ses_calls", "once").await;
+    }
+    let messages = server.settle("ses_calls").await;
+    let shown = |index| {
+        state(&messages, index)["content"][0]["text"]
+            .as_str()
+            .unwrap()
+    };
+    assert_eq!(shown(1), "heard", "{messages}");
+    assert_eq!(state(&messages, 2)["status"], "error");
+    assert_eq!(shown(2), "it failed");
+    assert!(shown(3).contains("(image/png, 2 bytes) saved to"));
+    let file = shown(3).rsplit(' ').next().unwrap().trim_end_matches(']');
+    assert_eq!(fs::read(file).unwrap(), b"hi");
+    assert!(shown(4).len() < 60_000 && shown(4).contains("full output saved to"));
+    assert_eq!(state(&messages, 4)["metadata"]["truncated"], true);
+    assert_eq!(shown(5), r#"{"grown":true}"#);
+
+    // The malformed tool was left out, and the new one is offered from the next prompt at the latest.
+    {
+        let log = fixture.log.lock().unwrap();
+        let first = log[0]["tools"].to_string();
+        assert!(first.contains("My_fixture_echo") && !first.contains("broken"));
+        let system = log[0]["system"].to_string();
+        assert!(
+            system.contains(r#"<server name=\"My fixture\">\n    Say bonjour"#),
+            "{system}"
+        );
+    }
+    let session = fs::read_to_string(fixture.project.join("requests")).unwrap();
+    assert!(session.contains(r#""ai.opencode/sessionID":"ses_calls""#));
+    assert!(!session.contains("server/discover"));
+    until(async || {
+        server.ask("ses_grown").await;
+        server.settle("ses_grown").await;
+        let offered = fixture.offered();
+        offered.contains(&"My_fixture_second".into()).then_some(())
+    })
+    .await;
+
+    let listed = server.get("mcp").await;
+    assert_eq!(
+        listed,
+        json!([{"name":"My fixture","status":{"status":"connected"},"title":"Fixture"}])
+    );
+    let resources = server.get("mcp/resource").await;
+    assert_eq!(resources["resources"][0]["server"], "My fixture");
+    assert_eq!(resources["templates"], json!([]));
+    assert_eq!(fixture.running(), 2);
+    server.stop();
+    assert_eq!(fixture.running(), 0);
+}
+
+#[tokio::test]
+async fn a_lost_server_comes_back_for_the_next_call_and_never_repeats_one() {
+    let fixture = fixture(json!({}), "auto").await;
+    let server = Server::open(&fixture.home, &fixture.config);
+    for text in ["die", "hello"] {
+        fixture.call(text);
+    }
+    server.ask("ses_lost").await;
+    server.decide("ses_lost", "once").await;
+    server.decide("ses_lost", "once").await;
+    let messages = server.settle("ses_lost").await;
+    let error = state(&messages, 1)["content"][0]["text"].as_str().unwrap();
+    assert!(
+        error.contains("exited with code 7: out of cheese"),
+        "{error}"
+    );
+    assert_eq!(state(&messages, 2)["content"][0]["text"], "heard");
+    let sent = fs::read_to_string(fixture.project.join("requests")).unwrap();
+    assert_eq!(sent.matches(r#""text":"die""#).count(), 1);
+    assert_eq!(fixture.running(), 2);
+
+    // A refusal ends the execution before anything is sent.
+    fixture.call("refused");
+    server.ask("ses_refused").await;
+    server.decide("ses_refused", "reject").await;
+    server.settle("ses_refused").await;
+    // An interruption tells the server.
+    fixture.call("hang");
+    server.ask("ses_hang").await;
+    server.decide("ses_hang", "once").await;
+    let requests = || fs::read_to_string(fixture.project.join("requests")).unwrap();
+    until(async || requests().contains(r#""text":"hang""#).then_some(())).await;
+    server
+        .send("POST", "session/ses_hang/interrupt", json!({}))
+        .await;
+    until(async || requests().contains("notifications/cancelled").then_some(())).await;
+    assert!(!requests().contains(r#""text":"refused""#));
+}
+
+#[tokio::test]
+async fn servers_are_switched_added_and_removed_while_running() {
+    let mut fixture = fixture(json!({}), "legacy").await;
+    fixture.config["interactive"]["mcp"]["servers"]["My fixture"]["disabled"] = json!(true);
+    let server = Server::open(&fixture.home, &fixture.config);
+    server.status("disabled").await;
+    let base = "experimental/mcp/My%20fixture";
+    let done = StatusCode::NO_CONTENT;
+    let connect = format!("{base}/connect");
+    assert_eq!(server.send("POST", &connect, json!({})).await, done);
+    server.status("connected").await;
+    let twice = server.send("POST", &connect, json!({})).await;
+    assert_eq!((twice, fixture.running()), (done, 2));
+    let off = format!("{base}/disconnect");
+    assert_eq!(server.send("POST", &off, json!({})).await, done);
+    server.status("disabled").await;
+    assert_eq!(fixture.running(), 0);
+    server.ask("ses_off").await;
+    server.settle("ses_off").await;
+    assert!(fixture.offered().is_empty());
+
+    let local = |command: Value| json!({"config":{"type":"local","command":command}});
+    let gone = local(json!(["/nowhere/server"]));
+    assert_eq!(server.send("PUT", base, gone).await, done);
+    let failed = server.status("failed").await;
+    let error = failed["status"]["error"].as_str().unwrap();
+    assert!(error.contains("/nowhere/server"), "{error}");
+    let working = local(json!(["/bin/sh", "server.sh"]));
+    assert_eq!(server.send("PUT", base, working).await, done);
+    server.status("connected").await;
+    assert_eq!(server.send("DELETE", base, json!({})).await, done);
+    assert_eq!(server.get("mcp").await, json!([]));
+    assert_eq!(fixture.running(), 0);
+    let missing = server.send("POST", &connect, json!({})).await;
+    assert_eq!(missing, StatusCode::NOT_FOUND);
+}
+
+#[tokio::test]
+async fn resources_are_listed_and_read_and_a_refusing_server_says_why() {
+    let mut fixture = fixture(json!({}), "legacy").await;
+    let servers = &mut fixture.config["interactive"]["mcp"]["servers"];
+    servers["Refuses"] = json!({"type":"local","command":["/bin/sh","server.sh"],"environment":{"REFUSE":"1"},"protocol":"legacy"});
+    servers["Far"] = json!({"type":"remote","url":"https://example.com/mcp"});
+    let server = Server::open(&fixture.home, &fixture.config);
+    fixture.script.lock().unwrap().extend([
+        ("opencode_list_mcp_resources", json!({})),
+        (
+            "opencode_read_mcp_resource",
+            json!({"server":"My fixture","uri":"note://1"}),
+        ),
+        ("My_fixture_gone", json!({})),
+    ]);
+    server.ask("ses_resources").await;
+    let listed = server.decide("ses_resources", "once").await;
+    assert_eq!(listed["resources"], json!(["Far", "My fixture", "Refuses"]));
+    let read = server.decide("ses_resources", "once").await;
+    assert_eq!(read["resources"], json!(["My fixture:note://1"]));
+    let messages = server.settle("ses_resources").await;
+    let shown = |index| {
+        state(&messages, index)["content"][0]["text"]
+            .as_str()
+            .unwrap()
+    };
+    assert!(shown(1).contains("note://1") && !shown(1).contains("ui://"));
+    assert_eq!(shown(2), "[Resource note://1]\na note");
+    assert_eq!(shown(3), "Unknown tool: My_fixture_gone");
+    let servers = server.get("mcp").await;
+    let error = |index: usize| servers[index]["status"]["error"].as_str().unwrap();
+    assert!(error(0).contains("Remote MCP servers"), "{servers}");
+    assert_eq!(
+        error(2),
+        "MCP server process exited with code 3: no license"
+    );
+}
+
+#[tokio::test]
+async fn servers_of_the_newer_protocol_announce_their_changes_on_a_stream() {
+    let fixture = fixture(json!({"MODERN":"1"}), "2026-07-28").await;
+    let server = Server::open(&fixture.home, &fixture.config);
+    assert_eq!(server.status("connected").await["title"], "Newer");
+    until(async || {
+        server.ask("ses_modern").await;
+        server.settle("ses_modern").await;
+        (fixture.offered() == ["My_fixture_second"]).then_some(())
+    })
+    .await;
+    let requests = fs::read_to_string(fixture.project.join("requests")).unwrap();
+    assert!(!requests.contains(r#""method":"initialize""#));
+}

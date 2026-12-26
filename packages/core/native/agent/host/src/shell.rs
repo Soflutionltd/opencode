@@ -7,7 +7,7 @@ use super::{
     unavailable,
 };
 use arccode_server::conversation::id;
-use arccode_tools::shell::{Request, page, show};
+use arccode_tools::shell::{Request, Shown, fits, page, show};
 use axum::{
     Json,
     extract::{Path, Query, State},
@@ -19,7 +19,7 @@ use serde_json::{Value, json};
 use std::{
     collections::BTreeMap,
     fs::{self, File, OpenOptions},
-    io,
+    io::{self, Write},
     os::unix::{
         fs::{DirBuilderExt, OpenOptionsExt},
         process::ExitStatusExt,
@@ -344,23 +344,38 @@ impl Shells {
                     .metadata()
                     .and_then(|info| info.modified())
                     .is_ok_and(|at| at.elapsed().is_ok_and(|age| age > RETENTION));
-                if old
-                    && name.starts_with("sh_")
-                    && name.ends_with(".out")
-                    && !active.contains(&entry.path())
-                {
+                if old && name.starts_with("sh_") && !active.contains(&entry.path()) {
                     let _ = fs::remove_file(entry.path());
                 }
             }
         });
     }
 
-    fn create(&self, key: &str) -> io::Result<(PathBuf, File)> {
+    /// Keeps bytes a model cannot be sent where it can read them, as long as command output.
+    pub fn save(&self, bytes: &[u8], extension: &str) -> io::Result<PathBuf> {
+        self.sweep();
+        let key = id("sh").map_err(io::Error::other)?;
+        let (path, mut file) = self.create(&format!("{key}.{extension}"))?;
+        file.write_all(bytes)?;
+        Ok(path)
+    }
+
+    /// The part of a text a model is shown, and the file that holds all of it when that is not everything.
+    pub fn show(&self, text: String) -> io::Result<(Shown, Option<PathBuf>)> {
+        if fits(&text) {
+            let truncated = false;
+            return Ok((Shown { text, truncated }, None));
+        }
+        let path = self.save(text.as_bytes(), "out")?;
+        Ok((show(&path)?, Some(path)))
+    }
+
+    fn create(&self, name: &str) -> io::Result<(PathBuf, File)> {
         fs::DirBuilder::new()
             .recursive(true)
             .mode(0o700)
             .create(&self.directory)?;
-        let path = self.directory.join(format!("{key}.out"));
+        let path = self.directory.join(name);
         let file = OpenOptions::new()
             .create_new(true)
             .append(true)
@@ -392,7 +407,7 @@ fn start(
     let failed =
         |error: io::Error| format!("Unable to execute command: {}\n{error}", request.command);
     let key = id("sh").map_err(|error| error.to_string())?;
-    let (path, file) = shells.create(&key).map_err(failed)?;
+    let (path, file) = shells.create(&format!("{key}.out")).map_err(failed)?;
     let errors = file.try_clone().map_err(failed)?;
     let mut child = tokio::process::Command::new(request.program.path())
         .args(request.program.arguments(&request.command))

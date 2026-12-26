@@ -2,6 +2,10 @@
 
 Release notes for OpenCode V2, newest first.
 
+## Soflution Desktop 0.0.73 (2026-12-26)
+
+- Run local MCP servers such as McpHub from the isolated Rust service, without Bun: their tools and instructions reach models that accept tools, each call asks for approval, a lost connection comes back with the next call, and nothing is left running when the service stops. Servers can be connected, disconnected, added and removed while it runs. Remote MCP servers come later. The standard service is unchanged.
+
 ## Soflution Desktop 0.0.72 (2026-12-26)
 
 - Give the isolated Rust service its own model catalog without Bun: providers, models, prices and limits from models.dev, kept up to date and available offline after the first start. Models appear once their provider is connected, and a ChatGPT account lists only the models of its plan. The standard service is unchanged.

@@ -15,6 +15,7 @@ mod extensions;
 mod generate;
 mod guidance;
 mod interactive;
+mod mcp;
 mod media;
 mod message;
 mod permissions;
@@ -62,6 +63,8 @@ struct Host {
     sources: Vec<extensions::Source>,
     /// Set when the built-in tools are on.
     tools: Option<arccode_tools::Root>,
+    /// Set with the tools.
+    mcp: Option<Arc<mcp::Servers>>,
     shells: shell::Shells,
     plugins: tokio::sync::OnceCell<Vec<Value>>,
     epoch: String,
@@ -280,6 +283,17 @@ fn router(host: Shared) -> Router {
             .route("/api/config", get(desktop::config))
             .route("/api/agent", get(desktop::agents))
             .route("/api/agent/{id}", get(desktop::agent))
+            .route("/api/mcp", get(mcp::list))
+            .route("/api/mcp/resource", get(mcp::catalog))
+            .route(
+                "/api/experimental/mcp/{server}",
+                axum::routing::put(mcp::add).delete(mcp::remove),
+            )
+            .route("/api/experimental/mcp/{server}/connect", post(mcp::connect))
+            .route(
+                "/api/experimental/mcp/{server}/disconnect",
+                post(mcp::disconnect),
+            )
             .route("/api/integration", get(connect::list))
             .route("/api/integration/{integration}", get(connect::one))
             .route(
@@ -465,6 +479,7 @@ async fn run() -> Result<(), &'static str> {
     let mut group = std::collections::BTreeMap::new();
     let mut sources = Vec::new();
     let mut tools = None;
+    let mut settings = mcp::Settings::default();
     let mut outputs = PathBuf::new();
     let mut directory = PathBuf::new();
     let mut terminals = terminal::Terminals::default();
@@ -478,7 +493,11 @@ async fn run() -> Result<(), &'static str> {
         tools = profile
             .tools
             .then(|| builtin::root(&directory, &start.data_dir, outputs.join("global")));
+        if !profile.tools && !profile.mcp.is_empty() {
+            return Err("MCP servers require the built-in tools");
+        }
         if !inspect {
+            settings = profile.mcp;
             sources = extensions::sources(&profile.extensions)?;
         }
         if (!profile.extensions.is_empty()
@@ -527,14 +546,18 @@ async fn run() -> Result<(), &'static str> {
     let shutdown = supervisor_shutdown()?;
     let mut epoch = [0; 16];
     getrandom::fill(&mut epoch).map_err(|_| "space epoch")?;
+    let feed = events::Feed::new(directory);
+    let home = tools.as_ref().map(|root| root.home.clone());
+    let mcp = home.map(|home| mcp::Servers::new(settings, feed.clone(), home));
     let mut host = Host {
         project: "global".into(),
         projects: Default::default(),
         interactive: live.then(Default::default),
         terminals,
-        feed: events::Feed::new(directory),
+        feed,
         sources,
         tools,
+        mcp,
         shells: shell::Shells::new(outputs.join("global")),
         plugins: Default::default(),
         auth: Arc::new(auth),
@@ -546,6 +569,13 @@ async fn run() -> Result<(), &'static str> {
     };
     host.attach(group, &start.data_dir, &outputs);
     let host = Arc::new(host);
+    let servers = std::iter::once(&host).chain(host.projects.values());
+    let servers = servers
+        .filter_map(|item| item.mcp.clone())
+        .collect::<Vec<_>>();
+    for project in &servers {
+        project.start();
+    }
     if let Some(lock) = &host.interactive {
         let mut recovery = Vec::with_capacity(waiting.len());
         for sid in waiting {
@@ -577,7 +607,7 @@ async fn run() -> Result<(), &'static str> {
     io::stdout().flush().map_err(|_| "flush")?;
     let (draining, drain) = oneshot::channel();
     {
-        let stopping = host.clone();
+        let (stopping, leaving) = (host.clone(), servers.clone());
         let serving = std::future::IntoFuture::into_future(
             axum::serve(listener, app).with_graceful_shutdown(async move {
                 let _ = shutdown.await;
@@ -587,6 +617,9 @@ async fn run() -> Result<(), &'static str> {
                     child.terminals.stop();
                 }
                 interactive::stop(&stopping).await;
+                for project in leaving {
+                    project.close();
+                }
                 let _ = draining.send(());
             }),
         );
@@ -604,6 +637,7 @@ async fn run() -> Result<(), &'static str> {
         let _ = task.await;
     }
     host.accounts.stop().await;
+    futures_util::future::join_all(servers.iter().map(|project| project.stop())).await;
     for item in std::iter::once(&host).chain(host.projects.values()) {
         item.shells.stop().await;
     }

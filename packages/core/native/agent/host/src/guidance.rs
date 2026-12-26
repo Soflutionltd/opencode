@@ -1,6 +1,6 @@
 //! What the model is told before and beside the conversation: how to work, the project's own
 //! instruction files, the date and where it runs. Texts match the main server's.
-use super::{Failure, Shared, unavailable};
+use super::{Failure, Shared, mcp::guidance as mcp, unavailable};
 use arccode_server::instructions::{Guidance, Seen};
 use arccode_tools::Root;
 use regex::Regex;
@@ -257,6 +257,9 @@ fn show<'a>(files: impl IntoIterator<Item = &'a Value>) -> String {
 }
 
 fn render(key: &str, before: Option<&Value>, after: Option<&Value>) -> Option<String> {
+    if key == mcp::KEY {
+        return mcp::render(before, after);
+    }
     let changed = before.is_some();
     let Some(after) = after else {
         let gone = "Previously loaded instructions no longer apply.";
@@ -385,7 +388,15 @@ async fn blocking<T: Send + 'static>(
 
 /// What applies now, for sessions that have the built-in tools.
 pub async fn current(host: &Shared) -> Result<Option<Guidance>, Failure> {
-    blocking(host, observe).await
+    let Some(mut guidance) = blocking(host, observe).await? else {
+        return Ok(None);
+    };
+    if let Some(servers) = &host.mcp {
+        servers.settle().await;
+        // First, as it is the same in every project.
+        guidance.sources.insert(0, (mcp::KEY, servers.guidance()));
+    }
+    Ok(Some(guidance))
 }
 
 /// A message with the instruction files that apply to what was just read.

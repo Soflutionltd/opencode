@@ -147,7 +147,7 @@ run concurrently. Without the list, generation is unavailable.
 
 ### Interactive mode (isolated profiles only)
 
-Set `interactive` in the private launch object to `{ directory, extensions?, terminal?, projects? }`.
+Set `interactive` in the private launch object to `{ directory, extensions?, terminal?, tools?, mcp?, projects? }`.
 Supply an absolute existing project directory, an existing private `dataDir`,
 and `database` equal to `<dataDir>/interactive.sqlite`. This opens a single-owner
 database and returns `readOnly: false`. Use a new directory
@@ -156,7 +156,7 @@ and the project's canonical path. Pairing is unavailable. Use the launch
 credential for every request. Never import this database into desktop history.
 
 Optional `projects` adds up to 15 entries of the form
-`{ id, directory, extensions?, terminal? }`. Assign stable IDs starting with
+`{ id, directory, extensions?, terminal?, tools?, mcp? }`. Assign stable IDs starting with
 `prj_`. Supply canonical, non-overlapping roots separate from storage.
 The primary project keeps ID `global`. Adding projects upgrades the native
 database marker. Older single-project executables cannot reopen it. Keep
@@ -231,6 +231,38 @@ them.
 Compared with the main server, commands stop with the service instead of
 surviving a restart, a notice waits for the current execution to end, approvals
 are for one call, and Windows is not supported.
+
+### Local MCP servers
+
+With `tools: true`, `mcp` takes the `mcp` object of the main configuration,
+`{ timeout?, servers? }`, on the profile or on an entry of `projects`. Each
+enabled `local` server starts with the service, in its own process group and in
+the project's folder, and stops with it: its input closes, then it is asked to
+end after two seconds and killed after two more. Nothing it started is left
+running. The official Rust SDK (`rmcp`, Apache-2.0) speaks the protocol, both
+the `initialize` revisions and `2026-07-28`.
+
+Tools are named `<server>_<tool>` and offered next to the built-in ones, with
+the server's instructions. A model call waits up to two seconds for a server
+that is still starting. Every call asks once unless a session rule for that name
+decides, and a refusal ends the execution. The server's own errors are told to
+the model. A connection that ends keeps its tools, and the next call restores
+it. A call that was cut off is never sent again. Interrupting an execution
+cancels its call on the server. Long results are shortened as command output is,
+with the whole text in a file. When a server has resources,
+`opencode_list_mcp_resources` and `opencode_read_mcp_resource` are offered too.
+
+`GET /api/mcp` and `GET /api/mcp/resource` list servers and resources.
+`PUT` and `DELETE /api/experimental/mcp/{server}`, and `POST` to its `connect`
+and `disconnect`, change servers until the restart. `mcp.status.changed`,
+`mcp.tools.changed` and `mcp.resources.changed` say when to read again.
+
+Compared with the main server, remote servers fail with a message, `codemode`
+and `pool` change nothing (tools are always offered directly, one connection per
+project), and servers cannot ask the user for input. Prompts, skills, events,
+apps and servers hosted by a client are not supported. Images and other media
+are saved to a file instead of shown to the model. Tool lists are not kept
+between two starts. Approvals are for one call.
 
 For macOS text-only sessions the supervisor can instead supply entries
 `{ providerID, id: "default", client: { kind, executable } }`. Both providerID

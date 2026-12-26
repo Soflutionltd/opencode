@@ -1,6 +1,6 @@
 use super::{
-    Failure, Host, Reply, Shared, extensions::Tools, generate, invalid, permissions::Approvals,
-    read, unavailable,
+    Failure, Host, Reply, Shared, extensions::Tools, generate, invalid, mcp::Offer,
+    permissions::Approvals, read, unavailable,
 };
 use arccode_agent_runtime::local::{self, Answer};
 use arccode_server::conversation::{Settled, Step, id};
@@ -25,6 +25,9 @@ pub struct Profile {
     /// Offer the built-in file and search tools to models that accept tools.
     #[serde(default)]
     pub tools: bool,
+    /// Servers whose tools are offered with the built-in ones.
+    #[serde(default)]
+    pub mcp: super::mcp::Settings,
     #[serde(default)]
     pub projects: Vec<super::projects::Project>,
 }
@@ -429,7 +432,18 @@ async fn run(host: &Shared, sid: &str, mut step: Step) -> Result<(String, String
     } else {
         EXTENSION_STEPS
     };
+    let own = tools.definitions.len();
     for number in 0..=limit {
+        let offer = match (&host.mcp, builtin) {
+            (Some(servers), Some(_)) => {
+                tools.definitions.truncate(own);
+                let names = tools.definitions.iter();
+                let names = names.filter_map(|tool| tool["function"]["name"].as_str());
+                servers.offer(&names.collect::<Vec<_>>())
+            }
+            _ => Offer::default(),
+        };
+        tools.definitions.extend(offer.definitions());
         let mid = id("msg").map_err(|_| unavailable())?;
         let turn = {
             let _slot = host
@@ -453,7 +467,7 @@ async fn run(host: &Shared, sid: &str, mut step: Step) -> Result<(String, String
             // Every call needs a result, or the provider rejects the stored history.
             let state = match &stopped {
                 Some(_) => skipped(&call.input, "Not run because an earlier call stopped"),
-                None => match perform(host, sid, &mid, builtin, &tools, call).await {
+                None => match perform(host, sid, &mid, builtin, (&tools, &offer), call).await {
                     Ok(state) => state,
                     Err(error) => {
                         let state = skipped(&call.input, "Tool call failed or was not approved");
@@ -595,13 +609,21 @@ async fn perform(
     sid: &str,
     mid: &str,
     builtin: Option<&arccode_tools::Root>,
-    tools: &Tools,
+    (tools, offer): (&Tools, &Offer),
     call: &Call,
 ) -> Result<Value, Failure> {
-    if let Some(root) = builtin
-        && arccode_tools::NAMES.contains(&call.name.as_str())
-    {
-        return super::builtin::execute(host, sid, mid, root, call).await;
+    if let Some(root) = builtin {
+        if arccode_tools::NAMES.contains(&call.name.as_str()) {
+            return super::builtin::execute(host, sid, mid, root, call).await;
+        }
+        if let Some(state) = super::mcp::execute(host, sid, mid, offer, call).await {
+            return state;
+        }
+        // A server can take a tool away between two calls.
+        if !tools.has(&call.name) {
+            let reason = format!("Unknown tool: {}", call.name);
+            return Ok(skipped(&call.input, &reason));
+        }
     }
     let text = execute(host, sid, mid, tools, call).await?;
     Ok(json!({"status":"completed","input":call.input,"content":[{"type":"text","text":text}]}))
@@ -726,6 +748,7 @@ mod tests {
             terminals: Default::default(),
             sources: vec![],
             tools: None,
+            mcp: None,
             shells: Default::default(),
             plugins: Default::default(),
             epoch: String::new(),

@@ -19,6 +19,8 @@ pub struct Project {
     pub terminal: bool,
     #[serde(default)]
     pub tools: bool,
+    #[serde(default)]
+    pub mcp: super::mcp::Settings,
 }
 
 pub struct Prepared {
@@ -26,6 +28,7 @@ pub struct Prepared {
     terminal: bool,
     sources: Vec<extensions::Source>,
     tools: bool,
+    mcp: super::mcp::Settings,
 }
 
 pub fn prepare(
@@ -60,6 +63,9 @@ pub fn prepare(
         {
             return Err("invalid or overlapping project");
         }
+        if !project.tools && !project.mcp.is_empty() {
+            return Err("MCP servers require the built-in tools");
+        }
         let sources = if inspect {
             vec![]
         } else {
@@ -72,6 +78,11 @@ pub fn prepare(
                 terminal: project.terminal && !inspect,
                 sources,
                 tools: project.tools,
+                mcp: if inspect {
+                    Default::default()
+                } else {
+                    project.mcp
+                },
             },
         );
     }
@@ -102,12 +113,16 @@ impl Host {
             let tools = item
                 .tools
                 .then(|| super::builtin::root(&item.directory, data, outputs.clone()));
+            let feed = self.feed.scoped(item.directory);
+            let home = tools.as_ref().map(|root| root.home.clone());
+            let mcp = home.map(|home| super::mcp::Servers::new(item.mcp, feed.clone(), home));
             let child = Self {
                 project: key.clone(),
                 projects: Default::default(),
                 auth: self.auth.clone(),
                 accounts: self.accounts.clone(),
-                feed: self.feed.scoped(item.directory),
+                feed,
+                mcp,
                 terminals,
                 sources: item.sources,
                 tools,

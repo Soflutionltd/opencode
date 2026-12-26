@@ -64,7 +64,7 @@ impl Drop for Stop {
     }
 }
 
-enum Halt {
+pub enum Halt {
     /// Told to the model, which can go on.
     Refused(String),
     /// Ends the execution.
@@ -129,7 +129,7 @@ async fn command(
         )));
     }
     for ask in &request.asks {
-        approve(host, sid, mid, call, ask).await?;
+        ask_for(host, sid, mid, call, ask).await?;
     }
     Ok(request)
 }
@@ -147,7 +147,7 @@ async fn run(
             .await??;
     let opened = opened.map_err(Halt::Refused)?;
     for ask in &opened.asks {
-        approve(host, sid, mid, call, ask).await?;
+        ask_for(host, sid, mid, call, ask).await?;
     }
     let rules = policy(host, sid).await?;
     let stop = Stop(Arc::default());
@@ -159,7 +159,7 @@ async fn run(
         Prepared::Done(output) => return Ok(output),
         Prepared::Change(change) => change,
     };
-    approve(host, sid, mid, call, &change.ask).await?;
+    ask_for(host, sid, mid, call, &change.ask).await?;
     blocking(move || change.commit())
         .await?
         .map_err(Halt::Refused)
@@ -180,29 +180,42 @@ async fn blocking<T: Send + 'static>(
         .map_err(|_| unavailable())
 }
 
-async fn approve(host: &Shared, sid: &str, mid: &str, call: &Call, ask: &Ask) -> Result<(), Halt> {
+async fn ask_for(host: &Shared, sid: &str, mid: &str, call: &Call, ask: &Ask) -> Result<(), Halt> {
+    let (resources, about) = (&ask.resources, &ask.metadata);
+    approve(host, sid, mid, call, ask.action, resources, about).await
+}
+
+/// Returns once the session's rules or the user allow the action.
+pub async fn approve(
+    host: &Shared,
+    sid: &str,
+    mid: &str,
+    call: &Call,
+    action: &str,
+    resources: &[String],
+    metadata: &Value,
+) -> Result<(), Halt> {
     let (send, receive) = oneshot::channel();
     {
         // Rules cannot change between this check and the request it makes.
         let mut state = host.live()?.lock().await;
-        let effect =
-            policy(host, sid)
-                .await?
-                .effect(ask.action, &ask.resources, fallback(ask.action))?;
+        let effect = policy(host, sid)
+            .await?
+            .effect(action, resources, fallback(action))?;
         match effect {
             Effect::Allow => return Ok(()),
             Effect::Deny => {
                 return Err(Halt::Refused(format!(
                     "A rule of this session blocks {} on {}.",
-                    ask.action,
-                    ask.resources.join(", ")
+                    action,
+                    resources.join(", ")
                 )));
             }
             Effect::Ask => {}
         }
         let key = id("per").map_err(|_| unavailable())?;
-        let request = json!({"id":key,"sessionID":sid,"action":ask.action,"resources":ask.resources,
-            "metadata":ask.metadata,"source":{"type":"tool","messageID":mid,"id":call.id}});
+        let request = json!({"id":key,"sessionID":sid,"action":action,"resources":resources,
+            "metadata":metadata,"source":{"type":"tool","messageID":mid,"id":call.id}});
         state.permissions.ask(sid, request.clone(), Some(send))?;
         host.feed.send("permission.asked", &request);
     }

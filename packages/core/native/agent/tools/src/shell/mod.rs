@@ -5,7 +5,7 @@ mod parse;
 mod pattern;
 mod scan;
 
-pub use output::{Shown, page, show};
+pub use output::{Shown, fits, page, show};
 
 use crate::{
     Ask, Failure,

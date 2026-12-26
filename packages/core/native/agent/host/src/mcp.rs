@@ -1,0 +1,853 @@
+//! The MCP servers of one project: their connections, what they offer to models, and their routes.
+//! Behaves as `packages/core/src/mcp` does, for servers that run on this computer.
+use super::{Failure, Reply, Shared, events::Feed, invalid, terminal::Scope, unavailable};
+use arccode_server::instructions::Seen;
+use axum::{
+    Json,
+    extract::{Path, Query, State as Extract},
+    http::StatusCode,
+};
+use client::{Client, Kind, Launch, Protocol, Refused};
+use futures_util::future::join_all;
+use serde::Deserialize;
+use serde_json::{Map, Value, json};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    path::PathBuf,
+    sync::{Arc, Mutex, PoisonError},
+    time::Duration,
+};
+use tokio::{
+    sync::{OwnedMutexGuard, mpsc, watch},
+    time::{Instant, sleep, timeout, timeout_at},
+};
+
+mod client;
+mod content;
+pub mod guidance;
+mod run;
+pub use run::execute;
+
+/// How long a model call may wait for a server that is still connecting, counted from when it began.
+const PATIENCE: Duration = Duration::from_secs(2);
+/// Servers announce changes in bursts.
+const BURST: Duration = Duration::from_millis(100);
+const REMOTE: &str = "Remote MCP servers are not supported by this service yet";
+
+#[derive(Deserialize, Clone, Copy, Default)]
+#[serde(deny_unknown_fields)]
+struct Timeouts {
+    startup: Option<u64>,
+    catalog: Option<u64>,
+    execution: Option<u64>,
+}
+
+impl Timeouts {
+    fn over(self, base: Self) -> Self {
+        Self {
+            startup: self.startup.or(base.startup),
+            catalog: self.catalog.or(base.catalog),
+            execution: self.execution.or(base.execution),
+        }
+    }
+    fn startup(self) -> Duration {
+        Duration::from_millis(self.startup.unwrap_or(30_000))
+    }
+    fn catalog(self) -> Duration {
+        Duration::from_millis(self.catalog.unwrap_or(30_000))
+    }
+    fn execution(self) -> Duration {
+        Duration::from_millis(self.execution.unwrap_or(12 * 60 * 60 * 1000))
+    }
+}
+
+/// Fields of the main server's configuration that change nothing here, such as `codemode`, are accepted.
+#[derive(Deserialize)]
+#[serde(tag = "type", rename_all = "lowercase")]
+enum Config {
+    Local {
+        command: Vec<String>,
+        cwd: Option<String>,
+        #[serde(default)]
+        environment: BTreeMap<String, String>,
+        #[serde(default)]
+        disabled: bool,
+        #[serde(default)]
+        timeout: Timeouts,
+        protocol: Option<Protocol>,
+    },
+    Remote {
+        #[serde(default)]
+        disabled: bool,
+    },
+}
+
+impl Config {
+    fn disabled(&self) -> bool {
+        match self {
+            Self::Local { disabled, .. } | Self::Remote { disabled } => *disabled,
+        }
+    }
+}
+
+/// The `mcp` part of the configuration.
+#[derive(Deserialize, Default)]
+#[serde(deny_unknown_fields)]
+pub struct Settings {
+    #[serde(default)]
+    timeout: Timeouts,
+    #[serde(default)]
+    servers: BTreeMap<String, Config>,
+}
+
+impl Settings {
+    pub fn is_empty(&self) -> bool {
+        self.servers.is_empty()
+    }
+}
+
+pub struct Tool {
+    /// The name models use, unique in the project.
+    pub name: String,
+    /// The name the server knows.
+    own: String,
+    definition: Value,
+}
+
+#[derive(Clone)]
+enum Phase {
+    Starting,
+    Connected(Arc<Client>),
+    Disabled,
+    Failed(String),
+}
+
+#[derive(Clone, Copy)]
+struct Retry {
+    failures: u32,
+    at: Instant,
+}
+
+#[derive(Clone)]
+struct State {
+    phase: Phase,
+    started: Instant,
+    /// When a failed server may be tried again. Only a request that needs it does.
+    retry: Option<Retry>,
+    /// The last list. It outlives a lost connection, which the next call restores.
+    tools: Option<Arc<Vec<Tool>>>,
+    instructions: Option<String>,
+}
+
+struct Server {
+    name: String,
+    config: Config,
+    /// Held while the server connects or stops.
+    lock: Arc<tokio::sync::Mutex<()>>,
+    state: watch::Sender<State>,
+}
+
+impl Server {
+    fn new(name: String, config: Config) -> Arc<Self> {
+        let phase = if config.disabled() {
+            Phase::Disabled
+        } else {
+            Phase::Starting
+        };
+        Arc::new(Self {
+            name,
+            config,
+            lock: Default::default(),
+            state: watch::Sender::new(State {
+                phase,
+                started: Instant::now(),
+                retry: None,
+                tools: None,
+                instructions: None,
+            }),
+        })
+    }
+
+    fn client(&self) -> Option<Arc<Client>> {
+        match &self.state.borrow().phase {
+            Phase::Connected(client) => Some(client.clone()),
+            _ => None,
+        }
+    }
+
+    fn holds(&self, client: &Arc<Client>) -> bool {
+        self.client().is_some_and(|live| Arc::ptr_eq(&live, client))
+    }
+
+    fn due(&self) -> bool {
+        let state = self.state.borrow();
+        matches!(state.phase, Phase::Failed(_))
+            && state.retry.is_some_and(|retry| Instant::now() >= retry.at)
+    }
+
+    fn unavailable(&self) -> String {
+        let (name, state) = (&self.name, self.state.borrow());
+        match &state.phase {
+            Phase::Failed(error) if state.retry.is_some() => format!(
+                "MCP server \"{name}\" lost its connection: {error}. It reconnects on the next call; try again shortly."
+            ),
+            Phase::Failed(error) => format!(
+                "MCP server \"{name}\" is not connected: {error}. Reconnect it from the MCP settings."
+            ),
+            Phase::Disabled => format!("MCP server \"{name}\" is disabled."),
+            _ => format!("MCP server \"{name}\" is not connected."),
+        }
+    }
+}
+
+pub struct Servers {
+    feed: Feed,
+    home: Option<PathBuf>,
+    timeout: Timeouts,
+    entries: Mutex<BTreeMap<String, Arc<Server>>>,
+    closing: watch::Sender<bool>,
+}
+
+fn missing(name: &str) -> Failure {
+    Failure(
+        StatusCode::NOT_FOUND,
+        json!({"_tag":"McpServerNotFoundError","server":name,"message":format!("MCP server not found: {name}")}),
+    )
+}
+
+fn plain(name: &str) -> String {
+    let keep = |letter: char| letter.is_ascii_alphanumeric() || matches!(letter, '_' | '-');
+    name.chars()
+        .map(|letter| if keep(letter) { letter } else { '_' })
+        .collect()
+}
+
+/// A listed tool as providers accept it, or nothing when it cannot be offered.
+fn tool(server: &str, listed: &Value) -> Option<Tool> {
+    let own = listed["name"].as_str().filter(|name| !name.is_empty())?;
+    let schema = listed["inputSchema"].as_object()?;
+    if schema.get("type").is_some_and(|kind| kind != "object") {
+        return None;
+    }
+    let mut schema = schema.clone();
+    schema.insert("type".into(), json!("object"));
+    // Providers reject malformed fields at the top. What is nested stays as sent.
+    if !schema.get("properties").is_some_and(Value::is_object) {
+        schema.remove("properties");
+    }
+    let texts = |value: &Value| {
+        value
+            .as_array()
+            .is_some_and(|names| names.iter().all(Value::is_string))
+    };
+    if !schema.get("required").is_some_and(texts) {
+        schema.remove("required");
+    }
+    let name = format!("{}_{}", plain(server), plain(own));
+    Some(Tool {
+        definition: json!({"type":"function","function":{"name":name,
+            "description":listed["description"].as_str().unwrap_or_default(),"parameters":schema}}),
+        own: own.into(),
+        name,
+    })
+}
+
+impl Servers {
+    pub fn new(settings: Settings, feed: Feed, home: Option<PathBuf>) -> Arc<Self> {
+        let servers = settings.servers.into_iter();
+        let servers = servers.map(|(name, config)| (name.clone(), Server::new(name, config)));
+        Arc::new(Self {
+            feed,
+            home,
+            timeout: settings.timeout,
+            entries: Mutex::new(servers.collect()),
+            closing: watch::Sender::new(false),
+        })
+    }
+
+    /// In the order they are shown.
+    fn all(&self) -> Vec<Arc<Server>> {
+        let entries = self.entries.lock().unwrap_or_else(PoisonError::into_inner);
+        let mut servers = entries.values().cloned().collect::<Vec<_>>();
+        servers.sort_by_cached_key(|server| (server.name.to_lowercase(), server.name.clone()));
+        servers
+    }
+
+    fn find(&self, name: &str) -> Option<Arc<Server>> {
+        let entries = self.entries.lock().unwrap_or_else(PoisonError::into_inner);
+        entries.get(name).cloned()
+    }
+
+    fn send(&self, kind: &'static str, server: &Server) {
+        // A client that hears of a server going away with the service would ask for it again.
+        if !*self.closing.borrow() {
+            self.feed.send(kind, &json!({"server":server.name}));
+        }
+    }
+
+    /// The server under its lock, unless it was removed or replaced while waiting.
+    async fn locked(&self, name: &str) -> Option<(Arc<Server>, OwnedMutexGuard<()>)> {
+        loop {
+            let server = self.find(name)?;
+            let guard = server.lock.clone().lock_owned().await;
+            if self
+                .find(name)
+                .is_some_and(|current| Arc::ptr_eq(&current, &server))
+            {
+                return Some((server, guard));
+            }
+        }
+    }
+
+    /// Connects every enabled server without holding anyone up.
+    pub fn start(self: &Arc<Self>) {
+        for server in self.all() {
+            let servers = self.clone();
+            tokio::spawn(async move {
+                if let Some((server, _guard)) = servers.locked(&server.name).await
+                    && matches!(server.state.borrow().phase, Phase::Starting)
+                {
+                    servers.connect(&server).await;
+                }
+            });
+        }
+    }
+
+    /// Lets go of attempts that are still connecting.
+    pub fn close(&self) {
+        self.closing.send_replace(true);
+    }
+
+    pub async fn stop(&self) {
+        self.close();
+        let stopping = self.all().into_iter().map(async |server| {
+            let _guard = server.lock.lock().await;
+            if let Some(client) = server.client() {
+                client.stop().await;
+            }
+        });
+        join_all(stopping).await;
+    }
+
+    async fn open(
+        &self,
+        server: &Server,
+    ) -> Result<(Client, mpsc::UnboundedReceiver<Kind>, Vec<Tool>), Refused> {
+        let Config::Local {
+            command,
+            cwd,
+            environment,
+            timeout: limits,
+            protocol,
+            ..
+        } = &server.config
+        else {
+            return Err(Refused::Missing(REMOTE.into()));
+        };
+        let Some((program, arguments)) = command.split_first() else {
+            return Err(Refused::Missing("MCP server command is empty".into()));
+        };
+        let limits = limits.over(self.timeout);
+        let directory = match (cwd.as_deref(), &self.home) {
+            (None, _) => self.feed.directory.clone(),
+            (Some("~"), Some(home)) => home.clone(),
+            (Some(path), Some(home)) if path.starts_with("~/") => home.join(&path[2..]),
+            (Some(path), _) => self.feed.directory.join(path),
+        };
+        let root = url::Url::from_directory_path(&self.feed.directory)
+            .map_err(|()| Refused::Failed("Invalid project folder".into()))?;
+        let launch = Launch {
+            program: program.clone(),
+            arguments: arguments.to_vec(),
+            directory,
+            environment: environment.clone(),
+            protocol: protocol.unwrap_or(Protocol::Auto),
+            root: root.as_str().trim_end_matches('/').into(),
+        };
+        let limit = limits.startup();
+        let opened = timeout(limit, client::open(&launch)).await;
+        let (client, changes) = opened
+            .map_err(|_| Refused::Failed(format!("Timed out after {} ms", limit.as_millis())))??;
+        match client.tools(limits.catalog()).await {
+            Ok(listed) => {
+                let tools = listed.iter().filter_map(|item| tool(&server.name, item));
+                let tools = tools.collect();
+                Ok((client, changes, tools))
+            }
+            Err(error) => {
+                client.stop().await;
+                Err(Refused::Failed(error))
+            }
+        }
+    }
+
+    /// One attempt. The caller holds the server's lock.
+    async fn connect(self: &Arc<Self>, server: &Arc<Server>) {
+        server.state.send_modify(|state| {
+            if !matches!(state.phase, Phase::Starting) {
+                state.started = Instant::now();
+            }
+            state.phase = Phase::Starting;
+        });
+        self.send("mcp.status.changed", server);
+        let mut closing = self.closing.subscribe();
+        let opened = tokio::select! {
+            biased;
+            _ = closing.wait_for(|closing| *closing) => return,
+            opened = self.open(server) => opened,
+        };
+        match opened {
+            Ok((client, changes, tools)) => {
+                let client = Arc::new(client);
+                server.state.send_modify(|state| {
+                    state.instructions = client.instructions.clone();
+                    state.tools = Some(Arc::new(tools));
+                    state.retry = None;
+                    state.phase = Phase::Connected(client.clone());
+                });
+                tokio::spawn(self.clone().follow(server.clone(), client, changes));
+                self.send("mcp.tools.changed", server);
+                self.send("mcp.resources.changed", server);
+            }
+            Err(refused) => {
+                let (error, gone) = match refused {
+                    Refused::Missing(error) => (error, true),
+                    Refused::Failed(error) => (error, false),
+                };
+                eprintln!("ArcCode could not connect to MCP server {}.", server.name);
+                let mut lost = false;
+                server.state.send_modify(|state| {
+                    let failures = state.retry.map_or(0, |retry| retry.failures) + 1;
+                    // A server that worked is tried again on each call that needs it, others ever less often.
+                    let wait = match (&state.tools, failures) {
+                        _ if gone => None,
+                        (Some(_), failures) => Some((1 << (failures - 1).min(4)).min(10)),
+                        (None, 1..=6) => Some(2 * 4_u64.pow(failures - 1)),
+                        (None, _) => None,
+                    };
+                    state.retry = wait.map(|wait| Retry {
+                        failures,
+                        at: Instant::now() + Duration::from_secs(wait),
+                    });
+                    if gone {
+                        lost = state.tools.take().is_some();
+                        state.instructions = None;
+                    }
+                    state.phase = Phase::Failed(error);
+                });
+                if lost {
+                    self.send("mcp.tools.changed", server);
+                }
+            }
+        }
+        self.send("mcp.status.changed", server);
+    }
+
+    /// Keeps the lists current while a connection lasts, and records how it ends.
+    async fn follow(
+        self: Arc<Self>,
+        server: Arc<Server>,
+        client: Arc<Client>,
+        mut changes: mpsc::UnboundedReceiver<Kind>,
+    ) {
+        loop {
+            let first = tokio::select! {
+                reason = client.over() => {
+                    let _guard = server.lock.lock().await;
+                    if !server.holds(&client) {
+                        return;
+                    }
+                    server.state.send_modify(|state| {
+                        state.retry = Some(Retry { failures: 0, at: Instant::now() });
+                        state.phase = Phase::Failed(format!("Connection closed: {reason}"));
+                    });
+                    self.send("mcp.status.changed", &server);
+                    return;
+                }
+                Some(kind) = changes.recv() => kind,
+            };
+            sleep(BURST).await;
+            let mut kinds = BTreeSet::from([first]);
+            while let Ok(kind) = changes.try_recv() {
+                kinds.insert(kind);
+            }
+            for kind in kinds {
+                match kind {
+                    Kind::Tools => self.relist(&server, &client).await,
+                    Kind::Resources => self.send("mcp.resources.changed", &server),
+                    // This service has no commands yet, which is what prompts become.
+                    Kind::Prompts => {}
+                }
+            }
+        }
+    }
+
+    async fn relist(&self, server: &Arc<Server>, client: &Arc<Client>) {
+        // A failed refresh keeps the last list.
+        let Ok(listed) = client.tools(self.limits(server).catalog()).await else {
+            return;
+        };
+        let _guard = server.lock.lock().await;
+        if server.holds(client) {
+            let tools = listed.iter().filter_map(|item| tool(&server.name, item));
+            let tools = Arc::new(tools.collect());
+            server.state.send_modify(|state| state.tools = Some(tools));
+            self.send("mcp.tools.changed", server);
+        }
+    }
+
+    fn limits(&self, server: &Server) -> Timeouts {
+        match &server.config {
+            Config::Local { timeout, .. } => timeout.over(self.timeout),
+            Config::Remote { .. } => self.timeout,
+        }
+    }
+
+    /// Ends the connection. The caller holds the server's lock and says what comes next.
+    async fn halt(&self, server: &Server, phase: Phase) {
+        let client = server.client();
+        server.state.send_modify(|state| {
+            state.retry = None;
+            state.phase = phase;
+        });
+        if let Some(client) = client {
+            client.stop().await;
+        }
+    }
+
+    /// The connection a request needs, restored first if it was lost.
+    async fn ready(self: &Arc<Self>, name: &str) -> Result<(Arc<Server>, Arc<Client>), String> {
+        let gone = || format!("MCP server \"{name}\" is not available");
+        let server = self.find(name).ok_or_else(gone)?;
+        if let Some(client) = server.client() {
+            return Ok((server, client));
+        }
+        let (server, _guard) = self.locked(name).await.ok_or_else(gone)?;
+        if server.due() {
+            self.connect(&server).await;
+        }
+        let client = server.client().ok_or_else(|| server.unavailable())?;
+        Ok((server, client))
+    }
+
+    /// Gives servers that are still connecting a bounded chance to finish before a model call.
+    pub async fn settle(self: &Arc<Self>) {
+        let servers = self.all();
+        for server in &servers {
+            // One that never worked has no tools whose call could bring it back.
+            if server.state.borrow().tools.is_none() && server.due() {
+                let (servers, name) = (self.clone(), server.name.clone());
+                tokio::spawn(async move {
+                    if let Some((server, _guard)) = servers.locked(&name).await
+                        && server.due()
+                    {
+                        servers.connect(&server).await;
+                    }
+                });
+            }
+        }
+        let waiting = servers.iter().map(async |server| {
+            let mut state = server.state.subscribe();
+            // Only a first start or one the user asked for holds a call.
+            let until = {
+                let state = state.borrow_and_update();
+                let first = matches!(state.phase, Phase::Starting) && state.retry.is_none();
+                (first && state.tools.is_none()).then_some(state.started + PATIENCE)
+            };
+            if let Some(until) = until {
+                let settled = state.wait_for(|state| !matches!(state.phase, Phase::Starting));
+                let _ = timeout_at(until, settled).await;
+            }
+        });
+        join_all(waiting).await;
+    }
+
+    /// What a model can call now.
+    pub fn offer(&self, taken: &[&str]) -> Offer {
+        let (mut names, mut tools, mut resources) = (BTreeSet::new(), Vec::new(), false);
+        for server in self.all() {
+            resources |= server.client().is_some_and(|client| client.resources);
+            let listed = server.state.borrow().tools.clone();
+            let mut listed = (0..listed.as_ref().map_or(0, |listed| listed.len()))
+                .filter_map(|index| Some((server.name.clone(), listed.clone()?, index)))
+                .collect::<Vec<_>>();
+            listed.sort_by(|a, b| a.1[a.2].own.cmp(&b.1[b.2].own));
+            for item in listed {
+                let name = &item.1[item.2].name;
+                if !taken.contains(&name.as_str()) && names.insert(name.clone()) {
+                    tools.push(item);
+                }
+            }
+        }
+        Offer { tools, resources }
+    }
+
+    /// The instructions of the servers a model can reach.
+    pub fn guidance(&self) -> Seen {
+        let mut shown = Vec::new();
+        for server in self.all() {
+            let state = server.state.borrow();
+            let Some(tools) = &state.tools else {
+                if matches!(state.phase, Phase::Starting) {
+                    // Too early to say that its instructions are gone.
+                    return Seen::Unknown;
+                }
+                continue;
+            };
+            if let Some(text) = state
+                .instructions
+                .as_ref()
+                .filter(|_| !tools.is_empty() && !matches!(state.phase, Phase::Disabled))
+            {
+                shown.push(json!({"server":server.name,"instructions":text,"codemode":false}));
+            }
+        }
+        if shown.is_empty() {
+            return Seen::Nothing;
+        }
+        Seen::Value(Value::Array(shown))
+    }
+
+    /// Resources and templates, for one server or all of them.
+    async fn catalog(self: &Arc<Self>, name: Option<&str>) -> Result<Value, String> {
+        let found = match name {
+            Some(name) => vec![self.ready(name).await?],
+            None => {
+                let servers = self.all().into_iter();
+                let live = servers.filter_map(|server| Some((server.clone(), server.client()?)));
+                live.collect()
+            }
+        };
+        let lists = found.iter().map(async |(server, client)| {
+            let list = client.resources(self.limits(server).catalog()).await;
+            (server.name.clone(), list)
+        });
+        let (mut resources, mut templates) = (Vec::new(), Vec::new());
+        for (server, list) in join_all(lists).await {
+            let (own, own_templates) = match list {
+                Ok(list) => list,
+                Err(error) if name.is_some() => return Err(error),
+                Err(_) => continue,
+            };
+            let entry = |item: &Value, key: &str| {
+                let mut entry = Map::from_iter([("server".to_owned(), json!(server))]);
+                for field in ["name", key] {
+                    entry.insert(field.into(), json!(item[field].as_str()?));
+                }
+                for field in ["description", "mimeType"] {
+                    if let Some(text) = item[field].as_str() {
+                        entry.insert(field.into(), json!(text));
+                    }
+                }
+                Some(Value::Object(entry))
+            };
+            resources.extend(own.iter().filter_map(|item| entry(item, "uri")));
+            let own = own_templates.iter();
+            templates.extend(own.filter_map(|item| entry(item, "uriTemplate")));
+        }
+        Ok(json!({"resources":resources,"templates":templates}))
+    }
+}
+
+/// The MCP tools of one model call.
+#[derive(Default)]
+pub struct Offer {
+    tools: Vec<(String, Arc<Vec<Tool>>, usize)>,
+    resources: bool,
+}
+
+impl Offer {
+    pub fn definitions(&self) -> Vec<Value> {
+        let tools = self.tools.iter();
+        let mut definitions = tools
+            .map(|(_, tools, index)| tools[*index].definition.clone())
+            .collect::<Vec<_>>();
+        if self.resources {
+            definitions.extend(run::resource_tools());
+        }
+        definitions
+    }
+
+    fn find(&self, name: &str) -> Option<(&str, &str)> {
+        let mut tools = self
+            .tools
+            .iter()
+            .map(|(server, tools, index)| (server, &tools[*index]));
+        let (server, tool) = tools.find(|(_, tool)| tool.name == name)?;
+        Some((server, &tool.own))
+    }
+}
+
+fn servers(host: &Shared, scope: &Scope) -> Result<Arc<Servers>, Failure> {
+    scope.select(host)?.mcp.clone().ok_or_else(invalid)
+}
+
+pub async fn list(Extract(host): Extract<Shared>, Query(scope): Query<Scope>) -> Reply {
+    let host = scope.select(&host)?;
+    let servers = host.mcp.as_ref().map(|servers| servers.all());
+    let servers = servers.iter().flatten().map(|server| {
+        let mut title = None;
+        let status = match &server.state.borrow().phase {
+            Phase::Starting => json!({"status":"pending"}),
+            Phase::Connected(client) => {
+                title = client.title.clone();
+                json!({"status":"connected"})
+            }
+            Phase::Disabled => json!({"status":"disabled"}),
+            Phase::Failed(error) => json!({"status":"failed","error":error}),
+        };
+        let mut item = json!({"name":server.name,"status":status});
+        if let Some(title) = title {
+            item["title"] = json!(title);
+        }
+        item
+    });
+    let data = servers.collect::<Vec<_>>();
+    Ok(Json(
+        json!({"location":{"directory":host.feed.directory},"data":data}),
+    ))
+}
+
+pub async fn catalog(Extract(host): Extract<Shared>, Query(scope): Query<Scope>) -> Reply {
+    let host = scope.select(&host)?;
+    let data = match &host.mcp {
+        Some(servers) => servers.catalog(None).await.map_err(|_| unavailable())?,
+        None => json!({"resources":[],"templates":[]}),
+    };
+    Ok(Json(
+        json!({"location":{"directory":host.feed.directory},"data":data}),
+    ))
+}
+
+/// Finishes what a request asked for even when its client goes away, which would leave a server halfway.
+async fn whole(
+    work: impl Future<Output = Result<(), Failure>> + Send + 'static,
+) -> Result<StatusCode, Failure> {
+    tokio::spawn(work).await.map_err(|_| unavailable())??;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Addition {
+    config: Config,
+}
+
+pub async fn add(
+    Extract(host): Extract<Shared>,
+    Path(name): Path<String>,
+    Query(scope): Query<Scope>,
+    Json(addition): Json<Addition>,
+) -> Result<StatusCode, Failure> {
+    let servers = servers(&host, &scope)?;
+    if name.is_empty() || name.len() > 128 {
+        return Err(invalid());
+    }
+    whole(async move {
+        let server = Server::new(name.clone(), addition.config);
+        let _guard = server.lock.lock().await;
+        let previous = servers
+            .entries
+            .lock()
+            .map_err(|_| unavailable())?
+            .insert(name, server.clone());
+        if let Some(previous) = previous {
+            let _guard = previous.lock.lock().await;
+            servers.halt(&previous, Phase::Disabled).await;
+            servers.send("mcp.tools.changed", &server);
+        }
+        if server.config.disabled() {
+            servers.send("mcp.status.changed", &server);
+        } else {
+            servers.connect(&server).await;
+        }
+        Ok(())
+    })
+    .await
+}
+
+pub async fn remove(
+    Extract(host): Extract<Shared>,
+    Path(name): Path<String>,
+    Query(scope): Query<Scope>,
+) -> Result<StatusCode, Failure> {
+    let servers = servers(&host, &scope)?;
+    whole(async move {
+        let (server, _guard) = servers.locked(&name).await.ok_or_else(|| missing(&name))?;
+        servers
+            .entries
+            .lock()
+            .map_err(|_| unavailable())?
+            .remove(&name);
+        servers.halt(&server, Phase::Disabled).await;
+        servers.send("mcp.tools.changed", &server);
+        servers.send("mcp.status.changed", &server);
+        Ok(())
+    })
+    .await
+}
+
+pub async fn connect(
+    Extract(host): Extract<Shared>,
+    Path(name): Path<String>,
+    Query(scope): Query<Scope>,
+) -> Result<StatusCode, Failure> {
+    let servers = servers(&host, &scope)?;
+    whole(async move {
+        let (server, _guard) = servers.locked(&name).await.ok_or_else(|| missing(&name))?;
+        // A new start, with the patience of one.
+        server
+            .state
+            .send_modify(|state| state.started = Instant::now());
+        servers.halt(&server, Phase::Starting).await;
+        servers.connect(&server).await;
+        Ok(())
+    })
+    .await
+}
+
+pub async fn disconnect(
+    Extract(host): Extract<Shared>,
+    Path(name): Path<String>,
+    Query(scope): Query<Scope>,
+) -> Result<StatusCode, Failure> {
+    let servers = servers(&host, &scope)?;
+    whole(async move {
+        let (server, _guard) = servers.locked(&name).await.ok_or_else(|| missing(&name))?;
+        servers.halt(&server, Phase::Disabled).await;
+        server.state.send_modify(|state| {
+            state.tools = None;
+            state.instructions = None;
+        });
+        servers.send("mcp.tools.changed", &server);
+        servers.send("mcp.status.changed", &server);
+        Ok(())
+    })
+    .await
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn tools_get_safe_names_and_schemas() {
+        let listed =
+            json!({"name":"get.item","inputSchema":{"properties":[],"required":[1],"x":true}});
+        let found = tool("My server", &listed).unwrap();
+        assert_eq!(found.name, "My_server_get_item");
+        assert_eq!(found.own, "get.item");
+        assert_eq!(
+            found.definition["function"]["parameters"],
+            json!({"type":"object","x":true})
+        );
+        for listed in [
+            json!({"name":"","inputSchema":{}}),
+            json!({"name":"a"}),
+            json!({"name":"a","inputSchema":{"type":"string"}}),
+            json!("a"),
+        ] {
+            assert!(tool("s", &listed).is_none(), "{listed}");
+        }
+    }
+}

@@ -148,6 +148,11 @@ fn size_text(bytes: u64) -> String {
     }
 }
 
+/// Whether a text is short enough to be shown whole.
+pub fn fits(text: &str) -> bool {
+    text.len() <= MAX_BYTES && text.lines().count() <= MAX_LINES
+}
+
 /// Everything a finished command printed to `path`, or its two ends when that is too long.
 pub fn show(path: &Path) -> io::Result<Shown> {
     let mut file = File::open(path)?;
