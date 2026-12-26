@@ -3,6 +3,7 @@
 //! `.settings-tab-header`, `.settings-tab-body`, sections, lists, rows and their controls.
 
 pub mod about;
+pub mod access;
 pub mod appearance;
 pub mod console_link;
 pub mod experimental;
@@ -728,6 +729,7 @@ pub fn view<H: SettingsHost + PopupHost + 'static>(s: &H, p: &Pal) -> El {
         Page::Appearance => appearance::view(s, p),
         Page::Notifications => notifications::view(s, p),
         Page::Shortcuts => shortcuts::view(s, p),
+        Page::Access => access::view(s, p),
         Page::Servers => servers::view(s, p),
         Page::Experimental => experimental::view(s, p),
         Page::About => about::view(s, p),

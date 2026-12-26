@@ -33,25 +33,12 @@ pub enum Error {
 #[link(name = "CoreGraphics", kind = "framework")]
 unsafe extern "C" {
     fn CGPreflightScreenCaptureAccess() -> bool;
-    fn CGRequestScreenCaptureAccess() -> bool;
 }
 
 /// Whether macOS lets this app capture other apps' windows. Never prompts.
 pub fn screen_allowed() -> bool {
     // SAFETY: takes no argument and only reads this process's permission.
     unsafe { CGPreflightScreenCaptureAccess() }
-}
-
-/// Shows macOS's own request, which it does only once per app, and lists this app in Settings.
-pub fn request_screen() -> bool {
-    // SAFETY: takes no argument.
-    unsafe { CGRequestScreenCaptureAccess() }
-}
-
-/// Opens the Screen Recording page of System Settings.
-pub fn open_screen_settings() -> std::io::Result<()> {
-    const PAGE: &str = "x-apple.systempreferences:com.apple.preference.security?Privacy_ScreenCapture";
-    Command::new("/usr/bin/open").arg(PAGE).status().map(drop)
 }
 
 pub use text::{allowed as text_allowed, request as request_text};

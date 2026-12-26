@@ -34,6 +34,16 @@ use crate::types::{ReduceMotion, Renderer, RendererOverride, TextRenderer};
 pub trait SettingsHost: opencode_kernel::AppEnv + opencode_kernel::AppFeedback + opencode_kernel::AppOverlays {
     #[cfg(target_os = "macos")]
     fn open_assistant_panel(&mut self, directory: &str, page: &str, tx: &mut Tx) -> bool;
+    /// Whether this system has permissions to list under Settings › Permissions.
+    fn lists_system_access(&self) -> bool {
+        false
+    }
+    /// What the operating system lets the app do, in the order the page lists it. Never prompts.
+    fn system_access(&self) -> Vec<(pages::access::Access, pages::access::Granted)> {
+        Vec::new()
+    }
+    /// Shows the system's own request for `access`, or its settings once it was answered.
+    fn request_system_access(&mut self, _access: pages::access::Access, _tx: &mut Tx) {}
     fn settings(&self) -> &Settings;
     fn settings_mut(&mut self) -> &mut Settings;
     fn settings_open(&self) -> bool;

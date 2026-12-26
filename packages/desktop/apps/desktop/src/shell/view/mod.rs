@@ -345,6 +345,8 @@ pub fn app(s: &App, cx: &mut Cx<App>) -> El {
             // The coordinator's `tip` opens on the window's `focus`.
             changed |= crate::tips::on_focus(s, focused);
             changed |= crate::plugin_host::ui::titlebar_pill::on_window_focus(s, focused, tx);
+            // The person may come back from the system's own settings.
+            changed |= focused && s.settings_open() && s.kernel.slots.untracked(&crate::settings::SETTINGS_PAGES).page == crate::settings::pages::Page::Access;
             if !changed && rune::tracked::current_mutation_epoch() == epoch_before && crate::plugin_host::epoch() == plugin_before {
                 tx.live_only();
                 // A live-only focus change skips the usual poll. Ready has no timer of its own.

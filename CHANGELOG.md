@@ -2,6 +2,10 @@
 
 Release notes for OpenCode V2, newest first.
 
+## Soflution Desktop 0.0.64 (2026-12-26)
+
+- Add Settings > Permissions: screen recording, accessibility, microphone, the Desktop, Documents and Downloads folders, and control of other apps on one page. Each row says what it is for and whether it is granted, and opens the system's own request or its settings. Windows lists the microphone.
+
 ## Soflution Desktop 0.0.63 (2026-12-26)
 
 - Attach the window of another app to a message with Control+Option+C on macOS: its image, and the text the app exposes. Nothing is sent before Send, and the keys can be changed in Settings > Shortcuts.

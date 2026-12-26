@@ -140,6 +140,10 @@ impl SettingsHost for App {
         crate::view::arc::panel::open(self, directory, page, tx)
     }
 
+    fn lists_system_access(&self) -> bool { crate::view::arc::system::LISTED }
+    fn system_access(&self) -> Vec<(pages::access::Access, pages::access::Granted)> { crate::view::arc::system::statuses() }
+    fn request_system_access(&mut self, access: pages::access::Access, tx: &mut Tx) { crate::view::arc::system::request(self, access, tx); }
+
     crate::kernel::impl_app_field_methods!(settings => get: settings, mut: settings_mut -> Settings);
     crate::kernel::impl_app_slot_methods!(SETTINGS_PAGES => get: settings_pages, mut: settings_pages_mut -> pages::State);
     crate::kernel::delegate_app_host_methods!(

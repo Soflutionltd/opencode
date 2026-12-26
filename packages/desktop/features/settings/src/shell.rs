@@ -67,7 +67,10 @@ pub fn groups(s: &dyn SettingsHost) -> Vec<Vec<Page>> {
 
 /// Like [`groups`], reusing a pre-fetched `plugin_pages` slice.
 pub(crate) fn groups_with(s: &dyn SettingsHost, plugin_pages: &[PluginPageMeta]) -> Vec<Vec<Page>> {
-    let client = vec![Page::General, Page::Appearance, Page::Notifications, Page::Shortcuts];
+    let mut client = vec![Page::General, Page::Appearance, Page::Notifications, Page::Shortcuts];
+    if is_builtin_page_visible(s, &Page::Access) {
+        client.push(Page::Access);
+    }
     let mut server = vec![Page::Providers, Page::Models];
     if is_builtin_page_visible(s, &Page::Roles) {
         server.push(Page::Roles);
@@ -104,6 +107,7 @@ fn is_builtin_page_visible(s: &dyn SettingsHost, page: &Page) -> bool {
         | Page::Experimental
         | Page::About => true,
         Page::Roles => s.settings().model_roles(),
+        Page::Access => s.lists_system_access(),
         Page::Plugin(..) | Page::Project(..) => false,
     }
 }
@@ -339,6 +343,7 @@ fn content_region_inputs(s: &dyn SettingsHost, p: &Pal, page: &Page, frame: &Fra
         )
             .hash(&mut h),
         Page::Experimental => opencode_ui::keymap::overrides::version().hash(&mut h),
+        Page::Access => s.system_access().hash(&mut h),
         Page::About => {
             let info = s.about_info();
             (

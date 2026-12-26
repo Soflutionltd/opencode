@@ -330,7 +330,6 @@ mod take {
     const COMMAND: &str = "window.capture";
     const NOTICE: &str = "capture.text-asked.v1";
     static BUSY: AtomicBool = AtomicBool::new(false);
-    static ASKED: AtomicBool = AtomicBool::new(false);
 
     /// The system-wide shortcut, which one window holds for the whole app.
     struct Held {
@@ -406,13 +405,6 @@ mod take {
         }
         let spawned = std::thread::Builder::new().name("window-capture".into()).spawn(move || {
             let taken = window_capture_macos::front_window();
-            if matches!(taken, Err(Error::NotAllowed)) {
-                // macOS shows its own request once. After that only Settings can grant it.
-                let asked = ASKED.swap(true, Ordering::AcqRel);
-                if !window_capture_macos::request_screen() && asked {
-                    window_capture_macos::open_screen_settings().ok();
-                }
-            }
             BUSY.store(false, Ordering::Release);
             let front = !matches!(taken, Err(Error::NotAllowed));
             app.update(move |s, tx| land(s, taken, tx));
@@ -432,12 +424,13 @@ mod take {
             Ok(taken) if taken.png.len() <= session_view::composer::attachments::MAX_BYTES => taken,
             Ok(_) => return crate::status_toast::fail(s, title, tr("Its image is over 20 MB.", "Son image dépasse 20 Mo.")),
             Err(Error::NotAllowed) => {
+                super::super::system::request(s, crate::settings::pages::access::Access::Screen, tx);
                 return crate::status_toast::fail(
                     s,
                     title,
                     tr(
-                        "Allow ArcCode under Screen Recording in System Settings, then try again. macOS may ask to reopen ArcCode.",
-                        "Autorisez ArcCode dans Réglages Système › Enregistrement de l’écran, puis réessayez. macOS peut demander de rouvrir ArcCode.",
+                        "Allow Screen recording under Settings › Permissions, then try again. macOS may ask to reopen ArcCode.",
+                        "Accordez l’enregistrement de l’écran dans Réglages › Autorisations, puis réessayez. macOS peut demander de rouvrir ArcCode.",
                     ),
                 );
             }

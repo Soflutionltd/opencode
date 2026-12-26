@@ -14,6 +14,7 @@ pub(crate) mod access;
 pub(crate) mod resume;
 pub(crate) mod guide;
 pub(crate) mod capture;
+pub(crate) mod system;
 
 fn tr(en: &'static str, fr: &'static str) -> &'static str {
     if opencode_i18n::locale().id() == "fr" { fr } else { en }
