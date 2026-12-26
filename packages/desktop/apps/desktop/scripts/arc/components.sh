@@ -20,7 +20,20 @@ mkdir -p "$work"
 extract hub "${ARCCODE_HUB_SOURCE:-$projects/McpHub}" 303ea9754f47ccf86608543f57222ae44a32bc3c
 extract pilot "${ARCCODE_PILOT_SOURCE:-$projects/MemoryPilot}" b4327f4c1fc9b2c6721c156ea2def7e96fc9663b
 extract rocketwright "${ARCCODE_ROCKETWRIGHT_SOURCE:-$projects/rocketwright}" 08132e489744fb9d1580ac599e77826b41e3a1d0
-bash "$work/rocketwright/scripts/stage-macos.sh" "$target" "$bundle/Resources/Rocketwright"
+# Staging it needs npm. The resources of an earlier app hold the same engine when its pins are the same.
+engine="$bundle/Resources/Rocketwright"
+if [[ -n ${ARCCODE_ROCKETWRIGHT_ENGINE:-} ]]; then
+  pin=$(grep '^rocketwright ' "$work/components.lock")
+  grep -qxF "$pin" "$ARCCODE_ROCKETWRIGHT_ENGINE/ArcCode-components.lock" || {
+    echo "ARCCODE_ROCKETWRIGHT_ENGINE holds another version than $pin" >&2
+    exit 1
+  }
+  lipo "$ARCCODE_ROCKETWRIGHT_ENGINE/Rocketwright/bin/node" -verify_arch "$(case "$target" in aarch64*) echo arm64 ;; *) echo x86_64 ;; esac)"
+  mkdir -p "$bundle/Resources"
+  cp -R "$ARCCODE_ROCKETWRIGHT_ENGINE/Rocketwright" "$engine"
+else
+  bash "$work/rocketwright/scripts/stage-macos.sh" "$target" "$engine"
+fi
 model="$bundle/Resources/model-embed-v1"
 mkdir -p "$bundle/MacOS" "$model"
 for file in tokenizer.json encoder.onnx encoder.onnx_data; do
