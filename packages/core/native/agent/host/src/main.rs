@@ -18,6 +18,7 @@ mod extensions;
 mod generate;
 mod guidance;
 mod interactive;
+mod loopback;
 mod mcp;
 mod media;
 mod message;
@@ -599,12 +600,13 @@ async fn run() -> Result<(), &'static str> {
     };
     host.attach(group, &start.data_dir, &outputs);
     let host = Arc::new(host);
-    let servers = std::iter::once(&host).chain(host.projects.values());
-    let servers = servers
-        .filter_map(|item| item.mcp.clone())
-        .collect::<Vec<_>>();
-    for project in &servers {
-        project.start();
+    let mut servers = Vec::new();
+    for item in std::iter::once(&host).chain(host.projects.values()) {
+        if let Some(project) = &item.mcp {
+            // Accounts are kept by the main one, which knows every project.
+            project.start(&host);
+            servers.push(project.clone());
+        }
     }
     if let Some(lock) = &host.interactive {
         let mut recovery = Vec::with_capacity(waiting.len());

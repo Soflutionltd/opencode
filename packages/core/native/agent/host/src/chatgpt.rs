@@ -1,21 +1,11 @@
 //! ChatGPT accounts: the Codex sign-ins, Sign in with ChatGPT, their tokens and renewal.
+use super::loopback::{Callback, Grant, Loopback, Outcome, bind, judge, random};
 use arccode_agent_runtime::auth::Exchange;
-use axum::{
-    Router,
-    extract::{RawQuery, State},
-    http::StatusCode,
-    response::{Html, IntoResponse, Response},
-    routing::get,
-};
 use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
-use std::{
-    collections::HashMap,
-    sync::{Arc, Mutex, PoisonError},
-    time::Duration,
-};
-use tokio::{net::TcpListener, sync::oneshot};
+use std::time::Duration;
+use tokio::net::TcpListener;
 
 pub const EXPIRED: &str = "This ChatGPT sign-in has expired or was revoked. Connect again.";
 const ISSUER: &str = "https://auth.openai.com";
@@ -76,12 +66,6 @@ pub fn now() -> i64 {
     chrono::Utc::now().timestamp_millis()
 }
 
-fn random() -> Result<String, String> {
-    let mut bytes = [0; 32];
-    getrandom::fill(&mut bytes).map_err(|_| "Random numbers are unavailable")?;
-    Ok(URL_SAFE_NO_PAD.encode(bytes))
-}
-
 /// Where sign-in requests go. Only fixtures replace OpenAI, with a port of this computer.
 #[derive(Clone, Default)]
 pub struct Issuer(pub Option<std::num::NonZeroU16>);
@@ -129,9 +113,7 @@ pub struct SignIn {
 enum Flow {
     Browser {
         pending: Box<Pending>,
-        listener: TcpListener,
-        callback: Callback,
-        received: oneshot::Receiver<Received>,
+        loopback: Loopback,
     },
     Device {
         issuer: Issuer,
@@ -139,125 +121,6 @@ enum Flow {
         code: String,
         interval: Duration,
     },
-}
-
-pub enum Outcome {
-    Account(Value),
-    Failed(String),
-    Expired,
-}
-
-/// What the browser brought back, and where its page waits for the outcome.
-struct Received {
-    answer: Result<Grant, String>,
-    page: Option<oneshot::Sender<Result<(), String>>>,
-}
-
-struct Grant {
-    code: String,
-    client: Option<String>,
-}
-
-/// Takes one redirect, from the browser or pasted by the user.
-#[derive(Clone)]
-pub struct Callback {
-    state: Arc<str>,
-    send: Arc<Mutex<Option<oneshot::Sender<Received>>>>,
-}
-
-impl Callback {
-    /// A redirect of another sign-in is refused without ending this one.
-    fn read(&self, query: &str) -> Result<Result<Grant, String>, &'static str> {
-        let mut fields: HashMap<_, _> = url::form_urlencoded::parse(query.as_bytes())
-            .into_owned()
-            .collect();
-        if fields.remove("state").as_deref() != Some(&*self.state) {
-            return Err("This URL belongs to a different sign-in");
-        }
-        let error = fields.remove("error");
-        if let Some(error) = fields.remove("error_description").or(error) {
-            return Ok(Err(error));
-        }
-        let code = fields.remove("code").filter(|code| !code.is_empty());
-        Ok(Ok(Grant {
-            code: code.ok_or("The URL does not contain an authorization code")?,
-            client: fields.remove("client_id"),
-        }))
-    }
-
-    fn deliver(&self, received: Received) -> bool {
-        let sender = self
-            .send
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .take();
-        sender.is_some_and(|sender| sender.send(received).is_ok())
-    }
-
-    pub fn paste(&self, text: &str) -> Result<(), &'static str> {
-        let url = url::Url::parse(text.trim())
-            .map_err(|_| "Paste the full URL from the browser's address bar")?;
-        let answer = self.read(url.query().unwrap_or_default())?;
-        self.deliver(Received { answer, page: None });
-        Ok(())
-    }
-}
-
-async fn redirected(State(callback): State<Callback>, RawQuery(query): RawQuery) -> Response {
-    let answer = match callback.read(query.as_deref().unwrap_or_default()) {
-        Ok(answer) => answer,
-        Err(reason) => return page(Some(reason)),
-    };
-    let (page_sender, outcome) = oneshot::channel();
-    if !callback.deliver(Received {
-        answer,
-        page: Some(page_sender),
-    }) {
-        return (StatusCode::CONFLICT, "Sign-in already received").into_response();
-    }
-    match outcome.await {
-        Ok(Ok(())) => page(None),
-        Ok(Err(reason)) => page(Some(&reason)),
-        Err(_) => page(Some("The sign-in was cancelled")),
-    }
-}
-
-fn page(error: Option<&str>) -> Response {
-    let (status, title, text) = match error {
-        None => (
-            StatusCode::OK,
-            "Signed in",
-            "ArcCode is now connected to ChatGPT. You can close this window.".to_owned(),
-        ),
-        Some(reason) => (
-            StatusCode::BAD_REQUEST,
-            "Sign-in failed",
-            format!("{reason}. Close this window and try again from ArcCode."),
-        ),
-    };
-    let text = text
-        .replace("..", ".")
-        .replace('&', "&amp;")
-        .replace('<', "&lt;")
-        .replace('>', "&gt;");
-    let body = format!(
-        r#"<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width"><title>{title} · ArcCode</title>
-<style>:root{{color-scheme:light dark}}body{{font:16px/1.5 system-ui;margin:0;min-height:100vh;display:grid;place-items:center;text-align:center}}main{{max-width:28rem;padding:2rem}}h1{{font-size:1.25rem;font-weight:600}}p{{opacity:.7}}</style>
-<main role="status"><h1>{title}</h1><p>{text}</p></main></html>"#
-    );
-    let headers = [
-        (
-            "content-security-policy",
-            "default-src 'none'; style-src 'unsafe-inline'",
-        ),
-        ("cache-control", "no-store"),
-        ("referrer-policy", "no-referrer"),
-    ];
-    (status, headers, Html(body)).into_response()
-}
-
-async fn bind(port: u16) -> Result<TcpListener, std::io::Error> {
-    TcpListener::bind((std::net::Ipv4Addr::LOCALHOST, port)).await
 }
 
 /// Another Codex sign-in may hold the port: it is asked to give up first, as Codex does.
@@ -348,17 +211,13 @@ impl SignIn {
             "/api/accounts/authorize"
         };
         let url = issuer.url(&format!("{path}?{}", query.finish()));
-        let (send, received) = oneshot::channel();
-        let callback = Callback {
-            state: state.into(),
-            send: Arc::new(Mutex::new(Some(send))),
-        };
+        let loopback = Loopback::new(listener, "/auth/callback", "ChatGPT", &state);
         Ok(Self {
             url,
             instructions:
                 "Complete authorization in your browser. This window will close automatically."
                     .into(),
-            callback: Some(callback.clone()),
+            callback: Some(loopback.callback()),
             flow: Flow::Browser {
                 pending: Box::new(Pending {
                     issuer,
@@ -368,9 +227,7 @@ impl SignIn {
                     verifier,
                     nonce,
                 }),
-                listener,
-                callback,
-                received,
+                loopback,
             },
         })
     }
@@ -405,10 +262,6 @@ impl SignIn {
 
     /// Waits for the user, gives the account to `save` and shows its result in the browser.
     pub async fn run(self, limit: Duration, save: impl AsyncFnOnce(Outcome) -> Result<(), String>) {
-        let judge = |result| match result {
-            Ok(value) => Outcome::Account(value),
-            Err(reason) => Outcome::Failed(reason),
-        };
         match self.flow {
             Flow::Device {
                 issuer,
@@ -419,45 +272,9 @@ impl SignIn {
                 let outcome = tokio::time::timeout(limit, poll(issuer, &id, &code, interval)).await;
                 let _ = save(outcome.map_or(Outcome::Expired, judge)).await;
             }
-            Flow::Browser {
-                pending,
-                listener,
-                callback,
-                received,
-            } => {
-                let app = Router::new()
-                    .route("/auth/callback", get(redirected))
-                    .with_state(callback);
-                let (done, stop) = oneshot::channel::<()>();
-                let serving = std::future::IntoFuture::into_future(
-                    axum::serve(listener, app).with_graceful_shutdown(async move {
-                        let _ = stop.await;
-                    }),
-                );
-                let settle = async move {
-                    match tokio::time::timeout(limit, received).await {
-                        Ok(Ok(Received { answer, page })) => {
-                            let value = match answer {
-                                Ok(grant) => pending.exchange(grant).await,
-                                Err(reason) => Err(reason),
-                            };
-                            let result = save(judge(value)).await;
-                            if let Some(page) = page {
-                                let _ = page.send(result);
-                            }
-                        }
-                        Ok(Err(_)) => {
-                            let _ = save(Outcome::Failed("Authorization failed".into())).await;
-                        }
-                        Err(_) => {
-                            let _ = save(Outcome::Expired).await;
-                        }
-                    }
-                    let _ = done.send(());
-                    // Time for the page to reach the browser.
-                    tokio::time::sleep(Duration::from_secs(5)).await;
-                };
-                tokio::select! { _=serving=>{}, ()=settle=>{} }
+            Flow::Browser { pending, loopback } => {
+                let trade = async |grant| pending.exchange(grant).await;
+                loopback.run(limit, trade, save).await;
             }
         }
     }
@@ -482,7 +299,13 @@ async fn poll(issuer: Issuer, id: &str, code: &str, interval: Duration) -> Resul
                     nonce: String::new(),
                 };
                 let code = text("authorization_code").ok_or(missing)?;
-                return pending.exchange(Grant { code, client: None }).await;
+                let grant = Grant {
+                    code,
+                    client: None,
+                    issuer: None,
+                    host: None,
+                };
+                return pending.exchange(grant).await;
             }
             403 | 404 => tokio::time::sleep(interval + Duration::from_secs(3)).await,
             _ => return Err(format!("Device authorization failed: {status}")),
@@ -728,6 +551,7 @@ pub async fn revoke(issuer: &Issuer, value: &Value) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::collections::HashMap;
 
     #[test]
     fn an_identity_must_be_for_this_client_this_attempt_and_still_valid() {
@@ -769,10 +593,10 @@ mod tests {
         callback
             .paste(&format!("{own}&code=a&client_id=b"))
             .unwrap();
-        let Flow::Browser { received, .. } = sign_in.flow else {
+        let Flow::Browser { loopback, .. } = sign_in.flow else {
             unreachable!()
         };
-        let grant = received.await.unwrap().answer.ok().unwrap();
+        let grant = loopback.received.await.unwrap().answer.ok().unwrap();
         assert_eq!((&*grant.code, grant.client.as_deref()), ("a", Some("b")));
     }
 }

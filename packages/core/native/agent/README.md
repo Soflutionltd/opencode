@@ -312,7 +312,7 @@ instructions. Model variants, organization accounts, `config/project/<id>` and
 `websearch`, `warming` and the agents `title`, `compaction` and `summary` are accepted
 and have nothing to act on yet.
 
-### Local MCP servers
+### MCP servers
 
 With `tools: true`, `mcp` takes the `mcp` object of the main configuration,
 `{ timeout?, servers? }`, on the profile or on an entry of `projects`. Each
@@ -321,6 +321,20 @@ the project's folder, and stops with it: its input closes, then it is asked to
 end after two seconds and killed after two more. Nothing it started is left
 running. The official Rust SDK (`rmcp`, Apache-2.0) speaks the protocol, both
 the `initialize` revisions and `2026-07-28`.
+
+A `remote` server is reached over HTTP, with its `headers`. Redirects are only
+followed on the same origin. Busy servers are asked twice more, and a session the
+server forgot starts again. A call that failed otherwise is not repeated. A server
+that answered and refused is not tried again until the user connects it.
+
+A server that wants a sign-in shows `needs_auth` and is an integration of its own,
+named as on the main server, with `metadata.source` set to `mcp`. The sign-in opens
+in the browser and comes back to this computer, or takes the pasted address. It
+finds the authorization server, uses `oauth.client_id`, an earlier registration, the
+published client document or a new registration, and refuses a code that another
+issuer sent. Accounts are kept with the others. Tokens are renewed once for all
+connections, close to their end or when the server refuses them, and only sent to
+that server. An account whose renewal is refused waits for a new sign-in.
 
 Tools are named `<server>_<tool>` and offered next to the built-in ones, with
 the server's instructions. A model call waits up to two seconds for a server
@@ -336,7 +350,7 @@ with the whole text in a file. When a server has resources,
 and `disconnect`, change servers until the restart. `mcp.status.changed`,
 `mcp.tools.changed` and `mcp.resources.changed` say when to read again.
 
-Compared with the main server, remote servers fail with a message, `codemode`
+Compared with the main server, `identity` is refused with a message, `codemode`
 and `pool` change nothing (tools are always offered directly, one connection per
 project), and servers cannot ask the user for input. Prompts, skills, events,
 apps and servers hosted by a client are not supported. Images and other media

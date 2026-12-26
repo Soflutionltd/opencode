@@ -420,7 +420,7 @@ async fn resources_are_listed_and_read_and_a_refusing_server_says_why() {
     let mut fixture = fixture(json!({}), "legacy").await;
     let servers = &mut fixture.config["interactive"]["mcp"]["servers"];
     servers["Refuses"] = json!({"type":"local","command":["/bin/sh","server.sh"],"environment":{"REFUSE":"1"},"protocol":"legacy"});
-    servers["Far"] = json!({"type":"remote","url":"https://example.com/mcp"});
+    servers["Far"] = json!({"type":"remote","url":"http://127.0.0.1:1/mcp"});
     let server = Server::open(&fixture.home, &fixture.config);
     fixture.script.lock().unwrap().extend([
         ("opencode_list_mcp_resources", json!({})),
@@ -446,7 +446,7 @@ async fn resources_are_listed_and_read_and_a_refusing_server_says_why() {
     assert_eq!(shown(3), "Unknown tool: My_fixture_gone");
     let servers = server.get("mcp").await;
     let error = |index: usize| servers[index]["status"]["error"].as_str().unwrap();
-    assert!(error(0).contains("Remote MCP servers"), "{servers}");
+    assert!(error(0).contains("refused"), "{servers}");
     assert_eq!(
         error(2),
         "MCP server process exited with code 3: no license"

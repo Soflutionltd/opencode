@@ -1,4 +1,5 @@
-//! One MCP server run as a child process, and the connection to it.
+//! The connection to an MCP server, and the servers run as child processes.
+use super::{access::Access, web};
 use rmcp::{
     ClientServiceExt, Peer, RoleClient, Service,
     model::{
@@ -8,8 +9,9 @@ use rmcp::{
     },
     service::{
         ClientLifecycleMode, NotificationContext, PeerRequestOptions, QuitReason, RequestContext,
-        RunningServiceCancellationToken, ServiceError,
+        RunningService, RunningServiceCancellationToken, ServiceError,
     },
+    transport::{IntoTransport, streamable_http_client::StreamableHttpError},
 };
 use rustix::process::{Pid, Signal, kill_process_group, test_kill_process_group};
 use serde::Deserialize;
@@ -67,23 +69,37 @@ pub struct Launch {
 }
 
 pub enum Refused {
-    /// The program or its folder does not exist, so trying again would not help.
+    /// The program, its folder or the address does not exist, so trying again would not help.
     Missing(String),
+    /// A remote server answered, and would say the same again.
+    Answered(String),
+    /// Only signing in helps.
+    Login(String),
     Failed(String),
+}
+
+/// How a connection ended.
+#[derive(Clone)]
+pub struct End {
+    pub reason: String,
+    /// The server no longer accepts the account.
+    pub login: bool,
 }
 
 pub struct Client {
     peer: Peer<RoleClient>,
     cancel: Mutex<Option<RunningServiceCancellationToken>>,
-    /// Why the connection ended, once the process has.
-    ended: watch::Receiver<Option<String>>,
+    /// Set once the connection ended, and the process with it.
+    ended: watch::Receiver<Option<End>>,
+    /// Set for a remote server with accounts.
+    access: Option<Arc<Access>>,
     pub title: Option<String>,
     pub instructions: Option<String>,
     pub resources: bool,
     tools: bool,
 }
 
-struct Handler {
+pub struct Handler {
     config: ClientConfig,
     root: String,
     changed: mpsc::UnboundedSender<Kind>,
@@ -195,8 +211,18 @@ async fn exit(child: &mut Child, limit: Duration) -> Option<ExitStatus> {
 
 /// Starts the server and agrees on a protocol. Dropping the future stops the process.
 pub async fn open(launch: &Launch) -> Result<(Client, mpsc::UnboundedReceiver<Kind>), Refused> {
+    let (mode, probes) = lifecycle(launch.protocol);
+    match attempt(launch, mode).await {
+        // Some older servers exit on the request that asks for the newer protocol.
+        Err(Refused::Failed(_)) if probes => attempt(launch, ClientLifecycleMode::Initialize).await,
+        result => result,
+    }
+}
+
+/// How to agree on a protocol, and whether that starts with a question older servers may not expect.
+pub fn lifecycle(protocol: Protocol) -> (ClientLifecycleMode, bool) {
     let modern = || vec![ProtocolVersion::V_2026_07_28];
-    let (mode, probes) = match launch.protocol {
+    match protocol {
         Protocol::Legacy => (ClientLifecycleMode::Initialize, false),
         Protocol::Modern => (
             ClientLifecycleMode::Discover {
@@ -211,12 +237,82 @@ pub async fn open(launch: &Launch) -> Result<(Client, mpsc::UnboundedReceiver<Ki
             },
             true,
         ),
-    };
-    match attempt(launch, mode).await {
-        // Some older servers exit on the request that asks for the newer protocol.
-        Err(Refused::Failed(_)) if probes => attempt(launch, ClientLifecycleMode::Initialize).await,
-        result => result,
     }
+}
+
+type Served = (
+    RunningService<RoleClient, Handler>,
+    mpsc::UnboundedSender<Kind>,
+    mpsc::UnboundedReceiver<Kind>,
+);
+
+/// Introduces this client and agrees on a protocol.
+pub async fn serve<T, E, A>(
+    transport: T,
+    root: String,
+    mode: ClientLifecycleMode,
+) -> Result<Served, String>
+where
+    T: IntoTransport<RoleClient, E, A>,
+    E: std::error::Error + Send + Sync + 'static,
+{
+    let config = serde_json::from_value(json!({"protocolVersion":ProtocolVersion::LATEST_WITH_INITIALIZE,
+        "capabilities":{"roots":{}},"clientInfo":{"name":"opencode","version":env!("CARGO_PKG_VERSION")}}))
+    .map_err(|_| "Invalid client description")?;
+    let (changed, changes) = mpsc::unbounded_channel();
+    let handler = Handler {
+        config,
+        root,
+        changed: changed.clone(),
+    };
+    let served = handler.serve_with_lifecycle(transport, mode).await;
+    let service = served.map_err(|error| error.to_string())?;
+    Ok((service, changed, changes))
+}
+
+/// The side of a new connection the rest of the service uses.
+pub fn adopt(
+    service: &RunningService<RoleClient, Handler>,
+    changed: mpsc::UnboundedSender<Kind>,
+    ended: watch::Receiver<Option<End>>,
+    access: Option<Arc<Access>>,
+) -> Result<Client, String> {
+    let peer = service.peer().clone();
+    let info = peer
+        .peer_info()
+        .ok_or("The server did not describe itself")?;
+    let trimmed = |text: Option<&String>| {
+        let text = text.map(|text| text.trim());
+        text.filter(|text| !text.is_empty()).map(String::from)
+    };
+    let abilities = &info.capabilities;
+    let client = Client {
+        cancel: Mutex::new(Some(service.cancellation_token())),
+        ended,
+        access,
+        title: trimmed(
+            info.server_info
+                .as_ref()
+                .and_then(|info| info.title.as_ref()),
+        ),
+        instructions: trimmed(info.instructions.as_ref()),
+        resources: abilities.resources.is_some(),
+        tools: abilities.tools.is_some(),
+        peer: peer.clone(),
+    };
+    if !info.protocol_version.has_initialize() {
+        let mut filter = SubscriptionFilter::new();
+        let tells = |changes: Option<bool>| changes.filter(|changes| *changes);
+        filter.tools_list_changed = tells(abilities.tools.as_ref().and_then(|t| t.list_changed));
+        filter.prompts_list_changed =
+            tells(abilities.prompts.as_ref().and_then(|p| p.list_changed));
+        filter.resources_list_changed =
+            tells(abilities.resources.as_ref().and_then(|r| r.list_changed));
+        if filter != SubscriptionFilter::new() {
+            tokio::spawn(listen(peer, filter, changed));
+        }
+    }
+    Ok(client)
 }
 
 async fn attempt(
@@ -258,22 +354,12 @@ async fn attempt(
             kept.drain(..extra);
         }
     });
-    let invalid = |_| Refused::Failed("Invalid client description".into());
-    let config = serde_json::from_value(json!({"protocolVersion":ProtocolVersion::LATEST_WITH_INITIALIZE,
-        "capabilities":{"roots":{}},"clientInfo":{"name":"opencode","version":env!("CARGO_PKG_VERSION")}}))
-    .map_err(invalid)?;
-    let (changed, changes) = mpsc::unbounded_channel();
-    let handler = Handler {
-        config,
-        root: launch.root.clone(),
-        changed: changed.clone(),
-    };
     let served = tokio::select! {
-        served = handler.serve_with_lifecycle((output, input), mode) => served.map_err(|error| error.to_string()),
+        served = serve((output, input), launch.root.clone(), mode) => served,
         _ = gone(&mut child) => Err(String::new()),
     };
-    let service = match served {
-        Ok(service) => service,
+    let (service, changed, changes) = match served {
+        Ok(served) => served,
         Err(error) => {
             let status = exit(&mut child, EXIT_WAIT).await;
             group.end(&mut child).await;
@@ -285,41 +371,8 @@ async fn attempt(
             return Err(Refused::Failed(reason));
         }
     };
-    let peer = service.peer().clone();
-    let info = peer
-        .peer_info()
-        .ok_or_else(|| Refused::Failed("The server did not describe itself".into()))?;
     let (over, ended) = watch::channel(None);
-    let trimmed = |text: Option<&String>| {
-        let text = text.map(|text| text.trim());
-        text.filter(|text| !text.is_empty()).map(String::from)
-    };
-    let abilities = &info.capabilities;
-    let client = Client {
-        cancel: Mutex::new(Some(service.cancellation_token())),
-        ended,
-        title: trimmed(
-            info.server_info
-                .as_ref()
-                .and_then(|info| info.title.as_ref()),
-        ),
-        instructions: trimmed(info.instructions.as_ref()),
-        resources: abilities.resources.is_some(),
-        tools: abilities.tools.is_some(),
-        peer: peer.clone(),
-    };
-    if !info.protocol_version.has_initialize() {
-        let mut filter = SubscriptionFilter::new();
-        let tells = |changes: Option<bool>| changes.filter(|changes| *changes);
-        filter.tools_list_changed = tells(abilities.tools.as_ref().and_then(|t| t.list_changed));
-        filter.prompts_list_changed =
-            tells(abilities.prompts.as_ref().and_then(|p| p.list_changed));
-        filter.resources_list_changed =
-            tells(abilities.resources.as_ref().and_then(|r| r.list_changed));
-        if filter != SubscriptionFilter::new() {
-            tokio::spawn(listen(peer, filter, changed));
-        }
-    }
+    let client = adopt(&service, changed, ended, None).map_err(Refused::Failed)?;
     tokio::spawn(async move {
         let cancel = service.cancellation_token();
         let waiting = service.waiting();
@@ -337,7 +390,10 @@ async fn attempt(
         let status = exit(&mut child, if asked { GRACE } else { EXIT_WAIT }).await;
         group.end(&mut child).await;
         let _ = timeout(EXIT_WAIT, drain).await;
-        over.send_replace(Some(exited(status, &tail)));
+        over.send_replace(Some(End {
+            reason: exited(status, &tail),
+            login: false,
+        }));
     });
     Ok((client, changes))
 }
@@ -382,6 +438,9 @@ async fn listen(
 impl Client {
     /// Ends the connection and waits until the server and its own processes are gone.
     pub async fn stop(&self) {
+        if let Some(access) = &self.access {
+            access.close();
+        }
         let cancel = self
             .cancel
             .lock()
@@ -393,23 +452,30 @@ impl Client {
         self.over().await;
     }
 
-    /// Returns why the connection ended, once the process has.
-    pub async fn over(&self) -> String {
+    /// Returns how the connection ended, once it has and the process with it.
+    pub async fn over(&self) -> End {
         let mut ended = self.ended.clone();
-        let reason = ended.wait_for(Option::is_some).await;
-        reason
-            .ok()
-            .and_then(|reason| reason.clone())
-            .unwrap_or_default()
+        let end = ended.wait_for(Option::is_some).await;
+        let end = end.ok().and_then(|end| end.clone());
+        end.unwrap_or(End {
+            reason: String::new(),
+            login: false,
+        })
     }
 
     async fn explain(&self, error: ServiceError) -> String {
         match error {
             ServiceError::McpError(error) => error.message.into_owned(),
+            // One failed request does not end the connection to a remote server.
+            ServiceError::TransportSend(error)
+                if error.error.is::<StreamableHttpError<reqwest::Error>>() =>
+            {
+                web::describe(&error)
+            }
             ServiceError::TransportClosed | ServiceError::TransportSend(_) => {
-                let reason = timeout(GRACE * 3, self.over()).await;
-                reason.map_or("Connection closed".into(), |reason| {
-                    format!("Connection closed: {reason}")
+                let end = timeout(GRACE * 3, self.over()).await;
+                end.map_or("Connection closed".into(), |end| {
+                    format!("Connection closed: {}", end.reason)
                 })
             }
             ServiceError::Timeout { timeout } => {

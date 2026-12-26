@@ -49,7 +49,7 @@ checksum = "2cb931c189b85683d69a5cfad41d4d418671e1ac413dd209f3f2fc31e3cfd902"
 
 [[package]]
 name = "arccode-agent"
-version = "0.0.76"
+version = "0.0.77"
 dependencies = [
  "arccode-agent-engine",
  "arccode-agent-runtime",
@@ -64,11 +64,11 @@ dependencies = [
 
 [[package]]
 name = "arccode-agent-engine"
-version = "0.0.76"
+version = "0.0.77"
 
 [[package]]
 name = "arccode-agent-runtime"
-version = "0.0.76"
+version = "0.0.77"
 dependencies = [
  "futures-util",
  "reqwest",
@@ -79,7 +79,7 @@ dependencies = [
 
 [[package]]
 name = "arccode-extension"
-version = "0.0.76"
+version = "0.0.77"
 dependencies = [
  "arccode-agent-runtime",
  "boa_engine",
@@ -91,7 +91,7 @@ dependencies = [
 
 [[package]]
 name = "arccode-host"
-version = "0.0.76"
+version = "0.0.77"
 dependencies = [
  "arccode-agent-engine",
  "arccode-agent-runtime",
@@ -118,6 +118,7 @@ dependencies = [
  "serde_json",
  "sha2",
  "similar",
+ "sse-stream",
  "subtle",
  "tempfile",
  "tokio",
@@ -129,7 +130,7 @@ dependencies = [
 
 [[package]]
 name = "arccode-server"
-version = "0.0.76"
+version = "0.0.77"
 dependencies = [
  "getrandom 0.4.4",
  "rusqlite",
@@ -142,7 +143,7 @@ dependencies = [
 
 [[package]]
 name = "arccode-settings"
-version = "0.0.76"
+version = "0.0.77"
 dependencies = [
  "regex",
  "serde",
@@ -155,7 +156,7 @@ dependencies = [
 
 [[package]]
 name = "arccode-tools"
-version = "0.0.76"
+version = "0.0.77"
 dependencies = [
  "grep-matcher",
  "grep-regex",
@@ -2358,15 +2359,20 @@ version = "3.17.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "7c873a454021a27fbfcb2f04c63f8d1fae9998d3f0b3eff277795ed78794ffcf"
 dependencies = [
+ "base64 0.23.1",
+ "bytes",
  "futures",
+ "http",
  "indexmap",
  "jiff",
  "libc",
  "percent-encoding",
  "pin-project-lite",
+ "reqwest",
  "serde",
  "serde_json",
  "serde_path_to_error",
+ "sse-stream",
  "thiserror 2.0.21",
  "tokio",
  "tokio-stream",
@@ -2800,6 +2806,19 @@ checksum = "6c82ecb6d3ec0fdcb95f7888314ae961077031c05fb6977ed0f27dab5433f17b"
 dependencies = [
  "libc",
  "windows-sys 0.61.2",
+]
+
+[[package]]
+name = "sse-stream"
+version = "0.2.6"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "c25ac7aff0abd1dbc474536e40416e1102c7dd9bfba0b9861c6d357f835dcfb4"
+dependencies = [
+ "bytes",
+ "futures-util",
+ "http-body",
+ "http-body-util",
+ "pin-project-lite",
 ]
 
 [[package]]

@@ -1,27 +1,29 @@
 //! The MCP servers of one project: their connections, what they offer to models, and their routes.
-//! Behaves as `packages/core/src/mcp` does, for servers that run on this computer.
+//! Behaves as `packages/core/src/mcp` does.
 use super::{
-    Failure, Reply, Shared,
+    Failure, Host, Reply, Shared,
     events::Feed,
     failure, invalid,
     policies::{Action, BLOCKED, Policies},
     terminal::Scope,
     unavailable,
 };
+use access::Access;
 use arccode_server::instructions::Seen;
 use axum::{
     Json,
     extract::{Path, Query, State as Extract},
-    http::StatusCode,
+    http::{HeaderMap, StatusCode},
 };
 use client::{Client, Kind, Launch, Protocol, Refused};
 use futures_util::future::join_all;
+use oauth::Target;
 use serde::Deserialize;
 use serde_json::{Map, Value, json};
 use std::{
-    collections::{BTreeMap, BTreeSet},
+    collections::{BTreeMap, BTreeSet, HashMap},
     path::PathBuf,
-    sync::{Arc, Mutex, PoisonError},
+    sync::{Arc, Mutex, OnceLock, PoisonError, Weak},
     time::Duration,
 };
 use tokio::{
@@ -29,17 +31,19 @@ use tokio::{
     time::{Instant, sleep, timeout, timeout_at},
 };
 
+mod access;
 mod client;
 mod content;
 pub mod guidance;
+pub mod oauth;
 mod run;
+mod web;
 pub use run::execute;
 
 /// How long a model call may wait for a server that is still connecting, counted from when it began.
 const PATIENCE: Duration = Duration::from_secs(2);
 /// Servers announce changes in bursts.
 const BURST: Duration = Duration::from_millis(100);
-const REMOTE: &str = "Remote MCP servers are not supported by this service yet";
 
 #[derive(Deserialize, Clone, Copy, Default)]
 #[serde(deny_unknown_fields)]
@@ -84,15 +88,33 @@ pub enum Config {
         protocol: Option<Protocol>,
     },
     Remote {
+        url: String,
+        #[serde(default)]
+        headers: HashMap<String, String>,
+        oauth: Option<Accounts>,
+        identity: Option<String>,
+        /// Whether the main server may offer its tools through code. This service offers them plainly.
+        codemode: Option<bool>,
         #[serde(default)]
         disabled: bool,
+        #[serde(default)]
+        timeout: Timeouts,
+        protocol: Option<Protocol>,
     },
+}
+
+/// How a remote server signs in. `false` stands for never.
+#[derive(Deserialize)]
+#[serde(untagged)]
+pub enum Accounts {
+    Offered(bool),
+    With(oauth::Settings),
 }
 
 impl Config {
     pub fn disabled(&self) -> bool {
         match self {
-            Self::Local { disabled, .. } | Self::Remote { disabled } => *disabled,
+            Self::Local { disabled, .. } | Self::Remote { disabled, .. } => *disabled,
         }
     }
 }
@@ -136,6 +158,8 @@ enum Phase {
     Starting,
     Connected(Arc<Client>),
     Disabled,
+    /// Waiting for the user to sign in.
+    Login(String),
     Failed(String),
 }
 
@@ -154,18 +178,40 @@ struct State {
     /// The last list. It outlives a lost connection, which the next call restores.
     tools: Option<Arc<Vec<Tool>>>,
     instructions: Option<String>,
+    /// Whether it ever connected.
+    worked: bool,
 }
 
 struct Server {
     name: String,
     config: Config,
+    /// Set for a remote server, unless its address is wrong.
+    target: Option<Result<Arc<Target>, String>>,
     /// Held while the server connects or stops.
     lock: Arc<tokio::sync::Mutex<()>>,
     state: watch::Sender<State>,
 }
 
 impl Server {
-    fn new(name: String, config: Config) -> Arc<Self> {
+    fn new(name: String, mut config: Config) -> Arc<Self> {
+        let target = match &mut config {
+            Config::Local { .. } => None,
+            Config::Remote {
+                url,
+                headers,
+                oauth,
+                ..
+            } => {
+                let settings = match oauth {
+                    Some(Accounts::With(settings)) => std::mem::take(settings),
+                    _ => Default::default(),
+                };
+                let headers = HeaderMap::try_from(&*headers).map_err(|_| "Invalid MCP headers");
+                let target = headers.map_err(String::from);
+                let target = target.and_then(|headers| Target::new(&name, url, headers, settings));
+                Some(target.map(Arc::new))
+            }
+        };
         let phase = if config.disabled() {
             Phase::Disabled
         } else {
@@ -174,6 +220,7 @@ impl Server {
         Arc::new(Self {
             name,
             config,
+            target,
             lock: Default::default(),
             state: watch::Sender::new(State {
                 phase,
@@ -181,8 +228,25 @@ impl Server {
                 retry: None,
                 tools: None,
                 instructions: None,
+                worked: false,
             }),
         })
+    }
+
+    /// Set when the user can sign in to it.
+    fn login(&self) -> Option<&Arc<Target>> {
+        let never = matches!(
+            self.config,
+            Config::Remote {
+                oauth: Some(Accounts::Offered(false)),
+                ..
+            } | Config::Remote {
+                identity: Some(_),
+                ..
+            }
+        );
+        let target = self.target.as_ref().filter(|_| !never)?;
+        target.as_ref().ok()
     }
 
     fn client(&self) -> Option<Arc<Client>> {
@@ -211,6 +275,9 @@ impl Server {
             Phase::Failed(error) => format!(
                 "MCP server \"{name}\" is not connected: {error}. Reconnect it from the MCP settings."
             ),
+            Phase::Login(_) => format!(
+                "MCP server \"{name}\" requires the user to sign in. They can connect it from the MCP settings."
+            ),
             Phase::Disabled => format!("MCP server \"{name}\" is disabled."),
             _ => format!("MCP server \"{name}\" is not connected."),
         }
@@ -223,6 +290,8 @@ pub struct Servers {
     timeout: Timeouts,
     entries: Mutex<BTreeMap<String, Arc<Server>>>,
     closing: watch::Sender<bool>,
+    /// Whose accounts remote servers use, once it runs.
+    host: OnceLock<Weak<Host>>,
 }
 
 fn missing(name: &str) -> Failure {
@@ -285,6 +354,7 @@ impl Servers {
             timeout: settings.timeout,
             entries: Mutex::new(servers.collect()),
             closing: watch::Sender::new(false),
+            host: OnceLock::new(),
         })
     }
 
@@ -323,7 +393,8 @@ impl Servers {
     }
 
     /// Connects every enabled server without holding anyone up.
-    pub fn start(self: &Arc<Self>) {
+    pub fn start(self: &Arc<Self>, host: &Shared) {
+        let _ = self.host.set(Arc::downgrade(host));
         for server in self.all() {
             let servers = self.clone();
             tokio::spawn(async move {
@@ -356,39 +427,43 @@ impl Servers {
         &self,
         server: &Server,
     ) -> Result<(Client, mpsc::UnboundedReceiver<Kind>, Vec<Tool>), Refused> {
-        let Config::Local {
-            command,
-            cwd,
-            environment,
-            timeout: limits,
-            protocol,
-            ..
-        } = &server.config
-        else {
-            return Err(Refused::Missing(REMOTE.into()));
-        };
-        let Some((program, arguments)) = command.split_first() else {
-            return Err(Refused::Missing("MCP server command is empty".into()));
-        };
-        let limits = limits.over(self.timeout);
-        let directory = match (cwd.as_deref(), &self.home) {
-            (None, _) => self.feed.directory.clone(),
-            (Some("~"), Some(home)) => home.clone(),
-            (Some(path), Some(home)) if path.starts_with("~/") => home.join(&path[2..]),
-            (Some(path), _) => self.feed.directory.join(path),
-        };
+        let limits = self.limits(server);
+        let limit = limits.startup();
         let root = url::Url::from_directory_path(&self.feed.directory)
             .map_err(|()| Refused::Failed("Invalid project folder".into()))?;
-        let launch = Launch {
-            program: program.clone(),
-            arguments: arguments.to_vec(),
-            directory,
-            environment: environment.clone(),
-            protocol: protocol.unwrap_or(Protocol::Auto),
-            root: root.as_str().trim_end_matches('/').into(),
+        let root = root.as_str().trim_end_matches('/').to_owned();
+        let opened = match &server.config {
+            Config::Local { .. } => {
+                let launch = self.launch(&server.config, root)?;
+                timeout(limit, client::open(&launch)).await
+            }
+            Config::Remote {
+                identity: Some(_), ..
+            } => {
+                let text = "Signing in with an identity is not supported by this service yet";
+                return Err(Refused::Missing(text.into()));
+            }
+            Config::Remote {
+                codemode, protocol, ..
+            } => {
+                let target = server.target.clone().unwrap_or(Err("No address".into()));
+                let target = target.map_err(Refused::Missing)?;
+                let access = match (server.login(), self.host.get()) {
+                    (Some(target), Some(host)) => Some(Access::new(host, target.clone()).await),
+                    _ => None,
+                };
+                let site = web::Site {
+                    name: server.name.clone(),
+                    url: target.url.clone(),
+                    plain: codemode.unwrap_or(true),
+                    headers: target.headers.clone(),
+                    protocol: protocol.unwrap_or(Protocol::Auto),
+                    root,
+                    access: access.map(Arc::new),
+                };
+                timeout(limit, web::open(&site, limit)).await
+            }
         };
-        let limit = limits.startup();
-        let opened = timeout(limit, client::open(&launch)).await;
         let (client, changes) = opened
             .map_err(|_| Refused::Failed(format!("Timed out after {} ms", limit.as_millis())))??;
         match client.tools(limits.catalog()).await {
@@ -402,6 +477,36 @@ impl Servers {
                 Err(Refused::Failed(error))
             }
         }
+    }
+
+    fn launch(&self, config: &Config, root: String) -> Result<Launch, Refused> {
+        let Config::Local {
+            command,
+            cwd,
+            environment,
+            protocol,
+            ..
+        } = config
+        else {
+            return Err(Refused::Missing("Not a local server".into()));
+        };
+        let Some((program, arguments)) = command.split_first() else {
+            return Err(Refused::Missing("MCP server command is empty".into()));
+        };
+        let directory = match (cwd.as_deref(), &self.home) {
+            (None, _) => self.feed.directory.clone(),
+            (Some("~"), Some(home)) => home.clone(),
+            (Some(path), Some(home)) if path.starts_with("~/") => home.join(&path[2..]),
+            (Some(path), _) => self.feed.directory.join(path),
+        };
+        Ok(Launch {
+            program: program.clone(),
+            arguments: arguments.to_vec(),
+            directory,
+            environment: environment.clone(),
+            protocol: protocol.unwrap_or(Protocol::Auto),
+            root,
+        })
     }
 
     /// One attempt. The caller holds the server's lock.
@@ -427,15 +532,22 @@ impl Servers {
                     state.tools = Some(Arc::new(tools));
                     state.retry = None;
                     state.phase = Phase::Connected(client.clone());
+                    state.worked = true;
                 });
                 tokio::spawn(self.clone().follow(server.clone(), client, changes));
                 self.send("mcp.tools.changed", server);
                 self.send("mcp.resources.changed", server);
             }
             Err(refused) => {
-                let (error, gone) = match refused {
-                    Refused::Missing(error) => (error, true),
-                    Refused::Failed(error) => (error, false),
+                let local = server.target.is_none();
+                let worked = server.state.borrow().worked;
+                // The tools go, the server's own reason to try again, and what is shown.
+                let (gone, answered, phase) = match refused {
+                    // A remote server that worked has only restarted.
+                    Refused::Missing(error) => (local || !worked, true, Phase::Failed(error)),
+                    Refused::Login(error) => (true, true, Phase::Login(error)),
+                    Refused::Answered(error) => (false, true, Phase::Failed(error)),
+                    Refused::Failed(error) => (false, false, Phase::Failed(error)),
                 };
                 eprintln!("ArcCode could not connect to MCP server {}.", server.name);
                 let mut lost = false;
@@ -444,6 +556,7 @@ impl Servers {
                     // A server that worked is tried again on each call that needs it, others ever less often.
                     let wait = match (&state.tools, failures) {
                         _ if gone => None,
+                        (None, _) if answered => None,
                         (Some(_), failures) => Some((1 << (failures - 1).min(4)).min(10)),
                         (None, 1..=6) => Some(2 * 4_u64.pow(failures - 1)),
                         (None, _) => None,
@@ -456,7 +569,7 @@ impl Servers {
                         lost = state.tools.take().is_some();
                         state.instructions = None;
                     }
-                    state.phase = Phase::Failed(error);
+                    state.phase = phase;
                 });
                 if lost {
                     self.send("mcp.tools.changed", server);
@@ -475,15 +588,24 @@ impl Servers {
     ) {
         loop {
             let first = tokio::select! {
-                reason = client.over() => {
+                end = client.over() => {
                     let _guard = server.lock.lock().await;
                     if !server.holds(&client) {
                         return;
                     }
                     server.state.send_modify(|state| {
-                        state.retry = Some(Retry { failures: 0, at: Instant::now() });
-                        state.phase = Phase::Failed(format!("Connection closed: {reason}"));
+                        if end.login {
+                            state.tools = None;
+                            state.instructions = None;
+                            state.phase = Phase::Login(end.reason);
+                        } else {
+                            state.retry = Some(Retry { failures: 0, at: Instant::now() });
+                            state.phase = Phase::Failed(format!("Connection closed: {}", end.reason));
+                        }
                     });
+                    if end.login {
+                        self.send("mcp.tools.changed", &server);
+                    }
                     self.send("mcp.status.changed", &server);
                     return;
                 }
@@ -521,8 +643,44 @@ impl Servers {
 
     fn limits(&self, server: &Server) -> Timeouts {
         match &server.config {
-            Config::Local { timeout, .. } => timeout.over(self.timeout),
-            Config::Remote { .. } => self.timeout,
+            Config::Local { timeout, .. } | Config::Remote { timeout, .. } => {
+                timeout.over(self.timeout)
+            }
+        }
+    }
+
+    /// The remote servers the user can sign in to.
+    pub fn logins(&self) -> Vec<Arc<Target>> {
+        let servers = self.all();
+        let targets = servers.iter().filter_map(|server| server.login().cloned());
+        targets.collect()
+    }
+
+    /// Connects again the servers of an integration whose account changed. Another account's tools
+    /// never carry over.
+    pub fn switched(self: &Arc<Self>, integration: &str) {
+        let own = |server: &Arc<Server>| {
+            let login = server.login();
+            login.is_some_and(|login| login.integration == integration)
+        };
+        for server in self.all().into_iter().filter(own) {
+            let servers = self.clone();
+            tokio::spawn(async move {
+                let Some((server, _guard)) = servers.locked(&server.name).await else {
+                    return;
+                };
+                if matches!(server.state.borrow().phase, Phase::Disabled) {
+                    return;
+                }
+                servers.halt(&server, Phase::Starting).await;
+                server.state.send_modify(|state| {
+                    state.started = Instant::now();
+                    state.tools = None;
+                    state.instructions = None;
+                });
+                servers.send("mcp.tools.changed", &server);
+                servers.connect(&server).await;
+            });
         }
     }
 
@@ -717,11 +875,15 @@ pub async fn list(Extract(host): Extract<Shared>, Query(scope): Query<Scope>) ->
                 json!({"status":"connected"})
             }
             Phase::Disabled => json!({"status":"disabled"}),
+            Phase::Login(error) => json!({"status":"needs_auth","error":error}),
             Phase::Failed(error) => json!({"status":"failed","error":error}),
         };
         let mut item = json!({"name":server.name,"status":status});
         if let Some(title) = title {
             item["title"] = json!(title);
+        }
+        if let Some(login) = server.login() {
+            item["integrationID"] = json!(login.integration);
         }
         item
     });
@@ -791,6 +953,7 @@ pub async fn add(
         } else {
             servers.connect(&server).await;
         }
+        servers.feed.send("integration.updated", &json!({}));
         Ok(())
     })
     .await
@@ -810,6 +973,7 @@ pub async fn remove(
             .map_err(|_| unavailable())?
             .remove(&name);
         servers.halt(&server, Phase::Disabled).await;
+        servers.feed.send("integration.updated", &json!({}));
         servers.send("mcp.tools.changed", &server);
         servers.send("mcp.status.changed", &server);
         Ok(())

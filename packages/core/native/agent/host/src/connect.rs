@@ -1,10 +1,12 @@
 //! Connecting providers: keys, the ChatGPT sign-in and the accounts they save.
 use super::{
     Failure, Host, Reply, Shared,
-    chatgpt::{self, Issuer, Method, Outcome, Renewal, SignIn},
+    chatgpt::{self, Issuer, Method, Renewal, SignIn},
     failure,
     generate::Endpoint,
     invalid,
+    loopback::{self, Outcome},
+    mcp::oauth::{self, Target},
     policies::{Action, BLOCKED},
     remote::Remote,
     terminal::Scope,
@@ -30,6 +32,7 @@ use tokio::{
     task::{AbortHandle, JoinSet},
 };
 
+const EXPIRED: &str = "This sign-in has expired or was revoked. Connect again.";
 /// How long a browser sign-in may take, and how long its result can be read.
 const LIFETIME: i64 = 10 * 60 * 1000;
 const KEPT: Duration = Duration::from_secs(60);
@@ -40,7 +43,8 @@ const MARGIN: i64 = 5 * 60 * 1000;
 pub struct Accounts {
     issuer: Issuer,
     attempts: Mutex<BTreeMap<String, Attempt>>,
-    renewing: tokio::sync::Mutex<()>,
+    /// One per account being renewed or removed.
+    turns: Mutex<BTreeMap<String, Arc<tokio::sync::Mutex<()>>>>,
     tasks: Mutex<JoinSet<()>>,
 }
 
@@ -48,7 +52,7 @@ struct Attempt {
     integration: String,
     created: i64,
     status: Status,
-    callback: Option<chatgpt::Callback>,
+    callback: Option<loopback::Callback>,
     task: AbortHandle,
 }
 
@@ -81,7 +85,7 @@ impl Accounts {
     }
 
     /// Runs to its end even when the caller goes away, such as an interrupted session.
-    async fn finish<T: Send + 'static>(
+    pub async fn finish<T: Send + 'static>(
         &self,
         work: impl Future<Output = T> + Send + 'static,
     ) -> Result<T, Failure> {
@@ -90,6 +94,11 @@ impl Accounts {
             let _ = send.send(work.await);
         });
         receive.await.map_err(|_| unavailable())
+    }
+
+    /// Held while an account is renewed or removed.
+    pub fn turn(&self, key: &str) -> Arc<tokio::sync::Mutex<()>> {
+        lock(&self.turns).entry(key.into()).or_default().clone()
     }
 
     /// Cancels sign-ins and waits for what must not be lost, such as a renewed token.
@@ -147,8 +156,26 @@ fn set(variable: &str) -> Option<String> {
         .filter(|key| !key.trim().is_empty())
 }
 
-fn rejected(value: &Value) -> bool {
+pub fn rejected(value: &Value) -> bool {
     value["metadata"]["rejected"] == true
+}
+
+/// An account whose sign-in ended: still the one in use, but without its tokens.
+pub fn ended(value: &Value) -> Value {
+    let mut value = value.clone();
+    value["access"] = json!("");
+    value["refresh"] = json!("");
+    value["expires"] = json!(0);
+    value["metadata"]["rejected"] = json!(true);
+    value
+}
+
+/// The account an integration uses.
+pub async fn active(host: &Host, integration: &str) -> Option<String> {
+    let saved = host.persist(|db| db.credentials().map_err(|_| unavailable()));
+    let mut saved = saved.await.ok()?.into_iter();
+    let own = saved.rfind(|item| item.integration == integration);
+    own.map(|item| item.id)
 }
 
 fn usable(value: &Value) -> bool {
@@ -172,8 +199,21 @@ fn offered(host: &Host) -> BTreeMap<String, bool> {
     found
 }
 
-fn known(host: &Host, integration: &str) -> Result<bool, Failure> {
-    offered(host).get(integration).copied().ok_or_else(|| {
+/// How an integration connects.
+enum Kind {
+    Provider { chatgpt: bool },
+    Mcp(Arc<Target>),
+}
+
+fn known(host: &Host, integration: &str) -> Result<Kind, Failure> {
+    let provider = offered(host).get(integration).copied();
+    let provider = provider.map(|chatgpt| Kind::Provider { chatgpt });
+    let server = || {
+        let logins = host.mcp.as_ref()?.logins().into_iter();
+        let mut own = logins.filter(|login| login.integration == integration);
+        own.next().map(Kind::Mcp)
+    };
+    provider.or_else(server).ok_or_else(|| {
         Failure(
             StatusCode::NOT_FOUND,
             json!({"_tag":"IntegrationNotFoundError","integrationID":integration,"message":format!("Integration not found: {integration}")}),
@@ -193,9 +233,16 @@ async fn saved(host: &Host) -> Result<Vec<Credential>, Failure> {
         .await
 }
 
-fn describe(host: &Host, integration: &str, chatgpt: bool, saved: &[Credential]) -> Value {
-    let mut methods = vec![json!({"type":"key"})];
-    let names = host.variables(integration);
+fn describe(host: &Host, integration: &str, kind: &Kind, saved: &[Credential]) -> Value {
+    let (chatgpt, server) = match kind {
+        Kind::Provider { chatgpt } => (*chatgpt, None),
+        Kind::Mcp(target) => (false, Some(target)),
+    };
+    let mut methods = match server {
+        Some(server) => vec![json!({"type":"oauth","id":integration,"label":server.name})],
+        None => vec![json!({"type":"key"})],
+    };
+    let names = server.map_or_else(|| host.variables(integration), |_| vec![]);
     if !names.is_empty() {
         methods.push(json!({"type":"env","names":names}));
     }
@@ -209,24 +256,37 @@ fn describe(host: &Host, integration: &str, chatgpt: bool, saved: &[Credential])
         .map(|item| {
             let mut info = json!({"type":"credential","id":item.id,"label":item.label,"method":item.value["type"]});
             if rejected(&item.value) {
-                info["status"] = json!({"status":"needs_auth","message":chatgpt::EXPIRED});
+                info["status"] = json!({"status":"needs_auth","message":server.map_or(chatgpt::EXPIRED, |_| EXPIRED)});
             }
             info
         })
         .collect::<Vec<_>>();
     let present = names.iter().filter(|name| set(name).is_some());
     connections.extend(present.map(|name| json!({"type":"env","name":name})));
-    json!({"id":integration,"name":host.integration_name(integration),"methods":methods,"connections":connections})
+    let name = server.map_or_else(
+        || host.integration_name(integration),
+        |own| own.name.clone(),
+    );
+    let mut info =
+        json!({"id":integration,"name":name,"methods":methods,"connections":connections});
+    if server.is_some() {
+        info["metadata"] = json!({"source":"mcp"});
+    }
+    info
 }
 
 pub async fn list(State(host): State<Shared>, Query(scope): Query<Scope>) -> Reply {
     let host = scope.select(&host)?;
     let saved = saved(&host).await?;
     let policies = &host.setup.policies;
+    let logins = host.mcp.iter().flat_map(|servers| servers.logins());
+    let logins = logins.map(|login| (login.integration.clone(), Kind::Mcp(login)));
     let mut data = offered(&host)
         .into_iter()
+        .map(|(id, chatgpt)| (id, Kind::Provider { chatgpt }))
+        .chain(logins)
         .filter(|(id, _)| !policies.denies(Action::Connect, id))
-        .map(|(id, chatgpt)| describe(&host, &id, chatgpt, &saved))
+        .map(|(id, kind)| describe(&host, &id, &kind, &saved))
         .collect::<Vec<_>>();
     data.sort_by_key(|item| item["name"].as_str().unwrap_or_default().to_lowercase());
     Ok(Json(
@@ -240,8 +300,8 @@ pub async fn one(
     Query(scope): Query<Scope>,
 ) -> Reply {
     let host = scope.select(&host)?;
-    let chatgpt = known(&host, &integration)?;
-    let data = describe(&host, &integration, chatgpt, &saved(&host).await?);
+    let kind = known(&host, &integration)?;
+    let data = describe(&host, &integration, &kind, &saved(&host).await?);
     Ok(Json(
         json!({"location":{"directory":host.feed.directory},"data":data}),
     ))
@@ -249,7 +309,7 @@ pub async fn one(
 
 impl Host {
     /// Tells clients an account changed, and that models may have come or gone with it.
-    fn connected(&self, integration: &str, key: &str, switched: Option<Option<&str>>) {
+    pub fn connected(&self, integration: &str, key: &str, switched: Option<Option<&str>>) {
         let body = json!({"integrationID":integration,"credentialID":key});
         self.feed.send("credential.updated", &body);
         if let Some(next) = switched {
@@ -260,9 +320,16 @@ impl Host {
     fn switched(&self, integration: &str, next: Option<&str>) {
         let body = json!({"integrationID":integration,"credentialID":next});
         self.feed.send("credential.switched", &body);
-        for feed in std::iter::once(&self.feed).chain(self.projects.values().map(|p| &p.feed)) {
-            feed.send("provider.updated", &json!({}));
-            feed.send("model.updated", &json!({}));
+        let projects = self.projects.values().map(|project| &**project);
+        for host in std::iter::once(self).chain(projects) {
+            if integration.starts_with("mcp_") {
+                if let Some(servers) = &host.mcp {
+                    servers.switched(integration);
+                }
+                continue;
+            }
+            host.feed.send("provider.updated", &json!({}));
+            host.feed.send("model.updated", &json!({}));
         }
     }
 
@@ -271,15 +338,16 @@ impl Host {
         self.connected(&removed.integration, key, next);
     }
 
-    /// Saves an account. Without a name it takes the integration's, numbered from the second on.
+    /// Saves an account. Without a label it takes the integration's name, numbered from the second on.
     async fn save(
         &self,
         integration: String,
+        name: Option<String>,
         label: Option<String>,
         value: Value,
         replace: bool,
     ) -> Result<(), Failure> {
-        let base = self.integration_name(&integration);
+        let base = name.unwrap_or_else(|| self.integration_name(&integration));
         let (added, removed) = self
             .persist(move |db| {
                 let own = db.credentials().map_err(|_| unavailable())?;
@@ -337,8 +405,9 @@ pub async fn key(
     Query(scope): Query<Scope>,
     Json(input): Json<KeyInput>,
 ) -> Result<StatusCode, Failure> {
-    scope.select(&host)?;
-    known(&host, &integration)?;
+    if let Kind::Mcp(_) = known(&*scope.select(&host)?, &integration)? {
+        return Err(refused("This server does not take a key"));
+    }
     host.setup.policies.connect(&integration)?;
     if !input.answer.is_empty() {
         return Err(refused("Key method does not accept a form answer"));
@@ -348,7 +417,8 @@ pub async fn key(
         return Err(refused("The key is empty or contains invalid characters"));
     }
     let value = json!({"type":"key","key":key});
-    host.save(integration, input.label, value, false).await?;
+    host.save(integration, None, input.label, value, false)
+        .await?;
     Ok(StatusCode::NO_CONTENT)
 }
 
@@ -369,52 +439,38 @@ pub async fn sign_in(
     Query(scope): Query<Scope>,
     Json(input): Json<SignInInput>,
 ) -> Reply {
-    let directory = scope.select(&host)?.feed.directory.clone();
-    let chatgpt = known(&host, &integration)?;
-    host.setup.policies.connect(&integration)?;
-    let method = Method::find(&input.method)
-        .filter(|_| chatgpt)
-        .ok_or_else(|| refused("Unknown sign-in method"))?;
-    let wanted = integration.clone();
-    let mut bytes = [0; 16];
-    getrandom::fill(&mut bytes).map_err(|_| unavailable())?;
-    // A version 4 UUID, kept so OpenAI recognizes this computer.
-    bytes[6] = bytes[6] & 0x0f | 0x40;
-    bytes[8] = bytes[8] & 0x3f | 0x80;
-    let hex = format!("{:032x}", u128::from_be_bytes(bytes));
-    let fresh = format!(
-        "urn:uuid:{}-{}-{}-{}-{}",
-        &hex[..8],
-        &hex[8..12],
-        &hex[12..16],
-        &hex[16..20],
-        &hex[20..]
-    );
-    let (computer, active) = host
-        .persist(move |db| {
-            let computer = db.native_setting("native:chatgpt-computer", &fresh);
-            let saved = db.credentials().map_err(|_| unavailable())?;
-            let active = saved.into_iter().rfind(|item| item.integration == wanted);
-            Ok((computer.map_err(|_| unavailable())?, active))
-        })
-        .await?;
-    let expired = active.map(|item| item.value).filter(rejected);
-    let started = SignIn::start(
-        host.accounts.issuer.clone(),
-        method,
-        &computer,
-        expired.as_ref(),
-    )
-    .await
-    .map_err(|reason| refused(&reason))?;
+    let project = scope.select(&host)?;
+    let directory = project.feed.directory.clone();
+    let kind = known(&project, &integration)?;
+    project.setup.policies.connect(&integration)?;
+    let unknown = || refused("Unknown sign-in method");
+    let (started, name) = match kind {
+        Kind::Mcp(target) => {
+            if input.method != integration {
+                return Err(unknown());
+            }
+            let name = target.name.clone();
+            let mut saved = saved(&host).await?.into_iter();
+            let previous = saved.rfind(|item| item.integration == integration);
+            let previous = previous.as_ref().map(|item| &item.value);
+            let started = oauth::SignIn::start(target, previous).await;
+            (started.map(|own| Started::Mcp(Box::new(own))), Some(name))
+        }
+        Kind::Provider { chatgpt } => {
+            let method = Method::find(&input.method).filter(|_| chatgpt);
+            let started = openai(&host, &integration, method.ok_or_else(unknown)?).await?;
+            (started.map(Started::ChatGpt), None)
+        }
+    };
+    let started = started.map_err(|reason| refused(&reason))?;
+    let (url, instructions, callback) = started.shown();
     let key = super::interactive::key(None, "con")?;
     let created = chatgpt::now();
-    let mut data = json!({"attemptID":key,"url":started.url,"mode":"auto","instructions":started.instructions,
+    let mut data = json!({"attemptID":key,"url":url,"mode":"auto","instructions":instructions,
         "time":{"created":created,"expires":created+LIFETIME}});
-    if started.callback.is_some() {
+    if callback.is_some() {
         data["paste"] = json!(true);
     }
-    let callback = started.callback.clone();
     // The attempt is listed before its task can look for it.
     let mut attempts = lock(&host.accounts.attempts);
     let task = host.accounts.spawn(attempt(
@@ -422,6 +478,7 @@ pub async fn sign_in(
         key.clone(),
         integration.clone(),
         input.label,
+        name,
         started,
     ));
     attempts.insert(
@@ -440,12 +497,78 @@ pub async fn sign_in(
     ))
 }
 
+enum Started {
+    ChatGpt(SignIn),
+    Mcp(Box<oauth::SignIn>),
+}
+
+impl Started {
+    /// Where to send the user, what to tell them, and what takes the final address.
+    fn shown(&self) -> (String, String, Option<loopback::Callback>) {
+        match self {
+            Self::ChatGpt(own) => (
+                own.url.clone(),
+                own.instructions.clone(),
+                own.callback.clone(),
+            ),
+            Self::Mcp(own) => (
+                own.url.clone(),
+                own.instructions.clone(),
+                Some(own.callback()),
+            ),
+        }
+    }
+
+    async fn run(self, limit: Duration, save: impl AsyncFnOnce(Outcome) -> Result<(), String>) {
+        match self {
+            Self::ChatGpt(own) => own.run(limit, save).await,
+            Self::Mcp(own) => own.run(limit, save).await,
+        }
+    }
+}
+
+/// Starts one of the ChatGPT sign-ins. The inner error is for the user.
+async fn openai(
+    host: &Shared,
+    integration: &str,
+    method: Method,
+) -> Result<Result<SignIn, String>, Failure> {
+    let integration = integration.to_owned();
+    let mut bytes = [0; 16];
+    getrandom::fill(&mut bytes).map_err(|_| unavailable())?;
+    // A version 4 UUID, kept so OpenAI recognizes this computer.
+    bytes[6] = bytes[6] & 0x0f | 0x40;
+    bytes[8] = bytes[8] & 0x3f | 0x80;
+    let hex = format!("{:032x}", u128::from_be_bytes(bytes));
+    let fresh = format!(
+        "urn:uuid:{}-{}-{}-{}-{}",
+        &hex[..8],
+        &hex[8..12],
+        &hex[12..16],
+        &hex[16..20],
+        &hex[20..]
+    );
+    let (computer, active) = host
+        .persist(move |db| {
+            let computer = db.native_setting("native:chatgpt-computer", &fresh);
+            let saved = db.credentials().map_err(|_| unavailable())?;
+            let active = saved
+                .into_iter()
+                .rfind(|item| item.integration == integration);
+            Ok((computer.map_err(|_| unavailable())?, active))
+        })
+        .await?;
+    let expired = active.map(|item| item.value).filter(rejected);
+    let issuer = host.accounts.issuer.clone();
+    Ok(SignIn::start(issuer, method, &computer, expired.as_ref()).await)
+}
 async fn attempt(
     host: Shared,
     key: String,
     integration: String,
     label: Option<String>,
-    started: SignIn,
+    name: Option<String>,
+    started: Started,
 ) {
     let accounts = &host.accounts;
     let limit = Duration::from_millis(LIFETIME as u64);
@@ -454,7 +577,7 @@ async fn attempt(
             let result = match outcome {
                 Outcome::Account(value) => {
                     accounts.settle(&key, Status::Saving);
-                    let saving = host.save(integration, label, value, true).await;
+                    let saving = host.save(integration, name, label, value, true).await;
                     saving.map_err(|_| "The account could not be saved".to_owned())
                 }
                 Outcome::Failed(reason) => Err(reason),
@@ -673,7 +796,8 @@ pub async fn remove(
     let owner = host.clone();
     let work = async move {
         // A renewal under way would make the token to revoke obsolete.
-        let _turn = owner.accounts.renewing.lock().await;
+        let turn = owner.accounts.turn(&key);
+        let _turn = turn.lock().await;
         let id = key.clone();
         let found = owner
             .persist(move |db| db.credential(&id).map_err(|_| unavailable()))
@@ -791,7 +915,8 @@ fn due(value: &Value) -> bool {
 
 /// Renews an account once for everyone waiting. The inner error is for the user.
 async fn renew(host: Shared, key: String) -> Result<Result<Value, String>, Failure> {
-    let _turn = host.accounts.renewing.lock().await;
+    let turn = host.accounts.turn(&key);
+    let _turn = turn.lock().await;
     let id = key.clone();
     let found = host
         .persist(move |db| db.credential(&id).map_err(|_| unavailable()))
@@ -811,14 +936,7 @@ async fn renew(host: Shared, key: String) -> Result<Result<Value, String>, Failu
     let after = match chatgpt::renew(&host.accounts.issuer, method, &before).await {
         Renewal::Renewed(value) => value,
         // Kept without its tokens, so no other account takes over unnoticed.
-        Renewal::Refused => {
-            let mut value = before.clone();
-            value["access"] = json!("");
-            value["refresh"] = json!("");
-            value["expires"] = json!(0);
-            value["metadata"]["rejected"] = json!(true);
-            value
-        }
+        Renewal::Refused => ended(&before),
         // The current token still works for a few minutes.
         Renewal::Failed(_) if before["expires"].as_i64() > Some(chatgpt::now()) => {
             return Ok(Ok(before));
