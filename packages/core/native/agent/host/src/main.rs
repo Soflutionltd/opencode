@@ -29,6 +29,7 @@ mod guidance;
 mod identity;
 mod interactive;
 mod jobs;
+mod live;
 mod loopback;
 mod mcp;
 mod media;

@@ -1,5 +1,5 @@
 use crate::{
-    Failure, Reply, Shared, failure, invalid, media,
+    Failure, Reply, Shared, failure, invalid, live, media,
     read::{cursor, decode, require_session},
     unavailable,
 };
@@ -200,10 +200,12 @@ pub async fn one(State(host): State<Shared>, Path((session, id)): Path<(String, 
     if !id.starts_with("msg_") {
         return Err(invalid());
     }
+    let live = live::message(&host.feed, &session).filter(|own| own["id"] == id.as_str());
     host.read(move |db| {
         require_session(db,&session)?;
-        let row=rows(db,Selection::One{id:id.clone()})?.pop().filter(|row|row.session_id==session)
-            .ok_or_else(||Failure(StatusCode::NOT_FOUND,json!({"_tag":"MessageNotFoundError","sessionID":session,"messageID":id,"message":format!("Message not found: {id}")})))?;
+        let row=rows(db,Selection::One{id:id.clone()})?.pop().filter(|row|row.session_id==session);
+        if let (None,Some(live))=(&row,live) {return Ok(Json(json!({"data":live})));}
+        let row=row.ok_or_else(||Failure(StatusCode::NOT_FOUND,json!({"_tag":"MessageNotFoundError","sessionID":session,"messageID":id,"message":format!("Message not found: {id}")})))?;
         Ok(Json(json!({"data":render(db,row)?})))
     }).await
 }
@@ -248,6 +250,10 @@ pub async fn list(
     } else {
         (query.order.unwrap_or(Order::Desc), None)
     };
+    // The reply under way is the newest message. It is looked at first, as it can be recorded meanwhile.
+    let wanted = anchor.is_none() && query.kind.as_deref().is_none_or(|kind| kind == "assistant");
+    let live = wanted.then(|| live::message(&host.feed, &session));
+    let live = live.flatten();
     host.read(move |db| {
         require_session(db, &session)?;
         let records = rows(
@@ -266,10 +272,17 @@ pub async fn list(
                 cursor(&json!({"id":first.id,"order":order,"direction":"previous"}))?.into();
             page["next"] = cursor(&json!({"id":last.id,"order":order,"direction":"next"}))?.into();
         }
-        let messages = records
+        let live = live.filter(|own| records.iter().all(|row| own["id"] != row.id.as_str()));
+        let whole = records.len() < usize::from(limit);
+        let mut messages = records
             .into_iter()
             .map(|row| render(db, row))
             .collect::<Result<Vec<_>, _>>()?;
+        match (live, order) {
+            (Some(live), Order::Desc) => messages.insert(0, live),
+            (Some(live), Order::Asc) if whole => messages.push(live),
+            _ => {}
+        }
         Ok(crate::page_response(messages, page))
     })
     .await

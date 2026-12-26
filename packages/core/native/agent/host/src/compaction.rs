@@ -5,6 +5,7 @@ use super::{
     extensions::Tools,
     generate::Endpoint,
     interactive::{self, Frame, Kind},
+    live::{Kind as Block, Piece},
     unavailable,
 };
 use arccode_server::{
@@ -381,11 +382,11 @@ impl Work<'_> {
             };
             let feed = &self.host.feed;
             let sid = self.sid;
-            let emit = |piece: &str| {
-                feed.send(
-                    "session.compaction.delta",
-                    &json!({"sessionID":sid,"text":piece}),
-                );
+            let emit = |piece: Piece| {
+                if let Piece::Say(Block::Text, text) = piece {
+                    let body = json!({"sessionID":sid,"text":text});
+                    feed.send("session.compaction.delta", &body);
+                }
             };
             let slot = self.host.models.slots.acquire().await;
             let _slot = slot.map_err(|_| unavailable())?;

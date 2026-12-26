@@ -5,17 +5,22 @@ use super::{
     compaction::Size,
     connect::{Access, Plan},
     generate,
-    interactive::{Frame, kind, refusal},
+    interactive::{Frame, Kind, kind, refusal},
+    live::{Kind as Block, Piece},
     usage,
 };
-use arccode_server::{conversation::Step, usage::Usage};
+use arccode_agent_engine::provider::{self, Decision, Reconnect};
+use arccode_server::{
+    conversation::{Step, now},
+    usage::Usage,
+};
 use axum::http::StatusCode;
-use opencode_ai::transport::{TransportError, middleware_fn};
+use opencode_ai::transport::{HttpResponse, TransportError, middleware_fn};
 use opencode_ai::{
     AiError, AiErrorReason, AssistantMessage, Client, FinishReason, HttpOptions, MediaAsset,
-    MediaPart, Message, Model, Request, ReqwestTransport, Secret, StreamEvent, SystemPart,
-    TextPart, Timeout, TimeoutConfig, ToolCallPart, ToolDefinition, ToolResultContentPart,
-    ToolResultPart, ToolResultValue, UserContentPart,
+    MediaPart, Message, Model, NativeMetadata, Request, ReqwestTransport, Secret, StreamEvent,
+    SystemPart, TextPart, Timeout, TimeoutConfig, ToolCallPart, ToolDefinition,
+    ToolResultContentPart, ToolResultPart, ToolResultValue, UserContentPart,
     providers::{
         anthropic::Anthropic, google::Google, openai::OpenAi, openai_compatible::OpenAiCompatible,
     },
@@ -29,6 +34,8 @@ use std::{
 };
 
 const RETRIES: u32 = 3;
+/// The reply stopped before its end.
+const INCOMPLETE: &str = "incomplete";
 const LIMIT: usize = 4 * 1024 * 1024;
 
 #[derive(Deserialize, Serialize, Clone, Copy, PartialEq)]
@@ -62,9 +69,19 @@ static HTTP: LazyLock<Result<Arc<ReqwestTransport>, ()>> = LazyLock::new(|| {
         .map_err(|_| ())?;
     Ok(Arc::new(ReqwestTransport::new(http)))
 });
+const REDIRECTED: &str = "the provider redirected the request";
+fn refuse_redirect(response: HttpResponse) -> Result<HttpResponse, TransportError> {
+    match response.status {
+        300..400 => Err(TransportError::new(REDIRECTED)),
+        _ => Ok(response),
+    }
+}
 static CLIENT: LazyLock<Result<Client, ()>> = LazyLock::new(|| {
     Client::builder()
         .transport(HTTP.clone()?)
+        .middleware(middleware_fn(|request, next| async move {
+            refuse_redirect(next.run(request).await?)
+        }))
         .build()
         .map_err(|_| ())
 });
@@ -79,7 +96,7 @@ static COMPRESSED: LazyLock<Result<Client, ()>> = LazyLock::new(|| {
                 request.body = Some(packed.into());
                 request.set_header("content-encoding", "zstd");
             }
-            next.run(request).await
+            refuse_redirect(next.run(request).await?)
         }))
         .build()
         .map_err(|_| ())
@@ -195,7 +212,7 @@ impl Remote {
         access: &Access,
         step: &Step,
         frame: &Frame<'_>,
-        emit: impl FnMut(&str),
+        emit: impl FnMut(Piece),
     ) -> Result<(AssistantMessage, Usage), Failure> {
         let prompt = frame.prompt;
         let system = prompt
@@ -213,14 +230,14 @@ impl Remote {
             .await
     }
 
-    /// Retries only before the first visible output.
+    /// Asks again as long as `Reconnect` says, but not for an answer clients saw a part of.
     async fn send(
         &self,
         endpoint: &generate::Endpoint,
         access: &Access,
         request: Request,
         frame: Option<&Frame<'_>>,
-        mut emit: impl FnMut(&str),
+        mut emit: impl FnMut(Piece),
     ) -> Result<(AssistantMessage, Usage), Failure> {
         let client = if access.plan.is_some() {
             &COMPRESSED
@@ -272,44 +289,121 @@ impl Remote {
         if let Some(limits) = endpoint.catalog.as_ref().filter(|_| !self.responses()) {
             request = request.max_tokens(room(limits, size).into());
         }
-        let mut attempt = 0;
+        // Only an answer is shown as it comes. Anything else can start over.
+        let answering = frame.is_none_or(|frame| frame.kind == Kind::Answer);
+        let mut again = Reconnect::default();
         loop {
             let mut visible = false;
-            let error = match attempt_step(client, request.clone(), &mut |piece| {
+            let mut heard = |piece| {
                 visible = true;
                 emit(piece);
-            })
-            .await
-            {
-                Ok((message, used)) => return Ok((message, usage::remote(endpoint, used))),
-                Err(Stop::Rejected(reason)) => return Err(rejected(endpoint, reason)),
-                Err(Stop::Provider(error)) => error,
             };
-            let body = error.body().unwrap_or_default();
-            let refusal = FINAL
-                .iter()
-                .find(|code| access.plan.is_some() && body.contains(**code));
-            if let Some(code) = refusal {
-                let reason = if code.starts_with("usage_limit") {
-                    "quota_exceeded"
-                } else {
-                    "invalid_request"
-                };
-                return Err(rejected(endpoint, reason));
+            let trouble = match attempt_step(client, request.clone(), &mut heard).await {
+                Ok((message, used)) => return Ok((message, usage::remote(endpoint, used))),
+                Err(Stop::Rejected(INCOMPLETE)) => Trouble {
+                    reason: INCOMPLETE,
+                    retryable: true,
+                    ..Trouble::default()
+                },
+                Err(Stop::Rejected(reason)) => return Err(rejected(endpoint, reason)),
+                Err(Stop::Provider(error)) => {
+                    let body = error.body().unwrap_or_default();
+                    let refusal = FINAL
+                        .iter()
+                        .find(|code| access.plan.is_some() && body.contains(**code));
+                    if let Some(code) = refusal {
+                        let reason = if code.starts_with("usage_limit") {
+                            "quota_exceeded"
+                        } else {
+                            "invalid_request"
+                        };
+                        return Err(rejected(endpoint, reason));
+                    }
+                    Trouble::new(&error)
+                }
+            };
+            let mut refused = rejected(endpoint, trouble.reason);
+            if !trouble.retryable {
+                return Err(refused);
             }
-            let delay = error
-                .retry_after()
-                .unwrap_or(Duration::from_secs(1 << attempt));
-            if visible
-                || attempt == RETRIES
-                || !error.is_retryable()
-                || delay > Duration::from_secs(60)
-            {
-                return Err(rejected(endpoint, reason(&error)));
+            if visible && answering {
+                if frame.is_some() {
+                    // Whoever keeps the conversation keeps what was said, then asks again.
+                    refused.1["again"] = json!(trouble);
+                }
+                return Err(refused);
             }
-            attempt += 1;
-            tokio::time::sleep(delay).await;
+            let next = trouble.wait(&mut again);
+            // Something of its own is only tried a few times.
+            let next = next.filter(|next| frame.is_some() || next.attempt <= RETRIES + 1);
+            let Some(next) = next else {
+                return Err(refused);
+            };
+            emit(Piece::Retry {
+                attempt: next.attempt,
+                at: now() + i64::from(next.delay),
+                error: json!({"type":refused.1["_tag"],"message":refused.1["message"]}),
+            });
+            tokio::time::sleep(Duration::from_millis(next.delay.into())).await;
         }
+    }
+}
+
+/// How this machine says that it has no way to the provider.
+const OFFLINE: [&str; 6] = [
+    "failed to lookup address",
+    "dns error",
+    "network is unreachable",
+    "network is down",
+    "no route to host",
+    "host is down",
+];
+
+/// A failure that may pass.
+#[derive(Default, Deserialize, Serialize)]
+pub struct Trouble {
+    #[serde(skip)]
+    reason: &'static str,
+    offline: bool,
+    timeout: bool,
+    retryable: bool,
+    /// When the provider wants to be asked again, in milliseconds.
+    after: Option<f64>,
+}
+
+impl Trouble {
+    fn new(error: &AiError) -> Self {
+        let network = matches!(error.reason(), AiErrorReason::Network { .. });
+        let text = error.to_string().to_lowercase();
+        let own = |parts: &[&str]| network && parts.iter().any(|part| text.contains(part));
+        Self {
+            reason: reason(error),
+            offline: own(&OFFLINE),
+            timeout: matches!(error.reason(), AiErrorReason::Timeout { .. }),
+            // Neither a certificate that is not trusted nor a redirect changes with time.
+            retryable: error.is_retryable() && !own(&["certificate", REDIRECTED]),
+            after: error.retry_after().map(|after| after.as_millis() as f64),
+        }
+    }
+
+    /// How long to wait before asking again, unless it is no use any more.
+    pub fn wait(&self, again: &mut Reconnect) -> Option<Decision> {
+        let mut bytes = [0; 4];
+        // Without chance every client comes back at the same time, which still works.
+        let random = getrandom::fill(&mut bytes).map_or(0.5, |()| {
+            f64::from(u32::from_le_bytes(bytes)) / f64::from(u32::MAX)
+        });
+        let next = again.next(
+            provider::Failure {
+                now: now() as f64,
+                offline: self.offline,
+                timeout: self.timeout,
+                retryable: self.retryable,
+                retry_after: self.after,
+            },
+            random,
+        );
+        next.filter(|next| next.retry)
     }
 }
 
@@ -329,7 +423,7 @@ enum Stop {
 async fn attempt_step(
     client: &Client,
     request: Request,
-    emit: &mut impl FnMut(&str),
+    emit: &mut impl FnMut(Piece),
 ) -> Result<(AssistantMessage, Option<opencode_ai::Usage>), Stop> {
     let failed = |error| Stop::Provider(Box::new(error));
     let mut stream = client.stream(request).await.map_err(failed)?;
@@ -342,7 +436,28 @@ async fn attempt_step(
                 if size > LIMIT {
                     return Err(Stop::Rejected("output_limit"));
                 }
-                emit(&delta.text);
+                emit(Piece::Say(Block::Text, delta.text));
+            }
+            StreamEvent::TextEnd(end) => {
+                emit(Piece::End(Block::Text, end.text, phase(end.native)));
+            }
+            StreamEvent::ReasoningDelta(delta) if !delta.text.is_empty() => {
+                size += delta.text.len();
+                if size > LIMIT {
+                    return Err(Stop::Rejected("output_limit"));
+                }
+                emit(Piece::Say(Block::Reasoning, delta.text));
+            }
+            StreamEvent::ReasoningEnd(end) => {
+                emit(Piece::End(Block::Reasoning, end.text, None));
+            }
+            StreamEvent::ToolInputStart(call) if call.provider_executed != Some(true) => {
+                let (id, name) = (call.id, call.name);
+                emit(Piece::Tool { id, name });
+            }
+            StreamEvent::ToolInputDelta(more) => {
+                let (id, text) = (more.id, more.text);
+                emit(Piece::Input { id, text });
             }
             // A malformed call must never reach a tool with guessed arguments.
             StreamEvent::ToolInputError(_) => return Err(Stop::Rejected("invalid_tool_call")),
@@ -350,14 +465,22 @@ async fn attempt_step(
             _ => {}
         }
     }
-    let finish = end.ok_or(Stop::Rejected("incomplete"))?;
-    let message = finish.message.ok_or(Stop::Rejected("incomplete"))?;
+    let finish = end.ok_or(Stop::Rejected(INCOMPLETE))?;
+    let message = finish.message.ok_or(Stop::Rejected(INCOMPLETE))?;
     match finish.finish.reason {
         FinishReason::Stop | FinishReason::ToolCalls => Ok((message, finish.usage)),
         FinishReason::ContentFilter => Err(Stop::Rejected("content_filter")),
         FinishReason::Length => Err(Stop::Rejected("output_limit")),
-        _ => Err(Stop::Rejected("incomplete")),
+        _ => Err(Stop::Rejected("no_answer")),
     }
+}
+
+/// What a text is for, where the provider says so. The rest of what it says is only for itself.
+fn phase(native: Option<NativeMetadata>) -> Option<Value> {
+    let native = serde_json::to_value(native?).ok()?;
+    let mut own = native.as_object()?.values();
+    let phase = own.find_map(|own| own.get("phase"))?;
+    Some(json!({"phase":phase}))
 }
 
 fn definition(tool: &Value) -> ToolDefinition {
@@ -441,7 +564,9 @@ fn history(step: &Step, takes: impl Fn(&str) -> bool) -> Option<Vec<Message>> {
                         }
                     });
                 }
-                let result = if content.is_empty() {
+                let result = if message["failed"] == true && content.is_empty() {
+                    ToolResultValue::Error { value: text.into() }
+                } else if content.is_empty() {
                     ToolResultValue::text(text)
                 } else {
                     if !text.is_empty() {

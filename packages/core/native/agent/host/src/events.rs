@@ -22,14 +22,16 @@ pub struct Feed {
     pub directory: PathBuf,
     tx: broadcast::Sender<(&'static str, Arc<str>)>,
     pub stop: watch::Sender<bool>,
+    pub replies: super::live::Replies,
 }
 
 impl Feed {
     pub fn new(directory: PathBuf) -> Self {
         Self {
             directory,
-            tx: broadcast::channel(256).0,
+            tx: broadcast::channel(1024).0,
             stop: watch::channel(false).0,
+            replies: Default::default(),
         }
     }
 

@@ -200,6 +200,12 @@ async fn durable_session_history_and_authorizations_are_scoped() {
         "session.status",
         "session.inbox.delivered",
         "session.execution.started",
+        "session.step.started",
+        "session.step.first-token",
+        "session.text.started",
+        "session.text.delta",
+        "session.text.ended",
+        "session.step.streamed",
         "session.text.ended",
         "session.step.ended",
         "session.usage.updated",
@@ -209,8 +215,7 @@ async fn durable_session_history_and_authorizations_are_scoped() {
         let event = frame(&mut stream, &mut buffer).await;
         assert_eq!(event["type"], kind);
         assert_eq!(event["data"]["sessionID"], "ses_a");
-        if !matches!(kind, "session.status" | "session.usage.updated") {
-            let seq = event["durable"]["seq"].as_i64().unwrap();
+        if let Some(seq) = event["durable"]["seq"].as_i64() {
             assert!(seq > sequence);
             sequence = seq;
         }
@@ -587,6 +592,10 @@ async fn provisional_text_arrives_before_completion_and_truncated_streams_fail()
         if sid == "ses_full" {
             resume.notify_one();
             assert_eq!(frame(&mut stream, &mut buffer).await["data"]["delta"], "!");
+            // Once when it ends, then when it is recorded.
+            let end = frame(&mut stream, &mut buffer).await;
+            assert_eq!(end["type"], "session.text.ended");
+            assert!(end["durable"].is_null());
             let end = frame(&mut stream, &mut buffer).await;
             assert_eq!(end["type"], "session.text.ended");
             assert_eq!(&end["data"]["assistantMessageID"], mid);

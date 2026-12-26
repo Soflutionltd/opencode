@@ -9,6 +9,7 @@ use crate::{
     Failure, Shared,
     generate::Endpoint,
     interactive::{Call, Frame, Kind, Turn},
+    live::{Kind as Block, Piece},
     unavailable, usage,
 };
 use arccode_server::{conversation::Step, usage::Usage};
@@ -165,7 +166,7 @@ pub async fn infer(
     endpoint: &Endpoint,
     step: &Step,
     frame: &Frame<'_>,
-    mut emit: impl FnMut(&str),
+    mut emit: impl FnMut(Piece),
 ) -> Result<Turn, Failure> {
     let claude = host.models.claude.clone().ok_or_else(unavailable)?;
     let refuse = |refusal: Refusal| {
@@ -212,7 +213,7 @@ pub async fn infer(
         },
         messages: sync::messages(step),
     };
-    let (say, mut said) = mpsc::unbounded_channel::<String>();
+    let (say, mut said) = mpsc::unbounded_channel::<Piece>();
     let (_asking, open) = oneshot::channel::<()>();
     let asker = Asker { say, open };
     let work = {
@@ -224,7 +225,7 @@ pub async fn infer(
     let answer = loop {
         tokio::select! {
             biased;
-            Some(piece) = said.recv() => emit(&piece),
+            Some(piece) = said.recv() => emit(piece),
             answer = &mut work => break answer?,
         }
     };
@@ -246,7 +247,7 @@ pub async fn connected(host: &Shared) -> Result<bool, Failure> {
 
 /// Whoever waits for an answer.
 struct Asker {
-    say: mpsc::UnboundedSender<String>,
+    say: mpsc::UnboundedSender<Piece>,
     /// Closed when it goes away. The program is then stopped and what it did recorded.
     open: oneshot::Receiver<()>,
 }
@@ -639,8 +640,9 @@ struct Heard<'a> {
     said: Said,
     seen: BTreeSet<String>,
     streamed: BTreeSet<String>,
-    /// The message being written.
+    /// The message being written, and the call in it.
     current: String,
+    writing: Option<String>,
     counts: Vec<(String, Usage)>,
     /// Why it was refused, and the limit it met.
     code: Option<String>,
@@ -659,6 +661,7 @@ impl<'a> Heard<'a> {
             seen: BTreeSet::new(),
             streamed: BTreeSet::new(),
             current: String::new(),
+            writing: None,
             counts: vec![],
             code: None,
             limit: None,
@@ -670,7 +673,7 @@ impl<'a> Heard<'a> {
         &mut self,
         message: &Value,
         process: &Process,
-        say: &mpsc::UnboundedSender<String>,
+        say: &mpsc::UnboundedSender<Piece>,
     ) -> Result<bool, Refusal> {
         let own = message["parent_tool_use_id"].is_null();
         match message["type"].as_str() {
@@ -712,20 +715,26 @@ impl<'a> Heard<'a> {
         Ok(false)
     }
 
-    fn write(&mut self, piece: &str, say: &mpsc::UnboundedSender<String>) {
-        if !piece.is_empty() {
-            self.text += piece;
-            let _ = say.send(piece.into());
-        }
+    fn write(&mut self, piece: &str, say: &mpsc::UnboundedSender<Piece>) {
+        self.text += piece;
+        let _ = say.send(Piece::text(piece));
     }
 
-    fn apart(&mut self, say: &mpsc::UnboundedSender<String>) {
+    /// Begins another text. Clients draw it apart from the last one.
+    fn apart(&mut self, say: &mpsc::UnboundedSender<Piece>) {
+        let _ = say.send(Piece::End(Block::Text, None, None));
         if !self.text.is_empty() {
-            self.write("\n\n", say);
+            self.text += "\n\n";
         }
     }
 
-    fn stream(&mut self, event: &Value, say: &mpsc::UnboundedSender<String>) -> bool {
+    /// The name ArcCode gives a tool. The model can leave the prefix out.
+    fn named(&self, name: &str) -> Option<&'a str> {
+        let bare = name.strip_prefix(PREFIX).unwrap_or(name);
+        self.tools.get(bare).copied()
+    }
+
+    fn stream(&mut self, event: &Value, say: &mpsc::UnboundedSender<Piece>) -> bool {
         match event["type"].as_str() {
             Some("message_start") => {
                 let id = event["message"]["id"].as_str().unwrap_or_default();
@@ -743,6 +752,29 @@ impl<'a> Heard<'a> {
             Some("content_block_delta") if event["delta"]["type"] == "text_delta" => {
                 self.write(event["delta"]["text"].as_str().unwrap_or_default(), say);
             }
+            Some("content_block_start") if event["content_block"]["type"] == "tool_use" => {
+                let block = &event["content_block"];
+                let name = self.named(block["name"].as_str().unwrap_or_default());
+                self.writing = None;
+                if let (Some(name), Some(id)) = (name, block["id"].as_str()) {
+                    self.writing = Some(id.into());
+                    let (id, name) = (id.into(), name.into());
+                    let _ = say.send(Piece::Tool { id, name });
+                }
+            }
+            Some("content_block_delta") => {
+                let delta = &event["delta"];
+                if let Some(text) = delta["thinking"].as_str() {
+                    let _ = say.send(Piece::Say(Block::Reasoning, text.into()));
+                }
+                if let (Some(text), Some(id)) = (delta["partial_json"].as_str(), &self.writing) {
+                    let (id, text) = (id.clone(), text.into());
+                    let _ = say.send(Piece::Input { id, text });
+                }
+            }
+            Some("content_block_stop") => {
+                let _ = say.send(Piece::End(Block::Reasoning, None, None));
+            }
             Some("message_delta") => {
                 let id = self.current.clone();
                 self.count(&id, &event["usage"]);
@@ -757,7 +789,7 @@ impl<'a> Heard<'a> {
         &mut self,
         message: &Value,
         process: &Process,
-        say: &mpsc::UnboundedSender<String>,
+        say: &mpsc::UnboundedSender<Piece>,
     ) {
         if let Some(code) = message["error"].as_str() {
             self.code = Some(code.into());
@@ -779,22 +811,24 @@ impl<'a> Heard<'a> {
                 self.apart(say);
                 self.write(part["text"].as_str().unwrap_or_default(), say);
             }
+            if part["type"] == "thinking" && whole {
+                let text = part["thinking"].as_str().unwrap_or_default().to_owned();
+                let _ = say.send(Piece::End(Block::Reasoning, Some(text), None));
+            }
             let (Some(name), Some(call)) = (part["name"].as_str(), part["id"].as_str()) else {
                 continue;
             };
             if part["type"] != "tool_use" {
                 continue;
             }
-            // The model can leave the prefix out.
-            let bare = name.strip_prefix(PREFIX);
-            match self.tools.get(bare.unwrap_or(name)) {
+            match self.named(name) {
                 Some(name) => self.calls.push(Call {
                     id: call.into(),
-                    name: (*name).into(),
+                    name: name.into(),
                     input: part["input"].clone(),
                 }),
                 // The program still has it, but ArcCode does not offer it any more.
-                None if bare.is_some() => {
+                None if name.starts_with(PREFIX) => {
                     let text = "This tool is no longer available.";
                     let answer = json!({"content":[{"type":"text","text":text}],"isError":true});
                     let outcome = Outcome {

@@ -207,7 +207,7 @@ that accept tools. They come from the `arccode-tools` crate, which searches
 with ripgrep's libraries instead of its binary. Reads and searches inside the
 project run without asking, except for `.env` files. Changes and paths outside
 the project ask, with the diff in the request's `metadata`. See Permissions. A mistake, such as a missing file, or
-a denial by a rule is told to the model. A refusal by the user ends the
+a denial by a rule is told to the model. A refusal by the user interrupts the
 execution. A file that changed between the diff and the approval is left alone.
 The limit becomes 200 steps per prompt. Extensions cannot take these names.
 
@@ -430,8 +430,8 @@ It only sends requests to the server, and it ends with the call or when the conv
 Differences: what a program gets is sorted by field name, `read` and `shell` called from a program give
 their text instead of an object, `using` declarations and `Intl` are missing, and a few things the main
 server refuses work (`globalThis`, `in`, private members). `opencode://` addresses, `generate_image`,
-`generate_video`, `classify`, `cd` and the session tools are not there yet. The calls are shown once the
-program has ended, not while it runs.
+`generate_video`, `classify`, `cd` and the session tools are not there yet. The calls are shown while the
+program runs, at most every 100 ms.
 
 ### Servers run by applications
 
@@ -721,13 +721,18 @@ because that file would hold the key in clear text.
 
 Replies always stream. Do not set `stream`. These models receive extension
 tools and may request several calls in one reply. Each call still needs its
-own decision and runs in order. If one fails or is rejected, the remaining
-calls are recorded as not run and the execution stops. Provider reasoning
-signatures are stored with the assistant message for the next request and
+own decision. They run together once the reply is whole, except that calls
+which change files wait for each other. If the user refuses one, those that
+still run are stopped and recorded as interrupted, and so is the execution.
+Provider reasoning signatures are stored with the assistant message for the next request and
 omitted from the message API. `catalog.output` caps the reply length.
 
-Throttling and temporary failures are retried up to three times, only
-before the first visible text. Failures carry `ProviderRequestError` with
+Throttling and temporary failures are retried as the main server does: ten
+times over about a minute and a half, or for an hour while this machine has no
+network. `session.retry.scheduled` says when. A reply cut off after it said
+something is kept with its error, and the model is asked again without it.
+Redirects and certificates that are not trusted are not retried. Text and
+images generated beside a conversation are tried four times. Failures carry `ProviderRequestError` with
 a category such as `authentication`, `rate_limit` or `context_overflow`.
 Provider messages are not exposed. Attachments, variants and usage reporting
 are not supported on this path yet.
@@ -827,6 +832,13 @@ after any gap. The feed does not replay history.
 
 Set `stream: true` on a loopback model in an interactive profile without
 extensions to request streaming chat completions. Text deltas are provisional.
+
+A reply is shown as it is made, with the main server's events: its texts and
+thoughts, the calls being written, those that run with what they are about, and
+how each one ended. `session/{id}/message` has it too, so a conversation can be
+opened in the middle of a reply. These events are not durable. What a reply was
+is recorded once, when it ends, and its durable events follow then. The main
+server also starts each call as soon as it is written, before the reply ends.
 Only an explicit stop followed by the completion marker commits a response.
 A truncated response fails the execution. After a failure or interruption the
 part already written stays, and `session.text.ended` carries it. For both streaming and buffered responses, `session.text.ended`

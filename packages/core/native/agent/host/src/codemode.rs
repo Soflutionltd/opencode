@@ -6,6 +6,7 @@ use super::{
     access::Access,
     automations,
     interactive::{Call, Kit, perform, skipped},
+    live,
     mcp::{self, Offer},
     unavailable,
 };
@@ -17,6 +18,7 @@ use tokio::{
     io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader},
     process::Command,
     sync::mpsc,
+    time::Instant,
 };
 
 pub mod catalog;
@@ -212,6 +214,8 @@ impl Row {
 struct Rows {
     rows: Vec<Row>,
     size: usize,
+    /// Whether clients were not told of the last change.
+    changed: bool,
 }
 
 impl Rows {
@@ -247,6 +251,7 @@ impl Rows {
             Value::Object(_) => Some(self.cap(input)),
             _ => Some(json!({"input":self.cap(input)})),
         };
+        self.changed = true;
         self.rows.push(Row {
             tool: tool.into(),
             status: "running",
@@ -257,6 +262,7 @@ impl Rows {
 
     fn end(&mut self, row: Option<usize>, done: bool) {
         if let Some(row) = row.and_then(|row| self.rows.get_mut(row)) {
+            self.changed = true;
             row.status = if done { "completed" } else { "error" };
         }
     }
@@ -524,8 +530,15 @@ pub async fn execute(
     let mut files = BTreeMap::new();
     let mut changes = Changes::default();
     let mut under = FuturesUnordered::new();
+    let mut next = Instant::now();
     let done = loop {
         let heard = tokio::select! {
+            () = tokio::time::sleep_until(next), if rows.changed => {
+                rows.changed = false;
+                next = Instant::now() + live::EVERY;
+                live::progress(&host.feed, sid, call, &told(&rows, &changes));
+                continue;
+            }
             Some((id, row, given)) = under.next(), if !under.is_empty() => {
                 let given: Given = given;
                 rows.end(row, given.is_ok());
@@ -634,13 +647,10 @@ pub async fn execute(
             return Ok(skipped(&call.input, &reason));
         }
     };
-    let calls = rows.rows.iter().map(Row::show).collect::<Vec<_>>();
-    let mut metadata = json!({"toolCalls":calls,"truncated":shown.truncated});
+    let mut metadata = told(&rows, &changes);
+    metadata["truncated"] = json!(shown.truncated);
     if done.error.is_some() {
         metadata["error"] = json!(true);
-    }
-    if !changes.all.is_empty() {
-        metadata["files"] = changes.all.into();
     }
     if let Some(file) = file {
         metadata["outputPath"] = json!(file);
@@ -648,6 +658,15 @@ pub async fn execute(
     let mut content = vec![json!({"type":"text","text":shown.text})];
     content.extend(files.into_values().flatten());
     Ok(json!({"status":"completed","input":call.input,"metadata":metadata,"content":content}))
+}
+
+/// What a program did, as clients show it.
+fn told(rows: &Rows, changes: &Changes) -> Value {
+    let mut metadata = json!({"toolCalls":rows.rows.iter().map(Row::show).collect::<Vec<_>>()});
+    if !changes.all.is_empty() {
+        metadata["files"] = json!(changes.all);
+    }
+    metadata
 }
 
 /// The direct name of what a program calls. Direct tools can be called too.

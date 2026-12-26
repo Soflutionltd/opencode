@@ -7,13 +7,17 @@ use super::{
     compaction::{self, Reason},
     extensions::Tools,
     generate, goals, invalid,
+    live::{Live, Piece},
     mcp::Offer,
     permissions::Approvals,
-    read, titles, unavailable, usage,
+    read,
+    remote::Trouble,
+    titles, unavailable, usage,
 };
+use arccode_agent_engine::provider::Reconnect;
 use arccode_agent_runtime::local::{self, Answer};
 use arccode_server::{
-    conversation::{self, Admission, Settled, Step, id},
+    conversation::{self, Admission, Step, id},
     usage::{End, Usage},
 };
 use axum::{
@@ -21,12 +25,14 @@ use axum::{
     extract::{Path, State},
     http::StatusCode,
 };
+use futures_util::{StreamExt, stream::FuturesUnordered};
 use serde::Deserialize;
 use serde_json::{Value, json};
 use std::{
     collections::{BTreeMap, BTreeSet},
     path::PathBuf,
-    sync::{Arc, PoisonError, Weak},
+    sync::{Arc, Weak},
+    time::Duration,
 };
 use tokio::{
     sync::{Mutex, watch},
@@ -635,11 +641,11 @@ async fn drain(first: &Shared, sid: &str, mut stop: watch::Receiver<bool>) -> Re
             }
             step
         };
-        let cut = Cut::default();
+        let live = Live::new(&host.feed, sid);
         let answer = tokio::select! {
             biased;
             _=stop.wait_for(|signal|*signal)=>None,
-            reply=run(host,sid,step,going.take(),&cut)=>Some(reply)
+            reply=run(host,sid,step,going.take(),&live)=>Some(reply)
         };
         let mut told = None;
         let answer = match answer {
@@ -661,12 +667,12 @@ async fn drain(first: &Shared, sid: &str, mut stop: watch::Receiver<bool>) -> Re
                 let message = failure.1["message"].as_str();
                 let message = message.unwrap_or("Session execution failed");
                 let kind = failure.1["_tag"].as_str().unwrap_or("ExecutionError");
-                keep(host, sid, cut, json!({"type":kind,"message":message})).await?
+                keep(host, sid, &live, json!({"type":kind,"message":message})).await?
             }
             None => {
                 host.shells.settle(sid).await;
                 let error = json!({"type":"aborted","message":"Step interrupted"});
-                keep(host, sid, cut, error).await?
+                keep(host, sid, &live, error).await?
             }
         };
         let mut state = host.live()?.lock().await;
@@ -680,7 +686,7 @@ async fn drain(first: &Shared, sid: &str, mut stop: watch::Receiver<bool>) -> Re
         };
         let (outcome, text) = match answer {
             Some(Ok(answer)) if !*stop.borrow() => ("succeeded", answer),
-            Some(Err(_)) if !*stop.borrow() => ("failed", left),
+            Some(Err(failure)) if !*stop.borrow() && !declined(&failure) => ("failed", left),
             _ => ("interrupted", left),
         };
         let body = match outcome {
@@ -697,14 +703,14 @@ async fn drain(first: &Shared, sid: &str, mut stop: watch::Receiver<bool>) -> Re
             _ => json!({"sessionID":sid}),
         };
         let said = match &text {
-            Some(answer) if outcome == "succeeded" => answer.text.as_str(),
-            None if told.is_some() => told.as_deref().unwrap_or_default(),
-            _ => body["error"]["message"].as_str().unwrap_or_default(),
+            Some(answer) if outcome == "succeeded" => answer.text(),
+            None if told.is_some() => told.unwrap_or_default(),
+            _ => body["error"]["message"].as_str().unwrap_or_default().into(),
         };
         let quiet = state.quiet.remove(sid) && outcome == "interrupted";
         let report = match quiet {
             true => None,
-            false => super::agents::report(host, &state, sid, outcome, said).await?,
+            false => super::agents::report(host, &state, sid, outcome, &said).await?,
         };
         let (owner, resume) = (
             sid.to_owned(),
@@ -851,32 +857,6 @@ fn publish(host: &Shared, sid: &str, step: &mut Step) {
     }
 }
 
-/// The step under way, to keep what it said and did when it is cut off.
-#[derive(Default)]
-struct Cut(std::sync::Mutex<Under>);
-
-#[derive(Default)]
-struct Under {
-    mid: String,
-    /// The files when it began.
-    start: Option<String>,
-    text: String,
-    /// Its calls once it ends, as they are if nothing more happens.
-    calls: Option<Calls>,
-}
-
-struct Calls {
-    parts: Vec<Value>,
-    replay: Option<Value>,
-    usage: Usage,
-}
-
-impl Cut {
-    fn now(&self) -> std::sync::MutexGuard<'_, Under> {
-        self.0.lock().unwrap_or_else(PoisonError::into_inner)
-    }
-}
-
 /// The state of the files when a step ends, and what changed since it began.
 async fn seen(host: &Shared, start: Option<&str>) -> Option<Value> {
     let folder = &host.feed.directory;
@@ -897,39 +877,34 @@ async fn seen(host: &Shared, start: Option<&str>) -> Option<Value> {
     (seen != json!({})).then_some(seen)
 }
 
-/// Records the calls of a step that was cut off, or returns the text it had written.
+/// Whether the user refused something, which ends the work as if it was stopped.
+fn declined(failure: &Failure) -> bool {
+    [super::question::DISMISSED, "PermissionDenied"]
+        .iter()
+        .any(|tag| failure.1["_tag"] == *tag)
+}
+
+/// Records the calls of a step that was cut off, or returns what it had said.
 async fn keep(
     host: &Shared,
     sid: &str,
-    cut: Cut,
+    live: &Live,
     error: Value,
 ) -> Result<Option<conversation::Answer>, Failure> {
-    let under = cut.0.into_inner().unwrap_or_else(PoisonError::into_inner);
-    let Under {
-        mid,
-        start,
-        text,
-        calls,
-    } = under;
-    if calls.is_none() && text.is_empty() {
+    live.stop("Tool execution interrupted");
+    let Some(acted) = live.left() else {
         return Ok(None);
-    }
-    let mut end = End {
-        snapshot: seen(host, start.as_deref()).await,
+    };
+    let end = End {
+        snapshot: seen(host, live.start().as_deref()).await,
         error: Some(error),
         ..End::default()
     };
-    let Some(calls) = calls else {
-        return Ok(Some(conversation::Answer { mid, text, end }));
-    };
-    end.usage = calls.usage;
-    let settled = Settled {
-        text: (!text.is_empty()).then_some(text),
-        parts: calls.parts,
-        replay: calls.replay,
-        notice: None,
-        end,
-        open: false,
+    if !acted {
+        return Ok(live.answer(end));
+    }
+    let Some((mid, settled)) = live.acted(None, end, false) else {
+        return Ok(None);
     };
     let owner = sid.to_owned();
     let mut step = host
@@ -940,30 +915,6 @@ async fn keep(
         .await?;
     publish(host, sid, &mut step);
     Ok(None)
-}
-
-/// Publish provisional text for one assistant message.
-fn preview<'a>(
-    host: &'a Shared,
-    sid: &'a str,
-    mid: &'a str,
-    cut: &'a Cut,
-) -> impl FnMut(&str) + 'a {
-    let mut started = false;
-    move |piece| {
-        cut.now().text += piece;
-        if !started {
-            started = true;
-            host.feed.send(
-                "session.text.started",
-                &json!({"sessionID":sid,"assistantMessageID":mid,"ordinal":0}),
-            );
-        }
-        host.feed.send(
-            "session.text.delta",
-            &json!({"sessionID":sid,"assistantMessageID":mid,"ordinal":0,"delta":piece}),
-        );
-    }
 }
 
 pub struct Call {
@@ -1043,7 +994,7 @@ async fn run(
     sid: &str,
     mut step: Step,
     from: Option<usize>,
-    cut: &Cut,
+    live: &Arc<Live>,
 ) -> Result<Ran, Failure> {
     if step.handoff {
         return Ok(Ran::Elsewhere(from.unwrap_or_default()));
@@ -1108,6 +1059,8 @@ async fn run(
     let mut known = None;
     let mut number = from.unwrap_or_default();
     let mut too_long = None;
+    // Since the last whole reply.
+    let mut again = Reconnect::default();
     'steps: while number <= limit {
         tools.definitions.clone_from(&own);
         let offer = match (&host.mcp, builtin) {
@@ -1202,10 +1155,7 @@ async fn run(
                 step.messages.push(json!({"role":"system","content":text}));
             }
             let mid = id("msg").map_err(|_| unavailable())?;
-            *cut.now() = Under {
-                mid: mid.clone(),
-                ..Under::default()
-            };
+            live.begin(&mid, &step);
             // The files only have to be known before the tools run, not before the request.
             let begun = {
                 let (host, known) = (host.clone(), known.take());
@@ -1219,11 +1169,11 @@ async fn run(
             let turn = {
                 let slot = host.models.slots.acquire().await;
                 let _slot = slot.map_err(|_| unavailable())?;
-                let emit = preview(host, sid, &mid, cut);
+                let emit = |piece| live.hear(piece);
                 infer(host, sid, &selected, &step, &frame(Some(size)), emit).await
             };
             step.messages.truncate(said);
-            cut.now().start = begun.await.ok().flatten();
+            live.since(begun.await.ok().flatten());
             match turn {
                 Err(failure)
                     if compaction::overflowed(&failure) && settings.auto() && !recovered =>
@@ -1237,28 +1187,54 @@ async fn run(
                         return Ok(Ran::Elsewhere(number));
                     }
                 }
-                turn => break (mid, turn?),
+                Err(mut failure) if failure.1["again"].is_object() => {
+                    let trouble = failure.1["again"].take();
+                    let next = Trouble::deserialize(trouble).ok();
+                    let next = next.and_then(|trouble| trouble.wait(&mut again));
+                    let Some(next) = next else {
+                        return Err(failure);
+                    };
+                    let error = json!({"type":failure.1["_tag"],"message":failure.1["message"]});
+                    if let Some(said) = keep(host, sid, live, error.clone()).await? {
+                        let owner = sid.to_owned();
+                        let said = host.persist(move |db| {
+                            db.answer_native(&owner, said).map_err(|_| unavailable())
+                        });
+                        publish(host, sid, &mut said.await?);
+                    }
+                    let (attempt, delay) = (next.attempt, u64::from(next.delay));
+                    let at = conversation::now() + i64::from(next.delay);
+                    live.hear(Piece::Retry { attempt, at, error });
+                    tokio::time::sleep(Duration::from_millis(delay)).await;
+                    step = reread(host, sid).await?;
+                    publish(host, sid, &mut step);
+                    if step.handoff {
+                        tools.close().await.map_err(|_| unavailable())?;
+                        return Ok(Ran::Elsewhere(number));
+                    }
+                }
+                turn => {
+                    let turn = turn?;
+                    again = Reconnect::default();
+                    break (mid, turn);
+                }
             }
         };
+        live.heard(&turn.text, turn.replay, turn.usage);
         // Calls of the last step are left out, or they would need a result and one more step.
         if turn.calls.is_empty() || last {
-            let start = std::mem::take(&mut *cut.now()).start;
+            live.stop("Not run because this was the last step");
             let end = End {
-                usage: turn.usage,
-                snapshot: seen(host, start.as_deref()).await,
-                error: None,
+                snapshot: seen(host, live.start().as_deref()).await,
+                ..End::default()
             };
-            let answer = conversation::Answer {
-                mid,
-                text: turn.text,
-                end,
-            };
+            let answer = live.answer(end).ok_or_else(unavailable)?;
             if !goals::pursued(host, sid).await? {
                 tools.close().await.map_err(|_| unavailable())?;
                 return Ok(Ran::Done(Some(Box::new(answer))));
             }
             // The reviewer reads what was said, and the run goes on until the goal is met.
-            let (owner, text) = (sid.to_owned(), answer.text.clone());
+            let (owner, text) = (sid.to_owned(), answer.text());
             let said =
                 host.persist(move |db| db.answer_native(&owner, answer).map_err(|_| unavailable()));
             publish(host, sid, &mut said.await?);
@@ -1282,55 +1258,48 @@ async fn run(
         if number == limit {
             return Err(unavailable());
         }
-        let part = |call: &Call, state: Value| json!({"type":"tool","id":call.id,"name":call.name,"state":state});
-        let parts = turn.calls.iter().map(|call| {
-            let state = skipped(&call.input, "Tool execution interrupted");
-            part(call, state)
-        });
-        let parts = parts.collect();
-        {
-            let mut under = cut.now();
-            under.text.clone_from(&turn.text);
-            under.calls = Some(Calls {
-                parts,
-                replay: turn.replay,
-                usage: turn.usage,
-            });
-        }
+        live.called(&turn.calls);
         let kit = Kit {
             tools: &tools,
             offer: &offer,
             agent: &agent.id,
             inventory: inventory.as_ref(),
+            edits: Mutex::default(),
         };
+        let calls = turn.calls.iter();
+        let calls =
+            calls.map(async |call| (call, perform(host, sid, &mid, builtin, &kit, call).await));
+        let mut calls = calls.collect::<FuturesUnordered<_>>();
         let mut stopped = None;
-        for (index, call) in turn.calls.iter().enumerate() {
-            // Every call needs a result, or the provider rejects the stored history.
-            let state = match &stopped {
-                Some(_) => skipped(&call.input, "Not run because an earlier call stopped"),
-                None => match perform(host, sid, &mid, builtin, &kit, call).await {
-                    Ok(state) => state,
-                    Err(error) => {
-                        let text = match error.1["message"].as_str() {
-                            Some(text) if error.1["_tag"] == super::question::DISMISSED => text,
-                            _ => "Tool call failed or was not approved",
-                        };
-                        let state = skipped(&call.input, text);
-                        stopped = Some(error);
-                        state
+        while let Some((call, state)) = calls.next().await {
+            match state {
+                Ok(state) => live.settle(call, state),
+                Err(error) => {
+                    let text = match error.1["message"].as_str() {
+                        Some(text) if declined(&error) => text,
+                        _ => "The tool call failed",
+                    };
+                    let mut state = skipped(&call.input, text);
+                    if declined(&error) {
+                        state["error"]["type"] = json!("aborted");
                     }
-                },
-            };
-            if let Some(calls) = &mut cut.now().calls {
-                calls.parts[index] = part(call, state);
+                    live.settle(call, state);
+                    stopped = Some(error);
+                    break;
+                }
             }
         }
-        let start = cut.now().start.clone();
+        drop(calls);
+        if stopped.is_some() {
+            host.shells.settle(sid).await;
+            // Every call needs a result, or the provider rejects the stored history.
+            live.stop("Tool execution interrupted");
+        }
+        let start = live.start();
         let snapshot = seen(host, start.as_deref()).await;
         let after = snapshot.as_ref().and_then(|seen| seen["end"].as_str());
         let after = after.map(String::from);
-        let parts = cut.now().calls.as_ref().map(|calls| calls.parts.clone());
-        let parts = parts.unwrap_or_default();
+        let parts = live.parts(&turn.calls);
         let reads = builtin.map_or(vec![], |root| {
             super::builtin::reads(root, &turn.calls, &parts)
         });
@@ -1338,22 +1307,17 @@ async fn run(
         let guidance = super::guidance::current(host, sid).await?;
         let owner = sid.to_owned();
         // From here on the step is recorded even if it is stopped.
-        let done = std::mem::take(&mut *cut.now()).calls;
-        let Some(Calls { replay, usage, .. }) = done else {
-            return Err(unavailable());
+        let error = stopped.as_ref().map(|error| match declined(error) {
+            true => json!({"type":"aborted","message":"Step interrupted"}),
+            false => json!({"type":error.1["_tag"],"message":error.1["message"]}),
+        });
+        let end = End {
+            snapshot,
+            error,
+            ..End::default()
         };
-        let settled = Settled {
-            text: (!turn.text.is_empty()).then_some(turn.text),
-            parts,
-            replay,
-            notice,
-            end: End {
-                usage,
-                snapshot,
-                error: None,
-            },
-            open: stopped.is_none(),
-        };
+        let done = live.acted(notice, end, stopped.is_none());
+        let (mid, settled) = done.ok_or_else(unavailable)?;
         step = host
             .persist(move |db| {
                 db.native_tools(&owner, &mid, settled, guidance.as_ref())
@@ -1387,6 +1351,11 @@ async fn shorten(
     asked: Option<String>,
 ) -> Result<Step, Failure> {
     compaction::compact(host, sid, endpoint, step, frame, reason, asked).await?;
+    reread(host, sid).await
+}
+
+/// The conversation as it is now.
+async fn reread(host: &Shared, sid: &str) -> Result<Step, Failure> {
     let guidance = super::guidance::current(host, sid).await?;
     let owner = sid.to_owned();
     host.persist(move |db| {
@@ -1486,7 +1455,7 @@ pub async fn infer(
     endpoint: &generate::Endpoint,
     step: &Step,
     frame: &Frame<'_>,
-    emit: impl FnMut(&str),
+    mut emit: impl FnMut(Piece),
 ) -> Result<Turn, Failure> {
     let Frame { tools, prompt, .. } = *frame;
     if endpoint.claude {
@@ -1534,7 +1503,8 @@ pub async fn infer(
     }
     let port = endpoint.port.ok_or_else(unavailable)?.get();
     if endpoint.stream {
-        return local::stream_text(port, &endpoint.id, &plain(step, prompt), emit)
+        let say = |text: &str| emit(Piece::text(text));
+        return local::stream_text(port, &endpoint.id, &plain(step, prompt), say)
             .await
             .map(|(text, used)| Turn::new(Answer::Text(text), usage::local(endpoint, &used)))
             .map_err(|_| unavailable());
@@ -1552,6 +1522,8 @@ pub struct Kit<'a> {
     agent: &'a str,
     /// What programs can call, when the agent can run them.
     pub inventory: Option<&'a codemode::Inventory>,
+    /// Calls run together, but two of them must not change the same file at once.
+    edits: Mutex<()>,
 }
 
 /// The recorded state of one call. An error ends the execution.
@@ -1580,6 +1552,10 @@ pub async fn perform(
             return super::skills::execute(host, sid, mid, call).await;
         }
         if arccode_tools::NAMES.contains(&call.name.as_str()) {
+            let _alone = match call.name.as_str() {
+                "write" | "edit" | "patch" => Some(kit.edits.lock().await),
+                _ => None,
+            };
             return super::builtin::execute(host, sid, mid, root, call).await;
         }
         if call.name == super::question::NAME {
@@ -1600,8 +1576,7 @@ pub async fn perform(
             return Ok(skipped(&call.input, &reason));
         }
     }
-    let text = execute(host, sid, mid, tools, agent, call).await?;
-    Ok(json!({"status":"completed","input":call.input,"content":[{"type":"text","text":text}]}))
+    execute(host, sid, mid, tools, agent, call).await
 }
 
 /// Ask for one decision, then run one call. Denials end the execution.
@@ -1612,7 +1587,7 @@ async fn execute(
     tools: &Tools,
     agent: &str,
     call: &Call,
-) -> Result<String, Failure> {
+) -> Result<Value, Failure> {
     let Call {
         id: call_id,
         name,
@@ -1624,19 +1599,15 @@ async fn execute(
         save: &[],
         metadata: &json!({"tool":name,"input":input}),
     };
-    approve(host, sid, mid, call, &wanted)
-        .await
-        .map_err(|halt| match halt {
-            Halt::Ended(failure) => failure,
-            Halt::Refused(reason) => {
-                super::failure(StatusCode::FORBIDDEN, "PermissionDenied", &reason)
-            }
-        })?;
+    match approve(host, sid, mid, call, &wanted).await {
+        Ok(()) => {}
+        Err(Halt::Ended(failure)) => return Err(failure),
+        Err(Halt::Refused(reason)) => return Ok(skipped(input, &reason)),
+    }
     let context = json!({"sessionID":sid,"messageID":mid,"id":call_id,"agent":agent});
-    tools
-        .call(name, input, context)
-        .await
-        .map_err(|_| unavailable())
+    let text = tools.call(name, input, context).await;
+    let text = text.map_err(|_| unavailable())?;
+    Ok(json!({"status":"completed","input":input,"content":[{"type":"text","text":text}]}))
 }
 
 pub async fn wait(

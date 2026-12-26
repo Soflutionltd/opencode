@@ -93,6 +93,13 @@ async fn provider(State(log): State<Log>, headers: HeaderMap, Json(body): Json<V
     if last["content"][0]["type"] == "tool_result" {
         return reply(&[text("done")], "end_turn");
     }
+    let once = |text: &str| {
+        let log = log.lock().unwrap();
+        let asked = log
+            .iter()
+            .filter(|body| body["messages"].to_string().contains(text));
+        asked.count() == 1
+    };
     match prompt {
         "tools" => reply(
             &[
@@ -122,7 +129,7 @@ async fn provider(State(log): State<Log>, headers: HeaderMap, Json(body): Json<V
             [(header::LOCATION, "/stolen")],
         )
             .into_response(),
-        "cut" => sse(&[
+        "cut" if once("cut") => sse(&[
             json!({"type":"message_start","message":{"id":"msg_1","type":"message","role":"assistant","content":[],"model":"m","usage":{"input_tokens":1,"output_tokens":1}}}),
             json!({"type":"content_block_start","index":0,"content_block":{"type":"text","text":""}}),
             json!({"type":"content_block_delta","index":0,"delta":{"type":"text_delta","text":"partial"}}),
@@ -339,25 +346,21 @@ async fn answers_retry_throttling_and_never_expose_the_key() {
         .unwrap();
     assert_eq!(generated["data"]["text"], "hello");
 
-    for (sid, prompt) in [
-        ("ses_denied", "denied"),
-        ("ses_redirect", "redirect"),
-        ("ses_cut", "cut"),
-    ] {
+    for (sid, prompt) in [("ses_denied", "denied"), ("ses_redirect", "redirect")] {
         server.prompt(sid, prompt).await;
         let messages = server.settle(sid).await;
         let messages = messages.as_array().unwrap();
         let last = messages.last().unwrap();
         assert_eq!(last["outcome"], "failed", "{prompt}: {messages:?}");
-        // What was written before the end stays, marked as cut off.
-        if prompt == "cut" {
-            assert_eq!(messages.len(), 3);
-            assert_eq!(messages[1]["finish"], "error");
-            assert!(messages[1]["error"]["message"].is_string());
-        } else {
-            assert_eq!(messages.len(), 2, "{prompt}");
-        }
+        assert_eq!(messages.len(), 2, "{prompt}");
     }
+    // What was written before the end stays, marked as cut off, and the model is asked again.
+    server.prompt("ses_cut", "cut").await;
+    let messages = server.settle("ses_cut").await;
+    assert_eq!(messages[1]["finish"], "error", "{messages}");
+    assert!(messages[1]["error"]["message"].is_string());
+    assert_eq!(messages[2]["content"][0]["text"], "hello");
+    assert_eq!(messages[3]["outcome"], "succeeded");
     assert!(
         !STOLEN.load(Ordering::SeqCst),
         "followed a redirect with the key"
@@ -400,13 +403,29 @@ async fn parallel_calls_need_separate_approval_and_replay_signed_reasoning() {
     let server = Server::launch(&dir, port, &[&plugin]);
 
     server.prompt("ses_tools", "tools").await;
+    server.asked("ses_tools").await;
+    // The reply is there before it ends, with both calls waiting.
+    let messages = server.get("session/ses_tools/message?order=asc").await;
+    assert_eq!(messages[1]["content"][1]["text"], "Counting");
+    for (at, id) in [(2, "call_a"), (3, "call_b")] {
+        assert_eq!(messages[1]["content"][at]["id"], id);
+        assert_eq!(messages[1]["content"][at]["state"]["status"], "running");
+    }
+    assert!(messages[1]["time"]["completed"].is_null());
+    let one = messages[1]["id"].as_str().unwrap();
+    let one = server
+        .get(&format!("session/ses_tools/message/{one}"))
+        .await;
+    assert_eq!(one["content"], messages[1]["content"]);
     server.decide("ses_tools", "once").await;
     server.decide("ses_tools", "once").await;
     let messages = server.settle("ses_tools").await;
     let content = &messages[1]["content"];
-    assert_eq!(content[0]["text"], "Counting", "{messages}");
-    assert_eq!(content[1]["state"]["content"][0]["text"], "5");
-    assert_eq!(content[2]["state"]["content"][0]["text"], "2");
+    assert_eq!(content[0]["type"], "reasoning", "{messages}");
+    assert_eq!(content[0]["text"], "plan");
+    assert_eq!(content[1]["text"], "Counting");
+    assert_eq!(content[2]["state"]["content"][0]["text"], "5");
+    assert_eq!(content[3]["state"]["content"][0]["text"], "2");
     assert!(messages[1]["replay"].is_null());
     assert_eq!(messages[2]["content"][0]["text"], "done");
     {
@@ -419,12 +438,28 @@ async fn parallel_calls_need_separate_approval_and_replay_signed_reasoning() {
     }
 
     server.prompt("ses_reject", "tools").await;
+    let ended = |messages: &Value, status: &str| {
+        let calls = messages[1]["content"].as_array().unwrap().iter();
+        calls
+            .filter(|part| part["state"]["status"] == status)
+            .count()
+    };
     server.decide("ses_reject", "once").await;
+    let mut tries = 0..500;
+    while ended(
+        &server.get("session/ses_reject/message?order=asc").await,
+        "completed",
+    ) == 0
+    {
+        tries.next().expect("no call ended");
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
     server.decide("ses_reject", "reject").await;
     let messages = server.settle("ses_reject").await;
-    assert_eq!(messages[1]["content"][1]["state"]["status"], "completed");
-    assert_eq!(messages[1]["content"][2]["state"]["status"], "error");
-    assert_eq!(messages[2]["outcome"], "failed");
+    assert_eq!(ended(&messages, "completed"), 1);
+    assert_eq!(ended(&messages, "error"), 1);
+    assert_eq!(messages[2]["outcome"], "interrupted");
+    assert_eq!(messages[1]["error"]["type"], "aborted");
     drop(server);
 
     // Both results survive a restart, so the provider accepts the next prompt.
@@ -544,6 +579,17 @@ async fn scripted(State((script, log)): State<(Script, Log)>, Json(body): Json<V
                 json!({"type":"error","error":{"type":"invalid_request_error","message":input}});
             return (StatusCode::BAD_REQUEST, Json(error)).into_response();
         }
+        "together" => {
+            let calls = input.as_array().unwrap().iter().enumerate();
+            let calls = calls.map(|(index, call)| {
+                let id = format!("call_{index}");
+                (
+                    json!({"type":"tool_use","id":id,"name":call[0],"input":{}}),
+                    json!([{"type":"input_json_delta","partial_json":call[1].to_string()}]),
+                )
+            });
+            return reply(&calls.collect::<Vec<_>>(), "tool_use");
+        }
         "hang" => tokio::time::sleep(Duration::from_secs(30)).await,
         _ => {}
     }
@@ -631,7 +677,7 @@ async fn built_in_tools_ask_before_changes_and_survive_mistakes() {
     server.prompt("ses_refused", "go").await;
     server.decide("ses_refused", "reject").await;
     let messages = server.settle("ses_refused").await;
-    assert_eq!(messages[2]["outcome"], "failed", "{messages}");
+    assert_eq!(messages[2]["outcome"], "interrupted", "{messages}");
     assert!(!project.join("b.txt").exists());
 
     // Files that hold secrets and paths outside the project ask first.
@@ -1025,6 +1071,43 @@ impl Scripted {
 }
 
 #[tokio::test]
+async fn calls_of_one_reply_run_together_and_do_not_undo_each_other() {
+    let mut fixture = scripted_project().await;
+    fixture.config["interactive"]["permissions"] =
+        json!([{"action":"*","resource":"*","effect":"allow"}]);
+    let server = Server::open(&fixture.home, &fixture.config);
+    std::fs::write(fixture.project.join("a.txt"), "one two three").unwrap();
+    let edit =
+        |old: &str, new: &str| json!(["edit", {"path":"a.txt","oldString":old,"newString":new}]);
+    // Each command waits for what the other one makes.
+    let shell = |own: &str, other: &str| {
+        let line = format!("touch {own}; until [ -e {other} ]; do sleep 0.05; done; echo {own}");
+        json!(["shell", {"command":line,"timeout":10000}])
+    };
+    fixture.run(vec![(
+        "together",
+        json!([
+            edit("one", "1"),
+            shell("x", "y"),
+            edit("two", "2"),
+            shell("y", "x"),
+            edit("three", "3")
+        ]),
+    )]);
+    server.prompt("ses_together", "go").await;
+    let messages = server.settle("ses_together").await;
+    let calls = messages[1]["content"].as_array().unwrap();
+    let texts = calls.iter().map(|call| {
+        assert_eq!(call["state"]["status"], "completed", "{messages}");
+        call["state"]["content"][0]["text"].as_str().unwrap()
+    });
+    let texts = texts.collect::<Vec<_>>();
+    assert_eq!((texts[1], texts[3]), ("x\n", "y\n"));
+    let made = std::fs::read_to_string(fixture.project.join("a.txt")).unwrap();
+    assert_eq!(made, "1 2 3");
+}
+
+#[tokio::test]
 async fn what_the_user_always_allows_is_kept_and_a_refusal_can_advise() {
     let mut fixture = scripted_project().await;
     let write = |name: &str| ("write", json!({"path":name,"content":"x"}));
@@ -1093,7 +1176,7 @@ async fn what_the_user_always_allows_is_kept_and_a_refusal_can_advise() {
     let messages = server.settle("ses_advice").await;
     assert_eq!(result(&messages[1]), "Use the docs folder");
     assert_eq!(result(&messages[2]), "hi\n");
-    assert_eq!(messages[4]["outcome"], "failed", "{messages}");
+    assert_eq!(messages[4]["outcome"], "interrupted", "{messages}");
     drop(server);
     fixture.script.lock().unwrap().clear();
 

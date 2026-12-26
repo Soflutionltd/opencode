@@ -3,7 +3,7 @@
 use super::{
     Failure, Reply, Shared, failure, interactive,
     interactive::{Call, skipped},
-    invalid,
+    invalid, live,
     read::require_session,
     terminal::Scope,
     unavailable,
@@ -596,6 +596,7 @@ pub async fn execute(host: &Shared, sid: &str, mid: &str, call: &Call, request: 
         Ok(run) => run,
         Err(reason) => return skipped(&call.input, &reason),
     };
+    live::progress(&host.feed, sid, call, &json!({"shellID":run.id}));
     let mut elapsed = None;
     if !request.background {
         let limit = request.timeout.unwrap_or_default();

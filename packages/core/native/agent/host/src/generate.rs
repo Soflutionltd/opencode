@@ -156,7 +156,7 @@ impl Models {
         Ok(Self {
             entries: entries.into_iter().map(Arc::new).collect(),
             catalog,
-            slots: Semaphore::new(4),
+            slots: Semaphore::new(64),
             workers: Semaphore::new(4),
             claude: None,
         })

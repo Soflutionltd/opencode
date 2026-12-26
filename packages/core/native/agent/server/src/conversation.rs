@@ -191,21 +191,50 @@ pub(super) fn synthetic(
     Ok((recorded, body))
 }
 
+/// Records each text and thought of a reply, as clients count them.
+fn facts(
+    db: &Connection,
+    sid: &str,
+    mid: &str,
+    content: &[Value],
+    at: i64,
+) -> Result<Vec<(Recorded, Value)>> {
+    let (mut texts, mut thoughts) = (0, 0);
+    let mut noted = Vec::new();
+    for part in content {
+        let (kind, count) = match part["type"].as_str() {
+            Some("text") => ("session.text.ended", &mut texts),
+            Some("reasoning") => ("session.reasoning.ended", &mut thoughts),
+            _ => continue,
+        };
+        let mut body =
+            json!({"sessionID":sid,"assistantMessageID":mid,"ordinal":*count,"text":part["text"]});
+        if !part["native"].is_null() {
+            body["native"] = part["native"].clone();
+        }
+        *count += 1;
+        noted.push((event(db, sid, kind, at, &body)?, body));
+    }
+    Ok(noted)
+}
+
 /// Records an answer without calls. Gives what clients are told, then what the session spent.
 fn say(
     db: &Connection,
     sid: &str,
-    Answer { mid, text, end }: Answer,
+    Answer { mid, said, end }: Answer,
     at: i64,
-) -> Result<([(Recorded, Value); 2], Value)> {
+) -> Result<(Vec<(Recorded, Value)>, Value)> {
     let (agent, model) = speaker(db, sid)?;
-    let body = json!({"sessionID":sid,"assistantMessageID":mid,"ordinal":0,"text":text});
-    let recorded = event(db, sid, "session.text.ended", at, &body)?;
-    let mut row = json!({"agent":agent,"model":model,"time":{"created":at,"completed":at},"content":[{"type":"text","text":text}]});
-    end.describe(&mut row, "stop");
-    message(db, sid, &mid, "assistant", recorded.seq, at, row)?;
+    let mut noted = facts(db, sid, &mid, &said.content, at)?;
+    let seq = noted.last().map(|(recorded, _)| recorded.seq);
     let (ended, totals) = usage::step(db, sid, &mid, "stop", &end, at)?;
-    Ok(([(recorded, body), ended], totals))
+    let seq = seq.unwrap_or(ended.0.seq);
+    let mut row = json!({"agent":agent,"model":model,"time":said.times(at),"content":said.content});
+    end.describe(&mut row, "stop");
+    message(db, sid, &mid, "assistant", seq, at, row)?;
+    noted.push(ended);
+    Ok((noted, totals))
 }
 
 /// The agent and model a reply is recorded with.
@@ -286,10 +315,36 @@ pub struct Home<'a> {
     pub path: Option<&'a str>,
 }
 
+/// What a reply is made of.
+#[derive(Default)]
+pub struct Said {
+    /// Its texts, thoughts and calls, in their order.
+    pub content: Vec<Value>,
+    /// When it began, and when words began and stopped to come, as far as that is known.
+    pub time: Value,
+}
+
+impl Said {
+    pub fn text(text: &str) -> Self {
+        Self {
+            content: vec![json!({"type":"text","text":text})],
+            time: Value::Null,
+        }
+    }
+
+    fn times(&self, at: i64) -> Value {
+        let mut time = json!({"created":at});
+        for (name, own) in self.time.as_object().into_iter().flatten() {
+            time[name] = own.clone();
+        }
+        time["completed"] = json!(at);
+        time
+    }
+}
+
 /// What one tool step produced.
 pub struct Settled {
-    pub text: Option<String>,
-    pub parts: Vec<Value>,
+    pub said: Said,
     pub replay: Option<Value>,
     /// A message about what the calls read.
     pub notice: Option<Value>,
@@ -301,8 +356,16 @@ pub struct Settled {
 /// The last message of an execution.
 pub struct Answer {
     pub mid: String,
-    pub text: String,
+    pub said: Said,
     pub end: End,
+}
+
+impl Answer {
+    pub fn text(&self) -> String {
+        let parts = self.said.content.iter();
+        let texts = parts.filter(|part| part["type"] == "text");
+        texts.filter_map(|part| part["text"].as_str()).collect()
+    }
 }
 
 /// What ended with an execution, with the public form of each fact.
@@ -816,14 +879,18 @@ impl Store {
             let texts = texts.filter_map(|part| part["text"].as_str());
             let texts = texts.filter(|text| !text.trim().is_empty());
             let mut text = texts.collect::<Vec<_>>().join("\n\n");
-            let tools = parts
+            let mut tools = parts
                 .iter()
                 .filter(|part| part["type"] == "tool")
                 .collect::<Vec<_>>();
             // A reply that failed is asked for again, unless its calls ran.
             let error = &value["error"];
-            if !error.is_null() && error["type"] != "aborted" && tools.is_empty() {
+            if !error.is_null()
+                && error["type"] != "aborted"
+                && tools.iter().all(|part| part["time"]["ran"].is_null())
+            {
                 text.clear();
+                tools.clear();
             }
             if text.is_empty()
                 && tools.is_empty()
@@ -856,6 +923,9 @@ impl Store {
             step.messages.extend(tools.iter().map(|part| {
                 let mut told =
                     json!({"role":"tool","tool_call_id":part["id"],"content":result_text(part)});
+                if part["state"]["status"] == "error" {
+                    told["failed"] = json!(true);
+                }
                 let media = attached::returned(part);
                 if !media.is_empty() {
                     told["media"] = media.into();
@@ -880,14 +950,13 @@ impl Store {
         guidance: Option<&Guidance>,
     ) -> Result<Step> {
         let Settled {
-            text,
-            mut parts,
+            mut said,
             replay,
             notice,
             end,
             open,
         } = settled;
-        let returned = parts.iter_mut().flat_map(|part| {
+        let returned = said.content.iter_mut().flat_map(|part| {
             let content = part.pointer_mut("/state/content");
             let content = content.and_then(Value::as_array_mut).into_iter().flatten();
             content.filter(|item| item["type"] == "file")
@@ -895,28 +964,20 @@ impl Store {
         let kept = attached::keep(self.1.as_deref(), returned)?;
         let tx = self.0.transaction()?;
         let at = now();
-        let mut noted = Vec::new();
-        if let Some(text) = &text {
-            let body = json!({"sessionID":sid,"assistantMessageID":mid,"ordinal":0,"text":text});
-            noted.push((event(&tx, sid, "session.text.ended", at, &body)?, body));
-        }
+        let mut noted = facts(&tx, sid, mid, &said.content, at)?;
         let (agent, model) = speaker(&tx, sid)?;
         let mut seq = None;
-        for part in &mut parts {
-            let recorded = event(
-                &tx,
-                sid,
-                "session.tool.completed",
-                at,
-                &json!({"id":mid,"part":part}),
-            )?;
-            part["time"] = json!({"created":at,"completed":at});
+        let calls = said.content.iter_mut();
+        for part in calls.filter(|part| part["type"] == "tool") {
+            if part["time"].is_null() {
+                part["time"] = json!({"created":at,"completed":at});
+            }
+            let body = json!({"id":mid,"part":part});
+            let recorded = event(&tx, sid, "session.tool.completed", at, &body)?;
             seq = Some(recorded.seq);
         }
-        if let Some(text) = text {
-            parts.insert(0, json!({"type":"text","text":text}));
-        }
-        let mut body = json!({"agent":agent,"model":model,"time":{"created":at,"completed":at},"content":parts});
+        let mut body =
+            json!({"agent":agent,"model":model,"time":said.times(at),"content":said.content});
         end.describe(&mut body, "tool-calls");
         if let Some(native) = replay {
             body["replay"] = native;
@@ -986,7 +1047,7 @@ impl Store {
         let (noted, spent) = say(&tx, sid, answer, now())?;
         tx.commit()?;
         Ok(Step {
-            noted: noted.into(),
+            noted,
             spent: Some(spent),
             ..Step::default()
         })
@@ -1068,7 +1129,7 @@ mod tests {
                 "succeeded",
                 Some(Answer {
                     mid: id("msg").unwrap(),
-                    text: "ok".into(),
+                    said: Said::text("ok"),
                     end: End {
                         usage: Usage {
                             cost: 0.5,

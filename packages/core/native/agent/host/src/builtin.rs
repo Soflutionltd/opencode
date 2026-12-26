@@ -263,7 +263,7 @@ pub async fn approve(
         Answer::Declined => Err(super::failure(
             StatusCode::FORBIDDEN,
             "PermissionDenied",
-            "Tool not approved",
+            "The user declined this tool call",
         )
         .into()),
     }

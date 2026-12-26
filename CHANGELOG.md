@@ -2,6 +2,10 @@
 
 Release notes for OpenCode V2, newest first.
 
+## Soflution Desktop 0.0.99 (2026-12-26)
+
+- The Rust service shows each reply as it is made, with its thoughts, the calls being written and those that run. Independent calls run together, a dropped connection is retried without losing the conversation, and refusing an action stops the work instead of reporting an error. The installed app still uses the main server.
+
 ## Soflution Desktop 0.0.98 (2026-12-26)
 
 - The Rust service can run programs that chain tool calls, searches and web requests, each call with its own approval. MCP servers are reached this way unless their configuration says otherwise. The installed app still uses the main server.

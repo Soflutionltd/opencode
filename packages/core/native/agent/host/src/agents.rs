@@ -8,6 +8,7 @@ use super::{
     edits::{Effect, Rule},
     failure,
     interactive::{self, Call, StateMap, skipped},
+    live,
     terminal::Scope,
     unavailable,
 };
@@ -373,6 +374,8 @@ async fn start(host: &Shared, sid: &str, mid: &str, call: &Call) -> Result<Strin
             spawn(host, fresh()?, &parent, &agent, title, model).await?
         }
     };
+    let about = json!({"sessionID":child,"status":"running"});
+    live::progress(&host.feed, sid, call, &about);
     begin(host, child.clone(), json!({"text":text})).await?;
     Ok(child)
 }
