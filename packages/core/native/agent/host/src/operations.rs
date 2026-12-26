@@ -175,6 +175,7 @@ async fn clear(
             held.insert(kin.id.clone());
             // The conversation this one worked for goes on, and is told.
             rest &= state.silence(&kin.id, kin.id != sid);
+            rest &= !host.works.leave(&kin.id);
             for host in &hosts {
                 rest &= !host.shells.leave(&kin.id);
             }

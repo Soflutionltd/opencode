@@ -377,8 +377,8 @@ this service puts in a new session, the answers are the same.
 
 ### Background work
 
-`GET /api/experimental/job` lists what runs in the background: commands, and conversations started by another one.
-`sessionID`, `descendants`, `kind` and `status` choose among them. They leave the list when they end, as their
+`GET /api/experimental/job` lists what runs in the background: commands, and conversations started by another one,
+and images and videos being made. `sessionID`, `descendants`, `kind` and `status` choose among them. They leave the list when they end, as their
 result is then a message, so only `running` ones are found. `experimental.job.updated` tells when one begins and
 ends. `POST /api/experimental/job/{id}/cancel` stops one. The conversation it worked for is told and goes on, unless
 `quiet=true`. The main server's `cancel` tool, part of its unfinished `full_codemode`, is not offered to models.
@@ -429,9 +429,30 @@ It only sends requests to the server, and it ends with the call or when the conv
 
 Differences: what a program gets is sorted by field name, `read` and `shell` called from a program give
 their text instead of an object, `using` declarations and `Intl` are missing, and a few things the main
-server refuses work (`globalThis`, `in`, private members). `opencode://` addresses, `generate_image`,
-`generate_video`, `classify`, `cd` and the session tools are not there yet. The calls are shown while the
+server refuses work (`globalThis`, `in`, private members). `opencode://` addresses,
+`cd` and the session tools are not there yet. The calls are shown while the
 program runs, at most every 100 ms.
+
+### Images, videos and classification
+
+With a catalog, models get `classify`, `generate_image` and `generate_video` as soon as an account opens a model
+that can do it. Programs call them. Agents that cannot run programs get them as direct tools. They describe
+themselves, ask for approval and answer as those of the main server.
+
+- `classify` answers yes or no, picks from a list or gives a score, with probabilities and without an approval.
+- Images and videos are made beside the conversation, which is told when the file is there. The approval names the
+  model. A given path also goes through the `external_directory` and `edit` rules, once more just before the file is
+  written, and only the file that was named is replaced. Without a path, files go to the temporary folder.
+- A video is asked for once, and an image is only asked for again while the provider has not begun it, as both are
+  paid for. After a restart the service goes on waiting for a video, and says that an image was lost.
+- `experimental.image_generate` and `experimental.video_generate` turn one off (`false`) or choose its model
+  (`{ "model": "provider/model", "duration": 5 }`, the length for videos only).
+
+`GET /api/model?types=image&types=video&types=decision` lists these models. Unlike elsewhere, the message of a
+provider is given to the model, because it says which size or length is refused. The key is removed from it, and
+account problems are only named. The same 37 programs on both servers gave the same files and notices, and the same
+requests apart from the header that names the conversation, which this service sends to OpenCode here too.
+Transcription, speech and music are not there.
 
 ### Servers run by applications
 
@@ -872,10 +893,13 @@ main server ships a snapshot for that case, this one does not yet.
 Only models reached through OpenAI Responses, Anthropic, Google or OpenAI
 compatible APIs at a complete HTTPS address are kept. Providers with their own
 request code (OpenRouter, Amazon Bedrock, Azure, Vertex, Mistral and others),
-GitHub Copilot, free models without an account, speeds and modes such as
-`-fast`, promotions, reasoning variants and the list ChatGPT
+GitHub Copilot, speeds and modes such as `-fast`, promotions, reasoning variants and the list ChatGPT
 returns for one account are not supported yet. `catalog.port` replaces
 models.dev with a loopback port, for fixtures.
+
+The free models of OpenCode need no account. Only those whose every price is zero are listed: the main server also
+shows its paid image and video models as free, and they fail. A new conversation prefers a model of an account to a
+free one. `OPENCODE_DISABLE_FREE_MODELS=1` hides them.
 
 ### Live events and terminals
 

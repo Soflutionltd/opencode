@@ -222,7 +222,13 @@ async fn blocking<T: Send + 'static>(
         .map_err(|_| unavailable())
 }
 
-async fn ask_for(host: &Shared, sid: &str, mid: &str, call: &Call, ask: &Ask) -> Result<(), Halt> {
+pub async fn ask_for(
+    host: &Shared,
+    sid: &str,
+    mid: &str,
+    call: &Call,
+    ask: &Ask,
+) -> Result<(), Halt> {
     let wanted = Wanted {
         action: ask.action,
         resources: &ask.resources,

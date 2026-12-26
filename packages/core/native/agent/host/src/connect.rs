@@ -9,6 +9,7 @@ use super::{
     mcp::oauth::{self, Target},
     policies::{Action, BLOCKED},
     remote::Remote,
+    studio::Maker,
     terminal::Scope,
     unavailable,
 };
@@ -32,6 +33,7 @@ use tokio::{
     task::{AbortHandle, JoinSet},
 };
 
+const OPENCODE: &str = "opencode";
 const EXPIRED: &str = "This sign-in has expired or was revoked. Connect again.";
 /// How long a browser sign-in may take, and how long its result can be read.
 const LIFETIME: i64 = 10 * 60 * 1000;
@@ -883,11 +885,50 @@ pub struct Access {
     pub session: Option<String>,
 }
 
+impl Access {
+    /// What goes with each request besides the key.
+    pub fn headers(&self, provider: &str) -> Vec<(&'static str, String)> {
+        let mut headers = Vec::new();
+        // ChatGPT finds its prompt cache with these, as with its own client.
+        let named: &[&str] = match &self.plan {
+            // It serves nobody who does not say which conversation asks.
+            None if provider.starts_with(OPENCODE) => {
+                headers.push(("x-opencode-client", "arccode".into()));
+                &["x-opencode-session"]
+            }
+            None => &[],
+            Some(Plan::Sharing) => &["session-id", "thread-id", "x-client-request-id"],
+            Some(Plan::Codex(workspace)) => {
+                headers.push(("originator", OPENCODE.into()));
+                let workspace = workspace.clone();
+                headers.extend(workspace.map(|own| ("chatgpt-account-id", own)));
+                &["session-id"]
+            }
+        };
+        let session = self.session.iter();
+        let named = session.flat_map(|sid| named.iter().map(move |name| (*name, sid.clone())));
+        headers.extend(named);
+        headers
+    }
+}
+
 pub async fn access(
     host: &Shared,
     endpoint: &Endpoint,
     remote: &Remote,
     session: Option<&str>,
+) -> Result<Access, Failure> {
+    let free = endpoint.catalog.as_ref().is_some_and(|own| own.free);
+    enter(host, &endpoint.provider, remote, session, free).await
+}
+
+/// The same for any model. A free one of OpenCode needs no account.
+pub async fn enter(
+    host: &Shared,
+    provider: &str,
+    remote: &Remote,
+    session: Option<&str>,
+    free: bool,
 ) -> Result<Access, Failure> {
     let ready = |key: &str, plan| Access {
         key: Secret::new(key),
@@ -897,7 +938,7 @@ pub async fn access(
     let fail = |message: &str| {
         Failure(
             StatusCode::BAD_GATEWAY,
-            json!({"_tag":"ProviderRequestError","providerID":endpoint.provider,"reason":"authentication","message":message}),
+            json!({"_tag":"ProviderRequestError","providerID":provider,"reason":"authentication","message":message}),
         )
     };
     let Some(integration) = &remote.integration else {
@@ -917,6 +958,7 @@ pub async fn access(
             .variables(integration)
             .iter()
             .find_map(|name| set(name))
+            .or_else(|| (free && given(integration)).then(|| "public".into()))
             .map(|key| ready(&key, None))
             .ok_or_else(|| {
                 fail(&format!(
@@ -1012,53 +1054,116 @@ async fn renew(host: Shared, key: String) -> Result<Result<Value, String>, Failu
     Ok(Ok(value))
 }
 
+/// Whether a provider gives models to those without an account.
+fn given(integration: &str) -> bool {
+    let off = std::env::var("OPENCODE_DISABLE_FREE_MODELS").unwrap_or_default();
+    integration == OPENCODE && !matches!(off.to_lowercase().as_str(), "1" | "true")
+}
+
+/// What the accounts of the user open.
+struct Opened {
+    connected: BTreeSet<String>,
+    /// Whether OpenCode's free models are used without an account.
+    free: bool,
+    /// The kind of ChatGPT account, and what it opens when that is known.
+    plan: Option<(Method, Option<BTreeSet<String>>)>,
+}
+
+impl Opened {
+    async fn read(host: &Host) -> Result<Self, Failure> {
+        let saved = saved(host).await?;
+        let active = |id: &str| saved.iter().rfind(|item| item.integration == id);
+        let mut free = false;
+        let mut connected = BTreeSet::new();
+        for id in offered(host).into_keys() {
+            let account = active(&id);
+            if host
+                .setup
+                .policies
+                .integration(&id, account.map(|item| &item.value))
+            {
+                continue;
+            }
+            let open = match account {
+                Some(item) => usable(&item.value),
+                None => host.variables(&id).iter().any(|name| set(name).is_some()),
+            };
+            if open {
+                connected.insert(id);
+            } else if account.is_none() && given(&id) {
+                free = true;
+            }
+        }
+        // A ChatGPT account opens some of OpenAI's models. An empty list is a mistake, not a refusal.
+        let listed = host.models.catalog.current();
+        let plan = active("openai").and_then(|item| Method::of(&item.value));
+        let plan = plan.map(|method| {
+            let list = match method {
+                Method::Sharing => "openai-chatgpt",
+                _ => "openai-codex",
+            };
+            let list = listed.plans.get(list).filter(|models| !models.is_empty());
+            (method, list.cloned())
+        });
+        Ok(Self {
+            connected,
+            free,
+            plan,
+        })
+    }
+
+    fn has(&self, integration: &str, free: bool) -> bool {
+        self.connected.contains(integration) || (free && self.free && integration == OPENCODE)
+    }
+}
+
 /// Models that can answer now: those without an account of their own, and those connected.
 pub async fn ready(host: &Host) -> Result<Vec<Arc<Endpoint>>, Failure> {
     let mut entries = host.models.all(&host.setup.policies);
-    let offered = offered(host);
-    if offered.is_empty() {
+    if offered(host).is_empty() {
         return Ok(entries);
     }
-    let saved = saved(host).await?;
-    let active = |id: &str| saved.iter().rfind(|item| item.integration == id);
-    let connected = offered
-        .into_keys()
-        .filter(|id| {
-            let value = active(id).map(|item| &item.value);
-            !host.setup.policies.integration(id, value)
-        })
-        .filter(|id| {
-            active(id).map_or_else(
-                || host.variables(id).iter().any(|name| set(name).is_some()),
-                |item| usable(&item.value),
-            )
-        })
-        .collect::<BTreeSet<_>>();
-    // A ChatGPT account opens some of OpenAI's models. An empty list is a mistake, not a refusal.
-    let listed = host.models.catalog.current();
-    let plan = active("openai").and_then(|item| Method::of(&item.value));
-    let plan = plan.and_then(|method| {
-        let list = match method {
-            Method::Sharing => "openai-chatgpt",
-            _ => "openai-codex",
-        };
-        listed.plans.get(list).filter(|models| !models.is_empty())
-    });
+    let opened = Opened::read(host).await?;
+    let plan = opened.plan.as_ref().and_then(|(_, list)| list.as_ref());
     let configured = host.models.configured(&host.setup.policies).len();
     let mut position = 0;
     entries.retain(|entry| {
         position += 1;
         if entry.claude {
-            return connected.contains(claude::ID);
+            return opened.connected.contains(claude::ID);
         }
         let remote = entry.remote.as_ref();
         let account = remote.and_then(|remote| remote.integration.as_deref());
         let allowed = position <= configured
             || account != Some("openai")
             || plan.is_none_or(|models| models.contains(&entry.id));
-        allowed && account.is_none_or(|id| connected.contains(id))
+        let free = entry.catalog.as_ref().is_some_and(|own| own.free);
+        allowed && account.is_none_or(|id| opened.has(id, free))
     });
     Ok(entries)
+}
+
+/// Those that make images and videos or sort content, that can be used now. Newest first.
+pub async fn makers(host: &Host) -> Result<Vec<Arc<Maker>>, Failure> {
+    let listed = host.models.catalog.current();
+    if listed.makers.is_empty() {
+        return Ok(vec![]);
+    }
+    let opened = Opened::read(host).await?;
+    let usable = |own: &&Arc<Maker>| {
+        let plan = match &opened.plan {
+            Some((method, list)) if own.provider == "openai" => match (list, method) {
+                (Some(list), _) => list.contains(&own.id),
+                // What Codex draws with.
+                (None, Method::Sharing) => false,
+                (None, _) => own.id == "gpt-image-2",
+            },
+            _ => true,
+        };
+        plan && opened.has(&own.provider, own.free)
+            && !host.setup.policies.denies(Action::Provider, &own.provider)
+    };
+    Ok(listed.makers.iter().filter(usable).cloned().collect())
 }
 
 /// The model of a new conversation when none is chosen.
@@ -1095,5 +1200,8 @@ pub async fn usual(host: &Host) -> Result<Option<Arc<Endpoint>>, Failure> {
         };
         ready.iter().find(same)
     });
-    Ok(recent.or(ready.first()).cloned())
+    // What the user pays for comes before what is given away.
+    let paid = |entry: &&Arc<Endpoint>| !entry.catalog.as_ref().is_some_and(|own| own.free);
+    let first = ready.iter().find(paid).or(ready.first());
+    Ok(recent.or(first).cloned())
 }

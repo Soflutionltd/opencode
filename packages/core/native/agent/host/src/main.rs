@@ -52,6 +52,7 @@ mod service;
 mod shell;
 mod skills;
 mod snapshots;
+mod studio;
 mod terminal;
 mod titles;
 mod transcripts;
@@ -111,6 +112,7 @@ struct Host {
     mcp: Option<Arc<mcp::Servers>>,
     shells: Arc<shell::Shells>,
     timers: Arc<automations::Timers>,
+    works: Arc<studio::Works>,
     browsers: Arc<browser::Browsers>,
     snapshots: Arc<snapshots::Snapshots>,
     /// Of its files, for searches.
@@ -947,6 +949,7 @@ async fn run() -> Result<(), &'static str> {
         mcp,
         shells: Arc::new(shell::Shells::new(outputs.join(&project))),
         timers: Default::default(),
+        works: Default::default(),
         browsers: Arc::new(browser::Browsers::new(start.data_dir.join("browser"))),
         project,
         snapshots: Arc::new(snapshots),
@@ -1006,6 +1009,7 @@ async fn run() -> Result<(), &'static str> {
     }
     if live && !inspect {
         following.push(tokio::spawn(automations::follow(host.clone())));
+        following.push(tokio::spawn(studio::recover(host.clone())));
     }
     if let Some(claude) = host.models.claude.as_ref().filter(|_| !inspect) {
         claude.begin(&host).await;
@@ -1062,6 +1066,7 @@ async fn run() -> Result<(), &'static str> {
         task.abort();
         let _ = task.await;
     }
+    host.works.stop().await;
     host.accounts.stop().await;
     if let Some(claude) = &host.models.claude {
         claude.stop().await;

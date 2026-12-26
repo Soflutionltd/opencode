@@ -4549,3 +4549,208 @@ async fn decisions_of_the_user_are_told_to_the_other_conversations_of_the_folder
     let kept = server.settle("ses_fourth").await;
     assert!(kept[0]["metadata"].is_null());
 }
+
+const PNG: &str = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==";
+
+/// OpenCode with models that cost nothing, one that does, and what they make.
+async fn makers() -> (u16, Log, Arc<AtomicBool>, tokio::task::JoinHandle<()>) {
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let base = format!("http://127.0.0.1:{port}/v1");
+    let model = |id: &str, kind: &str, sdk: &str, price: u32| {
+        json!({"id":id,"type":kind,"name":id,"release_date":"2026-09-15","modalities":{"input":["text"],"output":[kind]},
+            "capabilities":{"tools":{"supported":false}},"limit":{"context":0,"output":0},
+            "cost":{"text":{"input":{"price":0},"output":{"price":0}},"image":{"output":{"price":price}}},
+            "api":{"main":{"base_url":base,"sdk":{"opencodeai":format!("@opencode/ai/providers/{sdk}")}}}})
+    };
+    let catalog = json!({"opencode":{"id":"opencode","name":"OpenCode","env":["OPENCODE_API_KEY"],"models":{
+        "sorter":model("sorter","decision","opencode/decisions",0),
+        "painter":model("painter","image","openai-compatible/images",0),
+        "gold":model("gold","image","openai-compatible/images",9),
+        "camera":model("camera","video","openrouter/videos",0)}}});
+    let log = Log::default();
+    let ready = Arc::new(AtomicBool::new(false));
+    let (seen, done) = (log.clone(), ready.clone());
+    let answer = move |uri: Uri, headers: HeaderMap, body: String| {
+        let (seen, done, catalog, base) =
+            (seen.clone(), done.clone(), catalog.clone(), base.clone());
+        async move {
+            let path = uri.path().to_owned();
+            if path.ends_with("api.json") {
+                return Json(catalog).into_response();
+            }
+            let body = serde_json::from_str::<Value>(&body).unwrap_or_default();
+            let key = headers
+                .get("authorization")
+                .map(|own| own.to_str().unwrap().to_owned());
+            seen.lock()
+                .unwrap()
+                .push(json!({"path":path,"key":key,"body":body}));
+            if body.to_string().contains("refuse") {
+                let error = json!({"error":{"message":"public does not take this size"}});
+                return (StatusCode::BAD_REQUEST, Json(error)).into_response();
+            }
+            if body.to_string().contains("forever") {
+                std::future::pending::<()>().await;
+            }
+            match path.as_str() {
+                "/v1/systemone" => Json(json!({"model":"sorter","answers":{"bug":{"type":"noul","noul":0.9}}})).into_response(),
+                "/v1/images/generations" => Json(json!({"created":1,"data":[{"b64_json":PNG}]})).into_response(),
+                "/v1/videos" => Json(json!({"id":"film-1","status":"pending"})).into_response(),
+                "/v1/videos/film-1" if done.load(Ordering::SeqCst) => {
+                    Json(json!({"id":"film-1","status":"completed","unsigned_urls":[format!("{base}/film.mp4")]})).into_response()
+                }
+                "/v1/videos/film-1" => Json(json!({"id":"film-1","status":"in_progress"})).into_response(),
+                "/v1/film.mp4" => ([(header::CONTENT_TYPE, "video/mp4")], "the film").into_response(),
+                _ => StatusCode::NOT_FOUND.into_response(),
+            }
+        }
+    };
+    let app = Router::new().fallback(answer);
+    let task = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+    (port, log, ready, task)
+}
+
+#[tokio::test]
+async fn images_and_videos_are_made_beside_the_conversation() {
+    let mut fixture = scripted_project().await;
+    let (port, log, ready, task) = makers().await;
+    let settings = fixture.home.join("settings");
+    std::fs::create_dir(&settings).unwrap();
+    let options = |more: Value| {
+        let options = json!({"snapshot":false,"permissions":[
+            {"action":"*","resource":"*","effect":"allow"},{"action":"execute","resource":"*","effect":"deny"},
+            {"action":"edit","resource":"secret/*","effect":"deny"}],"experimental":more});
+        std::fs::write(settings.join("opencode.json"), options.to_string()).unwrap();
+    };
+    options(json!({}));
+    fixture.config["catalog"] = json!({"port":port});
+    fixture.config["interactive"]["config"] = json!({"directory":settings});
+    let server = Server::open(&fixture.home, &fixture.config);
+    // Only what is given away can be used without an account.
+    let types = "model?types=image&types=video&types=decision";
+    let mut found = Value::Null;
+    for _ in 0..500 {
+        found = server.get(types).await;
+        if found[0].is_object() {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    let names = |found: &Value| {
+        let own = found.as_array().unwrap().iter();
+        let mut own = own
+            .map(|own| own["id"].as_str().unwrap().to_owned())
+            .collect::<Vec<_>>();
+        own.sort();
+        own
+    };
+    assert_eq!(names(&found), ["camera", "painter", "sorter"]);
+    let providers = server.get("provider").await.to_string();
+    assert!(providers.contains("\"OpenCode\""), "{providers}");
+
+    let question = json!({"type":"predicate","name":"bug","instructions":"It is a bug."});
+    fixture.run(vec![
+        (
+            "classify",
+            json!({"input":"It crashes","questions":[question]}),
+        ),
+        (
+            "generate_image",
+            json!({"prompt":"a cat","path":"art/cat.jpg","aspect":"1:1"}),
+        ),
+        (
+            "generate_image",
+            json!({"prompt":"a cat","path":"secret/cat.png"}),
+        ),
+        (
+            "generate_image",
+            json!({"prompt":"a cat","model":"opencode/gold"}),
+        ),
+        ("generate_video", json!({"prompt":"refuse"})),
+        (
+            "generate_video",
+            json!({"prompt":"a film","path":"film.mp4"}),
+        ),
+        (
+            "generate_image",
+            json!({"prompt":"forever","path":"never.png"}),
+        ),
+    ]);
+    server.prompt("ses_art", "make things").await;
+    let told = async |server: &Server, text: &str| {
+        for _ in 0..1500 {
+            let messages = server.settle("ses_art").await;
+            if messages.to_string().contains(text) {
+                return messages;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        panic!("{text}: {}", server.settle("ses_art").await);
+    };
+    let messages = told(&server, "Saved image").await;
+    let calls = messages
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|own| own["type"] == "assistant");
+    let calls = calls.flat_map(|own| own["content"].as_array().unwrap());
+    let calls = calls
+        .filter(|part| part["type"] == "tool")
+        .collect::<Vec<_>>();
+    assert_eq!(calls[0]["state"]["content"][0]["text"], "bug: true 0.9");
+    assert_eq!(calls[0]["state"]["metadata"]["model"], "opencode/sorter");
+    let text = |at: usize| calls[at]["state"].to_string();
+    assert!(text(1).contains("started in the background with opencode/painter"));
+    assert_eq!(calls[2]["state"]["status"], "error", "{}", text(2));
+    assert!(text(3).contains("is not an available image model"));
+    // Why it was refused is told, without the key.
+    assert!(
+        text(4).contains("[key] does not take this size"),
+        "{}",
+        text(4)
+    );
+    assert!(text(5).contains("Video job"));
+    let saved = std::fs::read(fixture.project.join("art/cat.png")).unwrap();
+    assert!(saved.starts_with(b"\x89PNG"));
+    assert!(!fixture.project.join("secret").exists());
+    let jobs = async |server: &Server| {
+        let jobs = server.get("experimental/job").await;
+        let own = jobs.as_array().unwrap().iter();
+        let mut own = own
+            .map(|own| own["title"].as_str().unwrap().to_owned())
+            .collect::<Vec<_>>();
+        own.sort();
+        own
+    };
+    assert_eq!(jobs(&server).await, ["a film", "forever"]);
+    let sent = log.lock().unwrap().clone();
+    assert!(sent.iter().all(|own| own["key"] == "Bearer public"));
+    drop(server);
+
+    // The next start still waits for the video. The image was lost with its request.
+    ready.store(true, Ordering::SeqCst);
+    let server = Server::open(&fixture.home, &fixture.config);
+    let messages = told(&server, "Saved video").await.to_string();
+    assert!(messages.contains("was cancelled because the server restarted"));
+    let film = std::fs::read_to_string(fixture.project.join("film.mp4"));
+    assert_eq!(film.unwrap(), "the film");
+    assert!(jobs(&server).await.is_empty());
+    let sent = log.lock().unwrap().clone();
+    let films = sent.iter().filter(|own| own["body"]["prompt"] == "a film");
+    assert_eq!(films.count(), 1);
+    drop(server);
+
+    // Nothing is told twice, and what is turned off is not offered.
+    options(json!({"image_generate":false}));
+    let server = Server::open(&fixture.home, &fixture.config);
+    fixture.run(vec![("generate_image", json!({"prompt":"a cat"}))]);
+    server.prompt("ses_off", "make an image").await;
+    let messages = server.settle("ses_off").await;
+    let state = &messages[1]["content"][0]["state"];
+    assert_eq!(state["status"], "error", "{messages}");
+    let messages = server.settle("ses_art").await.to_string();
+    assert_eq!(messages.matches("Saved video").count(), 1);
+    drop(server);
+    task.abort();
+}

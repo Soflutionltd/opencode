@@ -13,7 +13,7 @@ use super::{
     read,
     recall::{self, Beside},
     remote::Trouble,
-    titles, unavailable, usage,
+    studio, titles, unavailable, usage,
 };
 use arccode_agent_engine::provider::Reconnect;
 use arccode_agent_runtime::local::{self, Answer};
@@ -1088,8 +1088,10 @@ async fn run(
             tools.definitions.extend(offer.definitions(false));
         } else {
             let access = super::access::access(host, sid).await?;
+            let kinds = studio::offered(host).await?;
             if !access.closed(codemode::NAME)? {
-                inventory = Some(codemode::Inventory::gather(host, &access, &offer)?);
+                let own = codemode::Inventory::gather(host, &access, &offer, &kinds)?;
+                inventory = Some(own);
                 let direct = |tool: &Value| {
                     let name = tool["function"]["name"].as_str().unwrap_or_default();
                     !super::automations::named(name) && !super::peers::named(name)
@@ -1097,6 +1099,9 @@ async fn run(
                 tools.definitions.retain(direct);
             }
             let coded = inventory.is_some();
+            if !coded {
+                tools.definitions.extend(studio::definitions(&kinds));
+            }
             if access.browser && !coded {
                 tools
                     .definitions
@@ -1596,7 +1601,13 @@ pub async fn perform(
         if super::peers::named(&call.name) {
             return super::peers::execute(host, sid, mid, call).await;
         }
-        if super::browser::tools::named(&call.name) && tools.has(&call.name) {
+        // These come and go, so one that is not offered now is unknown.
+        let mut offered = tools.definitions.iter();
+        let offered = offered.any(|tool| tool["function"]["name"] == *call.name);
+        if studio::named(&call.name) && offered {
+            return studio::execute(host, sid, mid, call).await;
+        }
+        if super::browser::tools::named(&call.name) && offered {
             return super::browser::tools::execute(host, sid, mid, call).await;
         }
         if call.name == super::agents::NAME {
@@ -1730,6 +1741,7 @@ mod tests {
             mcp: None,
             access: Default::default(),
             timers: Default::default(),
+            works: Default::default(),
             browsers: Default::default(),
             shells: Default::default(),
             snapshots: Default::default(),

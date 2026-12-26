@@ -30,6 +30,9 @@ pub struct Catalog {
     pub(super) cost: Vec<Value>,
     #[serde(skip, default = "yes")]
     pub(super) tools: bool,
+    /// Whether it costs nothing.
+    #[serde(skip)]
+    pub(super) free: bool,
 }
 
 impl Catalog {
@@ -53,6 +56,7 @@ impl Catalog {
             status: hidden.then(|| "deprecated".into()),
             cost,
             tools: true,
+            free: false,
         }
     }
 
@@ -104,16 +108,9 @@ impl From<super::catalog::Model> for Catalog {
             status: Some(model.status),
             cost: model.cost,
             tools: model.tools,
+            free: model.free,
         }
     }
-}
-
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct Filter {
-    #[serde(rename = "location[directory]")]
-    directory: Option<std::path::PathBuf>,
-    types: Option<String>,
 }
 
 pub fn model(host: &Shared, entry: &super::generate::Endpoint) -> Result<Value, super::Failure> {
@@ -151,19 +148,31 @@ pub fn model(host: &Shared, entry: &super::generate::Endpoint) -> Result<Value, 
     Ok(info)
 }
 
-pub async fn models(State(host): State<Shared>, Query(filter): Query<Filter>) -> Reply {
-    let host = host.at(filter.directory.as_deref()).await?;
-    let entries = super::connect::ready(&host)
-        .await?
-        .into_iter()
-        .filter(|_| {
-            filter
-                .types
-                .as_deref()
-                .is_none_or(|kinds| kinds.split(',').any(|kind| kind == "chat"))
-        })
-        .map(|entry| model(&host, &entry))
-        .collect::<Result<Vec<_>, _>>()?;
+/// A client asks for several types by repeating the field.
+pub async fn models(
+    State(host): State<Shared>,
+    Query(filter): Query<Vec<(String, String)>>,
+) -> Reply {
+    let mut directory = None;
+    let mut kinds = Vec::new();
+    for (name, value) in &filter {
+        match name.as_str() {
+            "location[directory]" => directory = Some(std::path::Path::new(value)),
+            "types" => kinds.extend(value.split(',')),
+            _ => return Err(super::invalid()),
+        }
+    }
+    let host = host.at(directory).await?;
+    let wants = |name: &str| kinds.contains(&name) || (kinds.is_empty() && name == "chat");
+    let mut entries = Vec::new();
+    if wants("chat") {
+        for entry in super::connect::ready(&host).await? {
+            entries.push(model(&host, &entry)?);
+        }
+    }
+    let makers = super::connect::makers(&host).await?.into_iter();
+    let makers = makers.filter(|own| wants(own.kind.name()));
+    entries.extend(makers.map(|own| own.describe()));
     Ok(Json(json!({"location":host.location(),"data":entries})))
 }
 

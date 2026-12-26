@@ -479,7 +479,8 @@ pub async fn current(host: &Shared, sid: &str) -> Result<Option<Guidance>, Failu
                 .as_ref()
                 .map(|servers| servers.offer(&codemode::taken()));
             let offer = offer.unwrap_or_default();
-            Some(codemode::Inventory::gather(host, access, &offer)?)
+            let kinds = super::studio::offered(host).await?;
+            Some(codemode::Inventory::gather(host, access, &offer, &kinds)?)
         }
         _ => None,
     };

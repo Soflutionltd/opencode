@@ -34,6 +34,7 @@ pub mod titles;
 pub mod transcripts;
 pub mod transfer;
 pub mod usage;
+mod works;
 pub mod worktrees;
 
 use rusqlite::{Connection, OpenFlags, Result};

@@ -536,6 +536,21 @@ pub async fn report(
             running.push(format!("- shell ({key}{place}): {}", line(&command)));
         }
     }
+    for job in host.works.jobs() {
+        let field = |key: &str| job[key].as_str().unwrap_or_default();
+        let owner = field("sessionID");
+        if family.iter().any(|kin| kin.id == owner) {
+            let place = if owner == sid {
+                String::new()
+            } else {
+                format!(", in {owner}")
+            };
+            running.push(match field("kind") {
+                "image" => format!("- image ({}{place}): {}", field("model"), field("path")),
+                _ => format!("- video ({}{place})", field("path")),
+            });
+        }
+    }
     for kin in family.iter().skip(1).filter(|kin| state.runs(&kin.id)) {
         running.push(format!(
             "- subagent ({}, sessionID: {}): {}",

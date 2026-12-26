@@ -11,7 +11,7 @@ use super::{
     codemode::Item,
     edits, files,
     interactive::{self, Call, skipped},
-    unavailable,
+    studio, unavailable,
 };
 use arccode_server::{Store, conversation::id, peers::INBOX};
 use axum::http::StatusCode;
@@ -340,7 +340,7 @@ impl Caller {
     }
 }
 
-async fn row(host: &Shared, sid: &str) -> Result<Value, Failure> {
+pub async fn row(host: &Shared, sid: &str) -> Result<Value, Failure> {
     let sid = sid.to_owned();
     let found = host.persist(move |db| {
         let row = db.session(&sid).map_err(|_| unavailable())?;
@@ -806,6 +806,7 @@ async fn stop(host: &Shared, sid: &str, owner: &str) -> Result<(), Failure> {
         let family = host.persist(move |db| family(db, &from, &top)).await?;
         let mut rest = true;
         for own in &family {
+            rest &= !host.works.leave(own);
             for host in &hosts {
                 rest &= !host.shells.leave(own);
             }
@@ -872,61 +873,65 @@ async fn models(host: &Shared, sid: &str, call: &Call) -> Result<Value, Halt> {
     let query = input.query.unwrap_or_default().to_lowercase();
     let terms = query.split_whitespace().collect::<Vec<_>>();
     let mut found = Vec::new();
-    // Only those that chat are known here.
-    if input.kind.is_none_or(|kind| kind == "chat") {
+    let mut check = |provider: &str, id: &str, variants: Vec<String>, model: Value| {
+        let label = name(provider).map(str::to_lowercase);
+        let wanted = input.provider.as_ref().map(|own| own.to_lowercase());
+        let text = format!("{provider}/{id} {}", model["name"].as_str().unwrap_or(""));
+        let text = text.to_lowercase();
+        if wanted.is_none_or(|own| own == provider.to_lowercase() || Some(own) == label)
+            && terms.iter().all(|term| text.contains(term))
+        {
+            found.push((provider.to_owned(), id.to_owned(), variants, model));
+        }
+    };
+    let kind = input.kind.as_deref().unwrap_or("chat");
+    if let Some(kind) = studio::Kind::named(kind) {
+        for own in super::connect::makers(host).await? {
+            if own.kind == kind {
+                check(&own.provider, &own.id, vec![], own.describe());
+            }
+        }
+    } else {
         for entry in super::connect::ready(host).await? {
             // One without a catalog entry can still be named.
             let model = match entry.catalog {
                 Some(_) => super::desktop::model(host, &entry)?,
                 None => json!({"name":entry.id,"cost":[],"status":"active"}),
             };
-            let provider = entry.provider.to_lowercase();
-            let label = name(&entry.provider).map(str::to_lowercase);
-            let wanted = input.provider.as_ref().map(|own| own.to_lowercase());
-            let text = format!(
-                "{provider}/{} {}",
-                entry.id,
-                model["name"].as_str().unwrap_or("")
-            );
-            let text = text.to_lowercase();
-            if wanted.is_none_or(|own| own == provider || Some(own) == label)
-                && terms.iter().all(|term| text.contains(term))
-            {
-                found.push((entry, model));
-            }
+            check(&entry.provider, &entry.id, entry.efforts.clone(), model);
         }
     }
     let released = |model: &Value| model["time"]["released"].as_i64().unwrap_or_default();
-    found.sort_by_cached_key(|(entry, model)| {
-        let other = own != *entry.provider;
-        (other, entry.provider.clone(), -released(model))
+    found.sort_by_cached_key(|(provider, _, _, model)| {
+        let other = own != **provider;
+        (other, provider.clone(), -released(model))
     });
     // When browsing, hide older versions only: those of the same day, like free and paid ones, stay. A
     // search lists every match, so a version the user names is never hidden.
     if !input.all && terms.is_empty() {
         let mut newest = HashMap::new();
-        found.retain(|(entry, model)| {
+        found.retain(|(provider, _, _, model)| {
             let Some(family) = model["family"].as_str() else {
                 return true;
             };
-            let key = (entry.provider.clone(), family.to_owned());
+            let key = (provider.clone(), family.to_owned());
             *newest.entry(key).or_insert(released(model)) == released(model)
         });
     }
     let total = found.len();
     let mut groups = Vec::<Value>::new();
-    for (entry, model) in found.into_iter().skip(offset).take(limit) {
-        let own = json!({"id":format!("{}/{}", entry.provider, entry.id),"name":model["name"],
-            "released":released(&model),"variants":entry.efforts,"cost":model["cost"],
+    for (provider, id, variants, model) in found.into_iter().skip(offset).take(limit) {
+        let own = json!({"id":format!("{provider}/{id}"),"name":model["name"],
+            "released":released(&model),"variants":variants,"cost":model["cost"],
             "status":model["status"]});
-        match groups.last_mut().filter(|own| own["id"] == *entry.provider) {
+        match groups.last_mut().filter(|own| own["id"] == *provider) {
             Some(Value::Object(group)) => {
                 if let Some(Value::Array(models)) = group.get_mut("models") {
                     models.push(own);
                 }
             }
             _ => {
-                let id = &entry.provider;
+                let id = &provider;
                 groups.push(json!({"id":id,"name":name(id).unwrap_or(id),"models":[own]}));
             }
         }

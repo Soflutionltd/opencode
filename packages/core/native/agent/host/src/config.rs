@@ -11,10 +11,11 @@ use super::{
     skills::Skills,
 };
 use arccode_settings::store;
-use document::Document;
+use document::{Document, Made};
 use serde::Deserialize;
 use std::{
     env, fs,
+    num::NonZeroU32,
     path::{Path, PathBuf},
     process::{Command, Stdio},
     sync::Arc,
@@ -43,6 +44,33 @@ pub struct Launch {
     system: Option<PathBuf>,
 }
 
+/// How one kind of file is made when a call does not say.
+#[derive(Default)]
+pub struct Making {
+    pub off: bool,
+    /// Its provider and name.
+    pub model: Option<(String, String)>,
+    /// In seconds, with that model only.
+    pub duration: Option<u32>,
+}
+
+impl From<Option<Made>> for Making {
+    fn from(given: Option<Made>) -> Self {
+        match given {
+            None => Self::default(),
+            Some(Made::Offered(on)) => Self {
+                off: !on,
+                ..Self::default()
+            },
+            Some(Made::With { model, duration }) => Self {
+                off: false,
+                model: model.map(|own| (own.provider, own.model)),
+                duration: duration.map(NonZeroU32::get),
+            },
+        }
+    }
+}
+
 /// What one project works with.
 #[derive(Default)]
 pub struct Setup {
@@ -57,6 +85,9 @@ pub struct Setup {
     /// Whether the files are kept as they are at each step.
     pub snapshots: bool,
     pub flags: Flags,
+    /// How images and videos are made.
+    pub images: Making,
+    pub videos: Making,
     /// Whether work may start by itself, and the time zone of its times.
     pub automations: bool,
     pub timezone: Option<String>,
@@ -121,6 +152,7 @@ pub fn load(project: &Path, given: Given) -> Result<Loaded, &'static str> {
     let mut snapshots = true;
     let (mut automations, mut timezone) = (true, None);
     let mut shell = None;
+    let (mut images, mut videos) = (None, None);
     let (mut flags, mut every) = (Flags::default(), false);
     for document in documents {
         permissions.extend(document.permissions);
@@ -148,6 +180,8 @@ pub fn load(project: &Path, given: Given) -> Result<Loaded, &'static str> {
         automations = document.automations.unwrap_or(automations);
         timezone = document.timezone.or(timezone);
         shell = document.shell.or(shell);
+        images = document.images.or(images);
+        videos = document.videos.or(videos);
         flags = document.flags.unwrap_or(flags);
         every = document.every_flag.unwrap_or(every);
         default = document.agent.or(default);
@@ -180,6 +214,8 @@ pub fn load(project: &Path, given: Given) -> Result<Loaded, &'static str> {
             compaction,
             snapshots,
             flags,
+            images: images.into(),
+            videos: videos.into(),
             automations,
             timezone,
             shell,

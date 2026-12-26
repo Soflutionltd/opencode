@@ -264,6 +264,10 @@ async fn review(
     if goal.boot != host.epoch {
         return settle(host, sid, goal, Status::Paused, RESTARTED).await;
     }
+    // It wakes this session when it is there.
+    if host.works.busy(sid) {
+        return Ok(());
+    }
     let working = host.live()?.lock().await.working();
     let (owner, key) = (sid.to_owned(), goal.id.clone());
     let found = stored(host, move |db| {

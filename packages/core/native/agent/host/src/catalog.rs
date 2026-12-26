@@ -1,5 +1,10 @@
 //! Models and prices from models.dev, for the providers whose API this service speaks.
-use super::{Host, Shared, generate::Endpoint, remote::Api};
+use super::{
+    Host, Shared,
+    generate::Endpoint,
+    remote::Api,
+    studio::{Kind, Maker, Sdk},
+};
 use indexmap::IndexMap;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json, value::RawValue};
@@ -13,7 +18,7 @@ use std::{
 };
 
 const SOURCE: &str = "https://models.opencode.ai";
-const QUERY: &str = "/experimental/v2.0/api.json?type=chat&include=openai-codex,openai-chatgpt";
+const QUERY: &str = "/experimental/v2.0/api.json?type=chat,image,video,decision&include=openai-codex,openai-chatgpt";
 const EVERY: Duration = Duration::from_secs(5 * 60);
 const LIMIT: usize = 64 * 1024 * 1024;
 /// Deprecated names of other providers, and providers that need more than a key.
@@ -43,6 +48,7 @@ struct Saved {
     providers: Vec<Provider>,
     /// The OpenAI models each kind of ChatGPT account opens.
     plans: BTreeMap<String, BTreeSet<String>>,
+    makers: Vec<Maker>,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -73,6 +79,8 @@ pub struct Model {
     pub tools: bool,
     pub status: String,
     pub cost: Vec<Value>,
+    /// Whether nothing about it has a price.
+    pub free: bool,
 }
 
 #[derive(Default)]
@@ -80,6 +88,8 @@ pub struct Loaded {
     pub providers: BTreeMap<String, Provider>,
     /// Newest first.
     pub models: Vec<Arc<Endpoint>>,
+    /// Those that do not chat, newest first.
+    pub makers: Vec<Arc<Maker>>,
     pub plans: BTreeMap<String, BTreeSet<String>>,
 }
 
@@ -94,7 +104,10 @@ impl From<Saved> for Loaded {
             providers.insert(provider.id.clone(), provider);
         }
         models.sort_by_key(|(released, _)| std::cmp::Reverse(*released));
+        let mut makers = saved.makers;
+        makers.sort_by_key(|own| std::cmp::Reverse(own.released));
         Self {
+            makers: makers.into_iter().map(Arc::new).collect(),
             providers,
             models: models
                 .into_iter()
@@ -109,6 +122,8 @@ impl From<Saved> for Loaded {
 #[derive(Default)]
 pub struct Catalog {
     source: Option<(String, PathBuf)>,
+    /// Whether the source is a fixture, whose models may be on this computer too.
+    local: bool,
     etag: tokio::sync::Mutex<Option<String>>,
     loaded: RwLock<Arc<Loaded>>,
 }
@@ -128,6 +143,7 @@ impl Catalog {
             .unwrap_or_default();
         Self {
             source: Some((source, file)),
+            local: launch.port.is_some(),
             etag: tokio::sync::Mutex::new(saved.etag.clone()),
             loaded: RwLock::new(Arc::new(saved.into())),
         }
@@ -171,8 +187,9 @@ impl Catalog {
             body.extend_from_slice(&chunk);
         }
         let (file, tag) = (file.clone(), fresh.clone());
+        let local = self.local;
         let work = tokio::task::spawn_blocking(move || {
-            let mut saved = reduce(&body)?;
+            let mut saved = reduce(&body, local)?;
             drop(body);
             saved.etag = tag;
             // Without its copy the next start only has to download it again.
@@ -339,7 +356,7 @@ impl Cache {
 }
 
 /// Entries this service cannot read are skipped, never fatal. An unusable answer gives nothing.
-fn reduce(body: &[u8]) -> Option<Saved> {
+fn reduce(body: &[u8], local: bool) -> Option<Saved> {
     let source: BTreeMap<String, &RawValue> = serde_json::from_slice(body).ok()?;
     let mut saved = Saved {
         version: env!("CARGO_PKG_VERSION").into(),
@@ -361,11 +378,22 @@ fn reduce(body: &[u8]) -> Option<Saved> {
         {
             continue;
         }
-        let models = provider.models.values();
-        let models = models
-            .filter_map(|raw| model(serde_json::from_str(raw.get()).ok()?))
-            .collect::<Vec<_>>();
-        if !models.is_empty() && !provider.env.is_empty() {
+        if provider.env.is_empty() {
+            continue;
+        }
+        let mut models = Vec::new();
+        let before = saved.makers.len();
+        for raw in provider.models.values() {
+            let Ok(source) = serde_json::from_str::<SourceModel>(raw.get()) else {
+                continue;
+            };
+            if source.kind == "chat" {
+                models.extend(model(source, raw, local));
+            } else {
+                saved.makers.extend(maker(&provider.id, source, raw, local));
+            }
+        }
+        if !models.is_empty() || saved.makers.len() > before {
             saved.providers.push(Provider {
                 id: provider.id,
                 name: provider.name,
@@ -377,34 +405,107 @@ fn reduce(body: &[u8]) -> Option<Saved> {
     (!saved.providers.is_empty()).then_some(saved)
 }
 
-fn model(source: SourceModel) -> Option<Model> {
+/// The first of its addresses this service can use, the recommended one before the others.
+fn reach<T>(
+    source: &SourceModel,
+    local: bool,
+    known: impl Fn(&str) -> Option<T>,
+) -> Option<(T, String)> {
+    let speaks = |entry: &Value| {
+        let api = known(entry["sdk"]["opencodeai"].as_str()?)?;
+        // An address to complete needs settings this service does not ask for yet.
+        let base = entry["base_url"].as_str()?;
+        let near = local && base.starts_with("http://127.0.0.1:");
+        let plain =
+            (base.starts_with("https://") || near) && !base.contains(['$', '{', '?', '#', '@']);
+        plain.then(|| (api, base.to_owned()))
+    };
+    let recommended = source.recommended_api.as_ref();
+    let recommended = recommended.and_then(|name| source.api.get(name));
+    let recommended = recommended.and_then(speaks);
+    recommended.or_else(|| source.api.values().find_map(speaks))
+}
+
+/// Whether it is given away: it has prices, and each of them is zero. One without prices is not known
+/// to be free.
+fn free(raw: &RawValue) -> bool {
+    fn paid(value: &Value) -> Option<bool> {
+        match value {
+            Value::Object(fields) => fields
+                .iter()
+                .filter_map(|(name, own)| match own.as_f64() {
+                    Some(price) if name == "price" => Some(price != 0.0),
+                    _ => paid(own),
+                })
+                .reduce(|one, other| one || other),
+            Value::Array(list) => list
+                .iter()
+                .filter_map(paid)
+                .reduce(|one, other| one || other),
+            _ => None,
+        }
+    }
+    let raw = serde_json::from_str::<Value>(raw.get()).unwrap_or_default();
+    paid(&raw["cost"]) == Some(false)
+}
+
+/// A day of the source, in milliseconds.
+fn released(day: &str) -> i64 {
+    let day = chrono::NaiveDate::parse_from_str(day, "%Y-%m-%d");
+    let at = day.ok().and_then(|day| day.and_hms_opt(0, 0, 0));
+    at.map_or(0, |at| at.and_utc().timestamp_millis())
+}
+
+fn status(source: &SourceModel) -> String {
+    match source.status.as_deref() {
+        Some(status @ ("alpha" | "beta")) => status.into(),
+        _ => "active".into(),
+    }
+}
+
+fn maker(provider: &str, source: SourceModel, raw: &RawValue, local: bool) -> Option<Maker> {
+    if source.status.as_deref() == Some("deprecated") {
+        return None;
+    }
+    let kind = Kind::named(&source.kind)?;
+    let (sdk, base) = reach(&source, local, |name| Sdk::named(name, kind))?;
+    Some(Maker {
+        provider: provider.into(),
+        kind,
+        sdk,
+        base,
+        free: free(raw),
+        released: released(&source.release_date),
+        status: status(&source),
+        images: source
+            .modalities
+            .input
+            .iter()
+            .any(|own| own.starts_with("image")),
+        id: source.id,
+        name: source.name,
+        family: source.family,
+        cost: cost(source.cost.and_then(|cost| cost.text)),
+    })
+}
+
+fn model(source: SourceModel, raw: &RawValue, local: bool) -> Option<Model> {
     let text = |kinds: &[String]| kinds.is_empty() || kinds.iter().any(|k| k.starts_with("text"));
-    if source.kind != "chat"
-        || source.status.as_deref() == Some("deprecated")
+    if source.status.as_deref() == Some("deprecated")
         || !text(&source.modalities.input)
         || !text(&source.modalities.output)
     {
         return None;
     }
-    let speaks = |entry: &Value| {
-        let api = match entry["sdk"]["opencodeai"].as_str()? {
+    let (api, base) = reach(&source, local, |name| {
+        Some(match name {
             "@opencode/ai/providers/openai/responses" => Api::Openai,
             "@opencode/ai/providers/anthropic" => Api::Anthropic,
             "@opencode/ai/providers/google" => Api::Google,
             "@opencode/ai/providers/openai-compatible" => Api::OpenaiCompatible,
             _ => return None,
-        };
-        // An address to complete needs settings this service does not ask for yet.
-        let base = entry["base_url"].as_str()?;
-        let plain = base.starts_with("https://") && !base.contains(['$', '{', '?', '#', '@']);
-        plain.then(|| (api, base.to_owned()))
-    };
-    let recommended = source
-        .recommended_api
-        .and_then(|name| source.api.get(&name));
-    let (api, base) = recommended
-        .and_then(speaks)
-        .or_else(|| source.api.values().find_map(speaks))?;
+        })
+    })?;
     let kinds = ["image", "pdf", "audio", "video"].into_iter();
     let accepted = |kind: &&str| {
         let mut inputs = source.modalities.input.iter();
@@ -412,24 +513,20 @@ fn model(source: SourceModel) -> Option<Model> {
     };
     let media = kinds.filter(accepted).map(String::from).collect();
     let context = source.limit.context.filter(|size| *size >= 1.0)? as u32;
-    let released = chrono::NaiveDate::parse_from_str(&source.release_date, "%Y-%m-%d");
-    let released = released.ok().and_then(|day| day.and_hms_opt(0, 0, 0));
     Some(Model {
+        free: free(raw),
+        released: released(&source.release_date),
+        status: status(&source),
         id: source.id,
         name: source.name,
         family: source.family,
         api,
         base,
-        released: released.map_or(0, |at| at.and_utc().timestamp_millis()),
         context,
         input: source.limit.input.unwrap_or_default() as u32,
         media,
         output: (source.limit.output.unwrap_or_default() as u32).min(context),
         tools: source.capabilities.tools.supported,
-        status: match source.status.as_deref() {
-            Some(status @ ("alpha" | "beta")) => status.into(),
-            _ => "active".into(),
-        },
         cost: cost(source.cost.and_then(|cost| cost.text)),
     })
 }
@@ -504,7 +601,7 @@ mod tests {
             "openai-codex":{"id":"openai-codex","name":"Codex","env":[],"models":{"gpt":{}}},
             "invalid":3
         });
-        let saved = reduce(body.to_string().as_bytes()).unwrap();
+        let saved = reduce(body.to_string().as_bytes(), false).unwrap();
         assert_eq!(saved.providers.len(), 1);
         let [model] = &saved.providers[0].models[..] else {
             panic!("expected one model")
@@ -516,7 +613,7 @@ mod tests {
         assert_eq!(model.cost[1]["input"], 2.0);
         assert_eq!(model.cost[1]["output"], 5.0);
         assert!(saved.plans["openai-codex"].contains("gpt"));
-        assert!(reduce(br#"{"error":"down"}"#).is_none());
-        assert!(reduce(b"<html>").is_none());
+        assert!(reduce(br#"{"error":"down"}"#, false).is_none());
+        assert!(reduce(b"<html>", false).is_none());
     }
 }

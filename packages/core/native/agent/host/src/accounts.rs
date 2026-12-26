@@ -56,6 +56,13 @@ pub async fn catalog(host: &Shared) -> Result<BTreeMap<String, Value>, Failure> 
         }
         providers.insert(id.to_owned(), info);
     }
+    for own in super::connect::makers(host).await? {
+        let id = own.provider.as_str();
+        providers.entry(id.to_owned()).or_insert_with(|| {
+            json!({"id":id,"name":host.integration_name(id),"activation":"enabled",
+                "package":"arccode:local","integrationID":id})
+        });
+    }
     Ok(providers)
 }
 pub async fn list(State(host): State<Shared>, Query(scope): Query<Scope>) -> Reply {

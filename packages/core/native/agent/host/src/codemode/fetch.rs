@@ -45,7 +45,7 @@ pub fn shown(url: &str, init: &Init) -> Value {
 }
 
 /// What "always" allows, the whole site of an address.
-fn site(url: &str) -> Vec<String> {
+pub fn site(url: &str) -> Vec<String> {
     let lower = url.to_ascii_lowercase();
     let schemes = ["https://", "http://"].into_iter();
     let scheme = schemes

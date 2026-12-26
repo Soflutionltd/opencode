@@ -81,6 +81,7 @@ pub async fn list(State(host): State<Shared>, Query(filter): Query<Filter>) -> R
     let commands = hosts.iter().flat_map(|host| host.shells.jobs());
     let mut jobs = commands
         .chain(subagents.into_iter().flatten())
+        .chain(host.works.jobs())
         .filter(|job| {
             let owner = job["sessionID"].as_str();
             family
@@ -92,7 +93,9 @@ pub async fn list(State(host): State<Shared>, Query(filter): Query<Filter>) -> R
                 None => return true,
                 Some(Kind::Shell) => "shell",
                 Some(Kind::Subagent) => "subagent",
-                Some(Kind::Image | Kind::Video | Kind::Codemode) => return false,
+                Some(Kind::Image) => "image",
+                Some(Kind::Video) => "video",
+                Some(Kind::Codemode) => return false,
             };
             job["kind"] == kind
         })
@@ -125,6 +128,7 @@ pub async fn cancel(
     let mut hosts = host.others();
     hosts.push(host.clone());
     let stopped = hosts.iter().any(|host| host.shells.cancel(&key, how.quiet));
+    let stopped = stopped || host.works.cancel(&key, how.quiet);
     if !stopped && of(&host, &key).await?.is_some() {
         live.lock().await.cut(&key, how.quiet);
     }

@@ -8,7 +8,7 @@ use super::{
     interactive::{Call, Kit, perform, skipped},
     live,
     mcp::{self, Offer},
-    peers, unavailable,
+    peers, studio, unavailable,
 };
 use futures_util::{FutureExt, StreamExt, future::BoxFuture, stream::FuturesUnordered};
 use serde::Deserialize;
@@ -22,7 +22,7 @@ use tokio::{
 };
 
 pub mod catalog;
-mod fetch;
+pub mod fetch;
 mod schema;
 mod search;
 
@@ -125,7 +125,12 @@ pub struct Inventory {
 
 impl Inventory {
     /// What the agent may use through programs.
-    pub fn gather(host: &Shared, access: &Access, offer: &Offer) -> Result<Self, Failure> {
+    pub fn gather(
+        host: &Shared,
+        access: &Access,
+        offer: &Offer,
+        kinds: &[studio::Kind],
+    ) -> Result<Self, Failure> {
         let mut found = Vec::new();
         let mut about = BTreeMap::new();
         if host.setup.automations {
@@ -136,6 +141,7 @@ impl Inventory {
             found.extend(browser::tools::items());
             about.insert("browser".into(), browser::tools::ABOUT.into());
         }
+        found.extend(studio::items(kinds));
         found.extend(peers::items());
         about.insert("opencode".into(), peers::ABOUT.into());
         found.extend(offer.items());
@@ -728,6 +734,13 @@ fn nested<'a>(
         }
         if peers::named(&call.name) {
             let done = peers::nested(host, sid, mid, call).await;
+            return Ok(Found {
+                value: done.map_err(|halt| halt.reason())?,
+                ..Found::default()
+            });
+        }
+        if studio::named(&call.name) {
+            let done = studio::nested(host, sid, mid, call).await;
             return Ok(Found {
                 value: done.map_err(|halt| halt.reason())?,
                 ..Found::default()

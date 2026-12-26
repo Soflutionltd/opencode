@@ -40,6 +40,8 @@ pub struct Document {
     /// Set likewise.
     pub flags: Option<Flags>,
     pub every_flag: Option<bool>,
+    pub images: Option<Made>,
+    pub videos: Option<Made>,
     pub automations: Option<bool>,
     pub timezone: Option<String>,
     pub shell: Option<String>,
@@ -50,6 +52,17 @@ pub struct Document {
 pub struct Flags {
     pub sidebar_multi_select: Option<bool>,
     pub no_project: Option<bool>,
+}
+
+/// How images or videos are made, or whether they can be.
+#[derive(Deserialize)]
+#[serde(untagged)]
+pub enum Made {
+    Offered(bool),
+    With {
+        model: Option<Selection>,
+        duration: Option<NonZeroU32>,
+    },
 }
 
 /// An agent as configured. Missing fields keep what the agent had.
@@ -725,6 +738,8 @@ impl Document {
             shell: reader.field(&fields, "shell"),
             flags,
             every_flag: reader.field(&experimental, "all_flags"),
+            images: reader.field(&experimental, "image_generate"),
+            videos: reader.field(&experimental, "video_generate"),
         })
     }
 }
@@ -784,12 +799,18 @@ mod tests {
             r##"{"mcp":{"old":{"type":"local","command":["a"],"enabled":false,"timeout":5},
                     "off":{"enabled":false},"broken":{"type":"local"},"timeout":{"catalog":9},
                     "servers":{"new":{"type":"local","command":["b"],"codemode":false,"timeout":{"startup":7}}}},
-                "experimental":{"mcp_timeout":3,"subagent_depth":1},
+                "experimental":{"mcp_timeout":3,"subagent_depth":1,"video_generate":{"model":"a/b","duration":5},"image_generate":false},
                 "agent":{"one":{"prompt":"P","color":"primary","reasoning":"low"}},
                 "agents":{"two":{"model":"a/b/c#high","color":"red","permissions":[{"action":"*","resource":"*","effect":"deny"}]},"three":{"steps":0}}}"##,
         );
         assert_eq!(skipped, ["mcp.broken", "agents.three"]);
         assert_eq!(found.depth, Some(Some(1)));
+        assert!(matches!(found.images, Some(Made::Offered(false))));
+        let Some(Made::With { model, duration }) = found.videos else {
+            panic!("expected how videos are made")
+        };
+        assert_eq!(model.unwrap().model, "b");
+        assert_eq!(duration.map(NonZeroU32::get), Some(5));
         let names = found.mcp.servers.keys().collect::<Vec<_>>();
         assert_eq!(names, ["new", "old"]);
         assert!(found.mcp.servers["old"].disabled());

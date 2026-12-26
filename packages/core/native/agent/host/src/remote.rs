@@ -85,6 +85,12 @@ static CLIENT: LazyLock<Result<Client, ()>> = LazyLock::new(|| {
         .build()
         .map_err(|_| ())
 });
+/// For files, which providers may keep elsewhere. The library follows their addresses itself, without
+/// the key.
+pub static FILES: LazyLock<Result<Client, ()>> = LazyLock::new(|| {
+    let client = Client::builder().transport(HTTP.clone()?);
+    client.build().map_err(|_| ())
+});
 // ChatGPT accounts refuse uncompressed requests over about 1 MiB.
 static COMPRESSED: LazyLock<Result<Client, ()>> = LazyLock::new(|| {
     Client::builder()
@@ -101,7 +107,7 @@ static COMPRESSED: LazyLock<Result<Client, ()>> = LazyLock::new(|| {
         .build()
         .map_err(|_| ())
 });
-const CODEX: &str = "https://chatgpt.com/backend-api/codex";
+pub const CODEX: &str = "https://chatgpt.com/backend-api/codex";
 /// Answers of a ChatGPT account that trying again cannot change.
 const FINAL: [&str; 8] = [
     "usage_limit_exceeded",
@@ -259,22 +265,8 @@ impl Remote {
             }
             options.body = (!extra.body.is_empty()).then(|| extra.body.clone().into());
         }
-        // ChatGPT finds its prompt cache with these, as with its own client.
-        let named: &[&str] = match &access.plan {
-            None => &[],
-            Some(Plan::Sharing) => &["session-id", "thread-id", "x-client-request-id"],
-            Some(Plan::Codex(workspace)) => {
-                options = options.header("originator", "opencode");
-                if let Some(workspace) = workspace {
-                    options = options.header("chatgpt-account-id", workspace);
-                }
-                &["session-id"]
-            }
-        };
-        for name in named {
-            if let Some(sid) = &access.session {
-                options = options.header(*name, sid);
-            }
+        for (name, value) in access.headers(&endpoint.provider) {
+            options = options.header(name, value);
         }
         // Measured before the request is built: the limit is part of it.
         let size = frame.and_then(|frame| frame.size).unwrap_or_else(|| {
@@ -372,7 +364,7 @@ pub struct Trouble {
 }
 
 impl Trouble {
-    fn new(error: &AiError) -> Self {
+    pub fn new(error: &AiError) -> Self {
         let network = matches!(error.reason(), AiErrorReason::Network { .. });
         let text = error.to_string().to_lowercase();
         let own = |parts: &[&str]| network && parts.iter().any(|part| text.contains(part));
@@ -606,7 +598,7 @@ fn assistant(message: &Value) -> Option<AssistantMessage> {
     Some(AssistantMessage::new(content))
 }
 
-fn reason(error: &AiError) -> &'static str {
+pub fn reason(error: &AiError) -> &'static str {
     match error.reason() {
         AiErrorReason::Authentication | AiErrorReason::ProviderConfiguration { .. } => {
             "authentication"

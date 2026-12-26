@@ -2,6 +2,10 @@
 
 Release notes for OpenCode V2, newest first.
 
+## Soflution Desktop 0.0.105 (2026-12-26)
+
+- The Rust service classifies content and makes images and videos beside the conversation, and goes on waiting for a video after a restart. The free models of OpenCode work without an account, and paid ones are no longer shown as free. Agents that cannot run programs can use the browser. The installed app still uses the main server.
+
 ## Soflution Desktop 0.0.104 (2026-12-26)
 
 - The desktop app can run on the Rust service alone: it starts it, finds it again after a restart, starts it again after a crash, and the service brings the conversations over the first time without changing the original. The old command line and its terminals helper are no longer needed in such a build. The installed app still uses the main server.
