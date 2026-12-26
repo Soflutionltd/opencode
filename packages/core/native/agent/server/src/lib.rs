@@ -16,7 +16,9 @@ pub mod subagents;
 pub use spaces::{Page as SpacePage, Query as SpaceQuery};
 #[cfg(test)]
 mod tests;
+pub mod titles;
 pub mod transfer;
+pub mod usage;
 
 use rusqlite::{Connection, OpenFlags, Result};
 use serde::Deserialize;

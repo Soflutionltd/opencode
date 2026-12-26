@@ -4,6 +4,7 @@ use super::{
     instructions::{self, Guidance},
     recovery,
     subagents::{self, Report},
+    usage::{self, Usage},
 };
 use rusqlite::{Connection, OpenFlags, OptionalExtension, Result, params};
 use serde_json::{Value, json};
@@ -99,6 +100,8 @@ pub struct Step {
     pub started: Option<Recorded>,
     /// Other facts recorded with this step, with their public form.
     pub noted: Vec<(Recorded, Value)>,
+    /// What the session consumed so far, when this step added to it.
+    pub spent: Option<Value>,
     /// What the model is told before the conversation.
     pub guidance: String,
     pub model: Value,
@@ -115,14 +118,23 @@ pub struct Settled {
     pub replay: Option<Value>,
     /// A message about what the calls read.
     pub notice: Option<Value>,
+    pub usage: Usage,
     /// Whether the model goes on, and can be given what arrived meanwhile.
     pub open: bool,
+}
+
+/// The last message of an execution.
+pub struct Answer {
+    pub mid: String,
+    pub text: String,
+    pub usage: Usage,
 }
 
 /// What ended with an execution, with the public form of each fact.
 pub struct Finished {
     pub ended: Recorded,
-    pub answer: Option<(Recorded, Value)>,
+    pub noted: Vec<(Recorded, Value)>,
+    pub spent: Option<Value>,
     /// The session this one works for, and what it was told.
     pub told: Option<(String, Admission)>,
 }
@@ -577,6 +589,7 @@ impl Store {
             delivered: vec![],
             started: None,
             noted: vec![],
+            spent: None,
             model,
             agent,
             messages,
@@ -601,6 +614,7 @@ impl Store {
             mut parts,
             replay,
             notice,
+            usage,
             open,
         } = settled;
         let tx = self.0.transaction()?;
@@ -626,7 +640,7 @@ impl Store {
         if let Some(text) = text {
             parts.insert(0, json!({"type":"text","text":text}));
         }
-        let mut body = json!({"agent":agent,"model":model,"time":{"created":at,"completed":at},"content":parts,"finish":"tool-calls"});
+        let mut body = json!({"agent":agent,"model":model,"time":{"created":at,"completed":at},"content":parts,"finish":"tool-calls","cost":usage.cost,"tokens":usage.tokens()});
         if let Some(native) = replay {
             body["replay"] = native;
         }
@@ -639,6 +653,8 @@ impl Store {
             at,
             body,
         )?;
+        let (ended, spent) = usage::step(&tx, sid, mid, "tool-calls", &usage, at)?;
+        noted.push(ended);
         if let Some(mut notice) = notice {
             let mut body = notice.clone();
             body["sessionID"] = json!(sid);
@@ -660,6 +676,7 @@ impl Store {
         tx.commit()?;
         let mut step = self.native_history(sid, guidance)?;
         step.noted = noted;
+        step.spent = Some(spent);
         step.delivered = delivered;
         Ok(step)
     }
@@ -668,13 +685,13 @@ impl Store {
         &mut self,
         sid: &str,
         outcome: &str,
-        answer: Option<(String, String)>,
+        answer: Option<Answer>,
         report: Option<&Report>,
     ) -> Result<Finished> {
         let tx = self.0.transaction()?;
         let at = now();
-        let mut completed = None;
-        if let Some((mid, text)) = answer {
+        let (mut noted, mut spent) = (Vec::new(), None);
+        if let Some(Answer { mid, text, usage }) = answer {
             let (agent, model) = speaker(&tx, sid)?;
             let body = json!({"sessionID":sid,"assistantMessageID":mid,"ordinal":0,"text":text});
             let recorded = event(&tx, sid, "session.text.ended", at, &body)?;
@@ -685,9 +702,11 @@ impl Store {
                 "assistant",
                 recorded.seq,
                 at,
-                json!({"agent":agent,"model":model,"time":{"created":at,"completed":at},"content":[{"type":"text","text":text}],"finish":"stop"}),
+                json!({"agent":agent,"model":model,"time":{"created":at,"completed":at},"content":[{"type":"text","text":text}],"finish":"stop","cost":usage.cost,"tokens":usage.tokens()}),
             )?;
-            completed = Some((recorded, body));
+            let (ended, totals) = usage::step(&tx, sid, &mid, "stop", &usage, at)?;
+            noted.extend([(recorded, body), ended]);
+            spent = Some(totals);
         }
         let ended = idle(&tx, sid, outcome, at)?;
         let told = match report {
@@ -697,7 +716,8 @@ impl Store {
         tx.commit()?;
         Ok(Finished {
             ended,
-            answer: completed,
+            noted,
+            spent,
             told,
         })
     }
@@ -739,13 +759,33 @@ mod tests {
             .finish_native(
                 sid,
                 "succeeded",
-                Some((id("msg").unwrap(), "ok".into())),
+                Some(Answer {
+                    mid: id("msg").unwrap(),
+                    text: "ok".into(),
+                    usage: Usage {
+                        cost: 0.5,
+                        input: 3,
+                        read: 2,
+                        ..Usage::default()
+                    },
+                }),
                 None,
             )
             .unwrap();
         let step = reopened.next_native(sid, None).unwrap().unwrap();
         assert_eq!(step.messages[3]["content"], "beta");
         assert!(reopened.inbox(sid).unwrap().is_empty());
+        let named = reopened.naming(sid).unwrap().unwrap();
+        assert_eq!((&*named.first, named.later.len()), ("alpha", 3));
+        let totals = reopened.record_usage(sid, "title", &Usage::default());
+        assert_eq!(totals.unwrap()["cost"], 0.5);
+        assert_eq!(reopened.session(sid).unwrap().unwrap()["tokens_input"], 3);
+        let renamed = json!({"title":"example"});
+        reopened.edit_native(sid, &renamed).unwrap();
+        // The user kept the name while another one was being found.
+        assert!(reopened.name(sid, &named, "other").unwrap().is_none());
+        let named = reopened.naming(sid).unwrap().unwrap();
+        assert!(reopened.name(sid, &named, "other").unwrap().is_some());
     }
 
     #[test]

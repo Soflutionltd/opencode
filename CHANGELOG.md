@@ -2,6 +2,10 @@
 
 Release notes for OpenCode V2, newest first.
 
+## Soflution Desktop 0.0.78 (2026-12-26)
+
+- Name conversations and count their tokens and cost in the isolated Rust service. The standard service is unchanged.
+
 ## Soflution Desktop 0.0.77 (2026-12-26)
 
 - Connect remote MCP servers in the isolated Rust service, over HTTP and with their browser sign-in: accounts are saved, renewed and shown with the other integrations. The standard service is unchanged.

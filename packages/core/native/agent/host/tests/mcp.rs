@@ -174,6 +174,13 @@ async fn until<T>(check: impl AsyncFn() -> Option<T>) -> T {
 
 /// Answers with the next scripted call, then with text once the script is over.
 async fn scripted(State((script, log)): State<(Script, Log)>, Json(body): Json<Value>) -> Response {
+    // Naming the conversation goes beside the script.
+    if body["system"]
+        .to_string()
+        .contains("You name conversations")
+    {
+        return StatusCode::BAD_REQUEST.into_response();
+    }
     log.lock().unwrap().push(body);
     let next = script.lock().unwrap().pop_front();
     let (start, delta, stop) = match next {

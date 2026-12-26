@@ -29,6 +29,8 @@ mod read;
 mod remote;
 mod shell;
 mod terminal;
+mod titles;
+mod usage;
 mod workspace;
 
 use arccode_server::Store;

@@ -13,7 +13,7 @@ pub enum Failure {
 
 pub async fn generate(port: u16, model: &str, prompt: &str) -> Result<String, Failure> {
     let turns = [json!({"role":"user","content":prompt})];
-    match complete(port, model, &turns, &[]).await? {
+    match complete(port, model, &turns, &[]).await?.0 {
         Answer::Text(text) => Ok(text),
         Answer::Call { .. } => Err(Failure::Format),
     }
@@ -28,12 +28,13 @@ pub enum Answer {
     },
 }
 
+/// The answer, and what the server says it consumed.
 pub async fn complete(
     port: u16,
     model: &str,
     messages: &[Value],
     tools: &[Value],
-) -> Result<Answer, Failure> {
+) -> Result<(Answer, Value), Failure> {
     let mut response = request(port, model, messages, tools, false).await?;
     decode(&mut response, tools).await
 }
@@ -48,6 +49,9 @@ async fn request(
     let url = Url::parse(&format!("http://127.0.0.1:{port}/v1/chat/completions"))
         .map_err(|_| Failure::Transport)?;
     let mut body = json!({"model":model,"messages":messages,"stream":stream});
+    if stream {
+        body["stream_options"] = json!({"include_usage":true});
+    }
     if !tools.is_empty() {
         body["tools"] = json!(tools);
         body["parallel_tool_calls"] = json!(false);
@@ -67,7 +71,10 @@ async fn request(
     Ok(response)
 }
 
-async fn decode(response: &mut reqwest::Response, tools: &[Value]) -> Result<Answer, Failure> {
+async fn decode(
+    response: &mut reqwest::Response,
+    tools: &[Value],
+) -> Result<(Answer, Value), Failure> {
     let mut bytes = Vec::new();
     while let Some(chunk) = response.chunk().await.map_err(|_| Failure::Transport)? {
         if bytes.len() + chunk.len() > 4 * 1024 * 1024 {
@@ -75,7 +82,8 @@ async fn decode(response: &mut reqwest::Response, tools: &[Value]) -> Result<Ans
         }
         bytes.extend_from_slice(&chunk);
     }
-    let payload: Value = serde_json::from_slice(&bytes).map_err(|_| Failure::Format)?;
+    let mut payload: Value = serde_json::from_slice(&bytes).map_err(|_| Failure::Format)?;
+    let usage = payload["usage"].take();
     let choice = &payload["choices"][0];
     if choice["finish_reason"] == "content_filter" {
         return Err(Failure::ContentFilter);
@@ -107,11 +115,12 @@ async fn decode(response: &mut reqwest::Response, tools: &[Value]) -> Result<Ans
         {
             return Err(Failure::Format);
         }
-        return Ok(Answer::Call {
+        let call = Answer::Call {
             id: id.into(),
             name: name.into(),
             input,
-        });
+        };
+        return Ok((call, usage));
     }
     if choice["finish_reason"] == "tool_calls"
         || choice["finish_reason"] == "function_call"
@@ -125,7 +134,7 @@ async fn decode(response: &mut reqwest::Response, tools: &[Value]) -> Result<Ans
     }
     choice["message"]["content"]
         .as_str()
-        .map(|s| Answer::Text(s.to_owned()))
+        .map(|s| (Answer::Text(s.to_owned()), usage))
         .ok_or(Failure::Format)
 }
 
@@ -135,11 +144,12 @@ pub async fn stream_text(
     model: &str,
     messages: &[Value],
     mut emit: impl FnMut(&str),
-) -> Result<String, Failure> {
+) -> Result<(String, Value), Failure> {
     let mut response = request(port, model, messages, &[], true).await?;
     let mut frames = crate::frames::Frames::default();
     let mut total = 0;
     let mut text = String::new();
+    let mut usage = Value::Null;
     let mut stopped = false;
     let mut packet = Vec::new();
     while let Some(chunk) = response.chunk().await.map_err(|_| Failure::Transport)? {
@@ -164,16 +174,20 @@ pub async fn stream_text(
                 }
                 if packet.trim_ascii() == b"[DONE]" {
                     return if stopped {
-                        Ok(text)
+                        Ok((text, usage))
                     } else {
                         Err(Failure::Format)
                     };
                 }
-                let payload: Value =
+                let mut payload: Value =
                     serde_json::from_slice(&packet).map_err(|_| Failure::Format)?;
                 packet.clear();
+                let counted = payload["usage"].is_object();
+                if counted {
+                    usage = payload["usage"].take();
+                }
                 let choices = payload["choices"].as_array().ok_or(Failure::Format)?;
-                if choices.is_empty() && payload["usage"].is_object() {
+                if choices.is_empty() && counted {
                     continue;
                 }
                 let [choice] = choices.as_slice() else {

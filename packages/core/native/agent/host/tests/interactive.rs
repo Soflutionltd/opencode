@@ -201,13 +201,15 @@ async fn durable_session_history_and_authorizations_are_scoped() {
         "session.inbox.delivered",
         "session.execution.started",
         "session.text.ended",
+        "session.step.ended",
+        "session.usage.updated",
         "session.execution.succeeded",
         "session.status",
     ] {
         let event = frame(&mut stream, &mut buffer).await;
         assert_eq!(event["type"], kind);
         assert_eq!(event["data"]["sessionID"], "ses_a");
-        if kind != "session.status" {
+        if !matches!(kind, "session.status" | "session.usage.updated") {
             let seq = event["durable"]["seq"].as_i64().unwrap();
             assert!(seq > sequence);
             sequence = seq;

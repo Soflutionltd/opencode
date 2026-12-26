@@ -509,6 +509,13 @@ type Script = Arc<Mutex<std::collections::VecDeque<(&'static str, Value)>>>;
 /// Answers with the next scripted call, then with text once the script is over. A subagent takes
 /// the calls whose name starts with `child:`.
 async fn scripted(State((script, log)): State<(Script, Log)>, Json(body): Json<Value>) -> Response {
+    // Naming the conversation goes beside the script.
+    if body["system"]
+        .to_string()
+        .contains("You name conversations")
+    {
+        return reply(&[text("\n A name \nmore")], "end_turn");
+    }
     let child = body["messages"].to_string().contains(SPAWNED);
     log.lock().unwrap().push(body);
     let next = {
@@ -1495,7 +1502,7 @@ async fn configuration_files_set_agents_rules_servers_and_instructions() {
     let names = names
         .map(|agent| agent["id"].as_str().unwrap())
         .collect::<Vec<_>>();
-    assert_eq!(names, ["reviewer", "build", "explore"]);
+    assert_eq!(names, ["reviewer", "build", "explore", "title"]);
     assert_eq!(agents[0]["steps"], 2);
     // A project cannot bring back what the user refused.
     let servers = server.get("mcp").await;
@@ -1556,4 +1563,92 @@ async fn configuration_files_set_agents_rules_servers_and_instructions() {
     assert!(text.contains("blocks shell on printf no"), "{text}");
     assert!(text.contains("Blocked by configuration policy"));
     assert!(text.contains("Unknown agent: general"));
+}
+
+/// Names conversations with its own answers, and says what each call consumed.
+async fn naming(State(log): State<Log>, Json(body): Json<Value>) -> Response {
+    let asked = body["system"]
+        .to_string()
+        .contains("You name conversations");
+    let count = {
+        let mut log = log.lock().unwrap();
+        let earlier = log.iter().filter(|own| own["system"] == body["system"]);
+        let count = earlier.count();
+        log.push(body);
+        count
+    };
+    let names = ["\n  Parser tests \nmore", "Lexer tests"];
+    let said = if asked { names[count.min(1)] } else { "done" };
+    let start = json!({"type":"text","text":""});
+    sse(&[
+        json!({"type":"message_start","message":{"id":"msg_1","type":"message","role":"assistant","content":[],"model":"m",
+            "usage":{"input_tokens":10,"cache_read_input_tokens":30,"cache_creation_input_tokens":5,"output_tokens":1}}}),
+        json!({"type":"content_block_start","index":0,"content_block":start}),
+        json!({"type":"content_block_delta","index":0,"delta":{"type":"text_delta","text":said}}),
+        json!({"type":"content_block_stop","index":0}),
+        json!({"type":"message_delta","delta":{"stop_reason":"end_turn"},"usage":{"output_tokens":7}}),
+        json!({"type":"message_stop"}),
+    ])
+}
+
+#[tokio::test]
+async fn conversations_are_named_and_their_usage_is_counted() {
+    let mut fixture = scripted_project().await;
+    let log = Log::default();
+    let app = Router::new()
+        .route("/v1/messages", post(naming))
+        .with_state(log.clone());
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let port = listener.local_addr().unwrap().port();
+    tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+    fixture.config["localModels"][0]["remote"]["baseURL"] =
+        json!(format!("http://127.0.0.1:{port}/v1"));
+    let server = Server::open(&fixture.home, &fixture.config);
+    let titled = async |sid: &str, wanted: &str| {
+        let path = format!("session/{sid}");
+        for _ in 0..500 {
+            let session = server.get(&path).await;
+            if session["title"] == wanted {
+                return session;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        panic!("{}", server.get(&path).await)
+    };
+    server.prompt("ses_one", "add tests to the parser").await;
+    server.settle("ses_one").await;
+    let session = titled("ses_one", "Parser tests").await;
+    // One call for the answer and one for the name.
+    let twice = json!({"input":20,"output":14,"reasoning":0,"cache":{"read":60,"write":10}});
+    assert_eq!(session["tokens"], twice);
+    let messages = server.get("session/ses_one/message?order=asc").await;
+    let answer = &messages[1];
+    let once = json!({"input":10,"output":7,"reasoning":0,"cache":{"read":30,"write":5}});
+    assert_eq!(answer["tokens"], once);
+
+    // A second message keeps the name. Clearing it asks for another one.
+    server.prompt("ses_one", "now the lexer").await;
+    server.settle("ses_one").await;
+    assert_eq!(log.lock().unwrap().len(), 3);
+    let empty = json!({"title":""});
+    let (status, _) = server.send("PATCH", "session/ses_one", empty).await;
+    assert_eq!(status, StatusCode::NO_CONTENT);
+    titled("ses_one", "Lexer tests").await;
+    let asked = log.lock().unwrap().last().unwrap()["messages"].to_string();
+    for part in [
+        "Original request:\\nadd tests",
+        "User: now the lexer",
+        "Current title: Parser tests",
+    ] {
+        assert!(asked.contains(part), "{asked}");
+    }
+
+    // A name the user gave stays.
+    let own = json!({"id":"ses_two","title":"Mine"});
+    server.post("session", own).await;
+    server
+        .post("session/ses_two/prompt", json!({"text":"hi"}))
+        .await;
+    server.settle("ses_two").await;
+    assert_eq!(log.lock().unwrap().len(), 5);
 }

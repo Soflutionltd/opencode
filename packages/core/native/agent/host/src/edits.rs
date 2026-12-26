@@ -1,5 +1,5 @@
 //! Desktop edits and view watermarks share the durable session writer.
-use super::{Failure, Shared, invalid, read::require_session, unavailable};
+use super::{Failure, Shared, interactive, invalid, read::require_session, unavailable};
 use axum::{
     Json,
     extract::{Path, State},
@@ -139,8 +139,12 @@ pub async fn update(
     Json(input): Json<Patch>,
 ) -> Result<StatusCode, Failure> {
     let mut patch = attributes(input.metadata, input.permissions)?;
-    if let Some(title) = input.title {
-        if title.is_empty() || title.len() > 8192 {
+    // Clearing the name asks for a new one.
+    if input.title.as_deref() == Some("") {
+        let host = host.owner(&sid).await?;
+        interactive::rename(&host, &sid).await?;
+    } else if let Some(title) = input.title {
+        if title.len() > 8192 {
             return Err(invalid());
         }
         patch["title"] = json!(title);

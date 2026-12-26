@@ -164,7 +164,7 @@ all existing IDs and paths on restart. The profile shares credentials,
 model catalog, storage and event stream. Use separate profiles for separate
 trust domains. Extension inventories and terminals belong to each root.
 
-Use `PATCH /api/session/{session}` to save a nonempty title, metadata,
+Use `PATCH /api/session/{session}` to save a title, metadata,
 archive state (`archived`) or ordered `permissions` rules. The last matching
 action and resource rule applies per resource. Denial takes priority over
 confirmation and approval across resources. Resolve pending approvals before
@@ -226,6 +226,18 @@ them.
 
 Compared with the main server, commands stop with the service instead of
 surviving a restart, and Windows is not supported.
+
+### Names and usage
+
+With `tools: true`, a new conversation without a title gets one beside its first
+answer, from a small model of the same provider when it has one, else from its own.
+Clearing the title asks for another one. The `title` agent of the configuration can
+set the model or the prompt, or turn this off with `disabled`. A name the user gives
+meanwhile wins, and a failure leaves the conversation without a name.
+
+Each reply keeps its `tokens` and `cost`, and the session their totals, announced by
+`session.usage.updated`. A price the provider reports beats the catalog's. Calls that
+failed and those of the Codex and Claude programs are not counted.
 
 ### Permissions
 
@@ -309,7 +321,7 @@ Compared with the main server, a change of these files needs a restart, except f
 instructions. Model variants, organization accounts, `config/project/<id>` and
 `OPENCODE_CONFIG_CONTENT` are not used. `providers`, `commands`, `skills`, `plugins`,
 `references`, `formatter`, `lsp`, `shell`, `compaction`, `snapshots`, `tool_output`,
-`websearch`, `warming` and the agents `title`, `compaction` and `summary` are accepted
+`websearch`, `warming` and the agents `compaction` and `summary` are accepted
 and have nothing to act on yet.
 
 ### MCP servers

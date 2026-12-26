@@ -1,15 +1,19 @@
 use super::{
     Failure, Host, Reply, Shared,
     access::Wanted,
+    agents::Agent,
     builtin::{Halt, approve},
     extensions::Tools,
     generate, invalid,
     mcp::Offer,
     permissions::Approvals,
-    read, unavailable,
+    read, titles, unavailable, usage,
 };
 use arccode_agent_runtime::local::{self, Answer};
-use arccode_server::conversation::{Admission, Settled, Step, id};
+use arccode_server::{
+    conversation::{self, Admission, Settled, Step, id},
+    usage::Usage,
+};
 use axum::{
     Json,
     extract::{Path, State},
@@ -18,7 +22,10 @@ use axum::{
 use serde::Deserialize;
 use serde_json::{Value, json};
 use std::{collections::BTreeMap, path::PathBuf, sync::Arc};
-use tokio::sync::{Mutex, watch};
+use tokio::{
+    sync::{Mutex, watch},
+    task::AbortHandle,
+};
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -52,6 +59,8 @@ pub struct StateMap {
     pub permissions: Approvals,
     running: BTreeMap<String, watch::Sender<bool>>,
     stopping: bool,
+    /// Conversations being named.
+    naming: BTreeMap<String, AbortHandle>,
 }
 
 impl StateMap {
@@ -368,7 +377,11 @@ async fn drain(host: &Shared, sid: &str, mut stop: watch::Receiver<bool>) -> Res
                 host.feed.status(sid, "idle");
                 return Ok(());
             };
+            let fresh = !step.delivered.is_empty();
             publish(host, sid, &mut step);
+            if fresh && host.tools.is_some() {
+                begin_name(&mut state, host, sid, false);
+            }
             if let Some(started) = step.started.take() {
                 host.feed.committed(sid, started, json!({"sessionID":sid}));
             }
@@ -408,7 +421,7 @@ async fn drain(host: &Shared, sid: &str, mut stop: watch::Receiver<bool>) -> Res
             _ => json!({"sessionID":sid}),
         };
         let said = match &text {
-            Some((_, text)) => text.as_str(),
+            Some(answer) => answer.text.as_str(),
             None => body["error"]["message"].as_str().unwrap_or_default(),
         };
         let report = super::agents::report(host, &state, sid, outcome, said).await?;
@@ -422,8 +435,11 @@ async fn drain(host: &Shared, sid: &str, mut stop: watch::Receiver<bool>) -> Res
                     .map_err(|_| unavailable())
             })
             .await?;
-        if let Some((ended, body)) = finished.answer {
-            host.feed.committed(sid, ended, body);
+        for (record, body) in finished.noted {
+            host.feed.committed(sid, record, body);
+        }
+        if let Some(totals) = finished.spent {
+            host.feed.send("session.usage.updated", &totals);
         }
         host.feed.committed(sid, finished.ended, body);
         if let Some((parent, notice)) = finished.told {
@@ -438,10 +454,77 @@ async fn drain(host: &Shared, sid: &str, mut stop: watch::Receiver<bool>) -> Res
     }
 }
 
+/// Names a conversation beside its work, unless that is under way. `again` replaces a name it has.
+fn begin_name(state: &mut StateMap, host: &Shared, sid: &str, again: bool) {
+    state.naming.retain(|_, task| !task.is_finished());
+    if state.stopping || state.naming.contains_key(sid) {
+        return;
+    }
+    let (host, owner) = (host.clone(), sid.to_owned());
+    let task = tokio::spawn(async move {
+        // The conversation goes on without a name.
+        let _ = if again {
+            titles::generate(&host, &owner).await
+        } else {
+            titles::begin(&host, &owner).await
+        };
+    });
+    state.naming.insert(sid.into(), task.abort_handle());
+}
+
+/// Finds another name for a conversation.
+pub async fn rename(host: &Shared, sid: &str) -> Result<(), Failure> {
+    let owner = sid.to_owned();
+    host.read(move |db| read::require_session(db, &owner))
+        .await?;
+    begin_name(&mut *host.live()?.lock().await, host, sid, true);
+    Ok(())
+}
+
+/// One answer beside the conversation, without tools.
+pub async fn ask(
+    host: &Shared,
+    sid: &str,
+    endpoint: &generate::Endpoint,
+    agent: &Agent,
+    question: &str,
+) -> Result<(String, Usage), Failure> {
+    let system = agent.system.as_deref().unwrap_or_default();
+    // Clients with their own prompt take no other.
+    let text = match &endpoint.client {
+        Some(_) => format!("{system}\n\n{question}"),
+        None => question.to_owned(),
+    };
+    let step = Step {
+        delivered: vec![],
+        started: None,
+        noted: vec![],
+        spent: None,
+        guidance: String::new(),
+        model: Value::Null,
+        agent: agent.id.clone(),
+        messages: vec![json!({"role":"user","content":text})],
+        replay: BTreeMap::new(),
+    };
+    let tools = Tools::load(&[]).await.map_err(|_| unavailable())?;
+    let frame = Frame {
+        tools: &tools,
+        prompt: Some(system),
+        request: &agent.request,
+    };
+    let slot = host.models.slots.acquire().await;
+    let _slot = slot.map_err(|_| unavailable())?;
+    let turn = infer(host, sid, endpoint, &step, &frame, |_| {}).await?;
+    Ok((turn.answer(), turn.usage))
+}
+
 /// Tells clients what was recorded with a step.
 fn publish(host: &Shared, sid: &str, step: &mut Step) {
     for (record, body) in step.noted.drain(..) {
         host.feed.committed(sid, record, body);
+    }
+    if let Some(totals) = step.spent.take() {
+        host.feed.send("session.usage.updated", &totals);
     }
     for (delivery, mid) in step.delivered.drain(..) {
         host.feed
@@ -481,10 +564,32 @@ struct Turn {
     text: String,
     calls: Vec<Call>,
     replay: Option<Value>,
+    usage: Usage,
 }
 
-impl From<Answer> for Turn {
-    fn from(answer: Answer) -> Self {
+impl Turn {
+    /// The text without what the model said on its way to the answer.
+    fn answer(&self) -> String {
+        let parts = self
+            .replay
+            .as_ref()
+            .and_then(|own| own["content"].as_array());
+        let Some(parts) = parts else {
+            return self.text.clone();
+        };
+        let aside = |part: &&Value| {
+            let native = part["native"].as_object().into_iter().flatten();
+            native
+                .into_iter()
+                .any(|(_, own)| own["phase"] == "commentary")
+        };
+        let texts = parts
+            .iter()
+            .filter(|part| part["type"] == "text" && !aside(part));
+        texts.filter_map(|part| part["text"].as_str()).collect()
+    }
+
+    fn new(answer: Answer, usage: Usage) -> Self {
         let (text, calls) = match answer {
             Answer::Text(text) => (text, vec![]),
             Answer::Call { id, name, input } => (String::new(), vec![Call { id, name, input }]),
@@ -493,11 +598,12 @@ impl From<Answer> for Turn {
             text,
             calls,
             replay: None,
+            usage,
         }
     }
 }
 
-async fn run(host: &Shared, sid: &str, mut step: Step) -> Result<(String, String), Failure> {
+async fn run(host: &Shared, sid: &str, mut step: Step) -> Result<conversation::Answer, Failure> {
     let selected = generate::select(
         host,
         Some(serde_json::from_value(step.model.clone()).map_err(|_| invalid())?),
@@ -593,12 +699,17 @@ async fn run(host: &Shared, sid: &str, mut step: Step) -> Result<(String, String
                 prompt: prompt.as_deref(),
                 request: &agent.request,
             };
-            infer(host, sid, &mid, &selected, &step, &frame).await?
+            let emit = preview(host, sid, &mid);
+            infer(host, sid, &selected, &step, &frame, emit).await?
         };
         // Calls of the last step are left out, or they would need a result and one more step.
         if turn.calls.is_empty() || last {
             tools.close().await.map_err(|_| unavailable())?;
-            return Ok((mid, turn.text));
+            return Ok(conversation::Answer {
+                mid,
+                text: turn.text,
+                usage: turn.usage,
+            });
         }
         if number == limit {
             return Err(unavailable());
@@ -633,6 +744,7 @@ async fn run(host: &Shared, sid: &str, mut step: Step) -> Result<(String, String
             parts,
             replay: turn.replay,
             notice,
+            usage: turn.usage,
             open: stopped.is_none(),
         };
         step = host
@@ -684,10 +796,10 @@ pub struct Frame<'a> {
 async fn infer(
     host: &Shared,
     sid: &str,
-    mid: &str,
     endpoint: &generate::Endpoint,
     step: &Step,
     frame: &Frame<'_>,
+    emit: impl FnMut(&str),
 ) -> Result<Turn, Failure> {
     let Frame { tools, prompt, .. } = *frame;
     if let Some(client) = &endpoint.client {
@@ -709,13 +821,11 @@ async fn infer(
             .answer(&plain(step, None), &check)
             .await
             .map_err(|_| unavailable())?;
-        return Ok(Answer::Text(text).into());
+        return Ok(Turn::new(Answer::Text(text), Usage::default()));
     }
     if let Some(remote) = &endpoint.remote {
         let access = super::connect::access(host, endpoint, remote, Some(sid)).await?;
-        let message = remote
-            .step(endpoint, &access, step, frame, preview(host, sid, mid))
-            .await?;
+        let (message, usage) = remote.step(endpoint, &access, step, frame, emit).await?;
         return Ok(Turn {
             text: message.text(),
             calls: message
@@ -729,23 +839,19 @@ async fn infer(
                 })
                 .collect(),
             replay: Some(serde_json::to_value(&message).map_err(|_| unavailable())?),
+            usage,
         });
     }
     let port = endpoint.port.ok_or_else(unavailable)?.get();
     if endpoint.stream {
-        return local::stream_text(
-            port,
-            &endpoint.id,
-            &plain(step, prompt),
-            preview(host, sid, mid),
-        )
-        .await
-        .map(|text| Answer::Text(text).into())
-        .map_err(|_| unavailable());
+        return local::stream_text(port, &endpoint.id, &plain(step, prompt), emit)
+            .await
+            .map(|(text, used)| Turn::new(Answer::Text(text), usage::local(endpoint, &used)))
+            .map_err(|_| unavailable());
     }
     local::complete(port, &endpoint.id, &plain(step, prompt), &tools.definitions)
         .await
-        .map(Turn::from)
+        .map(|(answer, used)| Turn::new(answer, usage::local(endpoint, &used)))
         .map_err(|_| unavailable())
 }
 
@@ -851,6 +957,9 @@ pub async fn stop(host: &Shared) {
         state.stopping = true;
         for sender in state.running.values() {
             sender.send_replace(true);
+        }
+        for task in state.naming.values() {
+            task.abort();
         }
     }
 }

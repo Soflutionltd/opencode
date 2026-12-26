@@ -21,9 +21,21 @@ pub struct Catalog {
     #[serde(skip)]
     status: Option<String>,
     #[serde(skip)]
-    cost: Vec<Value>,
+    pub(super) cost: Vec<Value>,
     #[serde(skip, default = "yes")]
     pub(super) tools: bool,
+}
+
+impl Catalog {
+    pub(super) fn active(&self) -> bool {
+        self.status
+            .as_deref()
+            .is_none_or(|status| status == "active")
+    }
+
+    pub(super) fn family(&self) -> Option<&str> {
+        self.family.as_deref()
+    }
 }
 
 fn yes() -> bool {

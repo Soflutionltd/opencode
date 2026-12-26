@@ -25,8 +25,8 @@ pub const NAME: &str = "subagent";
 const BUILD: &str = "build";
 const NO_TEXT: &str = "Subagent completed without a text response.";
 
-/// Agents of the main server that name, shorten or sum up conversations. This service does not.
-const INTERNAL: [&str; 3] = ["title", "compaction", "summary"];
+/// Agents of the main server that shorten or sum up conversations. This service does not.
+const INTERNAL: [&str; 2] = ["compaction", "summary"];
 
 pub struct Agent {
     pub id: String,
@@ -176,6 +176,13 @@ impl Agents {
                 Mode::Subagent,
                 "General-purpose agent for researching complex questions and executing multi-step tasks. Use this agent to execute multiple units of work in parallel.",
             ),
+            Agent {
+                name: "Title".into(),
+                system: Some(super::titles::PROMPT.into()),
+                only: Some(&[]),
+                hidden: true,
+                ..Agent::new(super::titles::AGENT)
+            },
         ];
         for (id, entry) in entries {
             if INTERNAL.contains(&id.as_str()) {

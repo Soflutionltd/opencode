@@ -5,8 +5,9 @@ use super::{
     connect::{Access, Plan},
     generate,
     interactive::Frame,
+    usage,
 };
-use arccode_server::conversation::Step;
+use arccode_server::{conversation::Step, usage::Usage};
 use axum::http::StatusCode;
 use opencode_ai::transport::{TransportError, middleware_fn};
 use opencode_ai::{
@@ -168,7 +169,7 @@ impl Remote {
     ) -> Result<String, Failure> {
         let request = Request::prompt(self.model(access, &endpoint.provider, &endpoint.id), prompt);
         let request = self.send(endpoint, access, request, None, |_| {});
-        Ok(request.await?.text())
+        Ok(request.await?.0.text())
     }
 
     /// One model step of a session.
@@ -179,7 +180,7 @@ impl Remote {
         step: &Step,
         frame: &Frame<'_>,
         emit: impl FnMut(&str),
-    ) -> Result<AssistantMessage, Failure> {
+    ) -> Result<(AssistantMessage, Usage), Failure> {
         let prompt = frame.prompt;
         let system = prompt
             .into_iter()
@@ -203,7 +204,7 @@ impl Remote {
         request: Request,
         extra: Option<&config::Request>,
         mut emit: impl FnMut(&str),
-    ) -> Result<AssistantMessage, Failure> {
+    ) -> Result<(AssistantMessage, Usage), Failure> {
         let client = if access.plan.is_some() {
             &COMPRESSED
         } else {
@@ -257,7 +258,7 @@ impl Remote {
             })
             .await
             {
-                Ok(message) => return Ok(message),
+                Ok((message, used)) => return Ok((message, usage::remote(endpoint, used))),
                 Err(Stop::Rejected(reason)) => return Err(rejected(endpoint, reason)),
                 Err(Stop::Provider(error)) => error,
             };
@@ -309,7 +310,7 @@ async fn attempt_step(
     client: &Client,
     request: Request,
     emit: &mut impl FnMut(&str),
-) -> Result<AssistantMessage, Stop> {
+) -> Result<(AssistantMessage, Option<opencode_ai::Usage>), Stop> {
     let failed = |error| Stop::Provider(Box::new(error));
     let mut stream = client.stream(request).await.map_err(failed)?;
     let mut size = 0;
@@ -332,7 +333,7 @@ async fn attempt_step(
     let finish = end.ok_or(Stop::Rejected("incomplete"))?;
     let message = finish.message.ok_or(Stop::Rejected("incomplete"))?;
     match finish.finish.reason {
-        FinishReason::Stop | FinishReason::ToolCalls => Ok(message),
+        FinishReason::Stop | FinishReason::ToolCalls => Ok((message, finish.usage)),
         FinishReason::ContentFilter => Err(Stop::Rejected("content_filter")),
         FinishReason::Length => Err(Stop::Rejected("output_limit")),
         _ => Err(Stop::Rejected("incomplete")),

@@ -1,0 +1,67 @@
+//! What model calls consumed.
+use super::{
+    Store,
+    conversation::{Recorded, event, now},
+};
+use rusqlite::{Connection, Result, params};
+use serde_json::{Value, json};
+
+/// The tokens of one model call and its price in dollars. No token is counted twice.
+#[derive(Clone, Copy, Default, Debug, PartialEq)]
+pub struct Usage {
+    pub cost: f64,
+    pub input: u64,
+    pub output: u64,
+    pub reasoning: u64,
+    pub read: u64,
+    pub write: u64,
+}
+
+impl Usage {
+    pub fn tokens(&self) -> Value {
+        json!({"input":self.input,"output":self.output,"reasoning":self.reasoning,
+            "cache":{"read":self.read,"write":self.write}})
+    }
+}
+
+/// Adds a call to the totals of its session, and returns them as clients read them.
+pub(super) fn spend(db: &Connection, sid: &str, usage: &Usage) -> Result<Value> {
+    let count = |tokens: u64| i64::try_from(tokens).unwrap_or(i64::MAX);
+    db.prepare_cached("UPDATE session_v2 SET cost=cost+?2,tokens_input=tokens_input+?3,tokens_output=tokens_output+?4,tokens_reasoning=tokens_reasoning+?5,tokens_cache_read=tokens_cache_read+?6,tokens_cache_write=tokens_cache_write+?7 WHERE id=?1
+        RETURNING cost,tokens_input,tokens_output,tokens_reasoning,tokens_cache_read,tokens_cache_write")?
+        .query_row(
+            params![sid, usage.cost, count(usage.input), count(usage.output), count(usage.reasoning), count(usage.read), count(usage.write)],
+            |row| {
+                Ok(json!({"sessionID":sid,"cost":row.get::<_, f64>(0)?,"tokens":{
+                    "input":row.get::<_, i64>(1)?,"output":row.get::<_, i64>(2)?,"reasoning":row.get::<_, i64>(3)?,
+                    "cache":{"read":row.get::<_, i64>(4)?,"write":row.get::<_, i64>(5)?}}}))
+            },
+        )
+}
+
+/// Records the end of a step of the conversation. Returns its public form, and the new totals.
+pub(super) fn step(
+    db: &Connection,
+    sid: &str,
+    mid: &str,
+    finish: &str,
+    usage: &Usage,
+    at: i64,
+) -> Result<((Recorded, Value), Value)> {
+    let body = json!({"sessionID":sid,"assistantMessageID":mid,"finish":finish,"cost":usage.cost,"tokens":usage.tokens()});
+    let recorded = event(db, sid, "session.step.ended", at, &body)?;
+    Ok(((recorded, body), spend(db, sid, usage)?))
+}
+
+impl Store {
+    /// Counts a call beside the conversation, such as the one that names it.
+    pub fn record_usage(&mut self, sid: &str, source: &str, usage: &Usage) -> Result<Value> {
+        let tx = self.0.transaction()?;
+        let body =
+            json!({"sessionID":sid,"source":source,"cost":usage.cost,"tokens":usage.tokens()});
+        event(&tx, sid, "session.usage.recorded", now(), &body)?;
+        let totals = spend(&tx, sid, usage)?;
+        tx.commit()?;
+        Ok(totals)
+    }
+}
