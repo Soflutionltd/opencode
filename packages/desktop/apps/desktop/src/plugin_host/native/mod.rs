@@ -17,6 +17,7 @@ pub mod embeds;
 pub mod files;
 pub mod icons;
 pub mod open_in;
+mod organize;
 pub mod perf;
 pub mod sidebar;
 pub mod terminal;

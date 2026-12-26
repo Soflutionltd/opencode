@@ -185,14 +185,36 @@ fn save(s: &mut App, tx: &mut Tx) {
     let Some(form) = s.kernel.slots.get(&EDITOR) else {
         return;
     };
-    let name = form.name.text.trim().to_owned();
-    let folders = form.folders.clone();
-    let original = form.original.clone();
+    let (original, name, folders) = (form.original.clone(), form.name.text.clone(), form.folders.clone());
+    match store(s, original.as_deref(), &name, folders) {
+        Ok(group) => {
+            close(s, tx);
+            if original.is_none() && let Some(dir) = group.folders.first() {
+                select(s, dir.clone(), tx);
+            }
+        }
+        Err(error) => {
+            if let Some(form) = s.kernel.slots.get_mut(&EDITOR) {
+                form.error = Some(error.into());
+            }
+        }
+    }
+}
+
+/// Creates a project, or changes project `original`. Without folders an existing project is ungrouped.
+pub(crate) fn store(
+    s: &mut App,
+    original: Option<&str>,
+    name: &str,
+    folders: Vec<String>,
+) -> Result<Group, &'static str> {
+    let name = name.trim().to_owned();
     let mut next = groups(s).as_ref().clone();
-    let other = |group: &&Group| Some(&group.id) != original.as_ref();
+    let ungroup = original.is_some() && folders.is_empty();
+    let other = |group: &&Group| Some(group.id.as_str()) != original;
     let error = if !local(s) || !current(s) {
         Some(t!("rune.arc.groupReadError"))
-    } else if original.is_some() && folders.is_empty() {
+    } else if ungroup {
         None
     } else if name.is_empty()
         || name.chars().count() > 80
@@ -221,50 +243,36 @@ fn save(s: &mut App, tx: &mut Tx) {
         None
     };
     if let Some(error) = error {
-        if let Some(form) = s.kernel.slots.get_mut(&EDITOR) {
-            form.error = Some(error.into());
-        }
-        return;
+        return Err(error);
     }
-    let first = folders.first().cloned();
-    if let Some(id) = original.as_ref()
-        && folders.is_empty()
-    {
-        next.retain(|group| &group.id != id);
-    } else if let Some(id) = original.as_ref() {
-        let Some(group) = next.iter_mut().find(|g| &g.id == id) else {
-            return;
-        };
-        group.name = name;
-        group.folders = folders;
+    let id = original.map_or_else(
+        || format!("arc-folders-{}-{}", opencode_kernel::AppEnv::now_ms(s), next.len()),
+        str::to_owned,
+    );
+    let group = Group { id, name, folders };
+    if ungroup {
+        next.retain(|g| g.id != group.id);
+    } else if original.is_none() {
+        next.push(group.clone());
     } else {
-        let id = format!(
-            "arc-folders-{}-{}",
-            opencode_kernel::AppEnv::now_ms(s),
-            next.len()
-        );
-        next.push(Group { id, name, folders });
+        let slot = next.iter_mut().find(|g| g.id == group.id);
+        *slot.ok_or(t!("rune.arc.groupReadError"))? = group.clone();
     }
-    let Ok(encoded) = serde_json::to_string(&next) else {
-        return crate::status_toast::fail(
-            s,
-            t!("common.requestFailed"),
-            t!("rune.settings.project.saveFailed"),
-        );
-    };
+    let encoded = serde_json::to_string(&next).map_err(|_| t!("rune.settings.project.saveFailed"))?;
     crate::storage::set(STORE, KEY, encoded);
     *s.kernel.slots.get_mut(&GROUPS) = Rc::new(next);
-    close(s, tx);
-    match (original, first) {
-        (None, Some(dir)) => select(s, dir, tx),
-        (Some(id), None) => {
-            let key = format!("project:{}\0{}", ServerKey::SIDECAR, id);
-            if crate::tabs::sections::state(s).pinned_groups.contains(&key) {
-                crate::tabs::sections::sessions::toggle_project_pin(s, key);
-            }
+    if ungroup {
+        let key = pin_key(&ServerKey::sidecar(), &group.id);
+        if crate::tabs::sections::state(s).pinned_groups.contains(&key) {
+            crate::tabs::sections::sessions::toggle_project_pin(s, key);
         }
-        _ => {}
     }
+    Ok(group)
+}
+
+/// A project's key among the pinned ones: its own id, or its group's.
+pub(crate) fn pin_key(server: &ServerKey, id: &str) -> String {
+    format!("project:{}\0{id}", server.as_str())
 }
 
 pub(crate) fn select(s: &mut App, dir: String, tx: &mut Tx) {

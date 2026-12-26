@@ -64,15 +64,30 @@ pub(crate) fn place_many(s: &mut App, members: Vec<String>, destination: Option<
         }
         return;
     }
+    let (id, name) = gather(s, members, t!("rune.sections.new"));
+    naming_step(s, naming::Event::Start { section: &id, text: "", before: &name, created: true }, tx);
+    tx.scroll_into_view_in(crate::shell::navigation::list::SCROLL_KEY, format!("nav-vhdr-{}", list_id(&id)));
+}
+
+/// A new section of `members` after the others: its id, and `name` or a numbered one if it's taken.
+pub(crate) fn gather(s: &mut App, members: Vec<String>, name: &str) -> (String, String) {
     let id = crate::windows::store::new_id();
-    let name = state(s).doc.unique_name(t!("rune.sections.new"), &id);
+    let name = state(s).doc.unique_name(name, &id);
     let section = Section { id: id.clone(), name: name.clone(), collapsed: false, members };
     update(s, |d| {
         d.pull(&section.members);
         d.sections.push(section);
     });
-    naming_step(s, naming::Event::Start { section: &id, text: "", before: &name, created: true }, tx);
-    tx.scroll_into_view_in(crate::shell::navigation::list::SCROLL_KEY, format!("nav-vhdr-{}", list_id(&id)));
+    (id, name)
+}
+
+/// Section `id` takes `name`.
+pub(crate) fn rename(s: &mut App, id: &str, name: String) {
+    update(s, |d| {
+        if let Some(sec) = d.get_mut(id) {
+            sec.name = name;
+        }
+    });
 }
 
 /// Session `uid` out of its section.

@@ -2,6 +2,10 @@
 
 Release notes for OpenCode V2, newest first.
 
+## Soflution Desktop 0.0.66 (2026-12-26)
+
+- Organize the sidebar from a chat, typed or dictated: ask the agent to create, rename or remove a section, move conversations between sections, create a project or change its folders, and create, rename, pin, archive, restore or open a conversation. Only this computer's conversations can be changed. Nothing is deleted from disk, and a conversation never changes folder.
+
 ## Soflution Desktop 0.0.65 (2026-12-26)
 
 - Give the isolated Rust service its own file tools: read, glob, grep, write, edit and patch, without Bun or a separate ripgrep binary. Reads inside the project run directly, `.env` files, changes and outside paths ask first, and a file that changed while a request was waiting is left alone. The standard service is unchanged.

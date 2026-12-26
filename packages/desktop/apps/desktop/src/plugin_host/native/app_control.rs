@@ -1,6 +1,6 @@
 //! The host's own MCP tools for agents, which need no plugin: the ⌥⇧⌘K knobs (`knobs_list`,
 //! `knobs_set`, `knobs_reset`, when built with the `knobs` feature) and Settings (`settings_get`,
-//! `settings_set`). The client MCP lists them beside the plugins' own tools on local sidecar
+//! `settings_set`), then what the sidebar holds ([`super::organize`]). The client MCP lists them beside the plugins' own tools on local sidecar
 //! connections, and [`call`] answers them before a plugin's, so they work in a window whose
 //! plugins never started.
 
@@ -113,6 +113,7 @@ pub fn tools() -> Vec<McpTool> {
             }),
         ),
     ]);
+    list.extend(super::organize::tools());
     list
 }
 
@@ -127,7 +128,7 @@ pub fn call(app: &mut App, call: McpCall, tx: &mut Tx) -> Option<McpCall> {
         "knobs_reset" => knobs_reset(app, &call.arguments, tx),
         "settings_get" => settings_get(app, &call.arguments),
         "settings_set" => settings_set(app, &call.arguments, tx),
-        _ => return Some(call),
+        _ => return super::organize::call(app, call, tx),
     };
     call.respond(result);
     None

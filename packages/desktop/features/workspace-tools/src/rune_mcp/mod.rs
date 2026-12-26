@@ -43,20 +43,20 @@ pub const SESSION_NOT_OPEN_ERROR: &str = "This session isn't open in OpenCode (R
 pub const REMOTE_BROWSER_MCP_ERROR: &str =
     "Local browser MCP tools are refused on remote servers to prevent access to the local machine network.";
 pub const REMOTE_HOST_CONTROL_MCP_ERROR: &str =
-    "Local host settings and knobs MCP tools are refused on remote servers.";
+    "Tools that control the local app are refused on remote servers.";
 pub const RPC_ATTACHED_BROWSER_MCP_ERROR: &str =
     "This session is attached to the built-in experimental.browser tools; local browser_* MCP tools are refused.";
 /// Sent in `initialize.result.instructions` for the attached `rune` client MCP server.
-pub const MCP_INSTRUCTIONS: &str = "OpenCode (Rune) UI tools for sessions open in OpenCode (Rune).";
+pub const MCP_INSTRUCTIONS: &str = "OpenCode (Rune) UI tools for sessions open in OpenCode (Rune). When the user asks to list, create, move, rename, pin, archive or open the app's sections, projects or conversations, use the app_* tools here.";
 
 /// Whether an MCP tool name belongs to the legacy local `browser_*` / `browser_cdp` tool family.
 pub fn is_browser_tool(name: &str) -> bool {
     name.starts_with("browser_")
 }
 
-/// Whether an MCP tool name belongs to the host's local `knobs_*` or `settings_*` tool family.
+/// Whether an MCP tool name belongs to the host's local `knobs_*`, `settings_*` or `app_*` tool family.
 pub fn is_host_control_tool(name: &str) -> bool {
-    name.starts_with("knobs_") || name.starts_with("settings_")
+    ["knobs_", "settings_", "app_"].iter().any(|family| name.starts_with(family))
 }
 
 /// Whether an MCP tool is strictly local-only and stripped from remote `tools/list`.
