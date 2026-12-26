@@ -65,7 +65,7 @@ describe("updater", () => {
       "1.2.3_alpha",
       "9007199254740992.0.0",
       "0.9007199254740992.0",
-      "0.0.10107199254740992",
+      "0.0.10207199254740992",
     ]
     invalid.forEach((version) => expect(action("1.2.3", version, "notify"), version).toBe("none"))
   })

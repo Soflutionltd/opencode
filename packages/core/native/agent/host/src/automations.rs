@@ -166,7 +166,7 @@ fn now() -> i64 {
 }
 
 /// The first host, which finds the others.
-async fn main(host: &Shared) -> Result<Shared, Failure> {
+pub async fn main(host: &Shared) -> Result<Shared, Failure> {
     let main = host.live()?.lock().await.main.upgrade();
     main.ok_or_else(unavailable)
 }

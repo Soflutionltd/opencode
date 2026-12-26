@@ -8,7 +8,7 @@ use super::{
     interactive::{Call, Kit, perform, skipped},
     live,
     mcp::{self, Offer},
-    unavailable,
+    peers, unavailable,
 };
 use futures_util::{FutureExt, StreamExt, future::BoxFuture, stream::FuturesUnordered};
 use serde::Deserialize;
@@ -97,6 +97,7 @@ impl Item {
 pub fn action(id: &str) -> &str {
     match id {
         "write" | "patch" => "edit",
+        peers::MESSAGE => peers::ACTION,
         id if browser::tools::named(id) => browser::tools::ACTION,
         id => id,
     }
@@ -135,12 +136,9 @@ impl Inventory {
             found.extend(browser::tools::items());
             about.insert("browser".into(), browser::tools::ABOUT.into());
         }
-        let served = offer.items();
-        if served.iter().any(|item| item.path.starts_with("opencode.")) {
-            let own = "Tools for managing OpenCode itself, such as reading MCP resources.";
-            about.insert("opencode".into(), own.into());
-        }
-        found.extend(served);
+        found.extend(peers::items());
+        about.insert("opencode".into(), peers::ABOUT.into());
+        found.extend(offer.items());
         let mut items = BTreeMap::new();
         for (order, mut item) in found.into_iter().enumerate() {
             if !access.closed(action(&item.id))? {
@@ -725,6 +723,13 @@ fn nested<'a>(
             let done = automations::nested(host, sid, mid, call).await?;
             return Ok(Found {
                 value: done,
+                ..Found::default()
+            });
+        }
+        if peers::named(&call.name) {
+            let done = peers::nested(host, sid, mid, call).await;
+            return Ok(Found {
+                value: done.map_err(|halt| halt.reason())?,
                 ..Found::default()
             });
         }

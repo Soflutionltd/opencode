@@ -1034,6 +1034,7 @@ async fn run(
         if host.setup.automations {
             tools.definitions.extend(super::automations::definitions());
         }
+        tools.definitions.extend(super::peers::definitions());
         tools.definitions.push(codemode::definition());
         if !super::skills::all(host).await?.is_empty() {
             tools.definitions.push(super::skills::definition());
@@ -1081,7 +1082,7 @@ async fn run(
                 inventory = Some(codemode::Inventory::gather(host, &access, &offer)?);
                 let direct = |tool: &Value| {
                     let name = tool["function"]["name"].as_str().unwrap_or_default();
-                    !super::automations::named(name)
+                    !super::automations::named(name) && !super::peers::named(name)
                 };
                 tools.definitions.retain(direct);
             }
@@ -1565,6 +1566,9 @@ pub async fn perform(
         }
         if super::automations::named(&call.name) {
             return super::automations::execute(host, sid, mid, call).await;
+        }
+        if super::peers::named(&call.name) {
+            return super::peers::execute(host, sid, mid, call).await;
         }
         if super::browser::tools::named(&call.name) && tools.has(&call.name) {
             return super::browser::tools::execute(host, sid, mid, call).await;

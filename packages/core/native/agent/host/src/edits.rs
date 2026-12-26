@@ -165,7 +165,7 @@ pub async fn view(
     write(host, sid, json!({"idle":input.idle})).await
 }
 
-async fn write(host: Shared, sid: String, patch: Value) -> Result<StatusCode, Failure> {
+pub async fn write(host: Shared, sid: String, patch: Value) -> Result<StatusCode, Failure> {
     let owner = host.owner(&sid).await?;
     let feed = owner.feed.clone();
     let _guard = if patch.get("permissions").is_some() {

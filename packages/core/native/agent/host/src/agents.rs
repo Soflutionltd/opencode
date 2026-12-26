@@ -85,7 +85,7 @@ impl Agent {
     }
 
     /// Whether the user can choose it for a conversation.
-    fn selectable(&self) -> bool {
+    pub fn selectable(&self) -> bool {
         self.mode != Mode::Subagent && !self.hidden
     }
 
@@ -481,20 +481,22 @@ async fn model(host: &Shared, name: &str) -> Result<Result<Value, String>, Failu
         .filter(|(provider, key)| !provider.is_empty() && !key.is_empty())
     else {
         return Ok(Err(format!(
-            "Invalid model \"{name}\". Use \"providerID/modelID\"."
+            "Invalid model \"{name}\". Use \"providerID/modelID\" or \"providerID/modelID#variant\"."
         )));
     };
     let ready = super::connect::ready(host).await?;
     let mut ready = ready.iter();
     let Some(entry) = ready.find(|entry| entry.provider == provider && entry.id == key) else {
-        return Ok(Err(format!("Model \"{path}\" is not available.")));
+        return Ok(Err(format!(
+            "Model \"{path}\" is not available. Use the models tool to see what is available."
+        )));
     };
-    if variant.is_some_and(|variant| !entry.has(variant)) {
+    if let Some(variant) = variant.filter(|variant| !entry.has(variant)) {
         return Ok(Err(if entry.efforts.is_empty() {
             format!("Model \"{path}\" has no variants. Omit the variant.")
         } else {
             let known = entry.efforts.join(", ");
-            format!("Model \"{path}\" only has these variants: {known}.")
+            format!("Variant \"{variant}\" is not available for \"{path}\". Available: {known}.")
         }));
     }
     Ok(Ok(entry.named(variant)))

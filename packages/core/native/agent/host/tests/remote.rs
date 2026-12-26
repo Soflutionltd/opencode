@@ -2318,7 +2318,7 @@ async fn commands_send_what_was_written_in_advance() {
             "far",
             500,
             "CommandExecutionError",
-            "Model \"anthropic/other\" is not available.",
+            "Model \"anthropic/other\" is not available. Use the models tool to see what is available.",
         ),
         (
             "void",
@@ -4212,4 +4212,274 @@ async fn a_conversation_leaves_as_a_file_and_comes_back() {
         told.contains("private words") && told.contains("a note"),
         "{told}"
     );
+}
+
+#[tokio::test]
+async fn conversations_and_projects_write_to_each_other() {
+    let mut fixture = scripted_project().await;
+    let folders = ["one", "two"].map(|name| {
+        let folder = fixture.project.join(name);
+        std::fs::create_dir(&folder).unwrap();
+        std::fs::write(folder.join("a.txt"), name).unwrap();
+        for arguments in [&["init", "-q"][..], &["add", "."], &["commit", "-qm", name]] {
+            git(&folder, arguments);
+        }
+        folder
+    });
+    let settings = fixture.home.join("settings");
+    std::fs::create_dir(&settings).unwrap();
+    let options = json!({"snapshot":false,"permissions":[{"action":"shell","resource":"*","effect":"allow"}],
+        "agents":{"build":{"permissions":[{"action":"execute","resource":"*","effect":"deny"}]}}});
+    std::fs::write(settings.join("opencode.json"), options.to_string()).unwrap();
+    fixture.config["interactive"]["config"] = json!({"directory":settings});
+    fixture.config["interactive"]["open"] = json!(true);
+    let server = Server::open(&fixture.home, &fixture.config);
+    let open = async |sid: &str, folder: &Path| {
+        let body = json!({"id":sid,"title":sid,"location":{"directory":folder}});
+        assert!(server.post("session", body).await.status().is_success());
+    };
+    for (sid, folder) in [("ses_a", 0), ("ses_b", 0), ("ses_c", 0), ("ses_far", 1)] {
+        open(sid, &folders[folder]).await;
+    }
+    let archived = json!({"archived":true});
+    server
+        .send("PATCH", "session/ses_c", archived.clone())
+        .await;
+    let ask = async |sid: &str, text: &str| {
+        let reply = server
+            .post(&format!("session/{sid}/prompt"), json!({"text":text}))
+            .await;
+        assert_eq!(reply.status(), StatusCode::OK);
+    };
+    let results = |messages: &Value| {
+        let calls = messages.as_array().unwrap().iter();
+        let calls = calls.filter(|message| message["type"] == "assistant");
+        let calls = calls.flat_map(|message| message["content"].as_array().unwrap());
+        let calls = calls.filter(|part| part["type"] == "tool");
+        let states = calls.map(|part| {
+            let state = &part["state"];
+            let error = state["error"]["message"].as_str();
+            error
+                .or(state["content"][0]["text"].as_str())
+                .unwrap()
+                .to_owned()
+        });
+        states.collect::<Vec<_>>()
+    };
+    let from = |messages: &Value, kind: &str| {
+        let own = messages.as_array().unwrap().iter();
+        let own = own.filter(|message| message["metadata"]["projectMessage"]["kind"] == kind);
+        own.cloned().collect::<Vec<_>>()
+    };
+
+    // The user approves the first message to a project. The answer comes back once.
+    let letter = json!({"project":"TWO","text":" how is it? "});
+    fixture.run(vec![
+        ("opencode_project_list", json!({})),
+        (
+            "opencode_project_message",
+            json!({"project":"none","text":"x"}),
+        ),
+        ("opencode_project_message", letter.clone()),
+    ]);
+    ask("ses_a", "ask the other project").await;
+    let request = server.asked("ses_a").await;
+    assert_eq!(request["action"], "project_message");
+    assert_eq!(request["resources"], json!([folders[1]]));
+    assert_eq!(request["metadata"]["input"]["message"], "how is it?");
+    fixture.run(vec![]);
+    server.decide("ses_a", "always").await;
+    let messages = server.settle("ses_a").await;
+    let told = results(&messages);
+    assert!(told[0].contains("\"name\":\"two\"") && !told[0].contains("\"name\":\"one\""));
+    assert_eq!(
+        told[1],
+        "No other project is named \"none\". Check opencode.project.list."
+    );
+    let sent = serde_json::from_str::<Value>(&told[2]).unwrap();
+    let inbox = sent["sessionID"].as_str().unwrap();
+    let there = server.settle(inbox).await;
+    let received = from(&there, "request");
+    assert_eq!(received[0]["text"], "[one] how is it?");
+    let info = server.get(&format!("session/{inbox}")).await;
+    assert_eq!(info["title"], "Messages");
+    assert_eq!(info["metadata"], json!({"projectInbox":true}));
+    let log = fixture.log.lock().unwrap().clone();
+    let shown = |text: &str| {
+        log.iter()
+            .any(|body| body["messages"].to_string().contains(text))
+    };
+    assert!(shown(
+        "[Message from project \\\"one\\\", sent by its agent."
+    ));
+
+    fixture.run(vec![
+        (
+            "opencode_project_message",
+            json!({"project":"one","text":"x"}),
+        ),
+        ("opencode_project_reply", json!({"text":"fine"})),
+    ]);
+    ask(inbox, "answer it").await;
+    server.settle(inbox).await;
+    server.settle("ses_a").await;
+    fixture.run(vec![("opencode_project_reply", json!({"text":"again"}))]);
+    ask(inbox, "answer it again").await;
+    let told = results(&server.settle(inbox).await);
+    assert_eq!(
+        told,
+        [
+            "This conversation only answers other projects. Use opencode.project.reply.",
+            "{\"sent\":true}",
+            "This message was already answered."
+        ]
+    );
+    let messages = server.settle("ses_a").await;
+    let answers = from(&messages, "reply");
+    assert_eq!(answers.len(), 1);
+    assert_eq!(answers[0]["text"], "[two] fine");
+
+    // Not asked again, and it goes to the same conversation.
+    fixture.run(vec![("opencode_project_message", letter)]);
+    ask("ses_a", "once more").await;
+    server.settle("ses_a").await;
+    let there = server.settle(inbox).await;
+    assert_eq!(from(&there, "request").len(), 2);
+
+    // A conversation only reaches those in use in its folder.
+    let write = |sid: &str| {
+        (
+            "opencode_session_prompt",
+            json!({"sessionID":sid,"text":"hello"}),
+        )
+    };
+    fixture.run(vec![
+        write("ses_a"),
+        write("ses_c"),
+        write("ses_far"),
+        write("ses_none"),
+        ("opencode_session_create", json!({"directory":"/"})),
+        ("opencode_session_create", json!({"agent":"explore"})),
+        ("opencode_session_receipt", json!({"messageID":"msg_none"})),
+        ("opencode_session_rename", json!({"title":" Told "})),
+        (
+            "opencode_session_rename",
+            json!({"title":"x","sessionID":"ses_b"}),
+        ),
+        ("opencode_models", json!({"query":"claude"})),
+        ("opencode_session_prompt", json!({"text":""})),
+    ]);
+    let before = server.settle("ses_a").await;
+    let before = results(&before).len();
+    ask("ses_a", "write").await;
+    server.settle("ses_a").await;
+    // They share the script, so what wakes another one comes last.
+    fixture.run(vec![write("ses_b")]);
+    ask("ses_a", "write there").await;
+    server.settle("ses_a").await;
+    server.settle("ses_b").await;
+    fixture.run(vec![(
+        "opencode_session_create",
+        json!({"title":"Beside","prompt":"work"}),
+    )]);
+    ask("ses_a", "make one").await;
+    let told = results(&server.settle("ses_a").await).split_off(before);
+    let outside = "Choose another active session in this project folder.";
+    assert_eq!(told[..3], [outside; 3]);
+    assert_eq!(told[3], "Unable to prompt session ses_none");
+    let receipt = serde_json::from_str::<Value>(&told[11]).unwrap();
+    assert_ne!(receipt["status"], "unconfirmed");
+    assert_eq!(
+        told[4],
+        "Create a session in the current active project folder."
+    );
+    assert_eq!(told[5], "Agent explore can't run a session.");
+    let made = serde_json::from_str::<Value>(&told[12]).unwrap();
+    assert!(told[6].contains("\"unconfirmed\""));
+    assert_eq!(server.get("session/ses_a").await["title"], "Told");
+    assert_eq!(
+        told[8],
+        "Only the current session can be renamed by its agent."
+    );
+    assert!(
+        told[9].contains("\"id\":\"anthropic/claude-test\""),
+        "{}",
+        told[9]
+    );
+    assert!(told[10].contains(
+        "- sessionID: Missing key\n- text: Expected a value with a length of at least 1"
+    ));
+    let made = server.settle(made["sessionID"].as_str().unwrap()).await;
+    assert_eq!(made[0]["text"], "work");
+    assert_eq!(made[0]["metadata"]["sessionOrigin"]["sessionID"], "ses_a");
+    let there = server.settle("ses_b").await;
+    assert_eq!(there[0]["text"], "hello");
+    let log = fixture.log.lock().unwrap().clone();
+    let last = log.last().unwrap().to_string();
+    assert!(log.iter().any(|body| {
+        body["messages"]
+            .to_string()
+            .contains("[Agent note from ses_a.")
+    }));
+    assert!(
+        log.iter().any(|body| {
+            let system = body["system"].to_string();
+            system.contains("Recent outgoing receipts: [{") && system.contains("\\\"delivered\\\"")
+        }),
+        "{last}"
+    );
+
+    // Stopping one stops its commands. The one that asks and those above it go on.
+    fixture.run(vec![("shell", json!({"command":"sleep 30"}))]);
+    ask("ses_b", "wait").await;
+    while !server
+        .get("experimental/job?sessionID=ses_b")
+        .await
+        .is_array()
+        || server.get("session/active").await["ses_b"].is_null()
+    {
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    while !fixture.script.lock().unwrap().is_empty() {
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    fixture.run(vec![
+        ("opencode_session_team", json!({})),
+        ("opencode_session_interrupt", json!({"sessionID":"ses_a"})),
+        ("opencode_session_interrupt", json!({"sessionID":"ses_b"})),
+        ("opencode_session_team", json!({})),
+    ]);
+    let before = results(&server.settle("ses_a").await).len();
+    ask("ses_a", "stop it").await;
+    let told = results(&server.settle("ses_a").await).split_off(before);
+    assert!(told[0].contains("\"sessionID\":\"ses_b\""), "{told:?}");
+    assert_eq!(told[1], outside);
+    assert_eq!(told[2], "Interrupted session ses_b.");
+    assert_eq!(told[3], "{\"next\":null,\"sessions\":[]}");
+    let there = server.settle("ses_b").await;
+    let last = there.as_array().unwrap().last().unwrap();
+    assert_eq!(last["outcome"], "interrupted", "{there}");
+
+    // One with fewer rights stays among those of its folder.
+    let rules = json!({"permissions":[{"action":"shell","resource":"*","effect":"deny"}]});
+    server.send("PATCH", "session/ses_b", rules.clone()).await;
+    fixture.run(vec![
+        (
+            "opencode_project_message",
+            json!({"project":"two","text":"x"}),
+        ),
+        ("opencode_session_create", json!({"title":"Less"})),
+    ]);
+    let before = results(&there).len();
+    ask("ses_b", "try").await;
+    let told = results(&server.settle("ses_b").await).split_off(before);
+    assert_eq!(
+        told[0],
+        "A conversation with restricted permissions can't contact other projects."
+    );
+    let made = serde_json::from_str::<Value>(&told[1]).unwrap();
+    let made = server
+        .get(&format!("session/{}", made["sessionID"].as_str().unwrap()))
+        .await;
+    assert_eq!(made["permissions"], rules["permissions"]);
 }

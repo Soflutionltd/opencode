@@ -116,7 +116,7 @@ pub struct Filter {
     types: Option<String>,
 }
 
-fn model(host: &Shared, entry: &super::generate::Endpoint) -> Result<Value, super::Failure> {
+pub fn model(host: &Shared, entry: &super::generate::Endpoint) -> Result<Value, super::Failure> {
     let catalog = entry.catalog.as_ref().ok_or_else(|| {
         super::failure(
             axum::http::StatusCode::SERVICE_UNAVAILABLE,

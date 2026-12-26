@@ -37,6 +37,7 @@ mod media;
 mod message;
 mod moves;
 mod operations;
+mod peers;
 mod permissions;
 mod persistent;
 mod policies;

@@ -17,6 +17,7 @@ pub mod media;
 pub mod messages;
 pub mod moves;
 pub mod operations;
+pub mod peers;
 pub mod permissions;
 pub mod places;
 mod recovery;

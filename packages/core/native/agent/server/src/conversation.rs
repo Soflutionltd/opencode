@@ -3,7 +3,7 @@ use super::{
     Store, attached, claude,
     compaction::{self, Checkpoint},
     instructions::{self, Guidance},
-    moves, operations, recovery, revert,
+    moves, operations, peers, recovery, revert,
     subagents::{self, Report},
     usage::{self, End},
 };
@@ -819,7 +819,9 @@ impl Store {
         let agent = session["agent"].as_str().unwrap_or("build").to_owned();
         let sources = guidance.map(|guidance| instructions::baseline(&self.0, sid, guidance));
         let sources = sources.transpose()?.unwrap_or_default();
+        let sent = guidance.map(|_| peers::told(&self.0, sid)).transpose()?;
         let texts = sources.iter().map(|(_, text)| text.as_str());
+        let texts = texts.chain(sent.as_deref());
         let mut step = Step {
             guidance: texts.collect::<Vec<_>>().join("\n\n"),
             sources,
@@ -862,6 +864,12 @@ impl Store {
                 }
                 if text.is_empty() && media.is_empty() {
                     continue;
+                }
+                if row.kind == "user"
+                    && let Some(notice) = peers::notice(&value["metadata"])
+                {
+                    step.messages.push(json!({"role":"user","content":notice}));
+                    step.ids.push(row.id.clone());
                 }
                 let mut told = json!({"role":role,"content":text});
                 if !media.is_empty() {

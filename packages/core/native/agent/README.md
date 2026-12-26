@@ -474,6 +474,22 @@ Wrong arguments are named with their place but without repeating the whole signa
 equally well come by name. The
 faster WebSocket tunnel, off by default there, does not exist: `tunnel.ticket` says it is disabled.
 
+### Other conversations and projects
+
+With the tools on, models get `tools.opencode` through `execute`, or directly when the rules deny it. It behaves as the
+main server does in ArcCode, where a conversation only reaches those in use in its own folder:
+
+- `session.team` lists those at work, `session.create` starts one, `session.prompt` writes to one and `session.receipt`
+  says whether the message is `queued`, `delivered` or `unconfirmed`. `session.interrupt` stops one with its commands and
+  subagents, never one the caller works for. `session.rename` only names the caller.
+- `project.list` names the other projects whose folder is there. `project.message` asks the user, unless a rule or a
+  choice allows `project_message` for that folder, then writes to its "Messages" conversation, made the first time.
+  `project.reply` answers the latest message there, once.
+- `models` searches the models that can be used. Only those that chat are known: other types give an empty list.
+
+The model is told before such a message who wrote it, and that it is not the user's order. It is also told what became of
+the last messages it sent. Moving a conversation and managing worktrees stay with the user, as in ArcCode.
+
 ### Automations
 
 `/api/experimental/automation` creates, lists, changes, pauses, resumes, runs and deletes work that starts by itself:

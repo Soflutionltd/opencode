@@ -21,7 +21,7 @@ pub fn bindings(models: &Models) -> Vec<(&str, Vec<u8>)> {
         .collect()
 }
 /// Configured providers, and those of the catalog that can answer now.
-async fn catalog(host: &Shared) -> Result<BTreeMap<String, Value>, Failure> {
+pub async fn catalog(host: &Shared) -> Result<BTreeMap<String, Value>, Failure> {
     let mut providers = BTreeMap::new();
     let ready = super::connect::ready(host).await?;
     let configured = host.models.configured(&host.setup.policies);
