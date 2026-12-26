@@ -121,6 +121,7 @@ impl Glob {
         asks.push(Ask {
             action: "glob",
             resources: vec![input.pattern.clone()],
+            save: vec!["*".into()],
             metadata: json!({"root":input.path.as_deref().unwrap_or("."),"hidden":input.hidden,"limit":input.limit}),
         });
         Ok(Call {
@@ -227,6 +228,7 @@ impl Grep {
         asks.push(Ask {
             action: "grep",
             resources: vec![input.pattern.clone()],
+            save: vec!["*".into()],
             metadata: json!({"root":".","path":input.path,"include":input.include,"literal":input.literal,"caseSensitive":input.case_sensitive,"limit":input.limit}),
         });
         Ok(Call {

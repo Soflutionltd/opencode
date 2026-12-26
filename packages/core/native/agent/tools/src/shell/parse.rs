@@ -2,16 +2,132 @@
 //! the Bash and Zsh half of `packages/core/src/shell/parse.ts`; keep the two in sync.
 use super::{
     pattern::matched,
-    scan::{Dialect, Opaque, scan},
+    scan::{Command, Dialect, Opaque, scan},
 };
 use std::path::{Path, PathBuf};
 
 #[derive(Debug, Default, PartialEq)]
 pub struct Parsed {
     pub commands: Vec<String>,
+    /// For each command, the rule that allows every use of it.
+    pub save: Vec<String>,
     /// As written, with a known `~` expanded. Relative ones start from the working directory.
     pub directories: Vec<PathBuf>,
 }
+
+/// A rule names what a command does, so `docker ps -a` allows `docker ps` and not all of `docker`.
+/// One word is enough for the programs left out.
+const TWO_WORDS: &[&str] = &[
+    "bazel",
+    "brew",
+    "bun",
+    "cargo",
+    "cdk",
+    "cf",
+    "cmake",
+    "composer",
+    "consul",
+    "crictl",
+    "deno",
+    "docker",
+    "eksctl",
+    "firebase",
+    "flyctl",
+    "git",
+    "go",
+    "gradle",
+    "helm",
+    "heroku",
+    "hugo",
+    "ip",
+    "kind",
+    "kubectl",
+    "kustomize",
+    "make",
+    "mc",
+    "minikube",
+    "mongosh",
+    "mysql",
+    "mvn",
+    "ng",
+    "npm",
+    "npx",
+    "nvm",
+    "nx",
+    "openssl",
+    "pip",
+    "pipenv",
+    "pnpm",
+    "poetry",
+    "podman",
+    "psql",
+    "pulumi",
+    "python",
+    "pyenv",
+    "rake",
+    "rbenv",
+    "redis-cli",
+    "rustup",
+    "serverless",
+    "skaffold",
+    "sls",
+    "sst",
+    "swift",
+    "systemctl",
+    "terraform",
+    "tmux",
+    "turbo",
+    "ufw",
+    "vault",
+    "vercel",
+    "volta",
+    "wp",
+    "yarn",
+];
+const THREE_WORDS: &[&str] = &["aws", "az", "doctl", "gcloud", "gh", "sfdx"];
+const THREE_AFTER: &[&str] = &[
+    "bun run",
+    "bun x",
+    "cargo add",
+    "cargo run",
+    "consul kv",
+    "deno task",
+    "docker builder",
+    "docker compose",
+    "docker container",
+    "docker image",
+    "docker network",
+    "docker volume",
+    "eksctl create",
+    "git config",
+    "git remote",
+    "git stash",
+    "ip addr",
+    "ip link",
+    "ip netns",
+    "ip route",
+    "kind create",
+    "kubectl kustomize",
+    "kubectl rollout",
+    "mc admin",
+    "npm exec",
+    "npm init",
+    "npm run",
+    "npm view",
+    "openssl req",
+    "openssl x509",
+    "pnpm dlx",
+    "pnpm exec",
+    "pnpm run",
+    "podman container",
+    "podman image",
+    "pulumi stack",
+    "terraform workspace",
+    "vault auth",
+    "vault kv",
+    "yarn dlx",
+    "yarn run",
+];
 
 const MOVES: &[&str] = &[
     "cd",
@@ -47,9 +163,29 @@ pub fn parse(script: &str, shell: &str, cwd: &Path, home: Option<&Path>) -> Resu
                 continue;
             }
         }
+        parsed.save.push(always(&command));
         parsed.commands.push(command.resource);
     }
     Ok(parsed)
+}
+
+fn always(command: &Command) -> String {
+    if let Some(end) = command.redirect_prefix {
+        let (head, rest) = command.resource.split_at(end);
+        let next = rest.chars().next().filter(|next| "\t\n".contains(*next));
+        return format!("{head}{}*", next.unwrap_or(' '));
+    }
+    let words = &command.raw[..command.redirect_words.unwrap_or(command.raw.len())];
+    let head = words.first().map_or("", String::as_str);
+    let paired = |next: &String| THREE_AFTER.contains(&format!("{head} {next}").as_str());
+    let count = if words.get(1).is_some_and(paired) || THREE_WORDS.contains(&head) {
+        3
+    } else if TWO_WORDS.contains(&head) {
+        2
+    } else {
+        1
+    };
+    format!("{} *", words[..count.min(words.len())].join(" "))
 }
 
 /// The words of a directory change from its name on, and whether `builtin` or `command` wraps it.
@@ -346,7 +482,9 @@ mod tests {
                 "/workspace".as_ref(),
                 Some("/home/u".as_ref()),
             ) {
-                Ok(parsed) => json!({"c":parsed.commands,"d":places(parsed.directories)}),
+                Ok(parsed) => {
+                    json!({"c":parsed.commands,"d":places(parsed.directories),"s":parsed.save})
+                }
                 Err(reason) => json!({"o":reason}),
             };
             assert_eq!(found, expected, "{shell}: {script:?}");

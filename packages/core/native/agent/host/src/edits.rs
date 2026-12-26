@@ -8,12 +8,22 @@ use axum::{
 use serde::Deserialize;
 use serde_json::{Value, json};
 
-#[derive(Deserialize)]
+#[derive(Clone, Deserialize)]
 #[serde(deny_unknown_fields)]
-struct Rule {
-    action: String,
-    resource: String,
-    effect: Effect,
+pub struct Rule {
+    pub action: String,
+    pub resource: String,
+    pub effect: Effect,
+}
+
+impl Rule {
+    /// Whether the rule is about this action. Publishing needs a rule that names it to be allowed.
+    pub fn covers(&self, action: &str) -> Result<bool, Failure> {
+        if self.effect == Effect::Allow && action == "artifact_publish" && self.action != action {
+            return Ok(false);
+        }
+        Ok(self.action == action || glob(&self.action, cfg!(windows))?.is_match(action))
+    }
 }
 #[derive(Clone, Copy, PartialEq, Debug, Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -23,7 +33,17 @@ pub enum Effect {
     Allow,
 }
 
-fn ignores_case(action: &str, path: &str) -> bool {
+impl Effect {
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Ask => "ask",
+            Self::Deny => "deny",
+            Self::Allow => "allow",
+        }
+    }
+}
+
+pub fn ignores_case(action: &str, path: &str) -> bool {
     if !matches!(action, "read" | "edit" | "external_directory") {
         return cfg!(windows);
     }
@@ -56,7 +76,7 @@ fn ignores_case(action: &str, path: &str) -> bool {
     cfg!(any(target_os = "macos", windows))
 }
 
-fn glob(pattern: &str, insensitive: bool) -> Result<regex::Regex, Failure> {
+pub fn glob(pattern: &str, insensitive: bool) -> Result<regex::Regex, Failure> {
     if pattern.len() > 512 {
         return Err(invalid());
     }
@@ -72,7 +92,7 @@ fn glob(pattern: &str, insensitive: bool) -> Result<regex::Regex, Failure> {
         .map_err(|_| invalid())
 }
 
-fn rules(value: &Value) -> Result<Vec<Rule>, Failure> {
+pub fn rules(value: &Value) -> Result<Vec<Rule>, Failure> {
     if value.as_array().is_none_or(|entries| entries.len() > 64) {
         return Err(invalid());
     }
@@ -97,101 +117,6 @@ pub fn attributes(metadata: Option<Value>, permissions: Option<Value>) -> Result
         fields["permissions"] = value;
     }
     Ok(fields)
-}
-
-/// A session's rules, read once for a call that checks several resources.
-pub struct Policy(Vec<Rule>);
-
-pub async fn policy(host: &Shared, sid: &str) -> Result<Policy, Failure> {
-    let owner = sid.to_owned();
-    let policy = host
-        .read(move |db| {
-            db.session_permissions(&owner)
-                .map_err(|_| unavailable())?
-                .ok_or_else(|| super::read::missing(&owner))
-        })
-        .await?;
-    Ok(Policy(if policy.is_null() {
-        vec![]
-    } else {
-        rules(&policy)?
-    }))
-}
-
-pub async fn effect(
-    host: &Shared,
-    sid: &str,
-    action: &str,
-    resources: &[String],
-) -> Result<&'static str, Failure> {
-    let effect = policy(host, sid)
-        .await?
-        .effect(action, resources, |_| Effect::Ask)?;
-    Ok(match effect {
-        Effect::Deny => "deny",
-        Effect::Ask => "ask",
-        Effect::Allow => "allow",
-    })
-}
-
-impl Policy {
-    /// Whether a rule may still deny this action for some resource.
-    pub fn denies(&self, action: &str) -> Result<bool, Failure> {
-        let mut denies = false;
-        for rule in &self.0 {
-            if glob(&rule.action, cfg!(windows))?.is_match(action) {
-                denies = rule.effect == Effect::Deny || (denies && rule.resource != "*");
-            }
-        }
-        Ok(denies)
-    }
-
-    // Last matching rule per resource. Deny wins across resources. No extension
-    // rule can remove the mandatory one-shot confirmation for executing a tool.
-    pub fn effect(
-        &self,
-        action: &str,
-        resources: &[String],
-        fallback: impl Fn(&str) -> Effect,
-    ) -> Result<Effect, Failure> {
-        let action = action.replace('\\', "/");
-        let normalized = resources
-            .iter()
-            .map(|value| value.replace('\\', "/"))
-            .collect::<Vec<_>>();
-        let mut effects = normalized
-            .iter()
-            .map(|resource| fallback(resource))
-            .collect::<Vec<_>>();
-        for rule in &self.0 {
-            if rule.effect == Effect::Allow && action == "artifact_publish" && rule.action != action
-            {
-                continue;
-            }
-            if !glob(&rule.action, cfg!(windows))?.is_match(&action) {
-                continue;
-            }
-            let mut matchers = [None, None];
-            for (resource, effect) in normalized.iter().zip(&mut effects) {
-                let insensitive = ignores_case(&action, resource);
-                let slot = &mut matchers[usize::from(insensitive)];
-                let matcher = match slot {
-                    Some(matcher) => matcher,
-                    None => slot.insert(glob(&rule.resource, insensitive)?),
-                };
-                if matcher.is_match(resource) {
-                    *effect = rule.effect
-                }
-            }
-        }
-        Ok(if effects.contains(&Effect::Deny) {
-            Effect::Deny
-        } else if action.starts_with("extension.") || effects.contains(&Effect::Ask) {
-            Effect::Ask
-        } else {
-            Effect::Allow
-        })
-    }
 }
 
 #[derive(Deserialize)]

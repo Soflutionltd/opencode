@@ -6,6 +6,9 @@ use serde_json::{Value, json};
 use std::path::{Component, Path};
 use std::sync::LazyLock;
 
+#[cfg(unix)]
+pub mod store;
+
 #[derive(Serialize, Deserialize)]
 pub struct Rule {
     pub action: String,

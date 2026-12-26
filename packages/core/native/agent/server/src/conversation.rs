@@ -264,6 +264,7 @@ impl Store {
             }
             tx.pragma_update(None, "application_id", GROUP_PROFILE)?;
         }
+        tx.execute_batch("CREATE UNIQUE INDEX IF NOT EXISTS permission_project_action_resource_idx ON permission(project_id,action,resource);")?;
         tx.execute_batch("CREATE TABLE IF NOT EXISTS native_session_identity (session_id TEXT PRIMARY KEY REFERENCES session_v2(id) ON DELETE CASCADE, provider TEXT NOT NULL, signature BLOB NOT NULL)")?;
         Self::verify_accounts(&tx, bindings)?;
         tx.commit()?;

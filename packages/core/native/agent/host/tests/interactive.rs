@@ -297,7 +297,7 @@ async fn durable_session_history_and_authorizations_are_scoped() {
         StatusCode::NOT_FOUND
     );
     assert_eq!(
-        reply("ses_a", "always").await.unwrap().status(),
+        reply("ses_a", "forever").await.unwrap().status(),
         StatusCode::BAD_REQUEST
     );
     let (first, second) = tokio::join!(reply("ses_a", "once"), reply("ses_a", "reject"));

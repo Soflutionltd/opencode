@@ -108,9 +108,10 @@ pub fn open(root: &Root, input: &Value) -> Result<Request, Failure> {
         &target.absolute,
         root.home.as_deref(),
     );
-    let ask = |action, resources, metadata| Ask {
+    let ask = |action, resources, save, metadata| Ask {
         action,
         resources,
+        save,
         metadata,
     };
     let (asks, opaque) = match parsed {
@@ -127,17 +128,19 @@ pub fn open(root: &Root, input: &Value) -> Result<Request, Failure> {
             ));
             // Only a change of directory or variable has no command to approve.
             if !parsed.commands.is_empty() {
-                asks.push(ask(NAME, parsed.commands, json!({"command":input.command})));
+                let about = json!({"command":input.command});
+                asks.push(ask(NAME, parsed.commands, parsed.save, about));
             }
             (asks, None)
         }
         // It may reach any directory, so only rules that allow every one of them settle it.
         Err(reason) => (
             vec![
-                ask("external_directory", vec!["*".into()], json!({})),
+                ask("external_directory", vec!["*".into()], vec![], json!({})),
                 ask(
                     NAME,
                     vec![input.command.clone()],
+                    vec![],
                     json!({"command":input.command,"reason":reason}),
                 ),
             ],

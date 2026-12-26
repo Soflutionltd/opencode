@@ -14,6 +14,7 @@ fn change(target: &Target, diff: Option<&Value>, outcome: Result<files::Batch, F
         ask: Ask {
             action: "edit",
             resources: vec![target.resource.clone()],
+            save: vec!["*".into()],
             metadata,
         },
         outcome,

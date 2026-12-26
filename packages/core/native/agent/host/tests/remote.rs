@@ -223,23 +223,39 @@ impl Server {
             .await;
         self.get(&format!("session/{sid}/message?order=asc")).await
     }
-    async fn decide(&self, sid: &str, decision: &str) {
-        let request = tokio::time::timeout(Duration::from_secs(10), async {
+    async fn asked(&self, sid: &str) -> Value {
+        tokio::time::timeout(Duration::from_secs(10), async {
             loop {
                 let pending = self.get(&format!("session/{sid}/permission")).await;
-                if let Some(id) = pending[0]["id"].as_str() {
-                    return id.to_owned();
+                if pending[0]["id"].is_string() {
+                    return pending[0].clone();
                 }
                 tokio::time::sleep(Duration::from_millis(10)).await;
             }
         })
         .await
-        .unwrap();
-        self.post(
-            &format!("session/{sid}/permission/{request}/reply"),
-            json!({"decision":decision}),
-        )
-        .await;
+        .unwrap()
+    }
+    async fn decide(&self, sid: &str, decision: &str) {
+        self.answer(sid, json!({"decision":decision})).await;
+    }
+    /// Answers the next request and returns it.
+    async fn answer(&self, sid: &str, answer: Value) -> Value {
+        let request = self.asked(sid).await;
+        let id = request["id"].as_str().unwrap();
+        let path = format!("session/{sid}/permission/{id}/reply");
+        assert_eq!(
+            self.post(&path, answer).await.status(),
+            StatusCode::NO_CONTENT
+        );
+        request
+    }
+    async fn send(&self, method: &str, path: &str, body: Value) -> (StatusCode, Value) {
+        let method = method.parse().unwrap();
+        let request = self.http.request(method, format!("{}/{path}", self.base));
+        let request = request.basic_auth("opencode", Some(PASSWORD)).json(&body);
+        let reply = request.send().await.unwrap();
+        (reply.status(), reply.json().await.unwrap_or_default())
     }
 }
 
@@ -896,4 +912,217 @@ async fn the_model_is_told_the_instructions_that_apply_and_how_they_change() {
     assert!(last()["messages"].to_string().contains("+Rule twenty"));
     drop(server);
     task.abort();
+}
+
+struct Scripted {
+    script: Script,
+    log: Log,
+    config: Value,
+    home: std::path::PathBuf,
+    project: std::path::PathBuf,
+    _dirs: [tempfile::TempDir; 2],
+}
+
+/// A project with the built-in tools and a model that makes the calls it is given.
+async fn scripted_project() -> Scripted {
+    let (script, log) = (Script::default(), Log::default());
+    let app = Router::new()
+        .route("/v1/messages", post(scripted))
+        .with_state((script.clone(), log.clone()));
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let port = listener.local_addr().unwrap().port();
+    tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+    let dirs = [tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap()];
+    let [home, project] = [0, 1].map(|index: usize| dirs[index].path().canonicalize().unwrap());
+    let config = json!({"database":home.join("interactive.sqlite"),"dataDir":home,"password":PASSWORD,
+        "localModels":[{"providerID":"anthropic","id":"claude-test","remote":{"api":"anthropic","baseURL":format!("http://127.0.0.1:{port}/v1"),"apiKey":KEY}}],
+        "interactive":{"directory":project,"tools":true}});
+    Scripted {
+        script,
+        log,
+        config,
+        home,
+        project,
+        _dirs: dirs,
+    }
+}
+
+impl Scripted {
+    fn run(&self, calls: Vec<(&'static str, Value)>) {
+        self.script.lock().unwrap().extend(calls);
+    }
+}
+
+#[tokio::test]
+async fn what_the_user_always_allows_is_kept_and_a_refusal_can_advise() {
+    let mut fixture = scripted_project().await;
+    let write = |name: &str| ("write", json!({"path":name,"content":"x"}));
+    let shell = |line: &str| ("shell", json!({"command":line}));
+    let server = Server::open(&fixture.home, &fixture.config);
+
+    // Another conversation of the project waits for the same thing.
+    fixture.run(vec![write("other")]);
+    server.prompt("ses_other", "go").await;
+    server.asked("ses_other").await;
+    fixture.run(vec![write("a")]);
+    server.prompt("ses_first", "go").await;
+    let request = server
+        .answer("ses_first", json!({"decision":"always"}))
+        .await;
+    assert_eq!(request["save"], json!(["*"]));
+    server.settle("ses_first").await;
+    server.settle("ses_other").await;
+    fixture.run(vec![write("b"), shell("printf 1"), shell("printf 2")]);
+    server.prompt("ses_always", "go").await;
+    let request = server
+        .answer("ses_always", json!({"decision":"always"}))
+        .await;
+    assert_eq!(request["resources"], json!(["printf 1"]));
+    assert_eq!(request["save"], json!(["printf *"]));
+    let messages = server.settle("ses_always").await;
+    assert_eq!(result(&messages[3]), "2");
+    for name in ["a", "b", "other"] {
+        assert!(fixture.project.join(name).exists(), "{name}");
+    }
+    drop(server);
+
+    // It lasts after a restart, and can be changed and taken back.
+    let server = Server::open(&fixture.home, &fixture.config);
+    let saved = server.get("permission/saved").await;
+    let kept = |index: usize| (&saved[index]["action"], &saved[index]["resource"]);
+    assert_eq!(kept(0), (&json!("edit"), &json!("*")));
+    assert_eq!(kept(1), (&json!("shell"), &json!("printf *")));
+    let path = |index: usize| format!("permission/saved/{}", saved[index]["id"].as_str().unwrap());
+    let taken = json!({"action":"edit","resource":"*"});
+    let (status, body) = server.send("PATCH", &path(1), taken).await;
+    assert_eq!(
+        (status, &body["_tag"]),
+        (StatusCode::CONFLICT, &json!("ConflictError"))
+    );
+    let (_, body) = server
+        .send("PATCH", &path(1), json!({"resource":"echo *"}))
+        .await;
+    assert_eq!(body["data"]["resource"], "echo *");
+    let (status, _) = server.send("DELETE", &path(0), json!({})).await;
+    assert_eq!(status, StatusCode::NO_CONTENT);
+    let (status, _) = server.send("PATCH", &path(0), json!({})).await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+
+    // Advice reaches the model, which goes on. A plain refusal ends the execution.
+    fixture.run(vec![
+        write("c"),
+        shell("echo hi"),
+        write("d"),
+        shell("echo no"),
+    ]);
+    server.prompt("ses_advice", "go").await;
+    let advice = json!({"decision":"reject","message":"Use the docs folder"});
+    server.answer("ses_advice", advice).await;
+    server.decide("ses_advice", "reject").await;
+    let messages = server.settle("ses_advice").await;
+    assert_eq!(result(&messages[1]), "Use the docs folder");
+    assert_eq!(result(&messages[2]), "hi\n");
+    assert_eq!(messages[4]["outcome"], "failed", "{messages}");
+    drop(server);
+    fixture.script.lock().unwrap().clear();
+
+    // Configured rules come before the session's and win over what is always allowed.
+    fixture.config["interactive"]["permissions"] = json!([
+        {"action":"edit","resource":"*","effect":"deny"},
+        {"action":"shell","resource":"echo secret","effect":"deny"}
+    ]);
+    let server = Server::open(&fixture.home, &fixture.config);
+    fixture.run(vec![shell("echo fine"), shell("echo secret"), write("e")]);
+    server.prompt("ses_rules", "go").await;
+    let messages = server.settle("ses_rules").await;
+    assert_eq!(result(&messages[1]), "fine\n");
+    assert!(result(&messages[2]).contains("blocks shell on echo secret"));
+    assert!(result(&messages[3]).contains("blocks edit on e"));
+    let offered = fixture.log.lock().unwrap().last().unwrap()["tools"].to_string();
+    assert!(offered.contains(r#""name":"shell""#) && !offered.contains(r#""name":"write""#));
+}
+
+#[tokio::test]
+async fn access_settings_decide_as_in_the_main_server() {
+    let mut fixture = scripted_project().await;
+    let folder = fixture.home.join("Access");
+    std::fs::create_dir_all(folder.join("approvals")).unwrap();
+    let settings = |rules: Value| {
+        let settings =
+            json!({"items":[],"rules":rules,"instructions":"","memory":true,"preferences":""});
+        std::fs::write(folder.join("settings.json"), settings.to_string()).unwrap();
+    };
+    settings(json!([{"action":"shell","effect":"deny","match":"deploy"}]));
+    let choose = |sid: &str, mode: &str| {
+        let choice = json!({"revision":5,"mode":mode,"rules":["ask","ask","ask","ask"]});
+        let path = folder.join(format!("approvals/{sid}.json"));
+        std::fs::write(path, choice.to_string()).unwrap();
+    };
+    choose("ses_full", "full");
+    fixture.config["interactive"]["control"] = json!({"folder":folder,"internal":true});
+    let server = Server::open(&fixture.home, &fixture.config);
+    let shell = |line: &str| ("shell", json!({"command":line}));
+
+    // Full access asks the window that holds the choice, never for what is denied.
+    fixture.run(vec![
+        shell("printf 1"),
+        shell("printf deploy"),
+        ("write", json!({"path":".env","content":""})),
+    ]);
+    server.prompt("ses_full", "go").await;
+    let request = server.answer("ses_full", json!({"decision":"once"})).await;
+    assert_eq!(request["metadata"]["arcReview"], "5:shell");
+    assert!(request["metadata"]["required"].is_null() && request["save"].is_null());
+    let messages = server.settle("ses_full").await;
+    assert_eq!(result(&messages[1]), "1");
+    assert!(
+        result(&messages[2]).contains("shell (global)"),
+        "{messages}"
+    );
+    assert!(result(&messages[3]).contains("edit (protected)"));
+
+    // Without a choice the user answers, and nothing can be saved.
+    fixture.run(vec![shell("printf 2")]);
+    server.prompt("ses_ask", "go").await;
+    let request = server.answer("ses_ask", json!({"decision":"always"})).await;
+    assert_eq!(request["metadata"]["required"], true);
+    assert_eq!(request["message"], "shell (builtin)");
+    assert!(request["save"].is_null());
+    server.settle("ses_ask").await;
+    assert_eq!(server.get("permission/saved").await, json!([]));
+
+    // A rule allows, and settings that cannot be read allow nothing.
+    settings(json!([{"action":"shell","effect":"allow","match":"printf"}]));
+    fixture.run(vec![shell("printf 3")]);
+    server.prompt("ses_rule", "go").await;
+    assert_eq!(result(&server.settle("ses_rule").await[1]), "3");
+    std::fs::write(folder.join("settings.json"), "{").unwrap();
+    fixture.run(vec![shell("touch made")]);
+    server.prompt("ses_broken", "go").await;
+    let messages = server.settle("ses_broken").await;
+    assert_eq!(messages[1]["outcome"], "failed", "{messages}");
+    assert!(!fixture.project.join("made").exists());
+
+    let history = std::fs::read_to_string(folder.join("history.jsonl")).unwrap();
+    let origins = history
+        .lines()
+        .map(|line| serde_json::from_str::<Value>(line).unwrap())
+        .map(|line| {
+            format!(
+                "{} {}",
+                line["effect"].as_str().unwrap(),
+                line["origin"].as_str().unwrap()
+            )
+        })
+        .collect::<Vec<_>>();
+    assert_eq!(
+        origins,
+        [
+            "ask conversation",
+            "deny global",
+            "deny protected",
+            "ask builtin",
+            "allow global"
+        ]
+    );
 }

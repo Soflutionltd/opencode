@@ -1,6 +1,12 @@
 use super::{
-    Failure, Host, Reply, Shared, extensions::Tools, generate, invalid, mcp::Offer,
-    permissions::Approvals, read, unavailable,
+    Failure, Host, Reply, Shared,
+    access::Wanted,
+    builtin::{Halt, approve},
+    extensions::Tools,
+    generate, invalid,
+    mcp::Offer,
+    permissions::Approvals,
+    read, unavailable,
 };
 use arccode_agent_runtime::local::{self, Answer};
 use arccode_server::conversation::{Settled, Step, id};
@@ -12,7 +18,7 @@ use axum::{
 use serde::Deserialize;
 use serde_json::{Value, json};
 use std::{collections::BTreeMap, path::PathBuf, sync::Arc};
-use tokio::sync::{Mutex, oneshot, watch};
+use tokio::sync::{Mutex, watch};
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -28,6 +34,10 @@ pub struct Profile {
     /// Servers whose tools are offered with the built-in ones.
     #[serde(default)]
     pub mcp: super::mcp::Settings,
+    /// Rules for every session, before those of the session.
+    pub permissions: Option<Value>,
+    /// ArcCode's access settings, for every project.
+    pub control: Option<super::access::Control>,
     #[serde(default)]
     pub projects: Vec<super::projects::Project>,
 }
@@ -432,11 +442,11 @@ async fn run(host: &Shared, sid: &str, mut step: Step) -> Result<(String, String
     } else {
         EXTENSION_STEPS
     };
-    let own = tools.definitions.len();
+    let own = tools.definitions.clone();
     for number in 0..=limit {
+        tools.definitions.clone_from(&own);
         let offer = match (&host.mcp, builtin) {
             (Some(servers), Some(_)) => {
-                tools.definitions.truncate(own);
                 let names = tools.definitions.iter();
                 let names = names.filter_map(|tool| tool["function"]["name"].as_str());
                 servers.offer(&names.collect::<Vec<_>>())
@@ -444,6 +454,21 @@ async fn run(host: &Shared, sid: &str, mut step: Step) -> Result<(String, String
             _ => Offer::default(),
         };
         tools.definitions.extend(offer.definitions());
+        if builtin.is_some() {
+            let access = super::access::access(host, sid).await?;
+            let mut kept = Vec::with_capacity(tools.definitions.len());
+            for tool in tools.definitions.drain(..) {
+                let name = tool["function"]["name"].as_str().unwrap_or_default();
+                let action = match name {
+                    "write" | "patch" => "edit",
+                    name => name,
+                };
+                if !access.closed(action)? {
+                    kept.push(tool);
+                }
+            }
+            tools.definitions = kept;
+        }
         let mid = id("msg").map_err(|_| unavailable())?;
         let turn = {
             let _slot = host
@@ -642,30 +667,20 @@ async fn execute(
         name,
         input,
     } = call;
-    let key = id("per").map_err(|_| unavailable())?;
-    let (send, receive) = oneshot::channel();
-    let action = format!("extension.{name}");
-    let resources = [input.to_string()];
-    let request = json!({"id":key,"sessionID":sid,"action":action,"resources":resources,"metadata":{"tool":name,"input":input}});
-    {
-        let mut state = host.live()?.lock().await;
-        if super::edits::effect(host, sid, &action, &resources).await? == "deny" {
-            return Err(super::failure(
-                StatusCode::FORBIDDEN,
-                "PermissionDenied",
-                "Tool blocked by session rule",
-            ));
-        }
-        state.permissions.ask(sid, request.clone(), Some(send))?;
-        host.feed.send("permission.asked", &request);
-    }
-    if !receive.await.map_err(|_| unavailable())? {
-        return Err(super::failure(
-            StatusCode::FORBIDDEN,
-            "PermissionDenied",
-            "Tool not approved",
-        ));
-    }
+    let wanted = Wanted {
+        action: &format!("extension.{name}"),
+        resources: &[input.to_string()],
+        save: &[],
+        metadata: &json!({"tool":name,"input":input}),
+    };
+    approve(host, sid, mid, call, &wanted)
+        .await
+        .map_err(|halt| match halt {
+            Halt::Ended(failure) => failure,
+            Halt::Refused(reason) => {
+                super::failure(StatusCode::FORBIDDEN, "PermissionDenied", &reason)
+            }
+        })?;
     let context = json!({"sessionID":sid,"messageID":mid,"id":call_id,"agent":"build"});
     tools
         .call(name, input, context)
@@ -749,6 +764,7 @@ mod tests {
             sources: vec![],
             tools: None,
             mcp: None,
+            access: Default::default(),
             shells: Default::default(),
             plugins: Default::default(),
             epoch: String::new(),

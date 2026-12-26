@@ -23,13 +23,20 @@ pub enum Kind {
     Unknown,
 }
 
+/// What to approve for a path outside the project.
+#[derive(Clone, Debug)]
+pub struct External {
+    pub glob: String,
+    /// What "always" allows: the whole repository when the path is in one.
+    pub save: String,
+}
+
 #[derive(Clone, Debug)]
 pub struct Target {
     pub absolute: PathBuf,
     /// Relative to the project inside it, absolute outside.
     pub resource: String,
-    /// The glob to approve for a path outside the project.
-    pub external: Option<String>,
+    pub external: Option<External>,
 }
 
 pub fn show(path: &Path) -> String {
@@ -98,10 +105,16 @@ impl Root {
         } else {
             absolute.parent()
         };
-        let glob = boundary.unwrap_or(&absolute).join("*");
+        let boundary = boundary.unwrap_or(&absolute);
+        let marked = |path: &&Path| [".git", ".hg"].iter().any(|name| path.join(name).exists());
+        let repository = boundary.ancestors().find(marked).unwrap_or(boundary);
+        let external = External {
+            glob: show(&boundary.join("*")),
+            save: show(&repository.join("*")),
+        };
         Target {
             resource: show(&absolute),
-            external: Some(show(&glob)),
+            external: Some(external),
             absolute,
         }
     }
@@ -109,15 +122,17 @@ impl Root {
 
 /// One request for every directory outside the project, in the order they were named.
 pub fn external(targets: &[&Target]) -> Option<Ask> {
-    let mut resources = Vec::new();
-    for glob in targets.iter().filter_map(|target| target.external.as_ref()) {
-        if !resources.contains(glob) {
-            resources.push(glob.clone());
+    let (mut resources, mut save) = (Vec::new(), Vec::new());
+    for external in targets.iter().filter_map(|target| target.external.as_ref()) {
+        if !resources.contains(&external.glob) {
+            resources.push(external.glob.clone());
+            save.push(external.save.clone());
         }
     }
     (!resources.is_empty()).then(|| Ask {
         action: "external_directory",
         resources,
+        save,
         metadata: json!({}),
     })
 }

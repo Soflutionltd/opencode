@@ -147,7 +147,7 @@ run concurrently. Without the list, generation is unavailable.
 
 ### Interactive mode (isolated profiles only)
 
-Set `interactive` in the private launch object to `{ directory, extensions?, terminal?, tools?, mcp?, projects? }`.
+Set `interactive` in the private launch object to `{ directory, extensions?, terminal?, tools?, mcp?, permissions?, control?, projects? }`.
 Supply an absolute existing project directory, an existing private `dataDir`,
 and `database` equal to `<dataDir>/interactive.sqlite`. This opens a single-owner
 database and returns `readOnly: false`. Use a new directory
@@ -156,7 +156,7 @@ and the project's canonical path. Pairing is unavailable. Use the launch
 credential for every request. Never import this database into desktop history.
 
 Optional `projects` adds up to 15 entries of the form
-`{ id, directory, extensions?, terminal?, tools?, mcp? }`. Assign stable IDs starting with
+`{ id, directory, extensions?, terminal?, tools?, mcp?, permissions? }`. Assign stable IDs starting with
 `prj_`. Supply canonical, non-overlapping roots separate from storage.
 The primary project keeps ID `global`. Adding projects upgrades the native
 database marker. Older single-project executables cannot reopen it. Keep
@@ -184,18 +184,14 @@ For tool-capable loopback models, `extensions` accepts up to eight absolute
 local `.js` or `.mjs` paths, including `.arc.js` and `.arc.mjs`. Workers
 are per prompt. Read `GET /api/plugin` for the startup inventory. It may
 initially be empty. Refresh on `plugin.updated`. Each tool call needs
-a fresh decision. Read `GET /api/session/{session}/permission`, then send
-`{ decision: "once" }` or `{ decision: "reject" }` to
-`POST /api/session/{session}/permission/{request}/reply`. Persistent grants
-are unsupported. The limit is eight tool steps per prompt.
+a fresh decision. It cannot be allowed for good, see Permissions. The limit is eight tool steps per prompt.
 
 Set `tools: true` on the profile, or on an entry of `projects`, to offer the
 built-in `read`, `glob`, `grep`, `write`, `edit`, `patch` and `shell` tools to models
 that accept tools. They come from the `arccode-tools` crate, which searches
 with ripgrep's libraries instead of its binary. Reads and searches inside the
 project run without asking, except for `.env` files. Changes and paths outside
-the project ask once per call, with the diff in the request's `metadata`.
-Session `permissions` rules decide first. A mistake, such as a missing file, or
+the project ask, with the diff in the request's `metadata`. See Permissions. A mistake, such as a missing file, or
 a denial by a rule is told to the model. A refusal by the user ends the
 execution. A file that changed between the diff and the approval is left alone.
 The limit becomes 200 steps per prompt. Extensions cannot take these names.
@@ -229,8 +225,38 @@ answers it. `GET /api/shell`, `GET /api/shell/{id}`,
 them.
 
 Compared with the main server, commands stop with the service instead of
-surviving a restart, a notice waits for the current execution to end, approvals
-are for one call, and Windows is not supported.
+surviving a restart, a notice waits for the current execution to end, and
+Windows is not supported.
+
+### Permissions
+
+What an action needs is decided in this order, as in the main server. `permissions`
+rules of the profile or project entry, then those of the session: the last match
+wins per resource, and a denial wins across resources. What still asks is allowed
+when the user always allows it in this project. A tool whose every use is denied is
+not offered to the model.
+
+`control: { folder, internal? }` adds the access settings the user manages in
+ArcCode, read again for each decision: `settings.json` for everything and under
+`folders/` for one project, and the access chosen for a conversation under
+`approvals/`. They ask for changes, commands and paths outside the project, protect
+files that usually hold secrets, and are never weakened by a project. A
+conversation's choice never allows anything by itself: its request carries
+`metadata.arcReview`, and the window that holds the choice answers. Settings that
+cannot be read allow nothing. Decisions are added to `history.jsonl`. With
+`internal`, tools of MCP servers do not ask.
+
+Requests are listed by `GET /api/session/{session}/permission` and
+`GET /api/permission/request`. Send `{ decision, message? }` to
+`POST /api/session/{session}/permission/{request}/reply`. `once` allows the call.
+`always` also keeps the patterns of the request's `save`, when it has any, and
+answers what they settle in the project's other conversations. `reject` ends the
+execution, or tells the model `message` and lets it go on.
+`GET /api/permission/saved`, `PATCH` and `DELETE /api/permission/saved/{id}` manage
+what is kept.
+
+Compared with the main server, `policies` of the configuration and plugin hooks do
+not take part, and there are no rules per agent.
 
 ### Local MCP servers
 
@@ -244,8 +270,7 @@ the `initialize` revisions and `2026-07-28`.
 
 Tools are named `<server>_<tool>` and offered next to the built-in ones, with
 the server's instructions. A model call waits up to two seconds for a server
-that is still starting. Every call asks once unless a session rule for that name
-decides, and a refusal ends the execution. The server's own errors are told to
+that is still starting. Every call asks under its tool's name, see Permissions. The server's own errors are told to
 the model. A connection that ends keeps its tools, and the next call restores
 it. A call that was cut off is never sent again. Interrupting an execution
 cancels its call on the server. Long results are shortened as command output is,
@@ -262,7 +287,7 @@ and `pool` change nothing (tools are always offered directly, one connection per
 project), and servers cannot ask the user for input. Prompts, skills, events,
 apps and servers hosted by a client are not supported. Images and other media
 are saved to a file instead of shown to the model. Tool lists are not kept
-between two starts. Approvals are for one call.
+between two starts.
 
 For macOS text-only sessions the supervisor can instead supply entries
 `{ providerID, id: "default", client: { kind, executable } }`. Both providerID

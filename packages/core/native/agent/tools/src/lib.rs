@@ -25,6 +25,8 @@ pub type Failure = String;
 pub struct Ask {
     pub action: &'static str,
     pub resources: Vec<String>,
+    /// The rules "always" saves. Empty when it cannot be offered.
+    pub save: Vec<String>,
     pub metadata: Value,
 }
 

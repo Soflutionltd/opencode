@@ -1,8 +1,9 @@
 //! Runs the built-in tools for one session, asking for approval between their stages.
 use super::{
     Failure, Shared,
-    edits::{Effect, Policy, policy},
+    access::{Access, Verdict, Wanted, access},
     interactive::{Call, skipped},
+    permissions::Answer,
     unavailable,
 };
 use arccode_server::conversation::id;
@@ -33,27 +34,6 @@ fn temporary(data: &Path) -> Option<PathBuf> {
     std::os::unix::fs::DirBuilderExt::mode(&mut builder, 0o700);
     builder.recursive(true).create(&folder).ok()?;
     folder.canonicalize().ok()
-}
-
-/// Reading and searching the project needs no approval, except for files that usually hold
-/// secrets. Changes and paths outside the project always ask. Session rules come after.
-fn fallback(action: &str) -> impl Fn(&str) -> Effect {
-    let looks = matches!(action, "read" | "glob" | "grep");
-    let read = action == "read";
-    move |resource| {
-        let name = resource
-            .rsplit('/')
-            .next()
-            .unwrap_or(resource)
-            .to_lowercase();
-        let secret =
-            (name.ends_with(".env") || name.contains(".env.")) && !name.ends_with(".env.example");
-        if looks && !(read && secret) {
-            Effect::Allow
-        } else {
-            Effect::Ask
-        }
-    }
 }
 
 /// Ends a search when the execution that waits for it is interrupted.
@@ -122,7 +102,7 @@ async fn command(
         .map_err(Halt::Refused)?;
     // A rule cannot be matched against commands the scanner could not find.
     if let Some(reason) = request.opaque
-        && policy(host, sid).await?.denies(&call.name)?
+        && access(host, sid).await?.denies(&call.name)?
     {
         return Err(Halt::Refused(format!(
             "Portable shell scanner cannot analyze command: {reason}. A shell deny rule is configured and the command cannot be checked against it; rewrite it without eval or other dynamic execution."
@@ -149,7 +129,7 @@ async fn run(
     for ask in &opened.asks {
         ask_for(host, sid, mid, call, ask).await?;
     }
-    let rules = policy(host, sid).await?;
+    let rules = access(host, sid).await?;
     let stop = Stop(Arc::default());
     let flag = stop.0.clone();
     let prepared = blocking(move || opened.prepare(|resource| readable(&rules, resource), &flag))
@@ -165,11 +145,14 @@ async fn run(
         .map_err(Halt::Refused)
 }
 
-fn readable(rules: &Policy, resource: &str) -> bool {
-    matches!(
-        rules.effect("read", &[resource.to_owned()], fallback("read")),
-        Ok(Effect::Allow)
-    )
+fn readable(rules: &Access, resource: &str) -> bool {
+    let wanted = Wanted {
+        action: "read",
+        resources: &[resource.to_owned()],
+        save: &[],
+        metadata: &json!({}),
+    };
+    matches!(rules.allows(&wanted), Ok(true))
 }
 
 async fn blocking<T: Send + 'static>(
@@ -181,74 +164,49 @@ async fn blocking<T: Send + 'static>(
 }
 
 async fn ask_for(host: &Shared, sid: &str, mid: &str, call: &Call, ask: &Ask) -> Result<(), Halt> {
-    let (resources, about) = (&ask.resources, &ask.metadata);
-    approve(host, sid, mid, call, ask.action, resources, about).await
+    let wanted = Wanted {
+        action: ask.action,
+        resources: &ask.resources,
+        save: &ask.save,
+        metadata: &ask.metadata,
+    };
+    approve(host, sid, mid, call, &wanted).await
 }
 
-/// Returns once the session's rules or the user allow the action.
+/// Returns once the rules or the user allow the action.
 pub async fn approve(
     host: &Shared,
     sid: &str,
     mid: &str,
     call: &Call,
-    action: &str,
-    resources: &[String],
-    metadata: &Value,
+    wanted: &Wanted<'_>,
 ) -> Result<(), Halt> {
     let (send, receive) = oneshot::channel();
     {
         // Rules cannot change between this check and the request it makes.
         let mut state = host.live()?.lock().await;
-        let effect = policy(host, sid)
-            .await?
-            .effect(action, resources, fallback(action))?;
-        match effect {
-            Effect::Allow => return Ok(()),
-            Effect::Deny => {
-                return Err(Halt::Refused(format!(
-                    "A rule of this session blocks {} on {}.",
-                    action,
-                    resources.join(", ")
-                )));
-            }
-            Effect::Ask => {}
-        }
+        let verdict = access(host, sid).await?.verdict(wanted).await?;
+        let source = json!({"type":"tool","messageID":mid,"id":call.id});
         let key = id("per").map_err(|_| unavailable())?;
-        let request = json!({"id":key,"sessionID":sid,"action":action,"resources":resources,
-            "metadata":metadata,"source":{"type":"tool","messageID":mid,"id":call.id}});
-        state.permissions.ask(sid, request.clone(), Some(send))?;
+        let request = match verdict {
+            Verdict::Allow => return Ok(()),
+            Verdict::Deny(reason) => return Err(Halt::Refused(reason)),
+            asked => super::permissions::request(&key, sid, wanted, asked, Some(source)),
+        };
+        let project = &host.project;
+        state
+            .permissions
+            .ask(sid, project, request.clone(), Some(send))?;
         host.feed.send("permission.asked", &request);
     }
-    if receive.await.map_err(|_| unavailable())? {
-        return Ok(());
-    }
-    Err(super::failure(
-        StatusCode::FORBIDDEN,
-        "PermissionDenied",
-        "Tool not approved",
-    )
-    .into())
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn only_secrets_changes_and_outside_paths_ask() {
-        for (action, resource, effect) in [
-            ("read", "src/main.rs", Effect::Allow),
-            ("read", ".env", Effect::Ask),
-            ("read", "deploy/prod.env", Effect::Ask),
-            ("read", ".env.local", Effect::Ask),
-            ("read", ".env.example", Effect::Allow),
-            ("read", "environment.ts", Effect::Allow),
-            ("grep", ".env", Effect::Allow),
-            ("glob", "**/*", Effect::Allow),
-            ("edit", "src/main.rs", Effect::Ask),
-            ("external_directory", "/tmp/*", Effect::Ask),
-        ] {
-            assert_eq!(fallback(action)(resource), effect, "{action} {resource}");
-        }
+    match receive.await.map_err(|_| unavailable())? {
+        Answer::Allowed => Ok(()),
+        Answer::Corrected(advice) => Err(Halt::Refused(advice)),
+        Answer::Declined => Err(super::failure(
+            StatusCode::FORBIDDEN,
+            "PermissionDenied",
+            "Tool not approved",
+        )
+        .into()),
     }
 }

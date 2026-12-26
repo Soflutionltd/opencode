@@ -2,6 +2,10 @@
 
 Release notes for OpenCode V2, newest first.
 
+## Soflution Desktop 0.0.74 (2026-12-26)
+
+- Keep permissions in the isolated Rust service: "always allow" lasts for the project and can be changed or removed, ArcCode's access settings and the access chosen for a conversation apply, including Full access, and a refusal can tell the model what to do instead. Tools that rules deny entirely are no longer offered to the model. The standard service is unchanged.
+
 ## Soflution Desktop 0.0.73 (2026-12-26)
 
 - Run local MCP servers such as McpHub from the isolated Rust service, without Bun: their tools and instructions reach models that accept tools, each call asks for approval, a lost connection comes back with the next call, and nothing is left running when the service stops. Servers can be connected, disconnected, added and removed while it runs. Remote MCP servers come later. The standard service is unchanged.

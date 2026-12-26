@@ -1,5 +1,9 @@
 //! One trusted desktop profile shares a catalog, never a tool registry or terminal map.
-use super::{Failure, Host, Shared, Store, extensions, failure, invalid, terminal, unavailable};
+use super::{
+    Failure, Host, Shared, Store,
+    access::{Control, Settings},
+    extensions, failure, invalid, terminal, unavailable,
+};
 use axum::http::StatusCode;
 use serde::Deserialize;
 use std::{
@@ -21,6 +25,7 @@ pub struct Project {
     pub tools: bool,
     #[serde(default)]
     pub mcp: super::mcp::Settings,
+    pub permissions: Option<serde_json::Value>,
 }
 
 pub struct Prepared {
@@ -29,12 +34,14 @@ pub struct Prepared {
     sources: Vec<extensions::Source>,
     tools: bool,
     mcp: super::mcp::Settings,
+    access: Settings,
 }
 
 pub fn prepare(
     projects: Vec<Project>,
     main: &Path,
     storage: &Path,
+    control: Option<&Control>,
     inspect: bool,
 ) -> Result<BTreeMap<String, Prepared>, &'static str> {
     if projects.is_empty() {
@@ -78,6 +85,7 @@ pub fn prepare(
                 terminal: project.terminal && !inspect,
                 sources,
                 tools: project.tools,
+                access: Settings::new(project.permissions, control.cloned())?,
                 mcp: if inspect {
                     Default::default()
                 } else {
@@ -126,6 +134,7 @@ impl Host {
                 terminals,
                 sources: item.sources,
                 tools,
+                access: item.access,
                 shells: super::shell::Shells::new(outputs),
                 plugins: Default::default(),
                 models: self.models.clone(),

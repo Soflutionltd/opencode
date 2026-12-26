@@ -2,6 +2,7 @@
 use super::{Offer, Servers, content};
 use crate::{
     Failure, Shared,
+    access::Wanted,
     builtin::{Halt, approve},
     interactive::{Call, skipped},
     unavailable,
@@ -96,7 +97,14 @@ async fn run(
     tool: &str,
 ) -> Result<String, Halt> {
     let about = json!({"input":call.input,"arcMcp":format!("{server}.{tool}")});
-    approve(host, sid, mid, call, &call.name, &["*".into()], &about).await?;
+    let every = ["*".to_owned()];
+    let wanted = Wanted {
+        action: &call.name,
+        resources: &every,
+        save: &every,
+        metadata: &about,
+    };
+    approve(host, sid, mid, call, &wanted).await?;
     let (entry, client) = servers.ready(server).await.map_err(Halt::Refused)?;
     let limit = servers.limits(&entry).execution();
     let result = client.call(tool, &call.input, sid, limit).await;
@@ -137,7 +145,13 @@ async fn list(
         Some(server) => vec![server.clone()],
         None => servers.all().iter().map(|item| item.name.clone()).collect(),
     };
-    approve(host, sid, mid, call, LIST, &names, &json!({})).await?;
+    let wanted = Wanted {
+        action: LIST,
+        resources: &names,
+        save: &names,
+        metadata: &json!({}),
+    };
+    approve(host, sid, mid, call, &wanted).await?;
     let mut found = servers
         .catalog(server.as_deref())
         .await
@@ -165,7 +179,13 @@ async fn read(
     let Resource { server, uri } = parse(&call.input)?;
     let about = json!({"server":server,"uri":uri});
     let resources = [format!("{server}:{uri}")];
-    approve(host, sid, mid, call, READ, &resources, &about).await?;
+    let wanted = Wanted {
+        action: READ,
+        resources: &resources,
+        save: &[format!("{server}:*")],
+        metadata: &about,
+    };
+    approve(host, sid, mid, call, &wanted).await?;
     let failed = |error: String| {
         Halt::Refused(format!(
             "Unable to read MCP resource {server}:{uri}: {error}"

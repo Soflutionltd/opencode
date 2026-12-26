@@ -1,9 +1,17 @@
-use super::interactive::key;
-use super::{Failure, Reply, Shared, failure, invalid, read::require_session, unavailable};
+use super::{
+    Failure, Reply, Shared,
+    access::{Verdict, Wanted, access},
+    failure,
+    interactive::key,
+    invalid,
+    read::require_session,
+    terminal::Scope,
+    unavailable,
+};
 use arccode_agent_engine::control::ApprovalIndex;
 use axum::{
     Json,
-    extract::{Path, State},
+    extract::{Path, Query, State},
     http::StatusCode,
 };
 use serde::Deserialize;
@@ -11,9 +19,59 @@ use serde_json::{Value, json};
 use std::collections::BTreeMap;
 use tokio::sync::oneshot;
 
+/// What the user decided about a request a tool waits for.
+pub enum Answer {
+    Allowed,
+    /// Ends the execution.
+    Declined,
+    /// Refused with advice, which the model can follow.
+    Corrected(String),
+}
+
 struct Pending {
     request: Value,
-    sender: Option<oneshot::Sender<bool>>,
+    project: String,
+    sender: Option<oneshot::Sender<Answer>>,
+}
+
+/// The request clients show, from what was asked and the verdict that wants an answer.
+pub fn request(
+    key: &str,
+    sid: &str,
+    wanted: &Wanted,
+    verdict: Verdict,
+    source: Option<Value>,
+) -> Value {
+    let mut request =
+        json!({"id":key,"sessionID":sid,"action":wanted.action,"resources":wanted.resources});
+    if let Some(source) = source {
+        request["source"] = source;
+    }
+    let Verdict::Ask {
+        save,
+        metadata,
+        message,
+    } = verdict
+    else {
+        return request;
+    };
+    if metadata.is_object() {
+        request["metadata"] = metadata;
+    }
+    if !save.is_empty() {
+        request["save"] = json!(save);
+    }
+    if let Some(message) = message {
+        request["message"] = json!(message);
+    }
+    request
+}
+
+fn strings(value: &Value) -> Vec<String> {
+    let items = value.as_array().into_iter().flatten();
+    items
+        .filter_map(|item| Some(item.as_str()?.to_owned()))
+        .collect()
 }
 
 #[derive(Default)]
@@ -30,22 +88,33 @@ impl Approvals {
     pub fn ask(
         &mut self,
         sid: &str,
+        project: &str,
         request: Value,
-        sender: Option<oneshot::Sender<bool>>,
+        sender: Option<oneshot::Sender<Answer>>,
     ) -> Result<String, Failure> {
         let key = request["id"].as_str().ok_or_else(invalid)?.to_owned();
         if self.entries.len() >= 256 {
             return Err(unavailable());
         }
-        if !self.index.insert(key.clone(), sid.into(), None, true) {
+        let message = request["source"]["messageID"].as_str().map(str::to_owned);
+        let required = request["metadata"]["required"] == true;
+        if !self
+            .index
+            .insert(key.clone(), sid.into(), message, required)
+        {
             return Err(failure(
                 StatusCode::CONFLICT,
                 "ConflictError",
                 "Request already exists",
             ));
         }
-        self.entries
-            .insert(key.clone(), Pending { request, sender });
+        let project = project.to_owned();
+        let pending = Pending {
+            request,
+            project,
+            sender,
+        };
+        self.entries.insert(key.clone(), pending);
         Ok(key)
     }
     pub fn cancel(&mut self, sid: &str) {
@@ -73,6 +142,23 @@ pub struct Ask {
     id: Option<String>,
     action: String,
     resources: Vec<String>,
+    #[serde(default)]
+    save: Vec<String>,
+    #[serde(default)]
+    metadata: Value,
+    source: Option<Source>,
+    /// Accepted for compatibility: this service has one agent.
+    #[serde(rename = "agent")]
+    _agent: Option<String>,
+}
+
+#[derive(Deserialize, serde::Serialize)]
+#[serde(deny_unknown_fields)]
+struct Source {
+    r#type: String,
+    #[serde(rename = "messageID")]
+    message: String,
+    id: String,
 }
 
 pub async fn create(
@@ -101,14 +187,46 @@ pub async fn create(
             "Request already exists",
         ));
     }
-    let effect = super::edits::effect(&host, &sid, &ask.action, &ask.resources).await?;
-    if effect != "ask" {
-        return Ok(Json(json!({"data":{"id":key,"effect":effect}})));
+    let wanted = Wanted {
+        action: &ask.action,
+        resources: &ask.resources,
+        save: &ask.save,
+        metadata: &ask.metadata,
+    };
+    let verdict = access(&host, &sid).await?.verdict(&wanted).await?;
+    let effect = match &verdict {
+        Verdict::Allow => "allow",
+        Verdict::Deny(_) => "deny",
+        Verdict::Ask { .. } => "ask",
+    };
+    if effect == "ask" {
+        let request = request(
+            &key,
+            &sid,
+            &wanted,
+            verdict,
+            ask.source.map(|source| json!(source)),
+        );
+        state
+            .permissions
+            .ask(&sid, &host.project, request.clone(), None)?;
+        host.feed.send("permission.asked", &request);
     }
-    let request = json!({"id":key,"sessionID":sid,"action":ask.action,"resources":ask.resources});
-    state.permissions.ask(&sid, request.clone(), None)?;
-    host.feed.send("permission.asked", &request);
-    Ok(Json(json!({"data":{"id":key,"effect":"ask"}})))
+    Ok(Json(json!({"data":{"id":key,"effect":effect}})))
+}
+
+/// Every request waiting in a project.
+pub async fn waiting(State(host): State<Shared>, Query(scope): Query<Scope>) -> Reply {
+    let host = scope.select(&host)?;
+    let live = host.live()?.lock().await;
+    let entries = live.permissions.entries.values();
+    let entries = entries
+        .filter(|item| item.project == host.project)
+        .map(|item| &item.request)
+        .collect::<Vec<_>>();
+    Ok(Json(
+        json!({"location":{"directory":host.feed.directory},"data":entries}),
+    ))
 }
 pub async fn list(State(host): State<Shared>, Path(sid): Path<String>) -> Reply {
     let owner = sid.clone();
@@ -133,32 +251,93 @@ pub async fn get(State(host): State<Shared>, Path((sid, key)): Path<(String, Str
 #[serde(deny_unknown_fields)]
 pub struct Decision {
     decision: String,
+    /// What to do instead, for a refusal.
+    message: Option<String>,
 }
+
+/// Hands the answer to whoever waits for it.
+fn settle(host: &Shared, approvals: &mut Approvals, key: &str, decision: &Decision) {
+    approvals.index.remove(key);
+    let Some(pending) = approvals.entries.remove(key) else {
+        return;
+    };
+    if let Some(sender) = pending.sender {
+        let advice = decision.message.clone().filter(|text| !text.is_empty());
+        let answer = match (decision.decision.as_str(), advice) {
+            ("reject", Some(advice)) => Answer::Corrected(advice),
+            ("reject", None) => Answer::Declined,
+            _ => Answer::Allowed,
+        };
+        // Nobody waits any more when the execution was interrupted meanwhile.
+        let _ = sender.send(answer);
+    }
+    host.feed.send(
+        "permission.replied",
+        &json!({"sessionID":pending.request["sessionID"],"requestID":key,"reply":decision.decision}),
+    );
+}
+
 pub async fn reply(
     State(host): State<Shared>,
     Path((sid, key)): Path<(String, String)>,
     Json(answer): Json<Decision>,
 ) -> Result<StatusCode, Failure> {
-    let host = host.owner(&sid).await?;
-    let allow = match answer.decision.as_str() {
-        "once" => true,
-        "reject" => false,
-        _ => return Err(invalid()),
-    };
-    let mut state = host.live()?.lock().await;
-    let approvals = &mut state.permissions;
-    approvals.owned(&sid, &key)?;
-    if !approvals.index.claim(&key) {
+    if !matches!(answer.decision.as_str(), "once" | "always" | "reject") {
         return Err(invalid());
     }
-    let pending = approvals.entries.remove(&key).ok_or_else(invalid)?;
-    approvals.index.remove(&key);
-    if let Some(sender) = pending.sender {
-        sender.send(allow).map_err(|_| invalid())?;
+    let host = host.owner(&sid).await?;
+    let mut state = host.live()?.lock().await;
+    let approvals = &mut state.permissions;
+    let request = &approvals.owned(&sid, &key)?.request;
+    let message = request["source"]["messageID"].as_str().map(str::to_owned);
+    let save = strings(&request["save"]);
+    let always = answer.decision == "always" && !save.is_empty();
+    if always {
+        let action = request["action"].as_str().ok_or_else(invalid)?.to_owned();
+        let project = host.project.clone();
+        host.persist(move |db| {
+            db.save_permissions(&project, &action, &save)
+                .map_err(|_| unavailable())
+        })
+        .await?;
     }
-    host.feed.send(
-        "permission.replied",
-        &json!({"sessionID":sid,"requestID":key,"reply":answer.decision}),
-    );
+    settle(&host, approvals, &key, &answer);
+    if answer.decision == "reject" {
+        for key in approvals.index.siblings(&sid, message.as_deref()) {
+            settle(&host, approvals, &key, &answer);
+        }
+    }
+    if !always {
+        return Ok(StatusCode::NO_CONTENT);
+    }
+    // What was just allowed may also answer other conversations of the project.
+    for key in approvals.index.recheck() {
+        let Some(pending) = approvals.entries.get(&key) else {
+            continue;
+        };
+        let request = &pending.request;
+        if pending.project != host.project {
+            continue;
+        }
+        let (Some(owner), Some(action)) =
+            (request["sessionID"].as_str(), request["action"].as_str())
+        else {
+            continue;
+        };
+        let wanted = Wanted {
+            action,
+            resources: &strings(&request["resources"]),
+            save: &[],
+            metadata: &request["metadata"],
+        };
+        let allowed = match access(&host, owner).await {
+            Ok(access) => access.allows(&wanted),
+            Err(failure) => Err(failure),
+        };
+        // It keeps waiting for the user when its rules cannot be read.
+        if matches!(allowed, Ok(true)) {
+            settle(&host, approvals, &key, &answer);
+        }
+    }
     Ok(StatusCode::NO_CONTENT)
 }

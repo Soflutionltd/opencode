@@ -151,6 +151,16 @@ fn paths_outside_the_project_name_the_folder_to_approve() {
             .collect::<Vec<_>>()
     };
     let glob = |path: &Path| path.join("*").display().to_string();
+    // "Always" covers the whole repository a path outside is in.
+    fs::create_dir_all(far.path().join("repo/.git")).unwrap();
+    let kept = |path| {
+        let mut call = open(&root, "write", &json!({"path":path,"content":""}))
+            .unwrap()
+            .unwrap();
+        call.asks.remove(0).save
+    };
+    assert_eq!(kept("~/repo/src/f"), [glob(&far.path().join("repo"))]);
+    assert_eq!(kept("~/f"), [glob(far.path())]);
     let read = asks("read", json!({"path":"~/f"}));
     assert_eq!(read[0], ("external_directory", vec![glob(far.path())]));
     assert_eq!(read[1].0, "read");

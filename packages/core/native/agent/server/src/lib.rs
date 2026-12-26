@@ -9,6 +9,7 @@ pub mod instructions;
 mod kv;
 pub mod media;
 pub mod messages;
+pub mod permissions;
 mod recovery;
 mod spaces;
 pub use spaces::{Page as SpacePage, Query as SpaceQuery};

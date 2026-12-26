@@ -1,7 +1,7 @@
 //! A private supervisor owns independent agent and terminal lifetimes.
 //! All secrets travel over inherited pipes. No workspace discovery or disk registry.
 use super::{
-    Auth, Host, Start, access, events, generate, supervisor_shutdown, terminal, terminal_routes,
+    Auth, Host, Start, events, generate, guard, supervisor_shutdown, terminal, terminal_routes,
 };
 use axum::{middleware, routing::get};
 use serde::Deserialize;
@@ -309,6 +309,7 @@ pub async fn terminals(input: String) -> Result<()> {
         sources: vec![],
         tools: None,
         mcp: None,
+        access: Default::default(),
         shells: Default::default(),
         plugins: Default::default(),
         interactive: None,
@@ -318,7 +319,7 @@ pub async fn terminals(input: String) -> Result<()> {
     });
     let app = terminal_routes()
         .route("/api/event", get(events::subscribe))
-        .layer(middleware::from_fn_with_state(host.clone(), access))
+        .layer(middleware::from_fn_with_state(host.clone(), guard))
         .with_state(host.clone());
     let shutdown = supervisor_shutdown()?;
     writeln!(

@@ -7,7 +7,6 @@ mod policy;
 use arccode_settings::Rule;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
-use sha2::{Digest, Sha256};
 use std::collections::BTreeMap;
 use std::fs;
 use std::io::{self, Read, Write};
@@ -118,12 +117,9 @@ impl Context {
         } else {
             None
         };
-        let project = folder.as_ref().map(|p| {
-            root.join("folders").join(format!(
-                "{:x}",
-                Sha256::digest(p.as_os_str().as_encoded_bytes())
-            ))
-        });
+        let project = folder
+            .as_ref()
+            .map(|folder| arccode_settings::store::folder(&root, folder));
         Ok(Self {
             global: settings(Some(&root))?,
             local: settings(project.as_deref())?,

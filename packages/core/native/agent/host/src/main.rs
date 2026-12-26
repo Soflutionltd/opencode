@@ -1,5 +1,6 @@
 //! Supervised, loopback-only server. The parent owns a private input pipe.
 #![forbid(unsafe_code)]
+mod access;
 mod accounts;
 mod auth;
 mod blobs;
@@ -63,6 +64,7 @@ struct Host {
     sources: Vec<extensions::Source>,
     /// Set when the built-in tools are on.
     tools: Option<arccode_tools::Root>,
+    access: access::Settings,
     /// Set with the tools.
     mcp: Option<Arc<mcp::Servers>>,
     shells: shell::Shells,
@@ -141,7 +143,7 @@ impl Host {
     }
 }
 
-async fn access(State(host): State<Shared>, req: Request, next: Next) -> Response {
+async fn guard(State(host): State<Shared>, req: Request, next: Next) -> Response {
     let headers = req.headers();
     let allowed_host = headers
         .get(header::HOST)
@@ -294,6 +296,12 @@ fn router(host: Shared) -> Router {
                 "/api/experimental/mcp/{server}/disconnect",
                 post(mcp::disconnect),
             )
+            .route("/api/permission/request", get(permissions::waiting))
+            .route("/api/permission/saved", get(access::list))
+            .route(
+                "/api/permission/saved/{id}",
+                axum::routing::patch(access::update).delete(access::remove),
+            )
             .route("/api/integration", get(connect::list))
             .route("/api/integration/{integration}", get(connect::one))
             .route(
@@ -382,7 +390,7 @@ fn router(host: Shared) -> Router {
             get(message::one),
         )
         .fallback(unsupported)
-        .layer(middleware::from_fn_with_state(host.clone(), access))
+        .layer(middleware::from_fn_with_state(host.clone(), guard))
         .with_state(host)
 }
 
@@ -480,6 +488,7 @@ async fn run() -> Result<(), &'static str> {
     let mut sources = Vec::new();
     let mut tools = None;
     let mut settings = mcp::Settings::default();
+    let mut access = access::Settings::default();
     let mut outputs = PathBuf::new();
     let mut directory = PathBuf::new();
     let mut terminals = terminal::Terminals::default();
@@ -513,7 +522,15 @@ async fn run() -> Result<(), &'static str> {
         {
             return Err("plugins require a tool-capable local model");
         }
-        group = projects::prepare(profile.projects, &directory, &start.data_dir, inspect)?;
+        let control = profile.control;
+        group = projects::prepare(
+            profile.projects,
+            &directory,
+            &start.data_dir,
+            control.as_ref(),
+            inspect,
+        )?;
+        access = access::Settings::new(profile.permissions, control)?;
         projects::open(
             &group,
             &start.database,
@@ -557,6 +574,7 @@ async fn run() -> Result<(), &'static str> {
         feed,
         sources,
         tools,
+        access,
         mcp,
         shells: shell::Shells::new(outputs.join("global")),
         plugins: Default::default(),

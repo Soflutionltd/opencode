@@ -56,6 +56,7 @@ impl Read {
         asks.push(Ask {
             action: "read",
             resources: vec![target.resource.clone()],
+            save: vec!["*".into()],
             metadata: json!({}),
         });
         Ok(crate::Call {

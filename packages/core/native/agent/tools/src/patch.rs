@@ -209,6 +209,7 @@ impl Patch {
             ask: Ask {
                 action: "edit",
                 resources,
+                save: vec!["*".into()],
                 metadata,
             },
             outcome: Ok(batch),
