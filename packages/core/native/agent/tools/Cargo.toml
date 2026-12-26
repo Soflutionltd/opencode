@@ -1,6 +1,6 @@
 [package]
 name = "arccode-tools"
-version = "0.0.66"
+version = "0.0.67"
 edition = "2024"
 publish = false
 license = "MIT"
@@ -10,6 +10,7 @@ grep-matcher = "0.1.8"
 grep-regex = "0.1.14"
 grep-searcher = "0.1.16"
 ignore = "0.4.35"
+regex = "1"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 similar = "2.7.0"

@@ -1,4 +1,4 @@
-//! Built-in file and search tools. A call runs in stages so the host can ask for approval between
+//! Built-in file, search and shell tools. A file call runs in stages so the host can ask for approval between
 //! them: [`open`] touches nothing but the kind of an external path, [`Call::prepare`] reads, and
 //! [`Change::commit`] writes.
 mod diff;
@@ -8,6 +8,7 @@ mod patch;
 mod path;
 mod read;
 mod search;
+pub mod shell;
 mod text;
 
 pub use path::Root;
@@ -66,9 +67,17 @@ impl Change {
     }
 }
 
-pub const NAMES: [&str; 6] = ["read", "glob", "grep", "write", "edit", "patch"];
+pub const NAMES: [&str; 7] = [
+    "read",
+    "glob",
+    "grep",
+    "write",
+    "edit",
+    "patch",
+    shell::NAME,
+];
 
-/// `None` when `name` is not a built-in tool.
+/// `None` when `name` is not a file or search tool.
 pub fn open(root: &Root, name: &str, input: &Value) -> Option<Result<Call, Failure>> {
     let call = match name {
         "read" => parse(input).and_then(|input| read::Read::open(root, input)),

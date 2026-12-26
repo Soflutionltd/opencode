@@ -536,7 +536,10 @@ async fn built_in_tools_ask_before_changes_and_survive_mistakes() {
         .iter()
         .map(|tool| tool["name"].as_str().unwrap().to_owned())
         .collect::<Vec<_>>();
-    assert_eq!(names, ["read", "glob", "grep", "write", "edit", "patch"]);
+    assert_eq!(
+        names,
+        ["read", "glob", "grep", "write", "edit", "patch", "shell"]
+    );
 
     // A refusal ends the execution and writes nothing.
     run(vec![("write", json!({"path":"b.txt","content":"x"}))]);
@@ -589,6 +592,218 @@ async fn built_in_tools_ask_before_changes_and_survive_mistakes() {
     assert_eq!(messages[2]["content"][0]["state"]["status"], "completed");
     assert!(!project.join("locked").exists());
     assert!(project.join("free/a").exists());
+    drop(server);
+    task.abort();
+}
+
+/// Every part of a stored tool result, joined.
+fn result(message: &Value) -> String {
+    let parts = message["content"][0]["state"]["content"]
+        .as_array()
+        .unwrap();
+    parts
+        .iter()
+        .map(|part| part["text"].as_str().unwrap())
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
+fn alive(pid: &str) -> bool {
+    let mut check = Command::new("/bin/kill");
+    check
+        .args(["-0", pid])
+        .stderr(Stdio::null())
+        .status()
+        .unwrap()
+        .success()
+}
+
+#[tokio::test]
+async fn shell_commands_ask_report_and_continue_in_the_background() {
+    let (script, log) = (Script::default(), Log::default());
+    let app = Router::new()
+        .route("/v1/messages", post(scripted))
+        .with_state((script.clone(), log.clone()));
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let task = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+    let home = tempfile::tempdir().unwrap();
+    let project = tempfile::tempdir().unwrap();
+    let [home, project] = [&home, &project].map(|dir| dir.path().canonicalize().unwrap());
+    let config = json!({"database":home.join("interactive.sqlite"),"dataDir":home,"password":PASSWORD,
+        "localModels":[{"providerID":"anthropic","id":"claude-test","remote":{"api":"anthropic","baseURL":format!("http://127.0.0.1:{port}/v1"),"apiKey":KEY}}],
+        "interactive":{"directory":project,"tools":true}});
+    let server = Server::open(&home, &config);
+    let run = |calls: Vec<Value>| {
+        script
+            .lock()
+            .unwrap()
+            .extend(calls.into_iter().map(|input| ("shell", input)));
+    };
+    let last = || log.lock().unwrap().last().unwrap().to_string();
+
+    // Nothing runs before the approval, which names every command.
+    run(vec![
+        json!({"command":"touch made && echo $OPENCODE_SESSION_ID; exit 3"}),
+    ]);
+    server.prompt("ses_ask", "go").await;
+    let request = loop {
+        let pending = server.get("session/ses_ask/permission").await;
+        if !pending[0].is_null() {
+            break pending[0].clone();
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    };
+    assert_eq!(
+        request["resources"],
+        json!(["touch made", "echo $OPENCODE_SESSION_ID", "exit 3"])
+    );
+    assert!(!project.join("made").exists());
+    server.decide("ses_ask", "once").await;
+    let messages = server.settle("ses_ask").await;
+    assert_eq!(result(&messages[1]), "ses_ask\n\nExit code: 3");
+    assert_eq!(messages[1]["content"][0]["state"]["metadata"]["exit"], 3);
+    assert!(last().contains("Exit code: 3"), "{}", last());
+
+    // A denied part blocks the whole script, and so does a script that cannot be checked.
+    let rules = json!([{"action":"*","resource":"*","effect":"allow"},{"action":"shell","resource":"rm *","effect":"deny"}]);
+    server
+        .post("session", json!({"id":"ses_rules","permissions":rules}))
+        .await;
+    run(vec![
+        json!({"command":"echo a > kept; rm kept"}),
+        json!({"command":"x='rm kept'; eval \"$x\" ((("}),
+        json!({"command":"echo fine"}),
+        json!({"command":"pwd","workdir":"missing"}),
+        json!({"command":"true"}),
+    ]);
+    server.prompt("ses_rules", "go").await;
+    let messages = server.settle("ses_rules").await;
+    assert!(result(&messages[1]).contains("blocks shell on"));
+    assert!(result(&messages[2]).contains("cannot be checked"));
+    assert_eq!(result(&messages[3]), "fine\n");
+    assert!(result(&messages[4]).starts_with("Working directory does not exist"));
+    assert_eq!(result(&messages[5]), "(no output, exit code 0)");
+    assert!(!project.join("kept").exists());
+
+    let allow = json!([{"action":"*","resource":"*","effect":"allow"}]);
+    let ended = |sid: &'static str, count: usize| {
+        let server = &server;
+        async move {
+            for _ in 0..1000 {
+                let messages = server.settle(sid).await;
+                let list = messages.as_array().unwrap();
+                if list
+                    .iter()
+                    .filter(|item| item["type"] == "synthetic")
+                    .count()
+                    == count
+                {
+                    return messages;
+                }
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+            panic!("no notice for {sid}");
+        }
+    };
+
+    // A slow command moves to the background at its timeout, and its end starts a new answer.
+    server
+        .post("session", json!({"id":"ses_slow","permissions":allow}))
+        .await;
+    run(vec![
+        json!({"command":"echo first; while [ ! -e go ]; do sleep 0.05; done; echo second","timeout":200}),
+    ]);
+    server.prompt("ses_slow", "go").await;
+    let messages = server.settle("ses_slow").await;
+    assert!(result(&messages[1]).contains("within its timeout of 0.2 seconds"));
+    let running = server.get("shell").await;
+    let id = running[0]["id"].as_str().unwrap().to_owned();
+    assert_eq!(running[0]["metadata"]["sessionID"], "ses_slow");
+    assert_eq!(
+        server.get(&format!("shell/{id}/output")).await["output"],
+        "first\n"
+    );
+    std::fs::write(project.join("go"), "").unwrap();
+    let messages = ended("ses_slow", 1).await;
+    let notice = messages
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|item| item["type"] == "synthetic")
+        .unwrap();
+    assert!(notice["text"].as_str().unwrap().contains("first\nsecond\n"));
+    assert!(last().contains("background-result kind="));
+    assert_eq!(server.get("shell").await, json!([]));
+    assert_eq!(server.get(&format!("shell/{id}")).await["exit"], 0);
+
+    // Its own timeout stops a background command, children included.
+    server
+        .post("session", json!({"id":"ses_limit","permissions":allow}))
+        .await;
+    run(vec![
+        json!({"command":"sleep 60 & echo $! > child; wait","background":true,"timeout":300}),
+    ]);
+    server.prompt("ses_limit", "go").await;
+    let messages = ended("ses_limit", 1).await;
+    assert!(
+        messages
+            .to_string()
+            .contains("Command timed out after 0.3 seconds")
+    );
+    let child = std::fs::read_to_string(project.join("child")).unwrap();
+    assert!(!alive(child.trim()));
+
+    // Interrupting the session stops the command it waits for.
+    server
+        .post("session", json!({"id":"ses_stop","permissions":allow}))
+        .await;
+    run(vec![json!({"command":"echo $$ > waited; sleep 60"})]);
+    server.prompt("ses_stop", "go").await;
+    let pid = loop {
+        match std::fs::read_to_string(project.join("waited")) {
+            Ok(pid) if pid.ends_with('\n') => break pid.trim().to_owned(),
+            _ => tokio::time::sleep(Duration::from_millis(10)).await,
+        }
+    };
+    server.post("session/ses_stop/interrupt", json!({})).await;
+    server.settle("ses_stop").await;
+    for _ in 0..500 {
+        if !alive(&pid) {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    assert!(!alive(&pid));
+
+    // Stopping the server stops its commands. The session hears about it with its next prompt.
+    server
+        .post("session", json!({"id":"ses_quit","permissions":allow}))
+        .await;
+    run(vec![
+        json!({"command":"echo $$ > left; sleep 60","background":true}),
+    ]);
+    server.prompt("ses_quit", "go").await;
+    server.settle("ses_quit").await;
+    let pid = loop {
+        match std::fs::read_to_string(project.join("left")) {
+            Ok(pid) if pid.ends_with('\n') => break pid.trim().to_owned(),
+            _ => tokio::time::sleep(Duration::from_millis(10)).await,
+        }
+    };
+    drop(server);
+    assert!(!alive(&pid));
+    let requests = log.lock().unwrap().len();
+    let server = Server::open(&home, &config);
+    assert_eq!(
+        server.get("session/ses_quit/inbox").await[0]["type"],
+        "synthetic"
+    );
+    server.prompt("ses_quit", "again").await;
+    let messages = server.settle("ses_quit").await;
+    assert_eq!(log.lock().unwrap().len(), requests + 1);
+    assert!(messages.to_string().contains("state=\\\"cancelled\\\""));
+    assert!(last().contains("again") && last().contains("cancelled"));
     drop(server);
     task.abort();
 }

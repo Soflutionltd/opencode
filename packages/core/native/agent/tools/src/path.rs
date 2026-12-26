@@ -9,6 +9,8 @@ pub struct Root {
     pub directory: PathBuf,
     /// What a leading `~` means.
     pub home: Option<PathBuf>,
+    /// Where commands save their output, which the model may read without asking.
+    pub outputs: Option<PathBuf>,
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -37,7 +39,7 @@ pub fn show(path: &Path) -> String {
     }
 }
 
-fn normalize(path: &Path) -> PathBuf {
+pub(crate) fn normalize(path: &Path) -> PathBuf {
     let mut clean = PathBuf::new();
     for part in path.components() {
         match part {
@@ -69,6 +71,17 @@ impl Root {
                 absolute,
                 resource,
                 external: None,
+            };
+        }
+        if self
+            .outputs
+            .as_ref()
+            .is_some_and(|outputs| absolute.starts_with(outputs))
+        {
+            return Target {
+                resource: show(&absolute),
+                external: None,
+                absolute,
             };
         }
         let directory = kind == Kind::Directory || (kind == Kind::Unknown && absolute.is_dir());

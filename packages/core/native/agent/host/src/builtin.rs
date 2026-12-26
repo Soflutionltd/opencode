@@ -1,4 +1,4 @@
-//! Runs the built-in file tools for one session, asking for approval between their stages.
+//! Runs the built-in tools for one session, asking for approval between their stages.
 use super::{
     Failure, Shared,
     edits::{Effect, Policy, policy},
@@ -6,11 +6,11 @@ use super::{
     unavailable,
 };
 use arccode_server::conversation::id;
-use arccode_tools::{Ask, Prepared, Root};
+use arccode_tools::{Ask, Prepared, Root, shell::Request};
 use axum::http::StatusCode;
 use serde_json::{Value, json};
 use std::{
-    path::Path,
+    path::{Path, PathBuf},
     sync::{
         Arc,
         atomic::{AtomicBool, Ordering},
@@ -18,10 +18,11 @@ use std::{
 };
 use tokio::sync::oneshot;
 
-pub fn root(directory: &Path) -> Root {
+pub fn root(directory: &Path, outputs: PathBuf) -> Root {
     Root {
         directory: directory.to_owned(),
         home: std::env::home_dir().filter(|home| home.is_absolute()),
+        outputs: Some(outputs),
     }
 }
 
@@ -73,6 +74,13 @@ pub async fn execute(
     root: &Root,
     call: &Call,
 ) -> Result<Value, Failure> {
+    if call.name == arccode_tools::shell::NAME {
+        return match command(host, sid, mid, root, call).await {
+            Ok(request) => Ok(super::shell::execute(host, sid, mid, call, request).await),
+            Err(Halt::Refused(reason)) => Ok(skipped(&call.input, &reason)),
+            Err(Halt::Ended(failure)) => Err(failure),
+        };
+    }
     match run(host, sid, mid, root, call).await {
         Ok(output) => Ok(
             json!({"status":"completed","input":call.input,"metadata":output.metadata,
@@ -81,6 +89,32 @@ pub async fn execute(
         Err(Halt::Refused(reason)) => Ok(skipped(&call.input, &reason)),
         Err(Halt::Ended(failure)) => Err(failure),
     }
+}
+
+/// A shell command with every approval it needs.
+async fn command(
+    host: &Shared,
+    sid: &str,
+    mid: &str,
+    root: &Root,
+    call: &Call,
+) -> Result<Request, Halt> {
+    let (place, input) = (root.clone(), call.input.clone());
+    let request = blocking(move || arccode_tools::shell::open(&place, &input))
+        .await?
+        .map_err(Halt::Refused)?;
+    // A rule cannot be matched against commands the scanner could not find.
+    if let Some(reason) = request.opaque
+        && policy(host, sid).await?.denies(&call.name)?
+    {
+        return Err(Halt::Refused(format!(
+            "Portable shell scanner cannot analyze command: {reason}. A shell deny rule is configured and the command cannot be checked against it; rewrite it without eval or other dynamic execution."
+        )));
+    }
+    for ask in &request.asks {
+        approve(host, sid, mid, call, ask).await?;
+    }
+    Ok(request)
 }
 
 async fn run(

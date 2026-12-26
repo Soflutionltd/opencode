@@ -135,6 +135,17 @@ pub async fn effect(
 }
 
 impl Policy {
+    /// Whether a rule may still deny this action for some resource.
+    pub fn denies(&self, action: &str) -> Result<bool, Failure> {
+        let mut denies = false;
+        for rule in &self.0 {
+            if glob(&rule.action, cfg!(windows))?.is_match(action) {
+                denies = rule.effect == Effect::Deny || (denies && rule.resource != "*");
+            }
+        }
+        Ok(denies)
+    }
+
     // Last matching rule per resource. Deny wins across resources. No extension
     // rule can remove the mandatory one-shot confirmation for executing a tool.
     pub fn effect(

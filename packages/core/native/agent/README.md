@@ -190,7 +190,7 @@ a fresh decision. Read `GET /api/session/{session}/permission`, then send
 are unsupported. The limit is eight tool steps per prompt.
 
 Set `tools: true` on the profile, or on an entry of `projects`, to offer the
-built-in `read`, `glob`, `grep`, `write`, `edit` and `patch` tools to models
+built-in `read`, `glob`, `grep`, `write`, `edit`, `patch` and `shell` tools to models
 that accept tools. They come from the `arccode-tools` crate, which searches
 with ripgrep's libraries instead of its binary. Reads and searches inside the
 project run without asking, except for `.env` files. Changes and paths outside
@@ -202,8 +202,27 @@ The limit becomes 200 steps per prompt. Extensions cannot take these names.
 
 Compared with the main server, formatters do not run after a change, nearby
 `AGENTS.md` files are not added after a read, images and PDFs are refused,
-and `machine:` and `skill://` paths are unknown. Shell commands are not
-available yet.
+and `machine:` and `skill://` paths are unknown.
+
+`shell` runs a command with the user's shell, or zsh or bash when that is fish
+or nu, in its own process group and without a terminal. The script is split into
+its commands with a port of the main server's scanner, and one request lists
+them all. Directories outside the project ask first. A script that cannot be
+split asks as a whole, and is refused when a `shell` deny rule could apply.
+Approval is not a sandbox: an approved command has the user's privileges.
+
+Output goes to `shell/<project>/sh_*.out` in the data directory, private to the
+user, readable by the model without asking and deleted after seven days. The
+model gets at most 2,000 lines or 50 KiB, from both ends. A command that passes
+its timeout (two minutes by default, ten at most) moves to the background. When
+a background command ends, its session receives a `synthetic` message and
+answers it. `GET /api/shell`, `GET /api/shell/{id}`,
+`GET /api/shell/{id}/output` and `DELETE /api/shell/{id}` list, read and stop
+them.
+
+Compared with the main server, commands stop with the service instead of
+surviving a restart, a notice waits for the current execution to end, approvals
+are for one call, and Windows is not supported.
 
 For macOS text-only sessions the supervisor can instead supply entries
 `{ providerID, id: "default", client: { kind, executable } }`. Both providerID

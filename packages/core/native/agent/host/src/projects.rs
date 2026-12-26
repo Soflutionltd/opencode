@@ -94,11 +94,14 @@ pub fn open(
 }
 
 impl Host {
-    pub fn attach(&mut self, group: BTreeMap<String, Prepared>) {
+    pub fn attach(&mut self, group: BTreeMap<String, Prepared>, outputs: &Path) {
         for (key, item) in group {
             let mut terminals = terminal::Terminals::default();
             terminals.enabled = item.terminal;
-            let tools = item.tools.then(|| super::builtin::root(&item.directory));
+            let outputs = outputs.join(&key);
+            let tools = item
+                .tools
+                .then(|| super::builtin::root(&item.directory, outputs.clone()));
             let child = Self {
                 project: key.clone(),
                 projects: Default::default(),
@@ -107,6 +110,7 @@ impl Host {
                 terminals,
                 sources: item.sources,
                 tools,
+                shells: super::shell::Shells::new(outputs),
                 plugins: Default::default(),
                 models: self.models.clone(),
                 interactive: self.interactive.clone(),

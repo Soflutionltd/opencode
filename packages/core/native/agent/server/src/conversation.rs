@@ -69,8 +69,20 @@ fn message(
     Ok(())
 }
 
+/// Every text of a tool result. Clients draw them apart, such as an output and its exit code.
+fn result_text(part: &Value) -> String {
+    let content = part["state"]["content"].as_array();
+    let texts = content
+        .into_iter()
+        .flatten()
+        .filter_map(|item| item["text"].as_str());
+    texts.collect::<Vec<_>>().join("\n\n")
+}
+
 pub struct Step {
-    pub delivery: Option<(Recorded, String, Recorded)>,
+    /// Inbox messages this step delivered, and the start of the execution they belong to.
+    pub delivered: Vec<(Recorded, String)>,
+    pub started: Option<Recorded>,
     pub model: Value,
     pub messages: Vec<Value>,
     /// Provider-native assistant messages by index in `messages`.
@@ -80,6 +92,25 @@ pub struct Step {
 pub struct Admission {
     pub item: Value,
     pub enqueued: Option<Recorded>,
+}
+
+fn enqueue(
+    db: &Connection,
+    sid: &str,
+    mid: &str,
+    kind: &str,
+    payload: &Value,
+    delivery: &str,
+    resume: bool,
+) -> Result<Admission> {
+    let at = now();
+    let item = json!({"type":kind,"id":mid,"sessionID":sid,"delivery":delivery,"payload":payload,"time":{"created":at}});
+    let recorded = event(db, sid, "session.inbox.enqueued", at, &item)?;
+    db.execute("INSERT INTO session_inbox(id,session_id,type,payload,delivery,wake_on_restart,enqueued_seq,time_created) VALUES(?,?,?,?,?,?,?,?)",params![mid,sid,kind,payload.to_string(),delivery,resume,recorded.seq,at])?;
+    Ok(Admission {
+        item,
+        enqueued: Some(recorded),
+    })
 }
 
 fn idle(db: &Connection, sid: &str, outcome: &str, at: i64) -> Result<Recorded> {
@@ -384,40 +415,58 @@ impl Store {
                 enqueued: None,
             }));
         }
-        let at = now();
-        let payload = json!({"text":text});
-        let item = json!({"type":"user","id":mid,"sessionID":sid,"delivery":delivery,"payload":payload,"time":{"created":at}});
-        let recorded = event(&tx, sid, "session.inbox.enqueued", at, &item)?;
-        tx.execute("INSERT INTO session_inbox(id,session_id,type,payload,delivery,wake_on_restart,enqueued_seq,time_created) VALUES(?,?,'user',?,?,1,?,?)",params![mid,sid,payload.to_string(),delivery,recorded.seq,at])?;
+        let admission = enqueue(&tx, sid, mid, "user", &json!({"text":text}), delivery, true)?;
         tx.commit()?;
-        Ok(Some(Admission {
-            item,
-            enqueued: Some(recorded),
-        }))
+        Ok(Some(admission))
+    }
+
+    /// A message the user did not write. Without `resume` it waits for the next prompt, even across a
+    /// restart.
+    pub fn admit_notice(
+        &mut self,
+        sid: &str,
+        mid: &str,
+        payload: &Value,
+        resume: bool,
+    ) -> Result<Admission> {
+        let tx = self.0.transaction()?;
+        let admission = enqueue(&tx, sid, mid, "synthetic", payload, "steer", resume)?;
+        tx.commit()?;
+        Ok(admission)
     }
 
     pub fn next_native(&mut self, sid: &str) -> Result<Option<Step>> {
         let tx = self.0.transaction()?;
-        let ordering = "SELECT id,payload,time_created FROM session_inbox WHERE session_id=?1 ORDER BY delivery='steer' DESC,enqueued_seq LIMIT 1";
-        let Some((mid, payload, created)) = tx
-            .query_row(ordering, [sid], |r| {
+        // Notices come with the prompt that follows them, instead of costing a model call each.
+        let ordering = "SELECT id,payload,time_created,type FROM session_inbox WHERE session_id=?1 ORDER BY type='synthetic' DESC,delivery='steer' DESC,enqueued_seq";
+        let waiting = tx
+            .prepare_cached(ordering)?
+            .query_map([sid], |r| {
                 Ok((
                     r.get::<_, String>(0)?,
                     r.get::<_, String>(1)?,
                     r.get::<_, i64>(2)?,
+                    r.get::<_, String>(3)?,
                 ))
-            })
-            .optional()?
-        else {
+            })?
+            .collect::<Result<Vec<_>>>()?;
+        if waiting.is_empty() {
             return Ok(None);
-        };
-        let mut user: Value =
-            serde_json::from_str(&payload).map_err(|_| rusqlite::Error::InvalidQuery)?;
-        user["time"] = json!({"created":created});
+        }
         let at = now();
-        let recorded = event(&tx, sid, "session.inbox.delivered", at, &json!({"id":mid}))?;
-        message(&tx, sid, &mid, "user", recorded.seq, at, user)?;
-        tx.execute("DELETE FROM session_inbox WHERE id=?", [&mid])?;
+        let mut delivered = Vec::new();
+        for (mid, payload, created, kind) in waiting {
+            let mut body: Value =
+                serde_json::from_str(&payload).map_err(|_| rusqlite::Error::InvalidQuery)?;
+            body["time"] = json!({"created":created});
+            let recorded = event(&tx, sid, "session.inbox.delivered", at, &json!({"id":mid}))?;
+            message(&tx, sid, &mid, &kind, recorded.seq, at, body)?;
+            tx.execute("DELETE FROM session_inbox WHERE id=?", [&mid])?;
+            delivered.push((recorded, mid));
+            if kind == "user" {
+                break;
+            }
+        }
         let started = event(&tx, sid, "session.execution.started", at, &json!({}))?;
         recovery::claim(&tx, sid, at)?;
         tx.execute(
@@ -426,7 +475,8 @@ impl Store {
         )?;
         tx.commit()?;
         let mut step = self.native_history(sid)?;
-        step.delivery = Some((recorded, mid, started));
+        step.delivered = delivered;
+        step.started = Some(started);
         Ok(Some(step))
     }
 
@@ -437,13 +487,13 @@ impl Store {
             .take();
         let mut messages = Vec::new();
         let mut replay = std::collections::BTreeMap::new();
-        let mut history=self.0.prepare_cached("SELECT type,data FROM session_message WHERE session_id=? AND type IN ('user','assistant') ORDER BY seq")?;
+        let mut history=self.0.prepare_cached("SELECT type,data FROM session_message WHERE session_id=? AND type IN ('user','synthetic','assistant') ORDER BY seq")?;
         let mut rows = history.query([sid])?;
         while let Some(row) = rows.next()? {
             let kind: String = row.get(0)?;
             let mut value: Value = serde_json::from_str(&row.get::<_, String>(1)?)
                 .map_err(|_| rusqlite::Error::InvalidQuery)?;
-            if kind == "user" {
+            if kind != "assistant" {
                 messages.push(json!({"role":"user","content":value["text"]}));
                 continue;
             }
@@ -461,10 +511,13 @@ impl Store {
                 turn["tool_calls"] = tools.iter().map(|part| json!({"id":part["id"],"type":"function","function":{"name":part["name"],"arguments":part["state"]["input"].to_string()}})).collect();
             }
             messages.push(turn);
-            messages.extend(tools.iter().map(|part| json!({"role":"tool","tool_call_id":part["id"],"content":part["state"]["content"][0]["text"]})));
+            messages.extend(tools.iter().map(
+                |part| json!({"role":"tool","tool_call_id":part["id"],"content":result_text(part)}),
+            ));
         }
         Ok(Step {
-            delivery: None,
+            delivered: vec![],
+            started: None,
             model,
             messages,
             replay,

@@ -2,6 +2,11 @@
 
 Release notes for OpenCode V2, newest first.
 
+## Soflution Desktop 0.0.67 (2026-12-26)
+
+- Name running work plainly: "1 command running" instead of "1 shell", "1 commande en cours" in French, and the counts of background tasks, images and videos are translated.
+- Give the isolated Rust service its own shell tool, without Bun: every command of a script is listed before it runs, directories outside the project ask first, long output is saved and shortened, and a slow command moves to the background and tells its conversation when it ends. The standard service is unchanged.
+
 ## Soflution Desktop 0.0.66 (2026-12-26)
 
 - Organize the sidebar from a chat, typed or dictated: ask the agent to create, rename or remove a section, move conversations between sections, create a project or change its folders, and create, rename, pin, archive, restore or open a conversation. Only this computer's conversations can be changed. Nothing is deleted from disk, and a conversation never changes folder.

@@ -1,0 +1,601 @@
+//! Runs approved shell commands. Each writes to its own file, so its output is the same whether the
+//! call waits for it, moves it to the background, or a client pages through it.
+use super::{
+    Failure, Reply, Shared, failure, interactive,
+    interactive::{Call, skipped},
+    terminal::Scope,
+    unavailable,
+};
+use arccode_server::conversation::id;
+use arccode_tools::shell::{Request, page, show};
+use axum::{
+    Json,
+    extract::{Path, Query, State},
+    http::StatusCode,
+};
+use rustix::process::{Pid, Signal, kill_process_group};
+use serde::Deserialize;
+use serde_json::{Value, json};
+use std::{
+    collections::BTreeMap,
+    fs::{self, File, OpenOptions},
+    io,
+    os::unix::{
+        fs::{DirBuilderExt, OpenOptionsExt},
+        process::ExitStatusExt,
+    },
+    path::PathBuf,
+    process::{ExitStatus, Stdio},
+    sync::{Arc, Mutex, PoisonError},
+    time::{Duration, Instant, SystemTime, UNIX_EPOCH},
+};
+use tokio::{sync::watch, task::JoinSet};
+
+/// Between asking a command to stop and killing it.
+const GRACE: Duration = Duration::from_secs(3);
+/// Finished commands a client can still read. Their files outlive them.
+const KEPT: usize = 25;
+const RETENTION: Duration = Duration::from_secs(7 * 24 * 60 * 60);
+const SWEEP: Duration = Duration::from_secs(60 * 60);
+const RUNNING: &str = "You will be notified automatically when the command finishes. The notification will include the command's output. Unless the user explicitly asks otherwise, DO NOT poll for completion, even if you need the final result to continue. Repeatedly sleeping and reading or searching the output file is polling, not useful work. You may read the current output if it lets you do useful work now, but do not repeatedly check it while waiting for the command to finish. Keep working on anything that does not depend on the result. If you have nothing else to do, end your response; you will be resumed automatically when the command finishes.";
+/// Keeps pagers, prompts, colors and progress bars from hanging a command or filling its output.
+const QUIET: [(&str, &str); 14] = [
+    ("TERM", "dumb"),
+    ("NO_COLOR", "1"),
+    ("COLORTERM", ""),
+    ("PAGER", "cat"),
+    ("GIT_PAGER", "cat"),
+    ("GH_PAGER", "cat"),
+    ("GIT_TERMINAL_PROMPT", "0"),
+    ("GIT_EDITOR", "false"),
+    ("GIT_SEQUENCE_EDITOR", "false"),
+    ("DEBIAN_FRONTEND", "noninteractive"),
+    ("CARGO_TERM_PROGRESS_WHEN", "never"),
+    ("PIP_NO_INPUT", "1"),
+    ("PIP_PROGRESS_BAR", "off"),
+    ("OPENCODE_TERMINAL", "1"),
+];
+
+#[derive(Clone, Copy, PartialEq)]
+enum Reason {
+    Timeout,
+    Killed,
+}
+
+#[derive(Clone, Copy)]
+struct End {
+    status: Option<ExitStatus>,
+    at: u64,
+    reason: Option<Reason>,
+}
+
+struct Run {
+    id: String,
+    command: String,
+    file: PathBuf,
+    pid: Option<u32>,
+    started: u64,
+    info: Value,
+    reason: Mutex<Option<Reason>>,
+    end: watch::Sender<Option<End>>,
+}
+
+/// The commands of one project.
+#[derive(Default)]
+pub struct Shells {
+    directory: PathBuf,
+    runs: Mutex<BTreeMap<String, Arc<Run>>>,
+    swept: Mutex<Option<Instant>>,
+    /// One per background command, until its session knows how it ended.
+    following: Mutex<JoinSet<()>>,
+}
+
+fn now() -> u64 {
+    let elapsed = SystemTime::now().duration_since(UNIX_EPOCH);
+    elapsed.unwrap_or_default().as_millis() as u64
+}
+
+fn locked<T>(mutex: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
+    mutex.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+impl Run {
+    fn done(&self) -> Option<End> {
+        *self.end.borrow()
+    }
+
+    async fn wait(&self) -> End {
+        let mut end = self.end.subscribe();
+        loop {
+            if let Some(end) = *end.borrow_and_update() {
+                return end;
+            }
+            // The sender lives in `self`, so this only fails once nobody can wait.
+            if end.changed().await.is_err() {
+                return End {
+                    status: None,
+                    at: now(),
+                    reason: Some(Reason::Killed),
+                };
+            }
+        }
+    }
+
+    fn signal(&self, signal: Signal) {
+        // Once the command has ended its number may belong to another process.
+        if self.done().is_none()
+            && let Some(group) = self.pid.and_then(|pid| Pid::from_raw(pid as i32))
+        {
+            let _ = kill_process_group(group, signal);
+        }
+    }
+
+    fn stop(self: &Arc<Self>, reason: Reason) {
+        {
+            let mut stopped = locked(&self.reason);
+            if stopped.is_some() || self.done().is_some() {
+                return;
+            }
+            *stopped = Some(reason);
+        }
+        self.signal(Signal::TERM);
+        let run = self.clone();
+        tokio::spawn(async move {
+            if tokio::time::timeout(GRACE, run.wait()).await.is_err() {
+                run.signal(Signal::KILL);
+            }
+        });
+    }
+
+    fn describe(&self) -> Value {
+        let mut info = self.info.clone();
+        info["status"] = json!("running");
+        if let Some(end) = self.done() {
+            info["status"] = json!(end.name());
+            info["time"]["completed"] = json!(end.at);
+            if let Some(code) = end.status.and_then(|status| status.code()) {
+                info["exit"] = json!(code);
+            }
+            if let Some(signal) = end.signal() {
+                info["signal"] = json!(signal);
+            }
+        }
+        info
+    }
+
+    fn moved(&self, timeout: Option<u64>) -> String {
+        let mut text = format!("Command moved to the background (shell ID: {}).", self.id);
+        if let Some(pid) = self.pid {
+            text += &format!("\nPID: {pid}");
+        }
+        text += &format!("\nOutput is streaming to: {}", self.file.display());
+        if let Some(timeout) = timeout {
+            text += &format!(
+                "\n\nThe command did not finish within its timeout of {} seconds and was moved to the background. Do not start another copy while it is running.",
+                seconds(timeout)
+            );
+        }
+        text
+    }
+
+    /// What it printed, how it ended when that is worth telling, and the facts clients draw.
+    async fn report(&self, end: End, timeout: Option<u64>) -> (String, Option<String>, Value) {
+        let file = self.file.clone();
+        let shown = tokio::task::spawn_blocking(move || show(&file)).await;
+        let (text, truncated) = match shown {
+            Ok(Ok(shown)) => (shown.text, shown.truncated),
+            _ => ("Shell command output is no longer available.".into(), false),
+        };
+        let code = end.status.and_then(|status| status.code());
+        let mut facts = json!({"status":"completed","truncated":truncated});
+        if let Some(code) = code {
+            facts["exit"] = json!(code);
+        }
+        if let Some(signal) = end.signal() {
+            facts["signal"] = json!(signal);
+        }
+        let notice = if end.reason == Some(Reason::Timeout) {
+            facts["timeout"] = json!(true);
+            let after = timeout.map_or(String::new(), |after| {
+                format!(" after {} seconds", seconds(after))
+            });
+            Some(format!(
+                "Command timed out{after}. If it needs longer and isn't waiting for input, rerun with a larger timeout.\nExit code: {}",
+                end.code()
+            ))
+        } else {
+            (code != Some(0)).then(|| format!("Exit code: {}", end.code()))
+        };
+        let text = match (text.is_empty(), code) {
+            (false, _) => text,
+            (true, Some(0)) => "(no output, exit code 0)".into(),
+            (true, _) => "(no output)".into(),
+        };
+        (text, notice, facts)
+    }
+}
+
+fn seconds(milliseconds: u64) -> f64 {
+    milliseconds as f64 / 1000.0
+}
+
+impl End {
+    fn name(&self) -> &'static str {
+        match self.reason {
+            Some(Reason::Timeout) => "timeout",
+            Some(Reason::Killed) => "killed",
+            None => "exited",
+        }
+    }
+
+    fn signal(&self) -> Option<String> {
+        let number = self.status?.signal()?;
+        let names = [
+            (Signal::HUP, "SIGHUP"),
+            (Signal::INT, "SIGINT"),
+            (Signal::QUIT, "SIGQUIT"),
+            (Signal::ILL, "SIGILL"),
+            (Signal::TRAP, "SIGTRAP"),
+            (Signal::ABORT, "SIGABRT"),
+            (Signal::BUS, "SIGBUS"),
+            (Signal::FPE, "SIGFPE"),
+            (Signal::KILL, "SIGKILL"),
+            (Signal::USR1, "SIGUSR1"),
+            (Signal::SEGV, "SIGSEGV"),
+            (Signal::USR2, "SIGUSR2"),
+            (Signal::PIPE, "SIGPIPE"),
+            (Signal::ALARM, "SIGALRM"),
+            (Signal::TERM, "SIGTERM"),
+            (Signal::XCPU, "SIGXCPU"),
+            (Signal::XFSZ, "SIGXFSZ"),
+            (Signal::SYS, "SIGSYS"),
+        ];
+        let name = names.iter().find(|(signal, _)| signal.as_raw() == number);
+        Some(name.map_or_else(|| format!("signal {number}"), |(_, name)| (*name).into()))
+    }
+
+    /// A signal reads as the shell's 128 + number convention, followed by its name.
+    fn code(&self) -> String {
+        let status = self.status;
+        match (status.and_then(|status| status.code()), self.signal()) {
+            (Some(code), _) => code.to_string(),
+            (None, Some(name)) => {
+                let number = status.and_then(|status| status.signal()).unwrap_or(0);
+                format!("{} ({name})", 128 + number)
+            }
+            (None, None) => "unknown".into(),
+        }
+    }
+}
+
+impl Shells {
+    pub fn new(directory: PathBuf) -> Self {
+        Self {
+            directory,
+            ..Self::default()
+        }
+    }
+
+    /// Stops every command, and waits until they have ended or were killed.
+    pub async fn stop(&self) {
+        let runs = locked(&self.runs).values().cloned().collect::<Vec<_>>();
+        for run in &runs {
+            run.stop(Reason::Killed);
+        }
+        for run in runs {
+            let _ = tokio::time::timeout(GRACE + Duration::from_millis(500), run.wait()).await;
+        }
+        let following = std::mem::take(&mut *locked(&self.following));
+        let _ = tokio::time::timeout(GRACE, following.join_all()).await;
+    }
+
+    fn list(&self) -> Vec<Value> {
+        let runs = locked(&self.runs);
+        let running = runs.values().filter(|run| run.done().is_none());
+        running.map(|run| run.describe()).collect()
+    }
+
+    fn get(&self, key: &str) -> Result<Arc<Run>, Failure> {
+        locked(&self.runs).get(key).cloned().ok_or_else(|| {
+            let mut missing = failure(
+                StatusCode::NOT_FOUND,
+                "ShellNotFoundError",
+                "Unknown shell command",
+            );
+            missing.1["id"] = json!(key);
+            missing
+        })
+    }
+
+    fn keep(&self, run: Arc<Run>) {
+        let mut runs = locked(&self.runs);
+        runs.insert(run.id.clone(), run);
+        let mut ended = runs
+            .values()
+            .filter_map(|run| run.done().map(|end| (end.at, run.id.clone())))
+            .collect::<Vec<_>>();
+        ended.sort();
+        let extra = ended.len().saturating_sub(KEPT);
+        for (_, id) in &ended[..extra] {
+            runs.remove(id);
+        }
+    }
+
+    /// Deletes week-old output, at most once an hour.
+    fn sweep(&self) {
+        {
+            let mut swept = locked(&self.swept);
+            if swept.is_some_and(|last| last.elapsed() < SWEEP) {
+                return;
+            }
+            *swept = Some(Instant::now());
+        }
+        let active = locked(&self.runs)
+            .values()
+            .filter(|run| run.done().is_none())
+            .map(|run| run.file.clone())
+            .collect::<Vec<_>>();
+        let directory = self.directory.clone();
+        tokio::task::spawn_blocking(move || {
+            for entry in fs::read_dir(directory).into_iter().flatten().flatten() {
+                let name = entry.file_name();
+                let name = name.to_string_lossy();
+                let old = entry
+                    .metadata()
+                    .and_then(|info| info.modified())
+                    .is_ok_and(|at| at.elapsed().is_ok_and(|age| age > RETENTION));
+                if old
+                    && name.starts_with("sh_")
+                    && name.ends_with(".out")
+                    && !active.contains(&entry.path())
+                {
+                    let _ = fs::remove_file(entry.path());
+                }
+            }
+        });
+    }
+
+    fn create(&self, key: &str) -> io::Result<(PathBuf, File)> {
+        fs::DirBuilder::new()
+            .recursive(true)
+            .mode(0o700)
+            .create(&self.directory)?;
+        let path = self.directory.join(format!("{key}.out"));
+        let file = OpenOptions::new()
+            .create_new(true)
+            .append(true)
+            .mode(0o600)
+            .open(&path)?;
+        Ok((path, file))
+    }
+}
+
+/// Stops the command when the call that waits for it is interrupted.
+struct Waiting<'a>(Option<&'a Arc<Run>>);
+impl Drop for Waiting<'_> {
+    fn drop(&mut self) {
+        if let Some(run) = self.0 {
+            run.stop(Reason::Killed);
+        }
+    }
+}
+
+fn start(
+    host: &Shared,
+    sid: &str,
+    mid: &str,
+    call: &Call,
+    request: &Request,
+) -> Result<Arc<Run>, String> {
+    let shells = &host.shells;
+    shells.sweep();
+    let failed =
+        |error: io::Error| format!("Unable to execute command: {}\n{error}", request.command);
+    let key = id("sh").map_err(|error| error.to_string())?;
+    let (path, file) = shells.create(&key).map_err(failed)?;
+    let errors = file.try_clone().map_err(failed)?;
+    let mut child = tokio::process::Command::new(request.program.path())
+        .args(request.program.arguments(&request.command))
+        .current_dir(&request.directory)
+        .envs(QUIET)
+        .envs([
+            ("AGENT", "1"),
+            ("OPENCODE", "1"),
+            ("OPENCODE_SESSION_ID", sid),
+        ])
+        .env(
+            "AI_AGENT",
+            std::env::var("AI_AGENT").unwrap_or_else(|_| "opencode".into()),
+        )
+        .stdin(Stdio::null())
+        .stdout(file)
+        .stderr(errors)
+        .process_group(0)
+        .spawn()
+        .map_err(failed)?;
+    let started = now();
+    let mut metadata = json!({"sessionID":sid,"messageID":mid,"callID":call.id});
+    if request.background {
+        metadata["background"] = json!(true);
+    }
+    let run = Arc::new(Run {
+        info: json!({"id":key,"command":request.command,"cwd":request.directory,
+            "shell":request.program.path(),"file":path,"pid":child.id(),"metadata":metadata,
+            "time":{"started":started}}),
+        id: key,
+        command: request.command.clone(),
+        file: path,
+        pid: child.id(),
+        started,
+        reason: Mutex::default(),
+        end: watch::Sender::new(None),
+    });
+    shells.keep(run.clone());
+    host.feed
+        .send("shell.created", &json!({"info":run.describe()}));
+    let (host, waited) = (host.clone(), run.clone());
+    tokio::spawn(async move {
+        let status = child.wait().await.ok();
+        let reason = *locked(&waited.reason);
+        waited.end.send_replace(Some(End {
+            status,
+            at: now().max(waited.started),
+            reason,
+        }));
+        let info = waited.describe();
+        let mut body = json!({"id":waited.id,"status":info["status"]});
+        if !info["exit"].is_null() {
+            body["exit"] = info["exit"].clone();
+        }
+        host.feed.send("shell.exited", &body);
+    });
+    Ok(run)
+}
+
+fn state(input: &Value, texts: Vec<String>, metadata: Value) -> Value {
+    let content = texts
+        .iter()
+        .map(|text| json!({"type":"text","text":text}))
+        .collect::<Vec<_>>();
+    json!({"status":"completed","input":input,"metadata":metadata,"content":content})
+}
+
+/// The recorded state of one approved command.
+pub async fn execute(host: &Shared, sid: &str, mid: &str, call: &Call, request: Request) -> Value {
+    let run = match request
+        .check()
+        .and_then(|()| start(host, sid, mid, call, &request))
+    {
+        Ok(run) => run,
+        Err(reason) => return skipped(&call.input, &reason),
+    };
+    let elapsed = if request.background {
+        None
+    } else {
+        let limit = request.timeout.unwrap_or_default();
+        let mut waiting = Waiting(Some(&run));
+        let ended = tokio::time::timeout(Duration::from_millis(limit), run.wait()).await;
+        waiting.0 = None;
+        if let Ok(end) = ended {
+            let (text, notice, mut facts) = run.report(end, None).await;
+            facts["shellID"] = json!(run.id);
+            return state(
+                &call.input,
+                std::iter::once(text).chain(notice).collect(),
+                facts,
+            );
+        }
+        Some(limit)
+    };
+    let limit = request.timeout.filter(|_| request.background);
+    {
+        let mut following = locked(&host.shells.following);
+        while following.try_join_next().is_some() {}
+        following.spawn(follow(host.clone(), sid.to_owned(), run.clone(), limit));
+    }
+    state(
+        &call.input,
+        vec![run.moved(elapsed), RUNNING.into()],
+        json!({"status":"running","truncated":false,"shellID":run.id,"pid":run.pid}),
+    )
+}
+
+/// Tells the session how a background command ended. Stopping the server stops the command, and the
+/// session hears about it with its next prompt.
+async fn follow(host: Shared, sid: String, run: Arc<Run>, limit: Option<u64>) {
+    if let Some(limit) = limit
+        && tokio::time::timeout(Duration::from_millis(limit), run.wait())
+            .await
+            .is_err()
+    {
+        run.stop(Reason::Timeout);
+    }
+    let end = run.wait().await;
+    let (text, notice, mut facts) = run.report(end, limit).await;
+    let stopped = end.reason == Some(Reason::Killed);
+    let text = if stopped { "Cancelled".into() } else { text };
+    let body = std::iter::once(text.as_str())
+        .chain(notice.as_deref().filter(|_| !stopped))
+        .collect::<Vec<_>>()
+        .join("\n\n");
+    let outcome = if stopped { "cancelled" } else { "completed" };
+    facts["source"] = json!("shell");
+    facts["shellID"] = json!(run.id);
+    facts["jobID"] = json!(run.id);
+    facts["state"] = json!(outcome);
+    facts["outputLength"] = json!(text.encode_utf16().count());
+    let message = format!(
+        "<background-result kind=\"shell\" id=\"{0}\" state=\"{outcome}\" command=\"{1}\">\n{body}\n</background-result>",
+        run.id, run.command
+    );
+    let payload = json!({"text":message,"description":run.command,"metadata":facts});
+    if interactive::notify(&host, sid, payload).await.is_err() {
+        eprintln!("ArcCode could not record how a background command ended.");
+    }
+}
+
+fn reply(host: &Shared, data: Value) -> Reply {
+    Ok(Json(
+        json!({"location":{"directory":host.feed.directory},"data":data}),
+    ))
+}
+
+pub async fn list(State(host): State<Shared>, Query(scope): Query<Scope>) -> Reply {
+    let host = scope.select(&host)?;
+    reply(&host, json!(host.shells.list()))
+}
+
+pub async fn get(
+    State(host): State<Shared>,
+    Path(key): Path<String>,
+    Query(scope): Query<Scope>,
+) -> Reply {
+    let host = scope.select(&host)?;
+    reply(&host, host.shells.get(&key)?.describe())
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Range {
+    #[serde(rename = "location[directory]")]
+    directory: Option<PathBuf>,
+    #[serde(default)]
+    cursor: u64,
+    limit: Option<usize>,
+}
+
+pub async fn output(
+    State(host): State<Shared>,
+    Path(key): Path<String>,
+    Query(range): Query<Range>,
+) -> Reply {
+    let host = host.at(range.directory.as_deref())?;
+    let file = host.shells.get(&key)?.file.clone();
+    let limit = range.limit.unwrap_or(65536).min(16 * 1024 * 1024);
+    let (output, cursor, size) =
+        tokio::task::spawn_blocking(move || page(&file, range.cursor, limit))
+            .await
+            .map_err(|_| unavailable())?
+            .unwrap_or_default();
+    reply(
+        &host,
+        json!({"output":output,"cursor":cursor,"size":size,"truncated":false}),
+    )
+}
+
+pub async fn remove(
+    State(host): State<Shared>,
+    Path(key): Path<String>,
+    Query(scope): Query<Scope>,
+) -> Result<StatusCode, Failure> {
+    let host = scope.select(&host)?;
+    let run = host.shells.get(&key)?;
+    run.stop(Reason::Killed);
+    locked(&host.shells.runs).remove(&key);
+    host.feed.send("shell.deleted", &json!({"id":key}));
+    tokio::spawn(async move {
+        run.wait().await;
+        let _ = tokio::fs::remove_file(&run.file).await;
+    });
+    Ok(StatusCode::NO_CONTENT)
+}

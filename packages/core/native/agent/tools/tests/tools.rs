@@ -7,6 +7,7 @@ fn prepare(root: &Path, tool: &str, input: Value) -> Result<Prepared, String> {
     let root = Root {
         directory: root.to_owned(),
         home: None,
+        outputs: None,
     };
     open(&root, tool, &input)
         .unwrap()?
@@ -138,6 +139,7 @@ fn paths_outside_the_project_name_the_folder_to_approve() {
     let root = Root {
         directory: dir.path().join("p"),
         home: Some(far.path().to_owned()),
+        outputs: None,
     };
     let asks = |tool: &str, input: Value| {
         let call = open(&root, tool, &input).unwrap().ok().unwrap();
@@ -207,6 +209,7 @@ fn searches_follow_ignore_files_and_stop_when_asked() {
     let root = Root {
         directory: dir.path().to_owned(),
         home: None,
+        outputs: None,
     };
     let call = open(&root, "grep", &json!({"pattern":"hit"}))
         .unwrap()
@@ -216,4 +219,52 @@ fn searches_follow_ignore_files_and_stop_when_asked() {
         panic!()
     };
     assert_eq!(stopped.metadata["matches"], 0);
+}
+
+#[test]
+fn a_command_asks_for_each_part_and_for_directories_outside() {
+    let dir = folder(&[("sub/f", "")]);
+    let root = Root {
+        directory: dir.path().into(),
+        home: None,
+        outputs: Some("/saved".into()),
+    };
+    let asks = |input| {
+        let request = arccode_tools::shell::open(&root, &input).unwrap();
+        let asks = request
+            .asks
+            .into_iter()
+            .map(|ask| (ask.action, ask.resources));
+        (asks.collect::<Vec<_>>(), request.opaque)
+    };
+    let names = |names: &[&str]| {
+        names
+            .iter()
+            .map(|name| (*name).to_owned())
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(
+        asks(json!({"command":"cd sub && git status; echo $(date)"})),
+        (
+            vec![("shell", names(&["git status", "echo $(date)", "date"]))],
+            None
+        )
+    );
+    assert_eq!(asks(json!({"command":"cd sub"})), (vec![], None));
+    assert_eq!(
+        asks(json!({"command":"cd ../../etc && ls","workdir":"/usr/lib"})).0,
+        [
+            ("external_directory", names(&["/usr/lib/*", "/etc/*"])),
+            ("shell", names(&["ls"])),
+        ]
+    );
+    let hidden = asks(json!({"command":"eval \"$x\" ((("}));
+    assert_eq!(hidden.0[0], ("external_directory", names(&["*"])));
+    assert!(hidden.1.is_some());
+    // Output a command saved can be read back without asking again.
+    let read = open(&root, "read", &json!({"path":"/saved/sh_1.out"}))
+        .unwrap()
+        .unwrap();
+    assert_eq!(read.asks.len(), 1);
+    assert_eq!(read.asks[0].action, "read");
 }

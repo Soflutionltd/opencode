@@ -17,6 +17,7 @@ mod permissions;
 mod projects;
 mod read;
 mod remote;
+mod shell;
 mod terminal;
 mod workspace;
 
@@ -54,8 +55,9 @@ struct Host {
     models: Arc<generate::Models>,
     interactive: Option<Arc<tokio::sync::Mutex<interactive::StateMap>>>,
     sources: Vec<extensions::Source>,
-    /// Set when the built-in file tools are on.
+    /// Set when the built-in tools are on.
     tools: Option<arccode_tools::Root>,
+    shells: shell::Shells,
     plugins: tokio::sync::OnceCell<Vec<Value>>,
     epoch: String,
     address: String,
@@ -259,6 +261,9 @@ fn router(host: Shared) -> Router {
         };
     let router = if host.interactive.is_some() {
         router
+            .route("/api/shell", get(shell::list))
+            .route("/api/shell/{id}", get(shell::get).delete(shell::remove))
+            .route("/api/shell/{id}/output", get(shell::output))
             .route("/api/event", get(events::subscribe))
             .route("/api/plugin", get(extensions::list))
             .route(
@@ -419,6 +424,7 @@ async fn run() -> Result<(), &'static str> {
     let mut group = std::collections::BTreeMap::new();
     let mut sources = Vec::new();
     let mut tools = None;
+    let mut outputs = PathBuf::new();
     let mut directory = PathBuf::new();
     let mut terminals = terminal::Terminals::default();
     let mut store = if let Some(profile) = start.interactive {
@@ -427,7 +433,10 @@ async fn run() -> Result<(), &'static str> {
         }
         terminals.enabled = profile.terminal;
         directory = profile.directory.canonicalize().map_err(|_| "project")?;
-        tools = profile.tools.then(|| builtin::root(&directory));
+        outputs = start.data_dir.join("shell");
+        tools = profile
+            .tools
+            .then(|| builtin::root(&directory, outputs.join("global")));
         if !inspect {
             sources = extensions::sources(&profile.extensions)?;
         }
@@ -484,6 +493,7 @@ async fn run() -> Result<(), &'static str> {
         feed: events::Feed::new(directory),
         sources,
         tools,
+        shells: shell::Shells::new(outputs.join("global")),
         plugins: Default::default(),
         auth: Arc::new(auth),
         models: Arc::new(models),
@@ -491,7 +501,7 @@ async fn run() -> Result<(), &'static str> {
         address: address.clone(),
         jobs,
     };
-    host.attach(group);
+    host.attach(group, &outputs);
     let host = Arc::new(host);
     if let Some(lock) = &host.interactive {
         let mut recovery = Vec::with_capacity(waiting.len());
@@ -543,6 +553,9 @@ async fn run() -> Result<(), &'static str> {
     }
     if let Some(lock) = &host.interactive {
         interactive::drained(lock).await;
+    }
+    for item in std::iter::once(&host).chain(host.projects.values()) {
+        item.shells.stop().await;
     }
     for task in inventory {
         task.await.map_err(|_| "plugin inventory")?;

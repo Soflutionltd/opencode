@@ -196,6 +196,32 @@ pub async fn prompt(
     .map_err(|_| unavailable())?
 }
 
+/// Adds a message the user did not write, and lets the model answer it unless the server is stopping.
+pub async fn notify(host: &Shared, sid: String, payload: Value) -> Result<(), Failure> {
+    let mut state = host.live()?.lock().await;
+    let mid = key(None, "msg")?;
+    let (owner, resume) = (sid.clone(), !state.stopping);
+    let admission = host
+        .persist(move |db| {
+            db.admit_notice(&owner, &mid, &payload, resume)
+                .map_err(|_| unavailable())
+        })
+        .await?;
+    if let Some(record) = admission.enqueued {
+        let item = admission.item;
+        host.feed.committed(
+            &sid,
+            record,
+            json!({"sessionID":sid,"inboxID":item["id"],
+            "item":{"type":"synthetic","payload":item["payload"],"delivery":item["delivery"]}}),
+        );
+    }
+    if resume {
+        wake(&mut state, host, sid);
+    }
+    Ok(())
+}
+
 pub fn wake(state: &mut StateMap, host: &Shared, sid: String) {
     if state.running.contains_key(&sid) {
         return;
@@ -239,9 +265,11 @@ async fn drain(host: &Shared, sid: &str, mut stop: watch::Receiver<bool>) -> Res
                 host.feed.status(sid, "idle");
                 return Ok(());
             };
-            if let Some((delivery, mid, started)) = step.delivery.take() {
+            for (delivery, mid) in step.delivered.drain(..) {
                 host.feed
                     .committed(sid, delivery, json!({"sessionID":sid,"inboxID":mid}));
+            }
+            if let Some(started) = step.started.take() {
                 host.feed.committed(sid, started, json!({"sessionID":sid}));
             }
             step
@@ -374,6 +402,7 @@ async fn run(host: &Shared, sid: &str, mut step: Step) -> Result<(String, String
     }
     if builtin.is_some() {
         tools.definitions.extend(arccode_tools::definitions());
+        tools.definitions.push(arccode_tools::shell::definition());
     }
     let limit = if builtin.is_some() {
         STEPS
@@ -635,6 +664,7 @@ mod tests {
             terminals: Default::default(),
             sources: vec![],
             tools: None,
+            shells: Default::default(),
             plugins: Default::default(),
             epoch: String::new(),
             address: String::new(),
