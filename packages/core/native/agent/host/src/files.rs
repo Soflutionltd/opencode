@@ -207,6 +207,16 @@ fn stamp(value: Option<&str>) -> Option<i64> {
     Some(at.timestamp_millis())
 }
 
+/// The file itself. A link may not lead out of the project. Only a plain file is opened: a pipe would
+/// wait.
+fn confined(root: &Folder, file: &Folder) -> std::io::Result<PathBuf> {
+    let target = file.canonicalize()?;
+    if !target.starts_with(root.canonicalize()?) || !target.is_file() {
+        return Err(ErrorKind::NotFound.into());
+    }
+    Ok(target)
+}
+
 pub async fn read(
     State(host): State<Shared>,
     Path(path): Path<String>,
@@ -221,11 +231,7 @@ pub async fn read(
     }
     let root = host.feed.directory.clone();
     let work = tokio::task::spawn_blocking(move || {
-        let target = absolute.canonicalize()?;
-        // A link may not lead out of the project. Only a plain file is opened: a pipe would wait.
-        if !target.starts_with(root.canonicalize()?) || !target.is_file() {
-            return Err(ErrorKind::NotFound.into());
-        }
+        let target = confined(&root, &absolute)?;
         let file = std::fs::File::open(&target)?;
         let info = file.metadata()?;
         Ok((target, file, info))
@@ -331,6 +337,47 @@ pub async fn write(State(host): State<Shared>, Query(query): Query<Listing>, bod
     let target = resolve(&host, &path.ok_or_else(invalid)?);
     save(target.clone(), body).await.map_err(failed)?;
     reply(&host, json!({"path":target}))
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Watched {
+    path: String,
+}
+
+/// Tells clients when a file changes, for a day.
+pub async fn watch(
+    State(host): State<Shared>,
+    Query(scope): Query<Scope>,
+    Json(input): Json<Watched>,
+) -> Result<StatusCode, Failure> {
+    let own = scope.select(&host).await?;
+    let file = resolve(&own, &input.path);
+    if input.path.contains('\0') || !file.starts_with(&own.feed.directory) {
+        return Err(missing("File", &input.path));
+    }
+    let work = tokio::task::spawn_blocking(move || {
+        confined(&own.feed.directory, &file)?;
+        host.places.watches.add(&own.feed, file);
+        Ok(())
+    });
+    let done = work.await.map_err(|_| unavailable())?;
+    done.map_err(|error| match error {
+        error if absent(&error) => missing("File", &input.path),
+        error => failed(error),
+    })?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+pub async fn unwatch(
+    State(host): State<Shared>,
+    Query(scope): Query<Scope>,
+    Json(input): Json<Watched>,
+) -> Result<StatusCode, Failure> {
+    let own = scope.select(&host).await?;
+    let file = resolve(&own, &input.path);
+    host.places.watches.remove(&own.feed, file);
+    Ok(StatusCode::NO_CONTENT)
 }
 
 #[cfg(test)]

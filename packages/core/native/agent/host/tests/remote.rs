@@ -1336,6 +1336,76 @@ async fn access_settings_decide_as_in_the_main_server() {
     );
 }
 
+#[cfg(target_os = "macos")]
+#[tokio::test]
+async fn protected_commands_run_at_once_and_ask_to_leave_the_project() {
+    let mut fixture = scripted_project().await;
+    let folder = fixture.home.join("Access");
+    std::fs::create_dir_all(folder.join("approvals")).unwrap();
+    let choice = json!({"revision":5,"mode":"protected","rules":["ask","ask","ask","ask"]});
+    let path = folder.join("approvals/ses_kept.json");
+    std::fs::write(path, choice.to_string()).unwrap();
+    fixture.config["interactive"]["control"] = json!({"folder":folder,"internal":true});
+    let server = Server::open(&fixture.home, &fixture.config);
+    let shell = |line: &str| ("shell", json!({"command":line}));
+    let away = fixture.home.join("away");
+    let leave = format!("echo x > {}", away.display());
+
+    // Nobody is asked, not even to look elsewhere, and nothing outside changes.
+    fixture.run(vec![
+        shell("echo in > made; cat made; echo t > $TMPDIR/t; cat $TMPDIR/t"),
+        shell("cd /usr; pwd"),
+        shell(&leave),
+        shell(&format!(
+            "cat {}",
+            folder.join("approvals/ses_kept.json").display()
+        )),
+        ("shell", json!({"command":"echo later","background":true})),
+    ]);
+    server.prompt("ses_kept", "go").await;
+    let messages = server.settle("ses_kept").await;
+    assert_eq!(result(&messages[1]), "in\nt\n", "{messages}");
+    assert_eq!(result(&messages[2]), "/usr\n");
+    let failed = &messages[3]["content"][0]["state"]["content"];
+    assert!(failed.to_string().contains("outside: true"), "{failed}");
+    assert!(!away.exists());
+    let offered = fixture.log.lock().unwrap()[0]["tools"].to_string();
+    assert!(offered.contains("protected space"), "{offered}");
+
+    // Outside, and for what is dangerous anywhere, the user is asked.
+    fixture.run(vec![
+        ("shell", json!({"command":leave,"outside":true})),
+        shell("rm made"),
+        ("write", json!({"path":"more","content":"m"})),
+    ]);
+    server.prompt("ses_kept", "again").await;
+    let once = || json!({"decision":"once"});
+    let mut asked = vec![];
+    while asked.last().is_none_or(|own| own != "edit") {
+        let request = server.answer("ses_kept", once()).await;
+        asked.push(request["action"].as_str().unwrap().to_owned());
+        if asked.last().unwrap() == "edit" {
+            assert_eq!(request["metadata"]["arcReview"], "5:edit");
+        }
+    }
+    server.settle("ses_kept").await;
+    assert!(away.exists() && !fixture.project.join("made").exists());
+    assert_eq!(
+        asked.iter().filter(|own| *own == "shell").count(),
+        2,
+        "{asked:?}"
+    );
+
+    // Another conversation keeps asking, and its commands are not offered a way out.
+    fixture.log.lock().unwrap().clear();
+    fixture.run(vec![shell("echo asks")]);
+    server.prompt("ses_other", "go").await;
+    server.answer("ses_other", once()).await;
+    server.settle("ses_other").await;
+    let offered = fixture.log.lock().unwrap()[0]["tools"].to_string();
+    assert!(!offered.contains("protected space"));
+}
+
 fn delegate(agent: &str, prompt: &str, session: &str) -> (&'static str, Value) {
     let input = json!({"agent":agent,"description":"Short label","prompt":prompt,"model":"","sessionID":session});
     ("subagent", input)
@@ -2781,6 +2851,45 @@ async fn clients_see_the_files_and_the_git_state_of_a_project() {
     );
     let (_, place) = server.send("GET", "location", json!({})).await;
     assert_eq!(place["project"]["directory"], json!(project));
+
+    // A file that is shown is told when anything changes it, goes or comes back.
+    let url = format!("{}/event?types=filesystem.changed", server.base);
+    let request = server.http.get(url).basic_auth("opencode", Some(PASSWORD));
+    let mut stream = request.send().await.unwrap();
+    let path = json!({"path":"deep/er/file.txt"});
+    for wrong in ["link", "nowhere", "../secret"] {
+        let body = json!({"path":wrong});
+        let (status, _) = server.send("POST", "experimental/fs/watch", body).await;
+        assert_eq!(status, StatusCode::NOT_FOUND, "{wrong}");
+    }
+    let (status, _) = server
+        .send("POST", "experimental/fs/watch", path.clone())
+        .await;
+    assert_eq!(status, StatusCode::NO_CONTENT);
+    let mut told = async || {
+        loop {
+            let part = stream.chunk().await.unwrap().unwrap();
+            let part = String::from_utf8_lossy(&part).into_owned();
+            let event = part.lines().find_map(|line| line.strip_prefix("data: "));
+            let event = event.and_then(|own| serde_json::from_str::<Value>(own).ok());
+            if let Some(event) = event.filter(|own| own["type"] == "filesystem.changed") {
+                assert_eq!(event["data"]["file"], json!(target));
+                assert_eq!(event["location"]["directory"], json!(project));
+                return event["data"]["event"].as_str().unwrap().to_owned();
+            }
+        }
+    };
+    std::fs::write(&target, "again, longer").unwrap();
+    assert_eq!(told().await, "change");
+    std::fs::remove_file(&target).unwrap();
+    assert_eq!(told().await, "unlink");
+    std::fs::write(&target, "back").unwrap();
+    assert_eq!(told().await, "change");
+    let (status, _) = server.send("DELETE", "experimental/fs/watch", path).await;
+    assert_eq!(status, StatusCode::NO_CONTENT);
+    std::fs::write(&target, "not told").unwrap();
+    let more = tokio::time::timeout(Duration::from_millis(1200), told()).await;
+    assert!(more.is_err());
 }
 
 #[tokio::test]

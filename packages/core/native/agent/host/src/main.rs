@@ -11,6 +11,7 @@ mod automations;
 mod blobs;
 mod browser;
 mod builtin;
+mod cage;
 mod catalog;
 mod chatgpt;
 mod claude;
@@ -67,6 +68,7 @@ mod transcripts;
 mod usage;
 mod variants;
 mod vcs;
+mod watches;
 mod websearch;
 mod workspace;
 mod worktrees;
@@ -476,6 +478,10 @@ fn router(host: Shared) -> Router {
             .route(
                 "/api/experimental/fs/write",
                 post(files::write).layer(DefaultBodyLimit::disable()),
+            )
+            .route(
+                "/api/experimental/fs/watch",
+                post(files::watch).delete(files::unwatch),
             )
             .route("/api/vcs", get(vcs::info))
             .route("/api/vcs/init", post(vcs::init))
@@ -1060,6 +1066,7 @@ async fn run() -> Result<(), &'static str> {
     }
     if live && !inspect {
         following.push(tokio::spawn(automations::follow(host.clone())));
+        following.push(tokio::spawn(watches::follow(host.clone())));
         following.push(tokio::spawn(studio::recover(host.clone())));
     }
     if let Some(claude) = host.models.claude.as_ref().filter(|_| !inspect) {

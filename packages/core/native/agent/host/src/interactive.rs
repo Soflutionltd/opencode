@@ -1087,6 +1087,10 @@ async fn complete(
         }
         tools.extend(offer.definitions(coded));
         tools.extend(super::agents::definition(&host.setup.agents, &access)?);
+        let shell = |tool: &&mut Value| tool["function"]["name"] == arccode_tools::shell::NAME;
+        if let Some(shell) = tools.iter_mut().find(shell).filter(|_| access.protected()) {
+            arccode_tools::shell::held(shell);
+        }
         let mut kept = Vec::with_capacity(tools.len());
         for tool in tools.drain(..) {
             let name = tool["function"]["name"].as_str().unwrap_or_default();

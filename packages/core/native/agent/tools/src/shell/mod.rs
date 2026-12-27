@@ -30,6 +30,8 @@ struct Input {
     timeout: Option<u64>,
     #[serde(default)]
     background: bool,
+    #[serde(default)]
+    outside: bool,
 }
 
 pub struct Request {
@@ -44,6 +46,10 @@ pub struct Request {
     /// Why the script could not be split into commands. A rule that denies some of them cannot be
     /// checked then.
     pub opaque: Option<&'static str>,
+    /// Whether it asks to run like any other where commands are held back.
+    pub outside: bool,
+    /// What runs the program, to hold it back.
+    pub around: Vec<String>,
 }
 
 /// The shell that runs commands.
@@ -160,6 +166,8 @@ pub fn open(root: &Root, input: &Value) -> Result<Request, Failure> {
         background: input.background,
         asks,
         opaque,
+        outside: input.outside,
+        around: vec![],
     })
 }
 
@@ -174,6 +182,8 @@ impl Request {
             background: true,
             asks: vec![],
             opaque: None,
+            outside: false,
+            around: vec![],
         }
     }
 
@@ -186,6 +196,12 @@ impl Request {
             Err(_) => Err(format!("Working directory does not exist: {place}")),
         }
     }
+}
+
+/// How a model asks for a command to run like any other, where commands are held back.
+pub fn held(definition: &mut Value) {
+    let function = &mut definition["function"];
+    function["parameters"]["properties"]["outside"] = json!({"type":"boolean","description":"Commands run in a protected space without asking the user: they can only change files of the project and the folder in TMPDIR, have no network (nor local servers), and cannot read files that hold secrets. Set to true to run this one outside of it, after the user agrees. Only do so when the command needs it, such as installing dependencies, pushing, or starting a server."});
 }
 
 pub fn definition() -> Value {

@@ -9,6 +9,11 @@ use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 
 const PANEL: &str = "dialog.arc-access";
+static SHIELD: rune::Icon = rune::Icon {
+    name: "arc-shield",
+    view: 14.0,
+    body: r#"<g fill="none" stroke="currentColor" stroke-width="1" stroke-linecap="round" stroke-linejoin="round"><path d="M7.264 1.561L11.035 3.028Q11.5 3.208 11.5 3.707L11.5 6.417Q11.5 10.362 7.299 12.401Q7 12.547 6.701 12.401Q2.5 10.362 2.5 6.417L2.5 3.707Q2.5 3.208 2.965 3.028L6.736 1.561Q7 1.458 7.264 1.561Z"/><path d="M5 7L6.056 7.704A0.729 0.729 0 0 0 6.916 7.667L9 6"/></g>"#,
+};
 static MODES: Slot<HashMap<String, Policy>> = Slot::new();
 static PANEL_STATE: Slot<Option<Panel>> = Slot::new();
 
@@ -17,6 +22,7 @@ static PANEL_STATE: Slot<Option<Panel>> = Slot::new();
 enum Mode {
     #[default]
     Ask,
+    Protected,
     Review,
     Full,
     Custom,
@@ -49,6 +55,7 @@ impl Mode {
     fn title(self) -> &'static str {
         match self {
             Self::Ask => t!("rune.arc.ask"),
+            Self::Protected => tr("Protected commands", "Commandes protégées"),
             Self::Review => tr("Approve for me", "Approuver à ma place"),
             Self::Full => tr("Full access", "Accès complet"),
             Self::Custom => tr("Custom", "Personnalisé"),
@@ -60,6 +67,10 @@ impl Mode {
             Self::Ask => tr(
                 "Review each request yourself.",
                 "Validez vous-même les actions qui exigent un accord.",
+            ),
+            Self::Protected => tr(
+                "Commands and edits run without asking, only in this project and without network. ArcCode asks for anything more.",
+                "Commandes et modifications sans demander, dans ce projet uniquement et sans réseau. ArcCode demande pour tout le reste.",
             ),
             Self::Review => tr(
                 "Approve recognized low-risk requests. Ask in case of doubt.",
@@ -242,7 +253,7 @@ pub(crate) fn answer(s: &mut App, id: &str) {
     let modes = s.kernel.slots.untracked(&MODES);
     let own = modes.get(session).filter(|policy| policy.revision != 0);
     let Some(policy) = own.or_else(|| {
-        modes.get(s.root_of(session)).filter(|policy| policy.mode == Mode::Full)
+        modes.get(s.root_of(session)).filter(|policy| matches!(policy.mode, Mode::Full | Mode::Protected))
     }) else {
         return;
     };
@@ -252,6 +263,8 @@ pub(crate) fn answer(s: &mut App, id: &str) {
     let approve = match policy.mode {
         Mode::Ask => false,
         Mode::Full => true,
+        // The service holds commands back itself. Edits of the project are what they could do anyway.
+        Mode::Protected => action == "edit",
         Mode::Review => {
             action == "mcp.discovery"
                 || (action == "read"
@@ -349,9 +362,11 @@ fn dialog(s: &App, cx: &mut Cx<App>) -> Vec<El> {
         );
     }
     card = card.child(heading);
-    let mut content = col().w_full().gap(5.0).max_h(310.0);
+    let mut content = col().w_full().gap(5.0).max_h(380.0);
     if panel.page.is_none() {
-        for mode in [Mode::Ask, Mode::Review, Mode::Full, Mode::Custom] {
+        // Only macOS holds commands back so far.
+        let modes = [Mode::Ask, Mode::Protected, Mode::Review, Mode::Full, Mode::Custom];
+        for mode in modes.into_iter().filter(|mode| *mode != Mode::Protected || cfg!(target_os = "macos")) {
             let ink = if mode == Mode::Full { p.danger } else { p.text };
             let active = panel.edit.mode == mode;
             content = content.child(
@@ -371,6 +386,7 @@ fn dialog(s: &App, cx: &mut Cx<App>) -> Vec<El> {
                         icon(
                             match mode {
                                 Mode::Ask => &ic::LOCK,
+                                Mode::Protected => &SHIELD,
                                 Mode::Review => &ic::CHECK,
                                 Mode::Full => &ic::ARROW_UP,
                                 Mode::Custom => &ic::SETTINGS_GEAR,

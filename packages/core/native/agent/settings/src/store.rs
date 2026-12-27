@@ -84,8 +84,10 @@ pub fn choice(root: &Path, session: &str) -> io::Result<Option<Choice>> {
         return Ok(None);
     };
     let found: Choice = serde_json::from_str(&text)?;
-    if !matches!(found.mode.as_str(), "ask" | "review" | "full" | "custom")
-        || !found.rules.iter().all(|rule| effect(rule))
+    if !matches!(
+        found.mode.as_str(),
+        "ask" | "protected" | "review" | "full" | "custom"
+    ) || !found.rules.iter().all(|rule| effect(rule))
     {
         return Err(io::ErrorKind::InvalidData.into());
     }

@@ -81,6 +81,11 @@ fn articles() -> [Vec<&'static str>; 10] {
                 "Review requests yourself. Previously permitted actions are still available.",
                 "ArcCode vous présente les demandes avant d’agir. Vous pouvez les accepter ou les refuser. Les actions déjà autorisées restent possibles.",
             ),
+            tr("Protected commands", "Commandes protégées"),
+            tr(
+                "On Mac, commands and edits run without asking. macOS keeps commands inside the project, without network and without access to your keys. The agent asks to leave this space, for example to install a package or push code, and for sensitive commands such as deleting files.",
+                "Sur Mac, les commandes et les modifications s’exécutent sans demander. macOS maintient les commandes dans le projet, sans réseau ni accès à vos clés. L’agent demande votre accord pour en sortir, par exemple pour installer un paquet ou pousser du code, et pour les commandes sensibles comme supprimer des fichiers.",
+            ),
             tr("Approve for me", "Approuver à ma place"),
             tr(
                 "Only recognized requests such as reading README.md by relative name or discovering MCP tools qualify. You decide in all other cases.",

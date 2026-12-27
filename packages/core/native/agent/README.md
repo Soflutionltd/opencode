@@ -661,6 +661,22 @@ conversation's choice never allows anything by itself: its request carries
 cannot be read allow nothing. Decisions are added to `history.jsonl`. With
 `internal`, tools of MCP servers do not ask.
 
+One choice is carried out by the service: with `protected`, a shell command that only
+waits for what ArcCode asks by itself runs at once in the sandbox of macOS
+(`host/src/cage.rs`). It can change the project, the Git folder a worktree shares, and
+`TMPDIR`. It has no network, not even this computer's, reaches no other program, and
+cannot read the usual places of keys nor the files of ArcCode. Git hooks and
+configuration, and the files that make editors and agents run commands, cannot be
+changed. The model can ask to run a command outside with `outside: true`, which the user
+answers. Sensitive commands (`rm`, `git push`, `curl`…), rules of the user and denials
+count as before, and a command that the rules allow runs as usual. Subagents share this
+choice. It is not offered on Linux and Windows. What a command leaves in the project,
+such as a build script, still runs freely if a command outside starts it later.
+
+`POST /api/experimental/fs/watch` with `{ path }` sends `filesystem.changed` when a file
+of a project changes, is removed or comes back, for 24 hours, and `DELETE` stops it. Up to
+256 files per folder are looked at twice a second.
+
 Requests are listed by `GET /api/session/{session}/permission` and
 `GET /api/permission/request`. Send `{ decision, message? }` to
 `POST /api/session/{session}/permission/{request}/reply`. `once` allows the call.

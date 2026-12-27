@@ -130,6 +130,8 @@ pub struct Places {
     renewing: tokio::sync::Mutex<()>,
     /// What stops behind folders that were closed or opened again.
     leaving: Mutex<JoinSet<()>>,
+    /// Kept here because folders are put away while their files are still shown.
+    pub watches: super::watches::Watches,
 }
 
 impl Places {

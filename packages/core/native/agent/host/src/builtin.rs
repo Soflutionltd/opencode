@@ -109,7 +109,7 @@ async fn command(
     call: &Call,
 ) -> Result<Request, Halt> {
     let (place, input) = (root.clone(), call.input.clone());
-    let request = blocking(move || arccode_tools::shell::open(&place, &input))
+    let mut request = blocking(move || arccode_tools::shell::open(&place, &input))
         .await?
         .map_err(Halt::Refused)?;
     // A rule cannot be matched against commands the scanner could not find.
@@ -120,10 +120,32 @@ async fn command(
             "Portable shell scanner cannot analyze command: {reason}. A shell deny rule is configured and the command cannot be checked against it; rewrite it without eval or other dynamic execution."
         )));
     }
+    if !request.outside {
+        let own = access(host, sid).await?;
+        if own.holds(&request.asks)?
+            && let Some(around) = held(host, root).await?
+        {
+            own.note(call.name.clone(), "allow", "conversation".into())
+                .await?;
+            request.around = around;
+            return Ok(request);
+        }
+    }
     for ask in &request.asks {
         ask_for(host, sid, mid, call, ask).await?;
     }
     Ok(request)
+}
+
+/// What holds a command back in the project of a conversation.
+async fn held(host: &Shared, root: &Root) -> Result<Option<Vec<String>>, Failure> {
+    let (project, home) = (host.feed.directory.clone(), root.home.clone());
+    let outputs = root.outputs.clone();
+    let Some(temporary) = root.temporary.clone() else {
+        return Ok(None);
+    };
+    blocking(move || super::cage::around(&project, home.as_deref(), &temporary, outputs.as_deref()))
+        .await
 }
 
 /// A command that runs when nobody is there, with every approval it needs when `about` says what for.

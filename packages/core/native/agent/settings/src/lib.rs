@@ -177,7 +177,8 @@ pub fn review(input: Review) -> &'static str {
     if input.mandatory || (effect == Some("ask") && input.origin != "builtin") {
         return "ask";
     }
-    if custom == Some("allow") {
+    // Protected commands can change the files of the project, so its edits need no more.
+    if custom == Some("allow") || (mode == Some("protected") && action == "edit") {
         return "delegate";
     }
     static DOC: LazyLock<Regex> = LazyLock::new(|| {
@@ -245,5 +246,6 @@ mod tests {
         assert_eq!(choose("full", "deny", "ask"), "deny");
         assert_eq!(choose("full", "ask", "deny"), "deny");
         assert_eq!(choose("review", "ask", "ask"), "ask");
+        assert_eq!(choose("protected", "ask", "ask"), "ask");
     }
 }

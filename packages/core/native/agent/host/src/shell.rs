@@ -227,7 +227,13 @@ impl Run {
                 end.code()
             ))
         } else {
-            (code != Some(0)).then(|| format!("Exit code: {}", end.code()))
+            let held = self.info["metadata"]["protected"] == true && code != Some(0);
+            let held = if held {
+                format!("\n{}", super::cage::NOTICE)
+            } else {
+                String::new()
+            };
+            (code != Some(0)).then(|| format!("Exit code: {}{held}", end.code()))
         };
         let text = match (text.is_empty(), code) {
             (false, _) => text,
@@ -495,10 +501,29 @@ fn start(host: &Shared, sid: &str, request: &Request, about: Value) -> Result<Ar
     let key = id("sh").map_err(|error| error.to_string())?;
     let (path, file) = shells.create(&format!("{key}.out")).map_err(failed)?;
     let errors = file.try_clone().map_err(failed)?;
-    let mut child = tokio::process::Command::new(request.program.path());
+    let mut child = match request.around.split_first() {
+        Some((first, rest)) => {
+            let mut child = tokio::process::Command::new(first);
+            child.args(rest).arg(request.program.path());
+            child
+        }
+        None => tokio::process::Command::new(request.program.path()),
+    };
     if let Some(variables) = locked(&host.surroundings).get(sid) {
         child.env_clear().envs(variables);
     }
+    // The only place besides the project where a command that is held back can write.
+    let own = host.tools.as_ref().and_then(|own| own.temporary.as_ref());
+    let own = own.filter(|_| !request.around.is_empty());
+    let places = own.into_iter().flat_map(|own| {
+        [
+            ("TMPDIR", own.clone()),
+            ("TMPPREFIX", own.join("zsh")),
+            // A compiler cache answers over a connection, which would fail every build.
+            ("RUSTC_WRAPPER", PathBuf::new()),
+            ("CARGO_NET_OFFLINE", "true".into()),
+        ]
+    });
     let mut child = child
         .args(request.program.arguments(&request.command))
         .current_dir(&request.directory)
@@ -513,6 +538,7 @@ fn start(host: &Shared, sid: &str, request: &Request, about: Value) -> Result<Ar
             "AI_AGENT",
             std::env::var("AI_AGENT").unwrap_or_else(|_| "opencode".into()),
         )
+        .envs(places)
         .stdin(Stdio::null())
         .stdout(file)
         .stderr(errors)
@@ -522,6 +548,9 @@ fn start(host: &Shared, sid: &str, request: &Request, about: Value) -> Result<Ar
     let started = now();
     let mut metadata = about;
     metadata["sessionID"] = json!(sid);
+    if !request.around.is_empty() {
+        metadata["protected"] = json!(true);
+    }
     if request.background {
         metadata["background"] = json!(true);
     }

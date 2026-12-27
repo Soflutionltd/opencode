@@ -120,6 +120,9 @@ pub enum Verdict {
     },
 }
 
+/// The choice that runs commands at once, where they can only change the project.
+const PROTECTED: &str = "protected";
+
 struct Controlled {
     folder: PathBuf,
     project: PathBuf,
@@ -136,9 +139,10 @@ impl Controlled {
         let mut choice = None;
         for (distance, session) in line.iter().enumerate() {
             if let Some(found) = store::choice(&control.folder, session)? {
-                // A subagent has no choice of its own. It only shares the full access given to the
-                // conversation that started it.
-                choice = Some(found).filter(|found| distance == 0 || found.mode == "full");
+                // A subagent has no choice of its own. It only shares the full access or the protected
+                // commands given to the conversation that started it.
+                let shared = matches!(&*found.mode, "full" | PROTECTED);
+                choice = (distance == 0 || shared).then_some(found);
                 break;
             }
         }
@@ -566,7 +570,7 @@ impl Access {
                 about["required"] = json!(true);
                 // ArcCode asks by itself: the user wrote no rule about it, so a client told to
                 // approve everything may.
-                if origin == "builtin" && !required {
+                if origin == "builtin" && !required && base != Effect::Ask {
                     about["arcDefault"] = json!(true);
                 }
                 Verdict::Ask {
@@ -579,6 +583,54 @@ impl Access {
         Ok((verdict, target, origin.into()))
     }
 
+    /// Whether the user lets commands run at once where they are held back.
+    pub fn protected(&self) -> bool {
+        let choice = self.control.as_ref().and_then(|own| own.choice.as_ref());
+        choice.is_some_and(|own| own.mode == PROTECTED) && super::cage::available()
+    }
+
+    /// Whether a command only waits for what ArcCode asks by itself, so that holding it back settles it.
+    pub fn holds(&self, asks: &[arccode_tools::Ask]) -> Result<bool, Failure> {
+        if !self.protected() || self.granted.is_some() {
+            return Ok(false);
+        }
+        let mut waits = false;
+        for ask in asks {
+            let wanted = Wanted {
+                action: ask.action,
+                resources: &ask.resources,
+                save: &ask.save,
+                metadata: &ask.metadata,
+            };
+            match self.judge(&wanted)?.0 {
+                Verdict::Allow => {}
+                Verdict::Ask { metadata, .. } if metadata["arcDefault"] == true => waits = true,
+                _ => return Ok(false),
+            }
+        }
+        Ok(waits)
+    }
+
+    /// Notes what was decided in the history the settings page shows.
+    pub async fn note(
+        self,
+        target: String,
+        effect: &'static str,
+        origin: String,
+    ) -> Result<(), Failure> {
+        let Some(control) = self.control else {
+            return Ok(());
+        };
+        let time = chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Millis, true);
+        let note = move || {
+            [control.project, control.folder]
+                .iter()
+                .try_for_each(|folder| store::record(folder, &time, &target, effect, &origin))
+        };
+        let noted = tokio::task::spawn_blocking(note).await;
+        noted.map_err(|_| unavailable())?.map_err(|_| unavailable())
+    }
+
     /// The verdict, noted in the history the settings page shows.
     pub async fn verdict(self, wanted: &Wanted<'_>) -> Result<Verdict, Failure> {
         let (verdict, target, origin) = self.judge(wanted)?;
@@ -587,18 +639,7 @@ impl Access {
             Verdict::Deny(_) => "deny",
             Verdict::Ask { .. } => "ask",
         };
-        if let Some(control) = self.control {
-            let time = chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Millis, true);
-            let note = move || {
-                [control.project, control.folder]
-                    .iter()
-                    .try_for_each(|folder| store::record(folder, &time, &target, effect, &origin))
-            };
-            let noted = tokio::task::spawn_blocking(note).await;
-            noted
-                .map_err(|_| unavailable())?
-                .map_err(|_| unavailable())?;
-        }
+        self.note(target, effect, origin).await?;
         Ok(verdict)
     }
 }
