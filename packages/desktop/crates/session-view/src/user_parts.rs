@@ -306,6 +306,7 @@ fn note_card(p: &Pal, n: &opencode_kit::model::NoteComment, active: bool, wide: 
     };
     let glyph = match n.icon.as_deref() {
         Some("select-element") => &rune_theme_opencode::icons::SELECT_ELEMENT,
+        Some("checklist") => &rune_theme_opencode::icons::CHECKLIST,
         _ => &rune_theme_opencode::icons::GLOBE,
     };
     let title = text(crate::tools::plain::one_line(heading_raw)).key("title").font(CARD_TITLE).color(p.text).truncate().w_full();

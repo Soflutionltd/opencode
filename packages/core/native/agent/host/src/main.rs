@@ -50,6 +50,7 @@ mod own;
 mod peers;
 mod permissions;
 mod persistent;
+mod plans;
 mod policies;
 mod projects;
 mod question;
@@ -608,6 +609,14 @@ fn router(host: Shared) -> Router {
             .route("/api/session/{session}/view", post(edits::view))
             .route("/api/session/{session}/agent", post(agents::change))
             .route("/api/session/{session}/model", post(agents::change_model))
+            .route(
+                "/api/experimental/session/{session}/plan",
+                get(plans::state).put(plans::change).delete(plans::discard),
+            )
+            .route(
+                "/api/experimental/session/{session}/plan/start",
+                post(plans::start),
+            )
             .route(
                 "/api/experimental/session/{session}/review",
                 get(remarks::state)

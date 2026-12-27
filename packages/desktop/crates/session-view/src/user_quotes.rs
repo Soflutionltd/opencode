@@ -438,6 +438,7 @@ fn file(p: &Pal, f: &FileComment) -> El {
 fn note(p: &Pal, n: &NoteComment) -> El {
     let glyph = match n.icon.as_deref() {
         Some("select-element") => &rune_theme_opencode::icons::SELECT_ELEMENT,
+        Some("checklist") => &rune_theme_opencode::icons::CHECKLIST,
         _ => &rune_theme_opencode::icons::GLOBE,
     };
     let title = n.title.as_deref().map(str::trim).filter(|t| !t.is_empty()).unwrap_or(&n.label);

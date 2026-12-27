@@ -1,0 +1,7 @@
+#:schema ../plugin.schema.json
+id = "plan"
+name = "Plan"
+version = "1.0.0"
+contract = "1.22"
+description = "Plan before changing anything: the agent writes a plan beside the conversation, you change it and start it"
+entry = "init.js"

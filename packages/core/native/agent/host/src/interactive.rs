@@ -1220,6 +1220,9 @@ async fn run(
     if builtin.is_some() && agent.id == super::remarks::AGENT {
         tools.definitions.push(super::remarks::definition());
     }
+    if builtin.is_some() && agent.id == super::agents::PLAN {
+        tools.definitions.push(super::plans::definition());
+    }
     let prompt = builtin.map(|_| told(&selected, &agent, &tools.definitions));
     let limit = if builtin.is_some() {
         STEPS
@@ -1783,6 +1786,9 @@ pub async fn perform(
         }
         if call.name == super::remarks::NAME && agent == super::remarks::AGENT {
             return super::remarks::execute(host, sid, call).await;
+        }
+        if call.name == super::plans::NAME && agent == super::agents::PLAN {
+            return super::plans::execute(host, sid, call).await;
         }
         if call.name == super::websearch::NAME && kit.wanted(&call.name).is_some() {
             return super::websearch::execute(host, sid, mid, call).await;

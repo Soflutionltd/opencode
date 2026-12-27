@@ -150,7 +150,7 @@ pub fn plans() -> String {
 
 /// Talks a change over without making it. Behaves as `packages/core/src/plugin/plan.ts` does.
 fn planner() -> Agent {
-    let folder = plans();
+    let (folder, tool) = (plans(), super::plans::NAME);
     let edit = |resource: String, effect| Rule {
         action: "edit".into(),
         resource,
@@ -167,7 +167,7 @@ fn planner() -> Agent {
             edit(format!("{folder}/*"), Effect::Allow),
         ],
         told: Some([
-            format!("You are in Plan mode. Discuss the plan with the user directly in the conversation. Do not create or update plan files unless the user explicitly asks you to; when they do, write them only in:\n{folder}\n\nDo not modify any other files or ask a subagent to do so.\n\nYou remain in Plan mode until the user switches agents. If the user asks you to implement changes, do not do so. Tell them they need to switch agents."),
+            format!("You are in Plan mode. Read what you need first, and ask the user about what only they can decide. Then give the whole plan with the `{tool}` tool, and again each time it changes: the user reads it beside the conversation, can change it, and starts it there. Do not create or update plan files unless the user explicitly asks you to; when they do, write them only in:\n{folder}\n\nDo not modify any other files or ask a subagent to do so.\n\nYou remain in Plan mode until the user starts the plan or switches agents. If the user asks you to implement changes, do not do so. Tell them to press Start on the plan."),
             "You are no longer the Plan agent, so you are NO LONGER in Plan mode. The previous Plan restrictions no longer apply. Any Plan mode instructions from earlier in this conversation are no longer active.".into(),
         ]),
         ..Agent::new(PLAN)

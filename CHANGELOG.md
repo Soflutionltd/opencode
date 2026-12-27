@@ -2,6 +2,10 @@
 
 Release notes for OpenCode V2, newest first.
 
+## Soflution Desktop 0.0.137 (2026-12-27)
+
+- Plan first: with /plan or the + menu, the agent writes a plan beside the conversation without changing any file. You can change it, then start it.
+
 ## Soflution Desktop 0.0.136 (2026-12-27)
 
 - Plugins can be installed from the library: their skills, commands, agents and MCP servers work, and are turned off or removed together. Their automatic programs are not run.

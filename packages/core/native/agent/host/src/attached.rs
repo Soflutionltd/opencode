@@ -1,7 +1,7 @@
 //! What clients attach to the instructions of a session: entries under a name of their own, and the
 //! skills the user pinned. The model has both from its next step on, whatever is summarized.
 use super::{
-    Failure, Reply, Shared, failure, guidance::Listing, invalid, read, skills, unavailable,
+    Failure, Reply, Shared, failure, guidance::Listing, invalid, plans, read, skills, unavailable,
 };
 use arccode_server::instructions::Seen;
 use axum::{
@@ -74,10 +74,12 @@ pub async fn told(host: &Shared, sid: &str) -> Result<Vec<(Cow<'static, str>, Se
     let found = host.read(move |db| {
         let session = db.session(&owner).map_err(|_| unavailable())?;
         let entries = db.instruction_entries(&owner).map_err(|_| unavailable())?;
-        Ok((session, entries))
+        let plan = db.plan(&owner).map_err(|_| unavailable())?;
+        Ok((session, entries, plan))
     });
-    let (session, entries) = found.await?;
+    let (session, entries, plan) = found.await?;
     let session = session.unwrap_or_default();
+    let plan = plans::seen(session["agent"].as_str(), plan);
     // A session without its own model runs the one of its agent.
     let variant = if session["model"].is_null() {
         let agent = host
@@ -96,11 +98,15 @@ pub async fn told(host: &Shared, sid: &str) -> Result<Vec<(Cow<'static, str>, Se
         ),
         _ => Seen::Nothing,
     };
-    let mut told = vec![(PERSISTENT.into(), persistent)];
+    let mut told = vec![
+        (PERSISTENT.into(), persistent),
+        (format!("{ENTRIES}{}", plans::CHANGED).into(), plan),
+    ];
     for entry in entries {
         if entry.key != PINS {
             // Followed above, whatever another version left.
-            if PERSISTENT.strip_prefix(ENTRIES) == Some(&*entry.key) {
+            if PERSISTENT.strip_prefix(ENTRIES) == Some(&*entry.key) || entry.key == plans::CHANGED
+            {
                 continue;
             }
             let seen = entry.value.map_or(Seen::Nothing, Seen::Value);

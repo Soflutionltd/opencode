@@ -20,6 +20,7 @@ pub mod operations;
 pub mod peers;
 pub mod permissions;
 pub mod places;
+pub mod plans;
 mod recovery;
 pub mod remarks;
 pub mod revert;

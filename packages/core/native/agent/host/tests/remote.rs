@@ -5956,3 +5956,69 @@ async fn pinned_skills_and_entries_stay_with_the_model() {
     assert!(told.contains("Disregard it."), "{told}");
     assert_eq!(server.get(&own).await, json!([]));
 }
+
+#[tokio::test]
+async fn a_plan_is_written_changed_and_started() {
+    let fixture = scripted_project().await;
+    let server = Server::open(&fixture.home, &fixture.config);
+    let last = || fixture.log.lock().unwrap().last().unwrap().clone();
+    let tools = |sent: &Value| {
+        let tools = sent["tools"].as_array().unwrap().iter();
+        tools.filter(|tool| tool["name"] == "plan").count()
+    };
+    let path = "experimental/session/ses_plan/plan";
+    fixture.run(vec![]);
+    server.prompt("ses_plan", "hello").await;
+    server.settle("ses_plan").await;
+    assert_eq!(tools(&last()), 0);
+    assert!(server.get(path).await.is_null());
+    let given = json!({"text":"x","version":0});
+    let (status, _) = server.send("PUT", path, given).await;
+    assert_eq!(status, StatusCode::CONFLICT);
+
+    server
+        .post("session/ses_plan/agent", json!({"agent":"plan"}))
+        .await;
+    fixture.run(vec![("plan", json!({"plan":"# Paint it\n1. Red"}))]);
+    server.prompt("ses_plan", "plan it").await;
+    server.settle("ses_plan").await;
+    assert_eq!(tools(&last()), 1);
+    assert!(!last().to_string().contains("The user changed the plan"));
+    let plan = server.get(path).await;
+    assert_eq!(
+        (&plan["text"], &plan["version"], &plan["edited"]),
+        (&json!("# Paint it\n1. Red"), &json!(1), &json!(false))
+    );
+
+    // Two changes from the same version do not undo each other.
+    let given = json!({"text":"# Paint it\n1. Blue","version":1});
+    let (status, _) = server.send("PUT", path, given.clone()).await;
+    assert_eq!(status, StatusCode::OK);
+    let (status, _) = server.send("PUT", path, given).await;
+    assert_eq!(status, StatusCode::CONFLICT);
+    fixture.run(vec![]);
+    server.prompt("ses_plan", "better?").await;
+    server.settle("ses_plan").await;
+    let sent = last().to_string();
+    assert!(sent.contains("The user changed the plan") && sent.contains("1. Blue"));
+
+    let start = format!("{path}/start");
+    let (status, _) = server.send("POST", &start, json!({"version":1})).await;
+    assert_eq!(status, StatusCode::CONFLICT);
+    fixture.run(vec![]);
+    let (status, _) = server.send("POST", &start, json!({"version":2})).await;
+    assert_eq!(status, StatusCode::OK);
+    let messages = server.settle("ses_plan").await;
+    let said = messages.as_array().unwrap().iter().rev();
+    let said = said.into_iter().find(|own| own["type"] == "user").unwrap();
+    assert_eq!(said["metadata"]["displayText"], "Carry out the plan.");
+    assert_eq!(said["metadata"]["comments"][0]["label"], "Paint it");
+    assert_eq!(tools(&last()), 0);
+    assert!(last().to_string().contains("NO LONGER in Plan mode"));
+    assert_eq!(server.get("session/ses_plan").await["agent"], "build");
+    assert!(server.get(path).await["started"].is_i64());
+
+    let (status, _) = server.send("DELETE", path, json!({})).await;
+    assert_eq!(status, StatusCode::NO_CONTENT);
+    assert!(server.get(path).await.is_null());
+}

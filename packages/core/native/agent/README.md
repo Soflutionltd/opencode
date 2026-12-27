@@ -604,6 +604,15 @@ as a comparison without context gives them. `undo` puts the committed lines back
 bring them back, while the file is as it left it. `keep` adds the change to Git's index and `release` takes it out; the
 `working` comparison lists them as `kept`. Lines that are no longer there are refused, never guessed.
 
+### Plan
+
+The agent `plan` has a tool of its own, `plan`, which keeps the whole plan of the conversation as Markdown. `GET
+/api/experimental/session/{session}/plan` reads it, `PUT` keeps what the user made of it, `DELETE` discards it. Each change
+has a `version`: a `PUT` or a start from an older one is refused with 409. While that agent is chosen, the model is told of
+the user's changes through `arccode.plan`. `POST .../plan/start` goes back to the usual agent, `build` when that is `plan`
+itself, and asks the conversation to carry the plan out. `plan.changed` says whether the `user` or the `agent` changed it.
+A copy of a conversation does not have its plan.
+
 ### Review of the changes
 
 `POST /api/experimental/session/{session}/review` starts a session of its own, `ses_rev_*`, whose agent
