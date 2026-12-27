@@ -23,7 +23,7 @@ use serde_json::{Value, json};
 use std::{num::NonZeroU32, sync::Arc};
 
 pub const NAME: &str = "subagent";
-const BUILD: &str = "build";
+pub const BUILD: &str = "build";
 pub const PLAN: &str = "plan";
 /// How a subagent is told what it is.
 pub const SPAWNED: &str = "You are a subagent spawned by another session.";

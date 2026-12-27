@@ -1,7 +1,7 @@
 //! What the model is told before and beside the conversation: how to work, the project's own
 //! instruction files, the date and where it runs. Texts match the main server's.
 use super::{
-    Failure, Shared, codemode,
+    Failure, Shared, attached, codemode,
     config::{Instructions, Source},
     mcp::guidance as mcp,
     skills, unavailable,
@@ -285,16 +285,16 @@ fn observe(root: &Root, configured: &Instructions) -> Guidance {
     Guidance {
         // From the most to the least shared between sessions, for the provider's cache.
         sources: vec![
-            (FILES, files(root, configured)),
+            (FILES.into(), files(root, configured)),
             (
-                DATE,
+                DATE.into(),
                 Seen::Value(json!(
                     chrono::Local::now().format("%a %b %d %Y").to_string()
                 )),
             ),
-            (ENVIRONMENT, Seen::Value(json!(environment))),
+            (ENVIRONMENT.into(), Seen::Value(json!(environment))),
             (
-                TEMPORARY,
+                TEMPORARY.into(),
                 temporary.map_or(Seen::Nothing, |path| Seen::Value(json!(path))),
             ),
         ],
@@ -323,6 +323,12 @@ fn render(key: &str, before: Option<&Value>, after: Option<&Value>) -> Option<St
     }
     if key == skills::KEY {
         return skills::LISTING.render(before, after);
+    }
+    if key == attached::SKILLS {
+        return attached::PINNED.render(before, after);
+    }
+    if let Some(name) = key.strip_prefix(attached::ENTRIES) {
+        return Some(attached::render(name, before.is_some(), after));
     }
     if key == AGENT {
         let text = |value: &Value, name: &str| value[name].as_str().map(str::to_owned);
@@ -481,7 +487,7 @@ pub async fn current(host: &Shared, sid: &str) -> Result<Option<Guidance>, Failu
     let access = access.as_ref().ok();
     let known = access.map(|access| skills::guidance(&known, access));
     // Those shared between projects come first.
-    let known = (skills::KEY, known.unwrap_or(Seen::Unknown));
+    let known = (skills::KEY.into(), known.unwrap_or(Seen::Unknown));
     guidance.sources.insert(0, known);
     let inventory = match access {
         Some(access) if !access.closed(codemode::NAME)? => {
@@ -497,14 +503,14 @@ pub async fn current(host: &Shared, sid: &str) -> Result<Option<Guidance>, Failu
     };
     if let Some(servers) = &host.mcp {
         let told = servers.guidance(inventory.as_ref());
-        guidance.sources.insert(0, (mcp::KEY, told));
+        guidance.sources.insert(0, (mcp::KEY.into(), told));
     }
     let catalog = match (&inventory, access) {
         (Some(all), _) => Seen::Value(codemode::catalog::build(all)),
         (None, Some(_)) => Seen::Nothing,
         (None, None) => Seen::Unknown,
     };
-    let catalog = (codemode::catalog::KEY, catalog);
+    let catalog = (codemode::catalog::KEY.into(), catalog);
     guidance.sources.insert(0, catalog);
     // Last: it changes with the agent, and providers keep what comes before.
     let agent = match access {
@@ -515,7 +521,8 @@ pub async fn current(host: &Shared, sid: &str) -> Result<Option<Guidance>, Failu
         }
         None => Seen::Unknown,
     };
-    guidance.sources.push((AGENT, agent));
+    guidance.sources.extend(attached::told(host, sid).await?);
+    guidance.sources.push((AGENT.into(), agent));
     Ok(Some(guidance))
 }
 

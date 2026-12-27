@@ -1,0 +1,7 @@
+#:schema ../plugin.schema.json
+id = "pin"
+name = "Pinned skills"
+version = "1.0.0"
+contract = "1.22"
+description = "Skills pinned to a conversation: the model follows them in every reply until they are unpinned"
+entry = "init.js"

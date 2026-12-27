@@ -6,6 +6,7 @@ mod agents;
 mod api;
 mod aside;
 mod attach;
+mod attached;
 mod auth;
 mod automations;
 mod blobs;
@@ -575,6 +576,18 @@ fn router(host: Shared) -> Router {
                 get(read::sessions).post(interactive::create),
             )
             .route("/api/session/active", get(interactive::active))
+            .route(
+                "/api/experimental/session/{session}/instructions/entries",
+                get(attached::list),
+            )
+            .route(
+                "/api/experimental/session/{session}/instructions/entries/{key}",
+                axum::routing::put(attached::put).delete(attached::remove),
+            )
+            .route(
+                "/api/experimental/session/{session}/skills",
+                get(attached::pinned).put(attached::pin),
+            )
             .route("/api/experimental/session/finished", get(read::finished))
             .route(
                 "/api/session/{session}",

@@ -520,6 +520,14 @@ asked is refused. It gets `state`, `now`, `runs` and `args`, and returns nothing
 at once, one never twice. A run that fails, or that the service stops, keeps nothing and is not counted. Automations
 started by MCP events are refused with a message.
 
+### What is attached to a conversation
+
+`/api/experimental/session/{id}/instructions/entries` lists the entries clients attached to what the model is told; `PUT` and
+`DELETE` on `…/entries/{key}` change one (256 KB at most). `GET` and `PUT /api/experimental/session/{id}/skills` read and set the
+skills the user pinned, ten at most. The model has both from its next step on, summaries included, and is told once one goes. A
+copy of the conversation keeps them. A model used with its `persistent` effort is told to keep going the same way; the 24-hour
+budget and the clock the original service adds are not ported.
+
 ### Finished conversations
 
 `GET /api/experimental/session/finished?before=` names the conversations at rest and read since before that time, without a

@@ -2,12 +2,14 @@
 //! start of every request, which keeps provider caches warm; later changes are messages in the history.
 //! Uses the main server's tables and hashes (`packages/core/src/session/instruction-state.ts`).
 use super::{
+    Store,
     compaction::start,
     conversation::{Recorded, event, message, now},
 };
 use rusqlite::{Connection, OptionalExtension, Result, params};
 use serde_json::{Map, Value, json};
 use sha2::{Digest, Sha256};
+use std::borrow::Cow;
 
 pub enum Seen {
     Value(Value),
@@ -19,7 +21,7 @@ pub enum Seen {
 
 pub struct Guidance {
     /// In the order they are shown.
-    pub sources: Vec<(&'static str, Seen)>,
+    pub sources: Vec<(Cow<'static, str>, Seen)>,
     /// The text for a source that appears, changes or disappears.
     pub render: fn(&str, Option<&Value>, Option<&Value>) -> Option<String>,
 }
@@ -85,7 +87,7 @@ pub(super) fn sync(
             Seen::Value(value) => Some(value),
         };
         let next = value.map(hash);
-        let last = current.get(*key).cloned();
+        let last = current.get(&**key).cloned();
         if last.as_ref().and_then(Value::as_str) == next.as_deref() {
             continue;
         }
@@ -99,12 +101,12 @@ pub(super) fn sync(
                     "INSERT OR IGNORE INTO instruction_blob(hash,value) VALUES(?,?)",
                     params![next, value.to_string()],
                 )?;
-                delta.insert((*key).into(), json!(next));
-                current.insert((*key).into(), json!(next));
+                delta.insert(key.to_string(), json!(next));
+                current.insert(key.to_string(), json!(next));
             }
             _ => {
-                delta.insert((*key).into(), json!("removed"));
-                current.remove(*key);
+                delta.insert(key.to_string(), json!("removed"));
+                current.remove(&**key);
             }
         }
     }
@@ -235,6 +237,57 @@ pub(super) fn fork(
     Ok(())
 }
 
+/// A copy keeps what was attached to its original, and what was detached from it.
+pub(super) fn copy_entries(db: &Connection, sid: &str, child: &str) -> Result<()> {
+    let at = now();
+    db.execute("INSERT INTO instruction_entry(session_id,key,value,removed,time_created,time_updated) SELECT ?1,key,value,removed,?2,?2 FROM instruction_entry WHERE session_id=?3", params![child, at, sid])?;
+    Ok(())
+}
+
+/// Something a client attached to what a session's model is told.
+pub struct Entry {
+    pub key: String,
+    /// Nothing once it was detached: the model is told so.
+    pub value: Option<Value>,
+}
+
+impl Store {
+    pub fn instruction_entries(&self, sid: &str) -> Result<Vec<Entry>> {
+        self.0
+            .prepare_cached(
+                "SELECT key,value,removed FROM instruction_entry WHERE session_id=? ORDER BY key",
+            )?
+            .query_map([sid], |row| {
+                let text = row.get::<_, Option<String>>(1)?;
+                let value = text.as_deref().map(serde_json::from_str).transpose();
+                let value = value.map_err(|_| rusqlite::Error::InvalidQuery)?;
+                let removed = row.get::<_, bool>(2)?;
+                Ok(Entry {
+                    key: row.get(0)?,
+                    value: (!removed).then(|| value.unwrap_or_default()),
+                })
+            })?
+            .collect()
+    }
+
+    /// Attaches or replaces one, or detaches it.
+    pub fn set_instruction_entry(&self, sid: &str, key: &str, value: Option<&Value>) -> Result<()> {
+        let at = now();
+        match value {
+            Some(value) => self.0.execute(
+                "INSERT INTO instruction_entry(session_id,key,value,removed,time_created,time_updated) VALUES(?1,?2,?3,0,?4,?4)
+                ON CONFLICT(session_id,key) DO UPDATE SET value=excluded.value,removed=0,time_updated=excluded.time_updated",
+                params![sid, key, value.to_string(), at],
+            )?,
+            None => self.0.execute(
+                "UPDATE instruction_entry SET value=NULL,removed=1,time_updated=?3 WHERE session_id=?1 AND key=?2 AND removed=0",
+                params![sid, key, at],
+            )?,
+        };
+        Ok(())
+    }
+}
+
 /// Forgets what the model was told from `boundary` on, once those messages are gone.
 pub(super) fn rewind(db: &Connection, sid: &str, boundary: i64) -> Result<()> {
     match at(db, sid, boundary - 1)? {
@@ -253,13 +306,13 @@ pub(super) fn baseline(
     db: &Connection,
     sid: &str,
     guidance: &Guidance,
-) -> Result<Vec<(&'static str, String)>> {
+) -> Result<Vec<(Cow<'static, str>, String)>> {
     let values = stored(db, sid, "initial_values")?.unwrap_or_default();
     let mut texts = Vec::new();
     for (key, _) in &guidance.sources {
-        if let Some(hash) = values.get(*key) {
+        if let Some(hash) = values.get(&**key) {
             let text = (guidance.render)(key, None, Some(&blob(db, hash)?));
-            texts.extend(text.map(|text| (*key, text)));
+            texts.extend(text.map(|text| (key.clone(), text)));
         }
     }
     Ok(texts)

@@ -430,7 +430,7 @@ fn unloaded(id: &str) -> impl Fn(String) -> Failure {
     }
 }
 
-fn missing(id: &str) -> Failure {
+pub fn missing(id: &str) -> Failure {
     let message = format!("Skill not found: {id}");
     Failure(
         StatusCode::NOT_FOUND,
@@ -553,6 +553,13 @@ async fn load(
 async fn prepare(skill: Arc<Skill>) -> Result<(String, String), Failure> {
     let done = tokio::task::spawn_blocking(move || skill.prepare()).await;
     done.map_err(|_| unavailable())
+}
+
+/// What the model reads of a skill.
+pub async fn text(host: &Shared, skill: Arc<Skill>) -> Result<String, Failure> {
+    let id = skill.id.clone();
+    let skill = read_body(host, skill).await.map_err(unloaded(&id))?;
+    Ok(prepare(skill).await?.1)
 }
 
 /// Whether a call reads a `skill://` address, which is no path of this computer.

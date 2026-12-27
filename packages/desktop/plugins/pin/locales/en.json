@@ -1,0 +1,14 @@
+{
+  "command": "Pin a skill to this conversation",
+  "menu": "Pin a skill",
+  "about": "A pinned skill is followed in every reply of this conversation.",
+  "search": "Search skills",
+  "none": "There is no other skill to pin",
+  "most": "A conversation can have {{count}} pinned skills at most",
+  "count": "{{count}} pinned skills",
+  "missing": "{{name}} (deleted)",
+  "unpin": "Unpin",
+  "unpinName": "Unpin {{name}}",
+  "more": "Pin another skill",
+  "failed": "Request failed"
+}

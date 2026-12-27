@@ -283,7 +283,7 @@ pub struct Step {
     /// What the model is told before the conversation.
     pub guidance: String,
     /// The same, by what each part is about.
-    pub sources: Vec<(&'static str, String)>,
+    pub sources: Vec<(std::borrow::Cow<'static, str>, String)>,
     pub model: Value,
     pub agent: String,
     pub messages: Vec<Value>,

@@ -224,6 +224,7 @@ impl Store {
             )?;
         }
         instructions::fork(&tx, sid, &child, copied, recorded.seq)?;
+        instructions::copy_entries(&tx, sid, &child)?;
         tx.commit()?;
         let row = self
             .session(&child)?

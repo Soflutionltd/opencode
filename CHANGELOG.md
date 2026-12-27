@@ -2,6 +2,10 @@
 
 Release notes for OpenCode V2, newest first.
 
+## Soflution Desktop 0.0.134 (2026-12-27)
+
+- A skill can be pinned to a conversation with /pin or the + menu: it is followed in every reply, summaries included. Clients can attach instructions to a conversation, and models used with the persistent effort are told to keep going.
+
 ## Soflution Desktop 0.0.133 (2026-12-27)
 
 - Two conversations can be read side by side: right-click one and choose Open beside. It updates live, takes messages and permission answers, and can be stopped.

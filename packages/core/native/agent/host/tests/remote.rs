@@ -5886,3 +5886,73 @@ async fn only_conversations_nobody_needs_are_named_as_finished() {
     assert_eq!(named(late).await, json!(["ses_read"]));
     assert_eq!(named(late - 3_600_000).await, json!([]));
 }
+
+#[tokio::test]
+async fn pinned_skills_and_entries_stay_with_the_model() {
+    let mut set = scripted_project().await;
+    set.config["interactive"]["config"] = json!({"system":set.home.join("system")});
+    let skill = set.project.join(".opencode/skills/tidy/SKILL.md");
+    std::fs::create_dir_all(skill.parent().unwrap()).unwrap();
+    std::fs::write(
+        &skill,
+        "---\nname: Tidy\ndescription: Use when untidy\n---\nSweep first.",
+    )
+    .unwrap();
+    let server = Server::open(&set.home, &set.config);
+    let sid = "ses_pin";
+    let asked = async |text: &str| {
+        server.prompt(sid, text).await;
+        server.settle(sid).await;
+        set.log.lock().unwrap().last().unwrap().to_string()
+    };
+    assert!(!asked("one").await.contains("Sweep first."));
+    let own = format!("experimental/session/{sid}/skills");
+    let entry = |key: &str| format!("experimental/session/{sid}/instructions/entries/{key}");
+    let (status, _) = server
+        .send("PUT", &own, json!({"skills":["tidy","tidy"]}))
+        .await;
+    assert_eq!(status, 204);
+    let (status, _) = server
+        .send("PUT", &own, json!({"skills":["tidy","none"]}))
+        .await;
+    assert_eq!(status, 404);
+    let given = json!({"value":{"team":"blue"}});
+    let (status, _) = server.send("PUT", &entry("team.note"), given.clone()).await;
+    assert_eq!(status, 204);
+    for wrong in ["Team", "arccode%2Fskills"] {
+        let (status, _) = server.send("PUT", &entry(wrong), given.clone()).await;
+        assert_eq!(status, 400, "{wrong}");
+    }
+    let large = json!({"value":"x".repeat(256 * 1024)});
+    let (status, _) = server.send("PUT", &entry("large"), large).await;
+    assert_eq!(status, 413);
+    let told = asked("two").await;
+    assert!(told.contains("Sweep first."), "{told}");
+    assert!(told.contains("team.note"), "{told}");
+    assert_eq!(
+        server.get(&own).await,
+        json!([{"id":"tidy","name":"Tidy","missing":false}])
+    );
+    assert_eq!(
+        server
+            .get(&format!("experimental/session/{sid}/instructions/entries"))
+            .await,
+        json!([{"key":"team.note","value":{"team":"blue"}}])
+    );
+    // A copy keeps them, and the model is told once they go.
+    let (_, copy) = server
+        .send("POST", &format!("session/{sid}/fork"), json!({}))
+        .await;
+    let copy = copy["data"]["id"].as_str().unwrap();
+    let copied = server
+        .get(&format!("experimental/session/{copy}/skills"))
+        .await;
+    assert_eq!(copied[0]["id"], "tidy");
+    server.send("PUT", &own, json!({"skills":[]})).await;
+    let (status, _) = server.send("DELETE", &entry("team.note"), json!({})).await;
+    assert_eq!(status, 204);
+    let told = asked("three").await;
+    assert!(told.contains("The pinned skills no longer apply"), "{told}");
+    assert!(told.contains("Disregard it."), "{told}");
+    assert_eq!(server.get(&own).await, json!([]));
+}

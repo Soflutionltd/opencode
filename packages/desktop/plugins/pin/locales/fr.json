@@ -1,0 +1,14 @@
+{
+  "command": "Épingler une compétence à cette conversation",
+  "menu": "Épingler une compétence",
+  "about": "Une compétence épinglée est suivie dans toutes les réponses de cette conversation.",
+  "search": "Rechercher une compétence",
+  "none": "Il n’y a pas d’autre compétence à épingler",
+  "most": "Une conversation peut avoir {{count}} compétences épinglées au maximum",
+  "count": "{{count}} compétences épinglées",
+  "missing": "{{name}} (supprimée)",
+  "unpin": "Détacher",
+  "unpinName": "Détacher {{name}}",
+  "more": "Épingler une autre compétence",
+  "failed": "La demande a échoué"
+}

@@ -195,7 +195,7 @@ pub async fn infer(
                 parts.push(format!("# Agent role (from OpenCode)\n{role}"));
             }
             let told = step.sources.iter();
-            let told = told.filter(|(key, _)| !OWN.contains(key));
+            let told = told.filter(|(key, _)| !OWN.contains(&&**key));
             parts.extend(told.map(|(_, text)| text.clone()));
             System::After(parts.join("\n\n"))
         }
