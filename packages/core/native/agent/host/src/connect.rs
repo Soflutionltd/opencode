@@ -4,7 +4,9 @@ use super::{
     api::Api,
     catalog::Loaded,
     chatgpt::{self, Issuer, Method, Renewal, SignIn},
-    claude, failure,
+    claude,
+    cloud::{self, Cloud, Pass},
+    copilot, failure,
     generate::Endpoint,
     invalid,
     loopback::{self, Outcome},
@@ -55,6 +57,9 @@ pub struct Accounts {
     offers: Mutex<BTreeMap<String, Arc<Offers>>>,
     /// Told when the account of OpenAI changes.
     changed: tokio::sync::Notify,
+    /// The same for the ones of Azure and of Copilot.
+    pub azure: tokio::sync::Notify,
+    pub copilot: tokio::sync::Notify,
 }
 
 type Offers = BTreeMap<String, Vec<String>>;
@@ -118,6 +123,10 @@ impl Accounts {
             issuer,
             ..Self::default()
         }
+    }
+
+    pub fn issuer(&self) -> Issuer {
+        self.issuer.clone()
     }
 
     pub fn spawn(&self, task: impl Future<Output = ()> + Send + 'static) -> AbortHandle {
@@ -195,6 +204,15 @@ impl Host {
         Ok(key.filter(|key| !key.is_empty()).map(Secret::new))
     }
 
+    /// What the user configures for a provider, the last file first.
+    pub fn settings(&self, provider: &str) -> serde_json::Map<String, Value> {
+        let mut all = serde_json::Map::new();
+        for (_, own) in self.setup.providers.iter().filter(|(id, _)| id == provider) {
+            super::own::merge(&mut all, own.settings());
+        }
+        all
+    }
+
     fn variables(&self, integration: &str) -> Vec<String> {
         let own = self.setup.providers.iter().rev();
         let mut own = own.filter(|(id, _)| id == integration);
@@ -209,9 +227,13 @@ impl Host {
                 "GOOGLE_GENERATIVE_AI_API_KEY",
                 "GEMINI_API_KEY",
             ],
+            copilot::ID => &[copilot::VARIABLE],
             other if Engine::named(other).is_some() => {
                 let own = Engine::named(other).into_iter();
                 return own.map(|own| own.variable().to_owned()).collect();
+            }
+            other if cloud::find(other).is_some() => {
+                cloud::find(other).map_or(&[], |own| own.secrets)
             }
             other => {
                 let listed = self.models.catalog.current();
@@ -251,11 +273,18 @@ pub async fn active(host: &Host, integration: &str) -> Option<String> {
     own.map(|item| item.id)
 }
 
-fn usable(value: &Value) -> bool {
+fn usable(integration: &str, value: &Value) -> bool {
     match value["type"].as_str() {
         Some("key") => true,
-        Some("oauth") => Method::of(value).is_some() && !rejected(value),
-        Some("external") => value["methodID"] == claude::METHOD,
+        Some("oauth") => {
+            let known =
+                Method::of(value).is_some() || (integration == copilot::ID && copilot::uses(value));
+            known && !rejected(value)
+        }
+        Some("external") => {
+            value["methodID"] == claude::METHOD
+                || cloud::find(integration).is_some_and(|own| own.uses(value))
+        }
         _ => false,
     }
 }
@@ -336,7 +365,11 @@ fn describe(host: &Host, integration: &str, kind: &Kind, saved: &[Credential]) -
             vec![json!({"type":"external","id":claude::METHOD,"label":claude::NAME})]
         }
         Some(server) => vec![json!({"type":"oauth","id":integration,"label":server.name})],
-        None => vec![json!({"type":"key"})],
+        None if integration == copilot::ID => vec![copilot::method()],
+        None => match cloud::find(integration) {
+            Some(own) => own.methods(&host.settings(integration)),
+            None => vec![json!({"type":"key"})],
+        },
     };
     let names = server.map_or_else(|| host.variables(integration), |_| vec![]);
     if !names.is_empty() {
@@ -428,6 +461,12 @@ impl Host {
         if integration == "openai" {
             self.accounts.changed.notify_one();
         }
+        if integration == "azure" {
+            self.accounts.azure.notify_one();
+        }
+        if integration == copilot::ID {
+            self.accounts.copilot.notify_one();
+        }
         let body = json!({"integrationID":integration,"credentialID":next});
         self.feed.send("credential.switched", &body);
         let others = self.others();
@@ -518,22 +557,38 @@ pub async fn key(
     Query(scope): Query<Scope>,
     Json(input): Json<KeyInput>,
 ) -> Result<StatusCode, Failure> {
-    let kind = known(&*scope.select(&host).await?, &integration)?;
-    if matches!(kind, Kind::Mcp(_)) || integration == claude::ID {
+    let project = scope.select(&host).await?;
+    let kind = known(&project, &integration)?;
+    if matches!(kind, Kind::Mcp(_)) || [claude::ID, copilot::ID].contains(&&*integration) {
         return Err(refused("This server does not take a key"));
     }
     host.first().setup.policies.connect(&integration)?;
-    if !input.answer.is_empty() {
+    let own = cloud::find(&integration);
+    if !input.answer.is_empty() && own.is_none() {
         return Err(refused("Key method does not accept a form answer"));
     }
     let key = input.key.trim();
     if key.is_empty() || key.chars().any(char::is_control) {
         return Err(refused("The key is empty or contains invalid characters"));
     }
-    let value = json!({"type":"key","key":key});
+    let mut value = json!({"type":"key","key":key});
+    if let Some(own) = own {
+        value["metadata"] = answers(&project, own, &input.answer, false)?;
+    }
     host.save(integration, None, input.label, value, false)
         .await?;
     Ok(StatusCode::NO_CONTENT)
+}
+
+fn answers(
+    host: &Host,
+    own: &Cloud,
+    answer: &serde_json::Map<String, Value>,
+    external: bool,
+) -> Result<Value, Failure> {
+    let settings = host.settings(own.id);
+    own.answered(answer, &settings, external)
+        .map_err(|reason| refused(&reason))
 }
 
 /// Uses the account of a program the user signed in to.
@@ -546,6 +601,15 @@ pub async fn external(
     let project = scope.select(&host).await?;
     known(&project, &integration)?;
     project.setup.policies.connect(&integration)?;
+    let own = cloud::find(&integration);
+    if let Some(own) = own.filter(|own| own.method() == Some(input.method.as_str())) {
+        let answer = input.answer.as_object().cloned().unwrap_or_default();
+        let metadata = answers(&project, own, &answer, true)?;
+        let value = json!({"type":"external","methodID":input.method,"metadata":metadata});
+        host.save(integration, None, input.label, value, false)
+            .await?;
+        return Ok(StatusCode::NO_CONTENT);
+    }
     if integration != claude::ID || input.method != claude::METHOD {
         let message = format!("External method not found: {}", input.method);
         return Err(refused(&message));
@@ -562,8 +626,8 @@ pub struct SignInInput {
     #[serde(rename = "methodID")]
     method: String,
     // A method without a form ignores its answers, as on the main server.
-    #[serde(default, rename = "answer")]
-    _answer: Value,
+    #[serde(default)]
+    answer: Value,
     label: Option<String>,
 }
 
@@ -589,6 +653,13 @@ pub async fn sign_in(
             let previous = previous.as_ref().map(|item| &item.value);
             let started = oauth::SignIn::start(target, previous).await;
             (started.map(|own| Started::Mcp(Box::new(own))), Some(name))
+        }
+        Kind::Provider { .. } if integration == copilot::ID => {
+            if input.method != copilot::METHOD {
+                return Err(unknown());
+            }
+            let started = copilot::SignIn::start(host.accounts.issuer(), &input.answer).await;
+            (started.map(Started::Copilot), None)
         }
         Kind::Provider { chatgpt } => {
             let method = Method::find(&input.method).filter(|_| chatgpt);
@@ -633,6 +704,7 @@ pub async fn sign_in(
 
 enum Started {
     ChatGpt(SignIn),
+    Copilot(copilot::SignIn),
     Mcp(Box<oauth::SignIn>),
 }
 
@@ -645,6 +717,7 @@ impl Started {
                 own.instructions.clone(),
                 own.callback.clone(),
             ),
+            Self::Copilot(own) => (own.url.clone(), own.instructions.clone(), None),
             Self::Mcp(own) => (
                 own.url.clone(),
                 own.instructions.clone(),
@@ -656,6 +729,7 @@ impl Started {
     async fn run(self, limit: Duration, save: impl AsyncFnOnce(Outcome) -> Result<(), String>) {
         match self {
             Self::ChatGpt(own) => own.run(limit, save).await,
+            Self::Copilot(own) => own.run(limit, save).await,
             Self::Mcp(own) => own.run(limit, save).await,
         }
     }
@@ -973,6 +1047,11 @@ pub struct Access {
     pub plan: Option<Plan>,
     /// The conversation asking, unless the request stands alone.
     pub session: Option<Asking>,
+    /// The address of the model with what the account says of it.
+    pub base: Option<String>,
+    /// How to ask without a key.
+    pub pass: Option<Pass>,
+    gateway: Option<(&'static str, String)>,
 }
 
 /// A conversation that asks a model.
@@ -998,6 +1077,11 @@ impl Asking {
         })
     }
 
+    /// Whether it works for another one.
+    pub fn child(&self) -> bool {
+        self.parent.is_some()
+    }
+
     /// What providers find their prompt cache with. They only take 64 letters.
     pub fn affinity(&self) -> &str {
         let bare = self
@@ -1012,6 +1096,7 @@ impl Access {
     /// What goes with each request besides the key.
     pub fn headers(&self, provider: &str) -> Vec<(&'static str, String)> {
         let mut headers = Vec::new();
+        headers.extend(self.gateway.clone());
         if let Some(own) = &self.session {
             headers.push(("x-opencode-session-id", own.id.clone()));
             for name in ["x-session-affinity", "x-session-id", "x-opencode-session"] {
@@ -1071,6 +1156,9 @@ pub async fn enter(
         key: Secret::new(key),
         plan,
         session: asking.clone(),
+        base: None,
+        pass: None,
+        gateway: None,
     };
     let fail = |message: &str| {
         Failure(
@@ -1090,7 +1178,50 @@ pub async fn enter(
     if host.setup.policies.integration(integration, value) {
         return Err(fail(BLOCKED));
     }
-    let Some(account) = account else {
+    let (api, base) = remote.reach();
+    let settings = &remote.traits.settings;
+    // Where to ask, and with what, once the account is known.
+    let complete = |mut access: Access| {
+        if let Some(base) = base.filter(|base| base.contains("${")) {
+            let filled = cloud::address(api, base, value, settings);
+            let filled = filled.map_err(|reason| fail(&reason))?;
+            access.base = Some(filled);
+        }
+        let base = access.base.as_deref().or(base).unwrap_or_default();
+        access.gateway = cloud::gateway(api, base, value, settings);
+        Ok(access)
+    };
+    let program = cloud::find(integration).filter(|own| match value {
+        Some(value) => own.uses(value),
+        None => {
+            let named = host.variables(integration);
+            let key = remote.key.is_some() || named.iter().any(|name| set(name).is_some());
+            !key && (own.configured(settings) || own.ambient())
+        }
+    });
+    if let Some(own) = program {
+        let mut access = complete(ready("", None))?;
+        let base = access.base.as_deref().or(base).unwrap_or_default();
+        let pass = own.pass(base, value, settings).await;
+        access.pass = pass.map_err(|reason| fail(&reason))?;
+        return Ok(access);
+    }
+    if integration == copilot::ID {
+        let own = match value {
+            Some(value) if usable(integration, value) => copilot::token(value).map(str::to_owned),
+            Some(_) => return Err(fail(EXPIRED)),
+            None => {
+                let named = host.variables(integration);
+                named.iter().find_map(|name| set(name))
+            }
+        };
+        let token = own.ok_or_else(|| fail("Connect GitHub Copilot first"))?;
+        let mut access = ready("", None);
+        access.base = base.and_then(|base| copilot::address(&host.accounts.issuer, base, value));
+        access.pass = Some(Pass::Bearer(Secret::new(token)));
+        return Ok(access);
+    }
+    let Some(account) = &account else {
         return host
             .variables(integration)
             .iter()
@@ -1104,19 +1235,20 @@ pub async fn enter(
                     "Connect {} first",
                     host.integration_name(integration)
                 ))
-            });
+            })
+            .and_then(complete);
     };
     let value = &account.value;
     let method = Method::of(value).filter(|_| remote.responses());
     match (value["type"].as_str(), method) {
-        (Some("key"), _) => Ok(ready(value["key"].as_str().unwrap_or_default(), None)),
+        (Some("key"), _) => complete(ready(value["key"].as_str().unwrap_or_default(), None)),
         (Some("oauth"), Some(method)) => {
             let value = if due(value) {
                 let worker = host.clone();
-                let work = renew(worker, account.id);
+                let work = renew(worker, account.id.clone());
                 host.accounts.finish(work).await??
             } else {
-                Ok(account.value)
+                Ok(account.value.clone())
             };
             let value = value.map_err(|reason| fail(&reason))?;
             if rejected(&value) {
@@ -1206,6 +1338,8 @@ struct Opened {
     free: bool,
     /// The kind of ChatGPT account, and what it says it opens when that is known.
     plan: Option<(Method, Option<Arc<Offers>>)>,
+    /// The accounts that say where models are.
+    clouds: BTreeMap<String, Value>,
 }
 
 impl Opened {
@@ -1214,6 +1348,7 @@ impl Opened {
         let active = |id: &str| saved.iter().rfind(|item| item.integration == id);
         let mut free = false;
         let mut connected = BTreeSet::new();
+        let mut clouds = BTreeMap::new();
         for id in offered(host).into_keys() {
             let account = active(&id);
             if host
@@ -1224,9 +1359,17 @@ impl Opened {
                 continue;
             }
             let open = match account {
-                Some(item) => usable(&item.value),
-                None => host.variables(&id).iter().any(|name| set(name).is_some()),
+                Some(item) => usable(&id, &item.value),
+                None => {
+                    let own = cloud::find(&id);
+                    host.variables(&id).iter().any(|name| set(name).is_some())
+                        || own
+                            .is_some_and(|own| own.ambient() || own.configured(&host.settings(&id)))
+                }
             };
+            if let Some(item) = account.filter(|_| cloud::find(&id).is_some()) {
+                clouds.insert(id.clone(), item.value.clone());
+            }
             if open {
                 connected.insert(id);
             } else if account.is_none() && given(&id) {
@@ -1241,6 +1384,7 @@ impl Opened {
             connected,
             free,
             plan,
+            clouds,
         })
     }
 
@@ -1292,7 +1436,16 @@ pub async fn ready(host: &Host) -> Result<Vec<Arc<Endpoint>>, Failure> {
             || remote.is_none_or(|own| opened.covers(&listed, &entry.id, own.name(entry)));
         let free = entry.catalog.as_ref().is_some_and(|own| own.free);
         let open = remote.is_some_and(|remote| remote.open);
-        allowed && (open || account.is_none_or(|id| opened.has(id, free)))
+        // A model is only shown when its whole address is known.
+        let reached = remote.is_none_or(|own| {
+            let (api, base) = own.reach();
+            base.is_none_or(|base| {
+                let account = account.and_then(|id| opened.clouds.get(id));
+                !base.contains("${")
+                    || cloud::address(api, base, account, &own.traits.settings).is_ok()
+            })
+        });
+        allowed && reached && (open || account.is_none_or(|id| opened.has(id, free)))
     });
     Ok(entries)
 }

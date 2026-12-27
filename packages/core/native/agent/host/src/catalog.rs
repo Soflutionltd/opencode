@@ -3,6 +3,7 @@ use super::{
     Host, Shared,
     api::Api,
     chatgpt::Method,
+    cloud,
     generate::Endpoint,
     remote::Traits,
     studio::{Kind, Maker, Sdk},
@@ -25,10 +26,9 @@ const QUERY: &str = "/experimental/v2.0/api.json?type=chat,image,video,decision&
 const EVERY: Duration = Duration::from_secs(5 * 60);
 const LIMIT: usize = 64 * 1024 * 1024;
 /// Deprecated names of other providers, and providers that need more than a key.
-const SKIPPED: [&str; 5] = [
+const SKIPPED: [&str; 4] = [
     "azure-cognitive-services",
     "google-vertex-anthropic",
-    "github-copilot",
     "codex",
     "claude",
 ];
@@ -141,7 +141,7 @@ pub const CLAUDE: u32 = 432_000;
 impl Model {
     /// Leaves out the part of the window that costs more: longer prompts have a higher price, or use
     /// up a ChatGPT plan faster. As `openai-context-caps.ts` and `claude-context-caps.ts` do.
-    fn capped(mut self, provider: &str, signed: bool) -> Self {
+    pub(super) fn capped(mut self, provider: &str, signed: bool) -> Self {
         let window = |own: &Self| match own.input {
             0 => own.context,
             input => input.min(own.context),
@@ -613,16 +613,27 @@ fn reduce(body: &[u8], local: bool) -> Option<Saved> {
 fn reach<T>(
     source: &SourceModel,
     local: bool,
+    blanks: bool,
     known: impl Fn(&str) -> Option<T>,
 ) -> Option<(T, String, &Value)> {
     let speaks = |entry| {
         let entry: &Value = entry;
         let api = known(entry["sdk"]["opencodeai"].as_str()?)?;
-        // An address to complete needs settings this service does not ask for yet.
         let base = entry["base_url"].as_str()?;
+        let mut parts = base.split("${");
+        let mut rest = parts.next()?.to_owned();
+        for part in parts {
+            let (name, own) = part.split_once('}')?;
+            // The others need settings this service does not ask for.
+            if !blanks || !cloud::later(name) {
+                return None;
+            }
+            rest.push_str(own);
+        }
         let near = local && base.starts_with("http://127.0.0.1:");
-        let plain =
-            (base.starts_with("https://") || near) && !base.contains(['$', '{', '?', '#', '@']);
+        let whole = blanks && base.starts_with("${NEON_AI_GATEWAY_BASE_URL}/");
+        let plain = base.starts_with("https://") || near || whole;
+        let plain = plain && !rest.contains(['$', '{', '?', '#', '@']);
         plain.then(|| (api, base.to_owned(), entry))
     };
     let recommended = source.recommended_api.as_ref();
@@ -686,7 +697,7 @@ fn maker(provider: &str, source: SourceModel, raw: &RawValue, local: bool) -> Op
         return None;
     }
     let kind = Kind::named(&source.kind)?;
-    let (sdk, base, _) = reach(&source, local, |name| Sdk::named(name, kind))?;
+    let (sdk, base, _) = reach(&source, local, false, |name| Sdk::named(name, kind))?;
     Some(Maker {
         provider: provider.into(),
         kind,
@@ -829,6 +840,22 @@ fn passed(size: &Value) -> Option<u64> {
     size["gt"].as_u64().or_else(|| size["gte"].as_u64())
 }
 
+/// What some providers need and the catalog does not say.
+fn adapt(traits: &mut Traits, provider: &str, id: &str) {
+    let claude = id.contains("claude");
+    if matches!(provider, "databricks" | "snowflake-cortex") && claude {
+        let own = json!({"configured":{"targets":["tools", "system", "messages"]}});
+        traits.capabilities.explicit_cache = serde_json::from_value(own).ok();
+    }
+    if provider == "snowflake-cortex" {
+        let own = json!("max_completion_tokens");
+        traits.compatibility.max_tokens_field = Deserialize::deserialize(own).ok();
+    }
+    if provider == "cloudflare-ai-gateway" && id.starts_with("workers-ai/") {
+        traits.compatibility.require_assistant_content = Some(true);
+    }
+}
+
 fn plain(provider: &str, source: &SourceModel, raw: &RawValue, local: bool) -> Option<Model> {
     let text = |kinds: &[String]| kinds.is_empty() || kinds.iter().any(|k| k.starts_with("text"));
     if source.status.as_deref() == Some("deprecated")
@@ -837,13 +864,15 @@ fn plain(provider: &str, source: &SourceModel, raw: &RawValue, local: bool) -> O
     {
         return None;
     }
-    let (api, base, entry) = reach(source, local, |name| Api::named(name, &source.id))?;
+    let (api, base, entry) = reach(source, local, true, |name| Api::named(name, &source.id))?;
     let mut traits = Traits::default();
     let compatibility = &entry["compatibility"];
+    adapt(&mut traits, provider, &source.id);
     traits.compatibility.reasoning_field =
         compatibility["reasoning_field"].as_str().map(Into::into);
-    traits.compatibility.max_tokens_field =
-        Deserialize::deserialize(&compatibility["max_tokens_field"]).ok();
+    if let Ok(field) = Deserialize::deserialize(&compatibility["max_tokens_field"]) {
+        traits.compatibility.max_tokens_field = Some(field);
+    }
     // Only a tested yes turns one on.
     let tested = |name: &str| (entry["capabilities"][name] == true).then_some(true);
     traits.capabilities.system_updates = tested("system_updates");

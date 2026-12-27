@@ -6,6 +6,7 @@ use opencode_ai::{
     ProviderOptions, Request,
     providers::{
         alibaba::AlibabaChatOptions,
+        amazon_bedrock::BedrockConverseOptions,
         anthropic::AnthropicOptions,
         cohere::CohereOptions,
         google::GeminiOptions,
@@ -241,6 +242,7 @@ impl Subject<'_> {
                 | Vendor::Openrouter
                 | Vendor::Venice
                 | Vendor::Vercel
+                | Vendor::Vertex
                 | Vendor::Xai,
                 Wire::Responses,
             ) => MOST,
@@ -368,6 +370,27 @@ impl Subject<'_> {
             (Vendor::OpenaiCompatible, Wire::Chat) if self.provider == "nvidia" => {
                 self.nvidia(support)
             }
+            // Models of others switch through the template of the conversation.
+            (Vendor::Vertex | Vendor::Workers, Wire::Chat) => {
+                let name = match self.id.to_lowercase().contains("deepseek") {
+                    true if self.api.vendor == Vendor::Vertex => "thinking",
+                    _ => "enable_thinking",
+                };
+                let set = |id: &str, on: bool| {
+                    Variant::body(id, json!({"chat_template_kwargs":{name:on}}))
+                };
+                match support {
+                    Support::Toggle => vec![set("none", false), set("thinking", true)],
+                    Support::Effort(all) if self.api.vendor == Vendor::Workers => {
+                        each(all, |own| match own {
+                            "none" => set(own, false),
+                            own => Variant::new(own, json!({"reasoningEffort":own})),
+                        })
+                    }
+                    own => chat(own),
+                }
+            }
+            (_, Wire::Converse) => self.converse(support),
             (_, Wire::Responses) => match support {
                 Support::Effort(all) => all.iter().map(|own| responses(own)).collect(),
                 _ => vec![],
@@ -375,6 +398,47 @@ impl Subject<'_> {
             (_, Wire::Messages) => self.claude(support),
             (_, Wire::Gemini) => self.gemini(support),
             (_, Wire::Chat | Wire::Mistral | Wire::Cohere) => chat(support),
+        }
+    }
+
+    /// Amazon passes on what each maker wants.
+    fn converse(&self, support: Support) -> Vec<Variant> {
+        let claude = self.id.contains("anthropic");
+        let adaptive = json!({"type":"adaptive","display":"summarized"});
+        let set =
+            |id: &str, own: Value| Variant::body(id, json!({"additionalModelRequestFields":own}));
+        match support {
+            Support::Effort(all) => each(all, |own| {
+                let fields = if claude {
+                    let mut fields = json!({"output_config":{"effort":own}});
+                    if !Claude::of(self.id).manual() {
+                        fields["thinking"] = adaptive.clone();
+                    }
+                    fields
+                } else if self.id.contains("openai.gpt-oss") {
+                    json!({"reasoning_effort":own})
+                } else if self.id.contains("openai.") || self.id.contains("xai.") {
+                    json!({"reasoning":{"effort":own}})
+                } else {
+                    json!({"reasoningConfig":{"type":"enabled","maxReasoningEffort":own}})
+                };
+                set(own, fields)
+            }),
+            Support::Toggle if claude => vec![
+                set("none", json!({"thinking":{"type":"disabled"}})),
+                set("thinking", json!({"thinking":adaptive})),
+            ],
+            Support::Toggle => vec![
+                set("none", json!({"reasoningConfig":{"type":"disabled"}})),
+                set("thinking", json!({"reasoningConfig":{"type":"enabled"}})),
+            ],
+            Support::Budget(own) if claude => self.budgets(own, CLAUDE_MOST, budget),
+            Support::Budget(own) => self.budgets(own, self.output, |id, tokens| {
+                set(
+                    id,
+                    json!({"reasoningConfig":{"type":"enabled","budgetTokens":tokens}}),
+                )
+            }),
         }
     }
 
@@ -725,6 +789,7 @@ pub fn apply(
         (_, Wire::Chat) => read::<OpenAiChatOptions>(settings)?,
         (_, Wire::Mistral) => read::<MistralOptions>(settings)?,
         (_, Wire::Cohere) => read::<CohereOptions>(settings)?,
+        (_, Wire::Converse) => read::<BedrockConverseOptions>(settings)?,
     };
     // Chat providers whose own options leave these out are sent them as OpenAI names them.
     if matches!(options, ProviderOptions::MiniMaxChat(_)) {

@@ -451,3 +451,280 @@ async fn providers_of_the_user_are_asked_as_written() {
     drop(server);
     task.abort();
 }
+
+type Log = Arc<Mutex<Vec<(String, HeaderMap, Value)>>>;
+
+#[tokio::test]
+async fn clouds_are_asked_where_and_as_the_account_says() {
+    let log = Log::default();
+    let heard = log.clone();
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let entry = |id: &str, sdk: &str, path: &str| {
+        let mut own = model(id, "2026-09-01", sdk);
+        own["api"]["main"]["base_url"] = json!(format!("http://127.0.0.1:{port}/{path}"));
+        own
+    };
+    let source = json!({
+        "amazon-bedrock":{"id":"amazon-bedrock","name":"Amazon Bedrock","env":["AWS_ACCESS_KEY_ID","AWS_REGION"],
+            "models":{"claude":entry("anthropic.claude-opus-5-6","amazon-bedrock","aws/${AWS_REGION}")}},
+        "cloudflare-ai-gateway":{"id":"cloudflare-ai-gateway","name":"Cloudflare","env":["CLOUDFLARE_ACCOUNT_ID"],
+            "models":{"other":entry("other/model","cloudflare-ai-gateway","cf/${CLOUDFLARE_ACCOUNT_ID}/v1")}},
+        "google-vertex":{"id":"google-vertex","name":"Vertex","env":["GOOGLE_VERTEX_PROJECT"],
+            "models":{"claude":entry("claude","google-vertex/messages","${GOOGLE_VERTEX_PROJECT}")}},
+        "infomaniak":{"id":"infomaniak","name":"Infomaniak","env":["INFOMANIAK_API_KEY","INFOMANIAK_PRODUCT_ID"],
+            "models":{"apertus":entry("apertus","openai-compatible","ai/${INFOMANIAK_PRODUCT_ID}/v1")}}
+    });
+    let refuse = move |uri: axum::http::Uri, headers: HeaderMap, Json(body): Json<Value>| async move {
+        let path = uri.path().to_owned();
+        heard.lock().unwrap().push((path, headers, body));
+        StatusCode::BAD_REQUEST
+    };
+    let app = Router::new()
+        .route(
+            "/experimental/v2.0/api.json",
+            get(async move || Json(source.clone())),
+        )
+        .fallback(post(refuse));
+    let task = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+    let home = tempfile::tempdir().unwrap();
+    let home = home.path().canonicalize().unwrap();
+    std::fs::create_dir(home.join(".aws")).unwrap();
+    let keys = "[work]\naws_access_key_id = AKIAWORK\naws_secret_access_key = hidden\n";
+    std::fs::write(home.join(".aws/credentials"), keys).unwrap();
+    let server = Server::open(&home, port, None);
+    while server.get("integration/infomaniak").await["name"] != "Infomaniak" {
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+
+    // The form asks what the address needs, and only the variables of a key count as one.
+    let own = server.get("integration/cloudflare-ai-gateway").await;
+    assert_eq!(own["methods"][0]["form"][0]["key"], "accountId");
+    assert_eq!(own["methods"][0]["form"][1]["key"], "gatewayId");
+    assert!(!own["methods"][1].to_string().contains("ACCOUNT_ID"));
+    let own = server.get("integration/amazon-bedrock").await;
+    let env = json!({"type":"env","names":["AWS_BEARER_TOKEN_BEDROCK"]});
+    assert!(own["methods"].as_array().unwrap().contains(&env));
+    let profile = own["methods"].as_array().unwrap().iter();
+    let profile = profile.into_iter().find(|own| own["id"] == "aws-profile");
+    assert_eq!(profile.unwrap()["form"][0]["options"][0]["value"], "work");
+
+    // An answer that would send the key elsewhere is refused, and so is a missing one.
+    for answer in [json!({}), json!({"productId":"1/../@evil.example"})] {
+        let request = server.http.post(format!(
+            "{}/integration/infomaniak/connect/key",
+            server.base
+        ));
+        let request = request.basic_auth("opencode", Some(PASSWORD));
+        let reply = request.json(&json!({"key":"k","answer":answer})).send();
+        assert_eq!(reply.await.unwrap().status(), StatusCode::BAD_REQUEST);
+    }
+    assert!(server.models().await.is_empty());
+    let connect = async |id: &str, body: Value| {
+        server
+            .post(
+                &format!(
+                    "integration/{id}/connect/{}",
+                    if body["key"].is_null() {
+                        "external"
+                    } else {
+                        "key"
+                    }
+                ),
+                body,
+            )
+            .await;
+    };
+    connect(
+        "infomaniak",
+        json!({"key":"k-info","answer":{"productId":"77"}}),
+    )
+    .await;
+    let gateway = json!({"accountId":"acc","gatewayId":"gate"});
+    connect(
+        "cloudflare-ai-gateway",
+        json!({"key":"k-cf","answer":gateway}),
+    )
+    .await;
+    let profile = json!({"profile":"work","region":"eu-west-3"});
+    connect(
+        "amazon-bedrock",
+        json!({"methodID":"aws-profile","answer":profile}),
+    )
+    .await;
+    // A key does not open Claude at Google, so it is not shown.
+    connect("google-vertex", json!({"key":"k-gcp"})).await;
+    let mut models = server.models().await;
+    models.sort();
+    assert_eq!(
+        models,
+        ["anthropic.claude-opus-5-6", "apertus", "other/model"]
+    );
+
+    for (session, provider, id) in [
+        ("ses_info", "infomaniak", "apertus"),
+        ("ses_cf", "cloudflare-ai-gateway", "other/model"),
+        ("ses_aws", "amazon-bedrock", "anthropic.claude-opus-5-6"),
+    ] {
+        let body = json!({"id":session,"title":"Mine","model":{"providerID":provider,"id":id}});
+        server.post("session", body).await;
+        server
+            .post(&format!("session/{session}/prompt"), json!({"text":"go"}))
+            .await;
+        server
+            .post(&format!("experimental/session/{session}/wait"), json!({}))
+            .await;
+    }
+    let log = log.lock().unwrap();
+    let asked = |start: &str| log.iter().find(|own| own.0.starts_with(start)).unwrap();
+    let (path, headers, _) = asked("/ai");
+    assert_eq!(path, "/ai/77/v1/chat/completions");
+    assert_eq!(headers["authorization"], "Bearer k-info");
+    let (path, headers, _) = asked("/cf");
+    assert_eq!(path, "/cf/acc/v1/chat/completions");
+    assert_eq!(headers["cf-aig-gateway-id"], "gate");
+    let (path, headers, body) = asked("/aws");
+    assert!(
+        path.starts_with("/aws/eu-west-3/model/anthropic.claude-opus-5-6/converse-stream"),
+        "{path}"
+    );
+    let signed = headers["authorization"].to_str().unwrap();
+    assert!(
+        signed.contains("AKIAWORK/") && signed.contains("/eu-west-3/bedrock/"),
+        "{signed}"
+    );
+    // Where and as whom to ask is not said to the model.
+    assert!(
+        !body.to_string().contains("eu-west-3") && !body.to_string().contains("work\""),
+        "{body}"
+    );
+    drop(server);
+    task.abort();
+}
+
+#[tokio::test]
+async fn copilot_signs_in_with_a_code_and_opens_what_the_account_has() {
+    let log = Log::default();
+    let heard = log.clone();
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let mut listed = model("gone", "2026-09-01", "openai-compatible");
+    listed["api"]["main"]["base_url"] = json!("https://api.githubcopilot.com");
+    let source = json!({"github-copilot":{"id":"github-copilot","name":"GitHub Copilot",
+        "env":["GITHUB_TOKEN"],"models":{"gone":listed}}});
+    let own = |id: &str, path: &str, picked: bool| {
+        json!({"id":id,"name":format!("Live {id}"),"version":"2026-09-02","model_picker_enabled":picked,
+            "supported_endpoints":[path],"capabilities":{"family":"f",
+                "limits":{"max_context_window_tokens":200_000,"max_output_tokens":8000,"max_prompt_tokens":190_000},
+                "supports":{"tool_calls":true,"adaptive_thinking":true,"reasoning_effort":["low","high"]}}})
+    };
+    let models = json!({"data":[own("claude","/v1/messages",true),own("gpt","/responses",true),
+        own("gemini","/chat/completions",true),own("hidden","/responses",false),{"id":"broken"}]});
+    let polls = Arc::new(Mutex::new(0));
+    let token = move |Json(body): Json<Value>| async move {
+        assert_eq!(body["device_code"], "device");
+        let mut polls = polls.lock().unwrap();
+        *polls += 1;
+        Json(match *polls {
+            1 => json!({"error":"authorization_pending"}),
+            _ => json!({"access_token":"gho_token"}),
+        })
+    };
+    let refuse = move |uri: axum::http::Uri, headers: HeaderMap, Json(body): Json<Value>| async move {
+        let path = uri.path().to_owned();
+        heard.lock().unwrap().push((path, headers, body));
+        StatusCode::BAD_REQUEST
+    };
+    let user = move |headers: HeaderMap| async move {
+        assert_eq!(headers["authorization"], "Bearer gho_token");
+        Json(
+            json!({"chat_enabled":true,"endpoints":{"api":format!("http://127.0.0.1:{port}/plan/")}}),
+        )
+    };
+    let device = || async {
+        Json(
+            json!({"verification_uri":"https://github.com/login/device","user_code":"ABCD-1234",
+            "device_code":"device","interval":1}),
+        )
+    };
+    let app = Router::new()
+        .route(
+            "/experimental/v2.0/api.json",
+            get(async move || Json(source.clone())),
+        )
+        .route("/login/device/code", post(device))
+        .route("/login/oauth/access_token", post(token))
+        .route("/copilot_internal/user", get(user))
+        .route("/plan/models", get(async move || Json(models.clone())))
+        .fallback(post(refuse));
+    let task = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+    let home = tempfile::tempdir().unwrap();
+    let home = home.path().canonicalize().unwrap();
+    // This one is for all of GitHub, and says nothing about Copilot.
+    let server = Server::open(&home, port, Some("GITHUB_TOKEN"));
+    while server.get("integration/github-copilot").await["name"] != "GitHub Copilot" {
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    let own = server.get("integration/github-copilot").await;
+    let methods = own["methods"].as_array().unwrap();
+    assert_eq!(methods[0]["id"], "device");
+    assert_eq!(
+        methods[1],
+        json!({"type":"env","names":["COPILOT_GITHUB_TOKEN"]})
+    );
+    assert_eq!((methods.len(), &own["connections"]), (2, &json!([])));
+    assert!(server.models().await.is_empty());
+
+    let body = json!({"methodID":"device","answer":{"deploymentType":"github.com"}});
+    let begun = server
+        .post("integration/github-copilot/connect/oauth", body)
+        .await;
+    assert_eq!(begun["data"]["url"], "https://github.com/login/device");
+    assert_eq!(begun["data"]["instructions"], "Enter code: ABCD-1234");
+    let mut models = vec![];
+    for _ in 0..500 {
+        models = server.models().await;
+        models.sort();
+        if models.len() == 3 {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    assert_eq!(models, ["claude", "gemini", "gpt"]);
+
+    for id in ["claude", "gemini", "gpt"] {
+        let session = format!("ses_{id}");
+        let chosen = json!({"providerID":"github-copilot","id":id,"variant":"high"});
+        let body = json!({"id":session,"title":"Mine","model":chosen});
+        server.post("session", body).await;
+        server
+            .post(&format!("session/{session}/prompt"), json!({"text":"go"}))
+            .await;
+        server
+            .post(&format!("experimental/session/{session}/wait"), json!({}))
+            .await;
+    }
+    let log = log.lock().unwrap();
+    for (path, model) in [
+        ("/plan/v1/messages", "claude"),
+        ("/plan/chat/completions", "gemini"),
+        ("/plan/responses", "gpt"),
+    ] {
+        let known = || log.iter().map(|own| &own.0).collect::<Vec<_>>();
+        let asked = log.iter().find(|own| own.0 == path);
+        let (_, headers, body) = asked.unwrap_or_else(|| panic!("{path}: {:?}", known()));
+        assert_eq!(body["model"], model);
+        let one = |name: &str| headers.get_all(name).iter().collect::<Vec<_>>();
+        assert_eq!(one("authorization"), ["Bearer gho_token"]);
+        assert!(one("x-api-key").is_empty(), "{path}");
+        assert_eq!(one("x-initiator"), ["user"]);
+        assert_eq!(one("x-interaction-type"), ["conversation-agent"]);
+        assert_eq!(one("openai-intent"), ["conversation-edits"]);
+        assert_eq!(one("x-github-api-version"), ["2026-08-01"]);
+        assert_eq!(one("user-agent").len(), 1);
+        assert!(body.to_string().contains("high"), "{body}");
+    }
+    drop(log);
+    drop(server);
+    task.abort();
+}

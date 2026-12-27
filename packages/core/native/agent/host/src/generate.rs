@@ -150,6 +150,10 @@ pub struct Models {
     pub(super) workers: Semaphore,
     /// The kind of ChatGPT account OpenAI is used through, if any.
     pub(super) signed: RwLock<Option<super::chatgpt::Method>>,
+    /// The models the Azure account has, once it says them.
+    pub(super) deployed: RwLock<Option<Vec<super::cloud::Deployment>>>,
+    /// Those of the Copilot account, once it says them.
+    pub(super) copilot: RwLock<Option<Vec<Arc<Endpoint>>>>,
     /// Set when Claude subscriptions can be used.
     pub(super) claude: Option<Arc<super::claude::Claude>>,
 }
@@ -211,6 +215,8 @@ impl Models {
             slots: Semaphore::new(64),
             workers: Semaphore::new(4),
             signed: RwLock::default(),
+            deployed: RwLock::default(),
+            copilot: RwLock::default(),
             claude: None,
         })
     }
@@ -261,6 +267,18 @@ impl Models {
                 own.unwrap_or(entry).clone()
             });
         let mut listed = listed.collect::<Vec<_>>();
+        let deployed = self.deployed.read().unwrap_or_else(PoisonError::into_inner);
+        if let Some(deployed) = &*deployed {
+            listed = available(listed, deployed);
+        }
+        drop(deployed);
+        let copilot = self.copilot.read().unwrap_or_else(PoisonError::into_inner);
+        if let Some(copilot) = &*copilot {
+            listed.retain(|entry| entry.provider != super::copilot::ID);
+            let copilot = copilot.iter().filter(|entry| open(entry) && own(entry));
+            listed.extend(copilot.cloned());
+        }
+        drop(copilot);
         let mut near = self.nearby.models(setup);
         near.retain(|entry| {
             !policies.denies(Action::Provider, &entry.provider)
@@ -283,6 +301,36 @@ impl Models {
         known.extend(last);
         known
     }
+}
+/// Those of Azure under the names the user gave them, and none that they did not make available.
+fn available(
+    listed: Vec<Arc<Endpoint>>,
+    deployed: &[super::cloud::Deployment],
+) -> Vec<Arc<Endpoint>> {
+    let mut found = Vec::new();
+    for entry in listed {
+        if entry.provider != "azure" {
+            found.push(entry);
+            continue;
+        }
+        let same = |own: &&super::cloud::Deployment| {
+            // Azure writes some models in another way than the catalog. Their name then says it.
+            own.model.eq_ignore_ascii_case(&entry.id) || own.name.eq_ignore_ascii_case(&entry.id)
+        };
+        for own in deployed.iter().filter(same) {
+            let Some(mut model) = entry.known() else {
+                continue;
+            };
+            let id = own.name.to_lowercase();
+            if id != entry.id {
+                model.name = format!("{} ({})", model.name, own.name);
+            }
+            model.id = id;
+            model.traits.model = Some(own.name.clone());
+            found.push(Arc::new(Endpoint::listed("azure", model)));
+        }
+    }
+    found
 }
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]

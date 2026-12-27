@@ -15,11 +15,13 @@ mod catalog;
 mod chatgpt;
 mod claude;
 mod clients;
+mod cloud;
 mod codemode;
 mod commands;
 mod compaction;
 mod config;
 mod connect;
+mod copilot;
 mod desktop;
 mod edits;
 mod events;
@@ -1067,6 +1069,8 @@ async fn run() -> Result<(), &'static str> {
         following.push(tokio::spawn(catalog::follow(host.clone())));
         following.push(tokio::spawn(nearby::follow(host.clone())));
         following.push(tokio::spawn(connect::follow(host.clone())));
+        following.push(tokio::spawn(cloud::follow(host.clone())));
+        following.push(tokio::spawn(copilot::follow(host.clone())));
     }
     let app = router(host.clone());
     let mut registered = None;

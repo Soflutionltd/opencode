@@ -3,9 +3,10 @@
 use super::{
     Failure,
     api::{Api, Vendor, Wire, remembers},
+    cloud,
     compaction::Size,
     connect::{Access, Plan},
-    generate,
+    copilot, generate,
     interactive::{Frame, Kind, kind, refusal},
     live::{Kind as Block, Piece},
     own, usage, variants,
@@ -201,9 +202,16 @@ impl Remote {
     fn model(&self, access: &Access, endpoint: &generate::Endpoint) -> Result<Model, Failure> {
         let codex = matches!(access.plan, Some(Plan::Codex(_))).then_some(CODEX);
         // The catalog names the address OpenAI keys use, which a Codex account does not.
-        let own = self.base.as_deref();
+        let own = access.base.as_deref().or(self.base.as_deref());
         let own = own.filter(|base| codex.is_none() || *base != "https://api.openai.com/v1");
-        let provider = self.api.provider(&endpoint.provider, own.or(codex));
+        let provider = self.api.provider(
+            &endpoint.provider,
+            own.or(codex),
+            &access.key,
+            access.pass.as_ref(),
+            &self.traits.settings,
+        );
+        let provider = provider.ok_or_else(|| rejected(endpoint, "provider"))?;
         let mut traits = self.traits.clone();
         if self.api.wire == Wire::Chat && remembers(&endpoint.provider) {
             traits.capabilities.affinity.get_or_insert(true);
@@ -216,12 +224,8 @@ impl Remote {
         let definition = ModelDefinition::api(self.api.wire.name())
             .capabilities(traits.capabilities)
             .compatibility(traits.compatibility);
-        let provider = if access.key.expose().is_empty() {
-            provider.no_auth()
-        } else {
-            provider.api_key(access.key.clone())
-        };
-        let model = provider.try_model_with(self.name(endpoint), definition);
+        let name = cloud::name(self.api, own.unwrap_or_default(), self.name(endpoint));
+        let model = provider.try_model_with(name, definition);
         model.map_err(|_| rejected(endpoint, "provider"))
     }
 
@@ -358,6 +362,7 @@ impl Remote {
         if let Some(own) = variant {
             own::merge(&mut settings, &own.settings);
         }
+        cloud::strip(&mut settings, &endpoint.provider, self.api);
         if self.brief(self.name(endpoint)) && frame.is_some() {
             settings.entry("textVerbosity").or_insert(json!("low"));
         }
@@ -388,6 +393,12 @@ impl Remote {
         };
         for (name, value) in access.headers(&endpoint.provider) {
             options = options.header(name, value);
+        }
+        if endpoint.provider == copilot::ID {
+            let kind = frame.map(|frame| frame.kind);
+            for (name, value) in copilot::headers(&request.messages, kind, access) {
+                options = options.header(name, value);
+            }
         }
         let request = match &access.session {
             Some(own) => request.affinity(own.affinity()),

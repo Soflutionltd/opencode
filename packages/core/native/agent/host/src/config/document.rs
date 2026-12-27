@@ -628,7 +628,7 @@ impl Reader<'_> {
                 if part == "provider" {
                     value = own::renewed(value);
                 }
-                let Ok(own) = own::Provider::deserialize(&value) else {
+                let Ok(mut own) = own::Provider::deserialize(&value) else {
                     self.skipped.push(path);
                     continue;
                 };
@@ -641,6 +641,7 @@ impl Reader<'_> {
                     let what = "models are not looked for at a gateway yet";
                     self.skipped.push(format!("{path}.discovery ({what})"));
                 }
+                own.settle(&id);
                 for package in own.foreign(&id) {
                     self.skipped
                         .push(format!("{path} ({package} is not supported)"));

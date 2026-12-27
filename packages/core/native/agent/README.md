@@ -895,10 +895,16 @@ takes over unnoticed. Removing a "Sign in with ChatGPT" account signs it out at
 OpenAI first. A Codex account is only forgotten here, as on the main server.
 
 Compared with the main server, Google subscriptions, other
-providers' own sign-ins, keys that need a form, command methods
-and the managed connection policy are missing.
-`signInPort` in the launch object replaces OpenAI's sign-in with a loopback
-port, for fixtures.
+providers' own sign-ins, command methods and the managed connection policy
+are missing. `signInPort` in the launch object replaces the sign-ins of OpenAI
+and GitHub with a loopback port, for fixtures.
+
+GitHub Copilot signs in with a code, on github.com or a company's GitHub, or
+uses `COPILOT_GITHUB_TOKEN`. The other GitHub variables are not read, as they
+are often set without Copilot. The account is asked every ten minutes which
+models it opens and where; the catalog stands in until it answers. Its Auto
+model, its free model for titles and its image models are not used yet. It was
+only tried against a local stand-in, not with a real account.
 
 ### Claude subscriptions
 
@@ -940,10 +946,18 @@ offline too. The very first start lists nothing until the download ends: the
 main server ships a snapshot for that case, this one does not yet.
 
 The catalog lists models of the 25 provider packages in `host/src/api.rs`, each asked in its own words: 307 of the 328
-providers of models.dev on 26 December 2026. Those whose address depends on an account are not listed yet (Amazon
-Bedrock, Azure, Vertex, Cloudflare, Databricks, Snowflake, Neon), nor those that need a package of the AI SDK (GitLab,
+providers of models.dev on 26 December 2026. Those that need a package of the AI SDK are not listed (GitLab,
 SAP, watsonx, AIHubMix, Merge). Claude models reached through the gateway of Vercel are sent the beta header Anthropic
 asks for, which the main server leaves out.
+
+Amazon Bedrock, Azure, Vertex, Cloudflare, Databricks, Neon, Snowflake and Infomaniak answer at an address of the
+account (`host/src/cloud.rs`). Its missing parts come from the form of the key, the `settings` of the provider or its
+environment variables, in that order, and a model is only shown once its whole address is known. An answer that would
+send the key to another host is refused. Three programs can stand in for a key: `aws` (profiles, also with SSO), `az`
+and the application default credentials of Google. A Vertex key opens Gemini only. Azure models are narrowed to those
+deployed in the resource. The browser sign-in of Snowflake and the image, video and decision models of these clouds
+are missing. Bedrock with a profile, Cloudflare and Infomaniak were tried against a local stand-in;
+the sign-ins of Azure, AWS SSO and Google, and every real account, were not.
 
 Each model lists how hard it can be asked to think as its `variants`, with the names and the settings of the main
 server, and the one its provider uses by default as `experimental.defaultVariant`. A conversation, an agent and a

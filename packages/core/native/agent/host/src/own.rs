@@ -214,6 +214,9 @@ fn package(name: &str, provider: &str, model: &str) -> Option<Api> {
         "minimax" | "minimax-cn" | "minimax-coding-plan" | "minimax-cn-coding-plan" => {
             Some(("minimax", true))
         }
+        "cloudflare-ai-gateway" | "cloudflare-workers-ai" | "google-vertex" => {
+            Some((provider, false))
+        }
         "zai-coding-plan" | "zhipuai-coding-plan" => Some(("zai-coding-plan", true)),
         "baseten" => Some(("baseten", false)),
         "cohere" => Some(("cohere", false)),
@@ -226,6 +229,10 @@ fn package(name: &str, provider: &str, model: &str) -> Option<Api> {
     let host = host.and_then(|(host, all)| {
         Some(match own {
             "@ai-sdk/openai-compatible" => format!("{host}/chat"),
+            "@ai-sdk/mistral" if host == "google-vertex" => format!("{host}/mistral"),
+            "@ai-sdk/anthropic" | "@ai-sdk/openai" if host == "cloudflare-ai-gateway" => {
+                host.into()
+            }
             "@ai-sdk/anthropic" if all => format!("{host}/messages"),
             "@ai-sdk/openai" if all => format!("{host}/responses"),
             _ => return None,
@@ -234,6 +241,12 @@ fn package(name: &str, provider: &str, model: &str) -> Option<Api> {
     let own = host.or_else(|| {
         let own = match own {
             "@ai-sdk/alibaba" => "alibaba/chat",
+            "@ai-sdk/amazon-bedrock" => "amazon-bedrock",
+            "@ai-sdk/amazon-bedrock/mantle" => "amazon-bedrock/mantle",
+            "@ai-sdk/azure" => "azure/responses",
+            "@ai-sdk/google-vertex" => "google-vertex",
+            "@ai-sdk/google-vertex/anthropic" => "google-vertex/messages",
+            "ai-gateway-provider" => "cloudflare-ai-gateway",
             "@ai-sdk/anthropic" => "anthropic",
             "@ai-sdk/cerebras" => "cerebras",
             "@ai-sdk/cohere" => "cohere",
@@ -501,10 +514,22 @@ impl Draft {
 fn filled(base: &str) -> Option<String> {
     let mut parts = base.split("${");
     let mut full = parts.next()?.to_owned();
+    let mut waiting = false;
     for part in parts {
         let (name, rest) = part.split_once('}')?;
-        full.push_str(&std::env::var(name).ok()?);
+        // The account may say it.
+        if super::cloud::later(name) {
+            waiting = true;
+            full.push_str("${");
+            full.push_str(name);
+            full.push('}');
+        } else {
+            full.push_str(&std::env::var(name).ok()?);
+        }
         full.push_str(rest);
+    }
+    if waiting {
+        return Some(full);
     }
     let known = url::Url::parse(&full).is_ok_and(|own| matches!(own.scheme(), "http" | "https"));
     known.then_some(full)
@@ -941,6 +966,21 @@ fn renewed_model(mut old: Value, npm: Option<&str>) -> Value {
 }
 
 impl Provider {
+    /// Its settings, as this file has them.
+    pub fn settings(&self) -> &Fields {
+        &self.request.settings
+    }
+
+    /// Amazon has another name for an address.
+    pub fn settle(&mut self, id: &str) {
+        let settings = &mut self.request.settings;
+        let bedrock = self.package.as_deref().or(self.canonical.as_deref());
+        let bedrock = bedrock.unwrap_or(id).contains("amazon-bedrock");
+        if bedrock && let Some(own) = settings.remove("endpoint") {
+            settings.entry("baseURL").or_insert(own);
+        }
+    }
+
     /// The packages this service has no equivalent for.
     pub fn foreign(&self, id: &str) -> Vec<String> {
         let id = self.canonical.as_deref().unwrap_or(id);
