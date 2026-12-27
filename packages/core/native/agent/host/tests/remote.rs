@@ -2611,6 +2611,7 @@ async fn commands_send_what_was_written_in_advance() {
         [
             "init",
             "review",
+            "debug",
             "automation",
             "goal",
             "old",
@@ -2621,7 +2622,7 @@ async fn commands_send_what_was_written_in_advance() {
             "deep/look"
         ]
     );
-    assert_eq!(known[5]["description"], "Greets");
+    assert_eq!(known[6]["description"], "Greets");
 
     server.post("session", json!({"id":"ses_command"})).await;
     let run = async |name: &str, text: &str| {
@@ -5778,4 +5779,68 @@ async fn the_pull_request_of_a_branch_is_followed_and_dealt_with() {
     assert_eq!(fix("remarks").await, StatusCode::OK);
     let messages = server.settle("ses_main").await.to_string();
     assert!(messages.contains("ann: Why two?"), "{messages}");
+}
+
+#[tokio::test]
+async fn work_of_another_checkout_comes_to_the_project_and_goes_back() {
+    let mut set = scripted_project().await;
+    set.config["interactive"]["open"] = json!(true);
+    let settings = set.home.join("settings");
+    std::fs::create_dir(&settings).unwrap();
+    set.config["interactive"]["config"] = json!({"directory":settings});
+    let (main, copy) = (&set.project, set.home.join("copy"));
+    git(main, &["init", "-q", "-b", "main"]);
+    std::fs::write(main.join("a.txt"), "one\ntwo\nthree\n").unwrap();
+    std::fs::write(main.join(".gitignore"), "skip\n").unwrap();
+    git(main, &["add", "-A"]);
+    git(main, &["commit", "-qm", "first"]);
+    git(
+        main,
+        &["worktree", "add", "-q", "--detach", copy.to_str().unwrap()],
+    );
+    let server = Server::open(&set.home, &set.config);
+    let route = format!(
+        "experimental/vcs/bring?location%5Bdirectory%5D={}",
+        copy.display()
+    );
+    let state = async || server.get(&route).await;
+    assert!(server.get("experimental/vcs/bring").await.is_null());
+    assert!(state().await.is_null());
+
+    // A commit, a change not committed, a new file that is not text, and one Git ignores.
+    std::fs::write(copy.join("a.txt"), "ONE\ntwo\nthree\n").unwrap();
+    git(&copy, &["commit", "-qam", "second"]);
+    std::fs::write(copy.join("a.txt"), "ONE\ntwo\nTHREE\n").unwrap();
+    std::fs::write(copy.join("new.bin"), [0, 1, 255, 0]).unwrap();
+    std::fs::write(copy.join("skip"), "x").unwrap();
+    // The project went on elsewhere.
+    std::fs::write(main.join("b.txt"), "mine\n").unwrap();
+    let found = state().await;
+    assert_eq!(
+        (&found["state"], &found["files"]),
+        (&json!("ready"), &json!(["a.txt", "new.bin"]))
+    );
+
+    let (status, told) = server.send("POST", &route, json!({"action":"bring"})).await;
+    assert_eq!(status, StatusCode::OK, "{told}");
+    let read = |name: &str| std::fs::read(main.join(name)).ok();
+    assert_eq!(read("a.txt").unwrap(), b"ONE\ntwo\nTHREE\n");
+    assert_eq!(read("new.bin").unwrap(), [0, 1, 255, 0]);
+    assert!(read("skip").is_none() && read("b.txt").is_some());
+    assert_eq!(state().await["state"], "there");
+
+    let back = json!({"action":"return","base":told["data"]["base"],"tree":told["data"]["tree"]});
+    let (status, _) = server.send("POST", &route, back.clone()).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(read("a.txt").unwrap(), b"one\ntwo\nthree\n");
+    assert!(read("new.bin").is_none() && read("b.txt").is_some());
+
+    std::fs::write(main.join("a.txt"), "other\ntwo\nthree\n").unwrap();
+    assert_eq!(state().await["state"], "conflict");
+    for order in [json!({"action":"bring"}), back] {
+        let (status, _) = server.send("POST", &route, order).await;
+        assert_eq!(status, StatusCode::CONFLICT);
+    }
+    assert_eq!(read("a.txt").unwrap(), b"other\ntwo\nthree\n");
+    assert!(read("new.bin").is_none());
 }

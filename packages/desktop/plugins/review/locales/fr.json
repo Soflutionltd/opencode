@@ -61,5 +61,13 @@
   "pull.checksRunning.other": "{{count}} en cours",
   "pull.fixRemarks.one": "Traiter {{count}} commentaire",
   "pull.fixRemarks.many": "Traiter {{count}} commentaires",
-  "pull.fixRemarks.other": "Traiter {{count}} commentaires"
+  "pull.fixRemarks.other": "Traiter {{count}} commentaires",
+  "bring.ready.one": "{{count}} fichier modifié dans cette copie du projet",
+  "bring.ready.many": "{{count}} fichiers modifiés dans cette copie du projet",
+  "bring.ready.other": "{{count}} fichiers modifiés dans cette copie du projet",
+  "bring.there": "Ce travail est dans le projet, prêt à y être validé",
+  "bring.conflict": "Le projet a changé aux mêmes endroits. Demandez d’abord d’en ramener ici la dernière version.",
+  "bring.start": "Ramener dans le projet",
+  "bring.return": "Annuler",
+  "bring.failed": "Impossible de ramener le travail dans le projet"
 }

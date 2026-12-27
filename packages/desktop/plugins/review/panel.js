@@ -8,6 +8,7 @@ const ui = require("@opencode/ui");
 const kinds = require("./kinds");
 const check = require("./check");
 const pull = require("./pull");
+const bring = require("./bring");
 
 const panel = {};
 
@@ -744,6 +745,10 @@ panel.wide = function (env, view, props) {
     const request = status === "no-vcs" ? null : pull.bar(env, sid, mainWidth);
     if (request != null) {
         main.push(request);
+    }
+    const copy = status === "no-vcs" ? null : bring.bar(env, sid, doc);
+    if (copy != null) {
+        main.push(copy);
     }
     if (status === "loading" && order.length === 0) {
         main.push(loading(env));

@@ -278,7 +278,7 @@ pub async fn fix(
             said
         }
     };
-    let payload = json!({"text":text,"metadata":{"displayText":said}});
+    let payload = json!({"text":text,"metadata":{"displayText":said,"comments":[]}});
     let item = interactive::say(host, sid, payload).await?;
     Ok(Json(json!({"data":item})))
 }

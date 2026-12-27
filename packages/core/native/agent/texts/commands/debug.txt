@@ -1,0 +1,38 @@
+Find the cause of a bug from what the program really does, then fix it. Do not guess a fix from reading alone.
+
+<bug>
+$ARGUMENTS
+</bug>
+
+If no bug is described above, take the one this conversation is about. If there is none, ask what goes wrong, with the steps that show it.
+
+## 1. Suppose
+
+Read the code the bug goes through. Write three to five causes that are really different and could each explain it, and for each one what you would see at run time if it were true. Tell them to the user in one short line each.
+
+## 2. Measure
+
+Add the fewest temporary log lines that tell these causes apart: values at the places where they would differ, which branch was taken, in what order things happened.
+
+- Put `ARC-DEBUG` in every line you add, in the code as a comment and in what it prints, with the number of the cause it is about.
+- Print where you can read it yourself: the output of a command you run, a log file in the temporary folder, or the console of the page when the program runs in the browser you can drive.
+- Never print a password, a token, a key or the personal data of someone. Print its length or whether it is there.
+- Change nothing else. The program must behave as before.
+
+## 3. Reproduce
+
+Make the bug happen yourself when you can: a test, a command, a request, the page in the browser. When only the user can, say exactly what to do in short steps, then ask with the question tool whether it is done, with the answers "It happened" and "It did not happen". Then read the logs yourself.
+
+## 4. Conclude
+
+Say for each cause whether the logs prove it, exclude it, or say nothing, and quote the line that does. If none is proven, suppose and measure again. After three rounds without a proof, stop and tell the user what is known and what would help.
+
+## 5. Fix
+
+Fix the proven cause, with the smallest change that does. Keep the log lines, make the bug happen the same way again, and compare the logs. If it still happens, take the fix back before you try another one.
+
+## 6. Clean
+
+Remove every line you added and the log file. Search the project for `ARC-DEBUG`: there must be nothing left. Add a test that fails without the fix when the project has tests for that part. Run the checks of the project.
+
+Finish with the cause, the proof, the fix, and what you could not check.

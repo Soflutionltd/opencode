@@ -175,6 +175,11 @@ async fn known(host: &Shared) -> Result<IndexMap<String, Known>, Failure> {
             include_str!("../../texts/commands/review.txt"),
         ),
         (
+            "debug",
+            "find the cause of a bug from temporary logs, fix it and remove them",
+            include_str!("../../texts/commands/debug.txt"),
+        ),
+        (
             "automation",
             "create an automation, or list, update, pause, resume and delete this project's automations",
             AUTOMATION,

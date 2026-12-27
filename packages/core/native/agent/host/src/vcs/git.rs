@@ -458,6 +458,12 @@ impl Git {
         Ok(std::fs::read(&file).unwrap_or_default())
     }
 
+    /// What a command that worked says, at the root of the project.
+    pub async fn told(&self, asked: &[&str]) -> Option<String> {
+        let done = self.run(&self.root, asked, None).await;
+        done.ok.then_some(done.text)
+    }
+
     /// Runs a command at the root of the project. Whether it worked.
     pub async fn done(&self, asked: &[&str]) -> bool {
         self.run(&self.root, asked, None).await.ok

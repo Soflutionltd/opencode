@@ -348,6 +348,10 @@ they run.
 28 requests on worktrees, moves and errors were compared with the main server: apart from the model, agent and empty title
 this service puts in a new session, the answers are the same.
 
+`GET /api/experimental/vcs/bring` tells what a checkout made with Git's worktrees holds that the main one does not: commits,
+changes not committed and new files, never ignored ones. `POST` with `bring` writes it in the main checkout as changes to
+commit, or nothing at all when a part does not fit. It answers with what `return` needs to take it back.
+
 ### Background work
 
 `GET /api/experimental/job` lists what runs in the background: commands, and conversations started by another one,

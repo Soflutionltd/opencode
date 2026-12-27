@@ -41,6 +41,10 @@ module.exports = plugin.defineWindow((ctx) => {
         // Fires when the pull request of the branch has to be read again.
         pulled: ctx.CreateSignal(),
         pullTimer: null,
+        // Fires when the work of a copy was brought to the project or taken back.
+        brought: ctx.CreateSignal(),
+        // What the last one of each session takes to undo.
+        lastBrought: {},
         // Fires when a code review started, found something or ended.
         checked: ctx.CreateSignal(),
         menuTrigger: true,

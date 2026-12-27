@@ -491,6 +491,10 @@ fn router(host: Shared) -> Router {
             .route("/api/vcs/branch", get(vcs::branches))
             .route("/api/vcs/diff", get(vcs::diff))
             .route("/api/experimental/vcs/change", post(vcs::blocks::change))
+            .route(
+                "/api/experimental/vcs/bring",
+                get(vcs::bring::state).post(vcs::bring::act),
+            )
             .route("/api/experimental/vcs/pull", get(vcs::pull::state))
             .route(
                 "/api/experimental/session/{session}/pull/fix",

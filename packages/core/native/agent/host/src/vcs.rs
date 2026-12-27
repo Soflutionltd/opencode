@@ -1,6 +1,7 @@
 //! The state of a project's Git repository, for clients. Behaves as
 //! `packages/core/src/vcs.ts` and its Git provider.
 pub mod blocks;
+pub mod bring;
 pub mod git;
 pub mod patch;
 pub mod pull;

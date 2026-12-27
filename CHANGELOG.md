@@ -2,6 +2,10 @@
 
 Release notes for OpenCode V2, newest first.
 
+## Soflution Desktop 0.0.131 (2026-12-27)
+
+- The work of a worktree can be brought to the project, and taken back. The /debug command finds the cause of a bug from temporary logs.
+
 ## Soflution Desktop 0.0.130 (2026-12-27)
 
 - The review shows the pull request of the branch: its checks, review comments and conflicts, with buttons to have them dealt with.

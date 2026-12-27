@@ -54,5 +54,12 @@
   "pull.checksRunning.one": "{{count}} running",
   "pull.checksRunning.other": "{{count}} running",
   "pull.fixRemarks.one": "Address {{count}} comment",
-  "pull.fixRemarks.other": "Address {{count}} comments"
+  "pull.fixRemarks.other": "Address {{count}} comments",
+  "bring.ready.one": "{{count}} file changed in this copy of the project",
+  "bring.ready.other": "{{count}} files changed in this copy of the project",
+  "bring.there": "This work is in the project, ready to commit there",
+  "bring.conflict": "The project changed in the same places. Ask to bring its latest state here first.",
+  "bring.start": "Bring to project",
+  "bring.return": "Undo",
+  "bring.failed": "Couldn't bring the work to the project"
 }
