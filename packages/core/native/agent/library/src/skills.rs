@@ -20,7 +20,7 @@ const PAGES_AT_ONCE: usize = 4;
 const AT_ONCE: usize = 6;
 /// A repository with more keeps those named like their folder.
 const READ: usize = 400;
-/// Over these, it is not one skill.
+/// Over these, it is not one skill or one plugin.
 const FILES: usize = 300;
 const BYTES: u32 = 8 * 1024 * 1024;
 const PROGRAMS: [&str; 17] = [
@@ -348,12 +348,17 @@ pub async fn bundle(
 }
 
 /// The parts of a plugin the app can use. The rest of its repository is not kept.
+/// The files of a plugin, or only those with a known role when there are many. Nothing when none of
+/// them can be used.
 fn under_plugin(tree: &[Entry], folder: &str) -> Option<Folder> {
-    const PARTS: [&str; 6] = [
+    const PARTS: [&str; 9] = [
         "skills/",
         "commands/",
         "agents/",
         "hooks/",
+        "scripts/",
+        "bin/",
+        "lib/",
         ".claude-plugin/",
         ".mcp.json",
     ];
@@ -362,19 +367,27 @@ fn under_plugin(tree: &[Entry], folder: &str) -> Option<Folder> {
     } else {
         format!("{folder}/")
     };
-    let files = tree
-        .iter()
-        .filter(|entry| entry.kind == "blob")
-        .filter_map(|entry| {
+    let own = |parts: &[&str]| {
+        let files = tree.iter().filter(|entry| entry.kind == "blob");
+        let files = files.filter_map(|entry| {
             let path = entry.path.strip_prefix(&start)?;
-            PARTS
-                .iter()
-                .any(|part| path.starts_with(part))
-                .then(|| (path.to_owned(), entry.size))
+            let right = parts.is_empty() || parts.iter().any(|part| path.starts_with(part));
+            right.then(|| (path.to_owned(), entry.size))
         });
-    let files = files.take(FILES * 4).collect::<Vec<_>>();
-    (!files.is_empty()).then_some(Folder {
-        path: String::new(),
+        let files = files.take(FILES + 1).collect::<Vec<_>>();
+        let size = files.iter().map(|(_, size)| *size);
+        let size = size.fold(0, u32::saturating_add);
+        (files.len() <= FILES && size <= BYTES).then_some(files)
+    };
+    let files = own(&[]).or_else(|| own(&PARTS))?;
+    let used = |path: &str| {
+        path == ".mcp.json"
+            || (path.starts_with("skills/") && last(path) == MANIFEST)
+            || ((path.starts_with("commands/") || path.starts_with("agents/"))
+                && path.ends_with(".md"))
+    };
+    files.iter().any(|(path, _)| used(path)).then(|| Folder {
+        path: folder.to_owned(),
         files,
     })
 }

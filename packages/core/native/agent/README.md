@@ -791,7 +791,7 @@ and have nothing to act on yet.
 
 ### The library
 
-The library offers skills and MCP servers. `arccode-library` (`library/`, feature `make`) makes its
+The library offers skills, MCP servers and plugins. `arccode-library` (`library/`, feature `make`) makes its
 catalog once a day from skills.sh, the plugin marketplace of Claude, the official MCP registry and the
 services of `known.json`, with the stars, the license and the last change of each GitHub repository:
 
@@ -824,7 +824,11 @@ skill is put in place, a skill the user changed needs `force`, and nothing updat
 server are written to files only the user can read, and the configuration refers to them with
 `{file:…}`. The policies of the configuration are followed: what they deny is shown as blocked.
 
-Plugins are not installed yet: this service does not run external plugins.
+A plugin made for other agents is put in `library/<name>` of the configuration folder. Its skills,
+commands, agents and MCP servers are used under `<name>:…`, and give way to those of the user. It
+brings no rights: its own configuration file is not read, its agents can only lose tools, the scripts
+of its commands are left for the model to ask for, and its hooks are not run. Its servers are written
+to `.arccode-plugin.json`, where a variable it wants becomes something the user is asked for.
 
 ### MCP servers
 

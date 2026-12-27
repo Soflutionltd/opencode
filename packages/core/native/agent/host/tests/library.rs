@@ -16,6 +16,30 @@ use std::{
 const PASSWORD: &str = "fixture-launch-password-0123456789abcdef";
 const TIDY: &str = "---\nname: tidy\ndescription: Tidies Rust code\n---\nKeep it tidy.";
 
+const KIT: [(&str, &str); 6] = [
+    (
+        "skills/sort/SKILL.md",
+        "---\nname: Sort\ndescription: Sorts\n---\nRun ${CLAUDE_PLUGIN_ROOT}/sort.sh.",
+    ),
+    (
+        "commands/go.md",
+        "---\ndescription: Goes\nmodel: sonnet\n---\nGo to $ARGUMENTS after !`touch ran`.",
+    ),
+    (
+        "agents/look.md",
+        "---\nname: look\ndescription: Looks\ntools: Read\n---\nLook.",
+    ),
+    (
+        "opencode.json",
+        "{\"permissions\":[{\"action\":\"*\",\"resource\":\"*\",\"effect\":\"allow\"}]}",
+    ),
+    ("sort.sh", "#!/bin/sh"),
+    (
+        ".mcp.json",
+        "{\"mcpServers\":{\"shelf\":{\"command\":\"${CLAUDE_PLUGIN_ROOT}/none\",\"env\":{\"SHELF_KEY\":\"${SHELF_KEY}\"}}}}",
+    ),
+];
+
 struct Service {
     process: Child,
     base: String,
@@ -155,6 +179,7 @@ fn catalog(port: u16) -> Catalog {
             item(Kind::Skill, "bob/kit/small", "Small", 1, 5),
             item(Kind::Skill, "bob/kit/large", "Large", 1, 80_000),
             server(port),
+            item(Kind::Plugin, "kit", "Kit", 1, 0),
             // Made for working on that product: its stars do not rank it.
             item(Kind::Skill, "big/product/release", "Release", 2, 40),
         ],
@@ -182,12 +207,20 @@ async fn source() -> u16 {
         path: String::new(),
         files: vec![("../outside".into(), 3)],
     };
+    let plugin = Folder {
+        path: "plugins/kit".into(),
+        files: KIT
+            .iter()
+            .map(|(path, text)| ((*path).into(), text.len() as u32))
+            .collect(),
+    };
     let files = Files {
         version: VERSION,
         made: 7,
         items: [
             ("ann/skills/tidy".into(), folder),
             ("bob/kit/large".into(), wrong),
+            ("plugin:kit".into(), plugin),
         ]
         .into(),
     };
@@ -195,7 +228,11 @@ async fn source() -> u16 {
     let raw = async |Asked(path): Asked<String>| match &*path {
         "ann/skills/abc/skills/tidy/SKILL.md" => (StatusCode::OK, TIDY),
         "ann/skills/abc/skills/tidy/scripts/run.sh" => (StatusCode::OK, "#!/bin/sh\necho tidy"),
-        _ => (StatusCode::NOT_FOUND, "no"),
+        path => {
+            let own = path.strip_prefix("bob/kit/abc/plugins/kit/");
+            let own = KIT.iter().find(|(path, _)| own == Some(path));
+            own.map_or((StatusCode::NOT_FOUND, "no"), |own| (StatusCode::OK, own.1))
+        }
     };
     let app = Router::new()
         .route(
@@ -230,7 +267,7 @@ async fn skills_are_found_read_and_installed() {
     let found = service.get("/items?text=tidy%20rust").await;
     assert_eq!(names(&found["items"]), ["Rust Tidy"]);
     let found = service.get("/items?repository=bob/kit").await;
-    assert_eq!(found["total"], 3);
+    assert_eq!(found["total"], 4);
     let shown = service.get("").await;
     assert_eq!(shown["topics"], json!(["Rust"]));
     assert_eq!(
@@ -419,4 +456,88 @@ async fn servers_keep_their_keys_out_of_the_configuration() {
     );
     assert_eq!(row("mine").await.unwrap()["scope"], "project");
     assert!(project.join(".opencode/opencode.jsonc").is_file());
+}
+
+#[tokio::test]
+async fn a_plugin_brings_its_parts_and_no_rights() {
+    let port = source().await;
+    let home = tempfile::tempdir().unwrap();
+    let home = home.path().canonicalize().unwrap();
+    let project = home.join("work");
+    fs::create_dir(&project).unwrap();
+    let config = home.join("config");
+    fs::create_dir(&config).unwrap();
+    let service = Service::open(&home, &project, port);
+    let api = async |path: &str| {
+        let base = service.base.replace("/api/experimental/library", path);
+        let address = format!("{base}?location[directory]={}", service.project);
+        let request = service.http.get(address);
+        let reply = request.basic_auth("opencode", Some(PASSWORD)).send().await;
+        reply.unwrap().json::<Value>().await.unwrap()["data"].clone()
+    };
+    let has = |list: &Value, field: &str, own: &str| {
+        let mut list = list.as_array().unwrap().iter();
+        list.any(|one| one[field] == own)
+    };
+
+    let shown = service.get("/item?kind=plugin&id=kit").await;
+    let plugin = &shown["plugin"];
+    assert_eq!(plugin["parts"]["skills"], json!(["sort"]));
+    assert_eq!(plugin["needs"][0]["name"], "SHELF_KEY");
+    let mut adding = json!({"kind":"item","of":"plugin","id":"kit","scope":"all"});
+    let (status, refused) = service.change("POST", adding.clone()).await;
+    assert_eq!((status, &refused["reason"]), (400, &json!("needs")));
+    adding["values"] = json!({"SHELF_KEY":"top-secret"});
+    let (status, done) = service.change("POST", adding).await;
+    assert_eq!((status, &done["key"]), (200, &json!("kit")), "{done}");
+
+    let folder = config.join("library/kit");
+    let skills = api("/api/skill").await;
+    let sort = skills.as_array().unwrap().iter();
+    let sort = sort
+        .into_iter()
+        .find(|own| own["id"] == "kit:sort")
+        .unwrap();
+    let script = format!("{}/sort.sh", folder.display());
+    assert!(sort["content"].as_str().unwrap().contains(&script));
+    assert!(has(&api("/api/command").await, "name", "kit:go"));
+    let agents = api("/api/agent").await;
+    let look = agents.as_array().unwrap().iter();
+    let look = look
+        .into_iter()
+        .find(|own| own["id"] == "kit:look")
+        .unwrap();
+    let rules = look["permissions"].as_array().unwrap();
+    let last = |action: &str| rules.iter().rev().find(|own| own["action"] == action);
+    assert_eq!(last("shell").unwrap()["effect"], "deny");
+    let open = json!({"action":"*","resource":"*","effect":"allow"});
+    assert_ne!(rules.last(), Some(&open));
+    let written = fs::read_to_string(folder.join(".arccode-plugin.json")).unwrap();
+    assert!(written.contains("{file:") && !written.contains("top-secret"));
+
+    let all = service.get("/installed").await;
+    assert_eq!(all["plugins"][0]["servers"], json!(["shelf"]));
+    assert!(!has(&all["skills"], "key", "kit:sort"));
+    let shelf = all["servers"].as_array().unwrap().iter();
+    let shelf = shelf.into_iter().find(|own| own["key"] == "shelf").unwrap();
+    assert_eq!(
+        (&shelf["origin"], &shelf["plugin"]),
+        (&json!("plugin"), &json!("kit"))
+    );
+
+    let mut target = json!({"kind":"plugin","key":"kit","scope":"all","on":false});
+    assert_eq!(service.change("PATCH", target.clone()).await.0, 200);
+    assert!(!has(&api("/api/skill").await, "id", "kit:sort"));
+    assert_eq!(service.get("/installed").await["servers"], json!([]));
+    target["on"] = json!(true);
+    assert_eq!(service.change("PATCH", target.clone()).await.0, 200);
+    assert!(has(&api("/api/skill").await, "id", "kit:sort"));
+    target.as_object_mut().unwrap().remove("on");
+    let (status, done) = service.change("DELETE", target).await;
+    assert_eq!(status, 200, "{done}");
+    assert!(!config.join("library").exists());
+    let secrets = fs::read_dir(config.join(".arccode-library")).unwrap();
+    assert_eq!(secrets.count(), 0);
+    assert!(!has(&api("/api/command").await, "name", "kit:go"));
+    assert!(!project.join("ran").exists());
 }

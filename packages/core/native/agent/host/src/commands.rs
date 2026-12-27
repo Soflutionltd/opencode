@@ -43,6 +43,9 @@ pub struct Command {
     subagent: Option<bool>,
     /// The former name of `subagent`.
     subtask: Option<bool>,
+    /// Set when it comes from a plugin: its scripts are not run before the model asks to.
+    #[serde(skip)]
+    foreign: bool,
 }
 
 /// The form of `command`, whose model is left out when it cannot be read.
@@ -67,6 +70,7 @@ pub fn legacy(text: &str) -> Option<Command> {
             .and_then(|model| Selection::named(&model, older.variant)),
         subagent: older.subtask,
         subtask: None,
+        foreign: false,
     })
 }
 
@@ -75,6 +79,29 @@ pub enum Source {
     Listed(String, Box<Command>),
     /// A configuration folder, with a file for each in `command` and `commands`.
     Folder(PathBuf),
+    /// The folder of a plugin, whose commands start with its name.
+    Plugin(String, PathBuf),
+}
+
+/// The commands of a plugin say what to do, not with which model.
+fn borrowed(plugin: &str, folder: &Folder, path: &Folder) -> Option<(String, Command)> {
+    let text = fs::read_to_string(path).ok()?;
+    let (fields, template) = markdown::parse(&text)?;
+    let about = fields
+        .get("description")
+        .and_then(yaml_serde::Value::as_str);
+    let inner = path.strip_prefix(folder.join("commands")).ok()?;
+    let inner = inner.with_extension("").to_string_lossy().replace('/', ":");
+    let command = Command {
+        template: template.trim().to_owned(),
+        description: about.map(str::to_owned),
+        agent: None,
+        model: None,
+        subagent: None,
+        subtask: None,
+        foreign: true,
+    };
+    Some((format!("{plugin}:{inner}"), command))
 }
 
 fn describe(folder: &Folder, path: &Folder) -> Option<(String, Command)> {
@@ -112,6 +139,11 @@ impl Commands {
         for source in &self.sources {
             let folder = match source {
                 Source::Folder(folder) => folder,
+                Source::Plugin(name, folder) => {
+                    let files = super::config::files(folder, "commands/**/*.md");
+                    found.extend(files.iter().filter_map(|path| borrowed(name, folder, path)));
+                    continue;
+                }
                 Source::Listed(name, command) => {
                     found.push((name.clone(), *command.clone()));
                     continue;
@@ -477,8 +509,14 @@ async fn execute(host: &Shared, sid: String, command: Known, input: Input) -> Re
             model = own.model.clone().or(usual);
             let usual = || agent.as_ref().is_some_and(|agent| agent.subordinate());
             apart = own.subagent.or(own.subtask).unwrap_or_else(usual);
-            let text = interpolate(host, fill(&own.template, &input.text)).await;
-            text.map_err(Halt::Refused)?
+            let text = fill(&own.template, &input.text);
+            match (own.foreign, &*SCRIPTS) {
+                (true, Some(scripts)) => {
+                    let told = "`$1` (run this command first, and use what it says)";
+                    scripts.replace_all(&text, told).into_owned()
+                }
+                _ => interpolate(host, text).await.map_err(Halt::Refused)?,
+            }
         }
     };
     if text.is_empty() && input.files.is_empty() && input.skills.is_empty() {

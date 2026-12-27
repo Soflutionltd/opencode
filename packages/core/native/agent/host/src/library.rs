@@ -21,6 +21,7 @@ use std::{
 };
 
 pub mod installed;
+pub mod plugins;
 mod suggest;
 
 const SOURCE: &str = "https://github.com/Soflutionltd/arccode-library/releases/download/catalog";
@@ -551,14 +552,17 @@ pub async fn list(State(host): State<Shared>, Query(asked): Query<Asked>) -> Rep
     let items = shelf.catalog.items.iter().enumerate();
     let items = items.filter(|(place, item)| {
         asked.kind.is_none_or(|kind| kind == item.kind)
-            // Those are installed one by one, not as a whole yet.
-            && item.kind != Kind::Plugin
             && asked.category.is_none_or(|own| own == item.category)
             && asked.repository.as_ref().is_none_or(|own| {
-                shelf.repository(item).is_some_and(|known| known.name == *own)
+                shelf
+                    .repository(item)
+                    .is_some_and(|known| known.name == *own)
             })
             && (!grouped || shelf.ranked(*place))
-            && (!grouped || item.kind != Kind::Skill || asked.category.is_some() || shelf.leads(*place))
+            && (!grouped
+                || item.kind != Kind::Skill
+                || asked.category.is_some()
+                || shelf.leads(*place))
     });
     let mut found = items
         .filter_map(|(_, item)| {
@@ -650,7 +654,7 @@ pub async fn home(State(host): State<Shared>, Query(place): Query<Place>) -> Rep
     };
     Ok(Json(json!({
         "made":shelf.catalog.made,
-        "total":{"skill":count(Kind::Skill).count(),"mcp":count(Kind::Mcp).count()},
+        "total":{"skill":count(Kind::Skill).count(),"mcp":count(Kind::Mcp).count(),"plugin":count(Kind::Plugin).count()},
         "topics":topics,
         "picks":picks.collect::<Vec<_>>(),
         "rising":rising.collect::<Vec<_>>(),
@@ -683,6 +687,25 @@ pub async fn item(State(host): State<Shared>, Query(one): Query<One>) -> Reply {
         content = folder.files;
         (shelf, item) = (fresh, found);
     }
+    let mut plugin = Value::Null;
+    if one.kind == Kind::Plugin {
+        let (fresh, found, folder) = folder(&host, one.kind, &one.id).await?;
+        let repository = fresh.repository(&found).ok_or_else(missing)?;
+        let read = async |name: &str| {
+            if !folder.files.iter().any(|(path, _)| path == name) {
+                return Ok(None);
+            }
+            let path = join(&folder, name);
+            let own = file(&host.library, repository, &path, TEXT).await;
+            own.map(Some)
+        };
+        let (about, own) = (read(plugins::ABOUT).await?, read(plugins::SERVERS).await?);
+        let servers = plugins::servers(about.as_deref(), own.as_deref());
+        let paths = folder.files.iter().map(|(path, _)| &**path);
+        plugin = json!({"parts":plugins::parts(paths),"needs":plugins::needs(&servers),"servers":servers});
+        content = folder.files;
+        (shelf, item) = (fresh, found);
+    }
     let siblings = shelf.catalog.items.iter().filter(|own| {
         own.kind == item.kind && own.repository == item.repository && own.id != item.id
     });
@@ -698,6 +721,7 @@ pub async fn item(State(host): State<Shared>, Query(one): Query<One>) -> Reply {
     shown["files"] = json!(content);
     shown["siblings"] = json!(siblings.collect::<Vec<_>>());
     shown["server"] = json!(item.server);
+    shown["plugin"] = plugin;
     Ok(Json(shown))
 }
 

@@ -182,7 +182,7 @@ exports.create = (model) => {
 
     function list(kind, width) {
         const found = read("/items", {
-            kind, category: state.category, sort: kind === "mcp" ? "stars" : state.sort, text: state.text, limit: Math.min(state.shown, MOST),
+            kind, category: state.category, sort: kind === "mcp" || kind === "plugin" ? "stars" : state.sort, text: state.text, limit: Math.min(state.shown, MOST),
         });
         const items = found.json == null ? null : found.json.items;
         const chosen = ui.row({ w: "full", gap: 8, wrap: true }, [
@@ -242,7 +242,19 @@ exports.create = (model) => {
             ui.col({ grow: 1, shrink: true, minW: 0, gap: 2 }, [words(title, 13, { weight: "semibold", wrap: true }), quiet(about, { wrap: true, selectable: true })]),
         ]);
         const server = item.server;
-        const checks = server == null
+        const plugin = item.plugin;
+        const tools = plugin == null ? [] : Object.keys(plugin.servers);
+        const checks = plugin != null
+            ? [
+                item.scripts > 0
+                    ? check("library:security", t("check.scripts", { count: item.scripts }), t("check.scripts.about"), true)
+                    : check("library:security", t("check.noScripts"), t("check.noScripts.about")),
+                ...(plugin.needs.length > 0 ? [check("library:key", t("check.key"), t("check.key.about", { names: I18n.List(plugin.needs.map((need) => need.name)) }))] : []),
+                ...tools.filter((name) => plugin.servers[name].command != null).map((name) => check("console", t("check.starts", { name }), [plugin.servers[name].command, ...(plugin.servers[name].args || [])].join(" "), true)),
+                ...(plugin.parts.hooks ? [check("circle-ban-sign", t("check.hooks"), t("check.hooks.about"), true)] : []),
+                check("library:pinned", t("check.version"), t("check.version.about")),
+            ]
+            : server == null
             ? [
                 check("library:read", t("check.read"), t("check.read.about")),
                 item.scripts > 0
@@ -261,9 +273,16 @@ exports.create = (model) => {
             ];
         const across = width >= 760;
         const text = item.text == null ? "" : item.text.replace(/^---\n[\s\S]*?\n---\n*/, "");
+        const inside = plugin == null ? [] : [["skills", plugin.parts.skills], ["commands", plugin.parts.commands.map((name) => `/${item.id}:${name.replaceAll("/", ":")}`)], ["agents", plugin.parts.agents], ["servers", tools]]
+            .filter(([, names]) => names.length > 0)
+            .map(([kind, names]) => ui.col({ w: "full", gap: 7 }, [
+                quiet(t(`inside.${kind}`, { count: names.length }), { weight: "semibold" }),
+                ui.row({ w: "full", gap: 6, wrap: true }, names.slice(0, 40).map((name) => ui.badge({ text: name, variant: "subtle" }))),
+            ]));
         const main = ui.col({ grow: 1, shrink: true, minW: 0, w: across ? "62%" : "full", gap: 14 }, [
             words(t("does"), 16, { weight: "bold", role: "heading" }),
             words(item.about || t("does.unknown"), 13, { wrap: true, color: "text-base", selectable: true }),
+            ...(inside.length === 0 ? [] : [words(t("inside"), 16, { weight: "bold", role: "heading", mt: 10 }), ...inside]),
             ...(text === "" ? [] : [
                 words(t("reads"), 16, { weight: "bold", role: "heading", mt: 10 }),
                 ui.col({ w: "full", maxH: 460, scrollY: true, pad: 18, radius: 14, fill: "surface-1", border: "border-weak" }, [ui.markdown({ source: text, size: "small" })]),
@@ -314,10 +333,12 @@ exports.create = (model) => {
         const line1 = (kind, row) => {
             const item = row.item || { name: row.name || row.key, icon: null, kind };
             const fixed = row.scope == null;
-            const origin = row.scope == null ? t(`origin.${row.origin}`) : t(row.scope === "all" ? "scope.all" : "scope.project");
+            const origin = row.origin === "plugin" ? row.plugin : row.scope == null ? t(`origin.${row.origin}`) : t(row.scope === "all" ? "scope.all" : "scope.project");
             const told = status(row);
             const busy = state.busy.has(row.key);
-            const about = row.live != null && row.live.status.error ? row.live.status.error : row.description || row.url || row.command || (row.item && row.item.about) || "";
+            const held = row.parts == null ? [] : [["skills", row.parts.skills.length], ["commands", row.parts.commands.length], ["agents", row.parts.agents.length], ["servers", row.servers.length]];
+            const parts = held.filter(([, count]) => count > 0).map(([part, count]) => t(`inside.${part}`, { count }));
+            const about = parts.length > 0 ? parts.join(" · ") : row.live != null && row.live.status.error ? row.live.status.error : row.description || row.url || row.command || (row.item && row.item.about) || "";
             return ui.row(
                 { key: `mine-${kind}-${row.scope || "fixed"}-${row.key}`, w: "full", gap: 12, px: 14, py: 11, align: "center", minW: 0 },
                 [
@@ -353,6 +374,7 @@ exports.create = (model) => {
             ui.row({ w: "full", align: "center" }, [quiet(t("mine.about"), { ...line, grow: 1 }), ui.button({ key: "own", text: t("own"), icon: "plus", variant: "outline", shrink: false, onPress: model.add })]),
             group("mcp", "MCP", kept(found.json.servers)),
             group("skill", "Skills", kept(found.json.skills)),
+            group("plugin", "Plugins", kept(found.json.plugins)),
         ]);
     }
 
@@ -381,7 +403,7 @@ exports.create = (model) => {
     return {
         header() {
             drawn.Version();
-            const tabs = [["home", t("discover")], ["skill", "Skills"], ["mcp", "MCP"], ["mine", t("mine")]];
+            const tabs = [["home", t("discover")], ["skill", "Skills"], ["mcp", "MCP"], ["plugin", "Plugins"], ["mine", t("mine")]];
             const asked = { home: "search", mine: "search.mine" }[state.tab] || `search.${state.tab}`;
             return ui.row({ w: "full", gap: 16, align: "center" }, [
                 ui.tabs({
@@ -416,12 +438,13 @@ exports.create = (model) => {
                 return null;
             }
             const { item, needs } = state.asked;
+            const bundle = item.plugin != null;
             const service = item.kind === "mcp";
             const account = service && !item.local && needs.length === 0;
             return ui.col({ w: "full", pad: 24, gap: 14, align: "center" }, [
                 picture(item, 60),
                 words(t(service ? "connect.title" : "add.name", { name: item.name }), 17, { weight: "bold", textAlign: "center", wrap: true }),
-                quiet(service ? t(account ? "connect.account" : item.local ? "connect.local" : "connect.key") : t("add.by", { publisher: item.repository || item.publisher }), { textAlign: "center", wrap: true }),
+                quiet(bundle && needs.length > 0 ? t("connect.key") : service ? t(account ? "connect.account" : item.local ? "connect.local" : "connect.key") : t("add.by", { publisher: item.repository || item.publisher }), { textAlign: "center", wrap: true }),
                 ...needs.map((need, at) => ui.col({ key: `need-${need.name}`, w: "full", gap: 5 }, [
                     quiet(need.about || need.name, { wrap: true, w: "full" }),
                     ui.field({ w: "full", editor: fields[at], secure: need.secret === true, label: need.about || need.name, placeholder: need.name, onSubmit: model.confirm }),

@@ -2,12 +2,12 @@
 use crate::Reply;
 use arccode_library::Repository;
 use futures_util::{StreamExt, TryStreamExt, stream};
-use reqwest::{Client, StatusCode};
+use reqwest::{Client, StatusCode, header::HeaderMap};
 use serde::Deserialize;
 use serde_json::{Value, json};
 use std::{
     collections::{BTreeMap, BTreeSet},
-    time::Duration,
+    time::{Duration, SystemTime, UNIX_EPOCH},
 };
 
 const API: &str = "https://api.github.com";
@@ -58,15 +58,26 @@ impl GitHub {
                     continue;
                 }
             };
+            if let Some(wait) = spent(reply.headers()).filter(|_| !reply.status().is_success()) {
+                println!("GitHub asks to wait for {} minutes", wait.as_secs() / 60);
+                tokio::time::sleep(wait).await;
+                continue;
+            }
             match reply.status() {
                 StatusCode::UNAUTHORIZED => return Err("GitHub refused the token".into()),
                 StatusCode::NOT_FOUND
                 | StatusCode::CONFLICT
                 | StatusCode::UNAVAILABLE_FOR_LEGAL_REASONS => return Ok(None),
                 status if status.is_success() => {
-                    // An answer cut on the way is asked again.
-                    if let Ok(found) = reply.json().await {
-                        return Ok(Some(found));
+                    let wait = spent(reply.headers());
+                    match reply.json::<Value>().await {
+                        // A query says so in its answer.
+                        Ok(found) if found["errors"][0]["type"] == "RATE_LIMITED" => {
+                            pause = wait.unwrap_or(pause);
+                        }
+                        Ok(found) => return Ok(Some(found)),
+                        // An answer cut on the way is asked again.
+                        Err(_) => {}
                     }
                 }
                 _ => {
@@ -178,6 +189,15 @@ impl GitHub {
     }
 }
 
+/// How long until more can be asked, when all that an hour allows was.
+fn spent(headers: &HeaderMap) -> Option<Duration> {
+    let own = |name: &str| headers.get(name)?.to_str().ok()?.parse::<u64>().ok();
+    let reset = own("x-ratelimit-reset").filter(|_| own("x-ratelimit-remaining") == Some(0))?;
+    let now = SystemTime::now().duration_since(UNIX_EPOCH).ok()?;
+    let wait = Duration::from_secs(reset.saturating_sub(now.as_secs()) + 5);
+    Some(wait.min(Duration::from_secs(3_900)))
+}
+
 fn valid(name: &str) -> bool {
     let right = |part: &str| {
         !part.is_empty()
@@ -219,4 +239,19 @@ pub fn named(address: &str) -> Option<String> {
     let name = name.strip_suffix(".git").unwrap_or(name);
     let whole = format!("{owner}/{name}");
     valid(&whole).then_some(whole)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_spent_hour_is_waited_for() {
+        let mut headers = HeaderMap::new();
+        headers.insert("x-ratelimit-reset", 1.into());
+        headers.insert("x-ratelimit-remaining", 3.into());
+        assert_eq!(spent(&headers), None);
+        headers.insert("x-ratelimit-remaining", 0.into());
+        assert_eq!(spent(&headers), Some(Duration::from_secs(5)));
+    }
 }

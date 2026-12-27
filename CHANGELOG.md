@@ -2,6 +2,10 @@
 
 Release notes for OpenCode V2, newest first.
 
+## Soflution Desktop 0.0.136 (2026-12-27)
+
+- Plugins can be installed from the library: their skills, commands, agents and MCP servers work, and are turned off or removed together. Their automatic programs are not run.
+
 ## Soflution Desktop 0.0.135 (2026-12-27)
 
 - Extensions is now a library: skills ranked by GitHub stars and MCP servers to discover, read before adding, connect, turn off and remove, with suggestions for the open project. Its catalog is a file made once a day.

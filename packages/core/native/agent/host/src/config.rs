@@ -6,6 +6,7 @@ use super::{
     commands::{Commands, Source as CommandSource},
     compaction,
     edits::Rule,
+    library::plugins,
     mcp,
     policies::{Policies, Statement},
     skills::Skills,
@@ -171,6 +172,7 @@ pub fn load(project: &Path, given: Given) -> Result<Loaded, &'static str> {
     policies.extend(given.policies.iter().cloned());
     let documents = files.common.into_iter().chain(files.managed);
     let mut skills = files.skills;
+    let mut plugins = files.plugins;
 
     let mut permissions = Vec::new();
     let mut settings = mcp::Settings::default();
@@ -259,7 +261,10 @@ pub fn load(project: &Path, given: Given) -> Result<Loaded, &'static str> {
             shell,
             addresses,
             providers,
-            skills: Skills::new(skills),
+            skills: {
+                plugins.extend(skills.into_iter().map(|folder| (None, folder)));
+                Skills::new(plugins)
+            },
             commands: Commands::new(commands),
             model: model.map(|own| (own.provider, own.model)),
             stamp: stamp.unwrap_or_default(),
@@ -282,6 +287,7 @@ pub fn stamp(project: &Path, launch: &Launch) -> Stamp {
     for folder in folders {
         files.extend(NAMES.map(|name| folder.join(name)));
         files.extend(markdown::files(&folder).map(|(_, path, _)| path));
+        files.extend(plugins::files(&folder));
     }
     let above = project.ancestors();
     files.extend(above.flat_map(|folder| NAMES.map(|name| folder.join(name))));
@@ -311,6 +317,8 @@ struct Files {
     managed: Vec<Document>,
     /// Folders of skills, those of other agents first.
     skills: Vec<PathBuf>,
+    /// Those of plugins, with the name of each.
+    plugins: Vec<(Option<String>, PathBuf)>,
 }
 
 struct Reader<'a> {
@@ -349,7 +357,22 @@ impl Reader<'_> {
             ..Document::default()
         };
         let agents = markdown::agents(folder);
-        files.chain(agents).chain([commands]).collect()
+        // What a plugin brings gives way to what the folder says.
+        let plugins = plugins::installed(folder).into_iter();
+        let plugins = plugins.map(|(name, path)| {
+            let written = self.file(&path.join(plugins::RECORD));
+            Document {
+                mcp: written.map(|own| own.mcp).unwrap_or_default(),
+                agents: plugins::agents(&name, &path),
+                commands: vec![plugins::commands(&name, &path)],
+                ..Document::default()
+            }
+        });
+        plugins
+            .chain(files)
+            .chain(agents)
+            .chain([commands])
+            .collect()
     }
 }
 
@@ -408,13 +431,17 @@ fn read(project: &Path, launch: &Launch, own: Option<&Path>, home: Option<&Path>
         .map(Path::to_owned)
         .into_iter()
         .chain(inner.filter(fresh));
+    let mut plugins = Vec::new();
     for folder in own.chain([system.to_owned()]) {
+        let known = plugins::installed(&folder).into_iter();
+        plugins.extend(known.map(|(name, path)| (Some(name), path.join("skills"))));
         skills.extend(["skill", "skills"].map(|name| folder.join(name)));
     }
     Files {
         common,
         managed,
         skills,
+        plugins,
     }
 }
 

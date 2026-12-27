@@ -283,7 +283,8 @@ type Known = HashMap<PathBuf, (Stamp, Option<Arc<Skill>>)>;
 /// Where a project's skills come from. A later one replaces another of the same name.
 #[derive(Default)]
 pub struct Skills {
-    sources: Vec<PathBuf>,
+    /// Those of a plugin come with its name, which theirs start with.
+    sources: Vec<(Option<String>, PathBuf)>,
     own: OnceLock<[Arc<Skill>; 3]>,
     known: Mutex<Known>,
     /// The last list, to say when it changes.
@@ -291,7 +292,7 @@ pub struct Skills {
 }
 
 impl Skills {
-    pub fn new(sources: Vec<PathBuf>) -> Self {
+    pub fn new(sources: Vec<(Option<String>, PathBuf)>) -> Self {
         Self {
             sources,
             ..Self::default()
@@ -305,7 +306,11 @@ impl Skills {
         let mut found = own.collect::<IndexMap<_, _>>();
         let mut known = self.known.lock().unwrap_or_else(PoisonError::into_inner);
         let mut kept = HashMap::new();
-        for path in self.sources.iter().flat_map(|source| scan(source)) {
+        let files = self.sources.iter().flat_map(|(plugin, source)| {
+            let files = scan(source).into_iter();
+            files.map(move |path| (plugin, path))
+        });
+        for (plugin, path) in files {
             let Some(stamp) = fs::metadata(&path).ok().and_then(|info| {
                 Some((info.modified().ok()?, info.len())).filter(|(_, size)| *size <= LIMIT)
             }) else {
@@ -317,7 +322,10 @@ impl Skills {
                     let text = fs::read_to_string(&path)
                         .ok()
                         .filter(|text| !text.is_empty());
-                    let skill = text.map(|text| parse(&path, &text));
+                    let mut skill = text.map(|text| parse(&path, &text));
+                    if let (Some(Some(skill)), Some(plugin)) = (&mut skill, plugin) {
+                        skill.id = format!("{plugin}:{}", skill.id);
+                    }
                     if skill == Some(None) {
                         eprintln!("ArcCode configuration: ignored {}", path.display());
                     }
@@ -841,7 +849,11 @@ mod tests {
             root.join("b/tidy/SKILL.md"),
             "---\nmetadata:\n  opencode/autoinvoke: 'on'\ndisable-model-invocation: true\n---\nSecond.",
         );
-        let skills = Skills::new(vec![root.join("a"), root.join("b"), root.join("none")]);
+        let skills = Skills::new(
+            ["a", "b", "none"]
+                .map(|name| (None, root.join(name)))
+                .to_vec(),
+        );
         let found = skills.all(&[]);
         let names = found.keys().map(String::as_str).collect::<Vec<_>>();
         assert_eq!(names, ["opencode", "report", "browser", "quiet", "tidy"]);

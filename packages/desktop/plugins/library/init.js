@@ -173,11 +173,12 @@ module.exports = plugin.defineWindow((ctx) => {
     }
 
     // A server that was just added says within some seconds whether it wants an account.
+    // One of a plugin has no place of its own.
     async function settle(key, scope, title) {
         for (let tries = 0; tries < 15; tries += 1) {
             const res = await Server.RequestAsync("GET", route("/installed"));
             const rows = res.ok ? res.json.servers : [];
-            const row = rows.find((own) => own.key === key && own.scope === scope);
+            const row = rows.find((own) => own.key === key && (own.scope === scope || own.origin === "plugin"));
             const status = row == null || row.live == null ? "pending" : row.live.status.status;
             if (status === "needs_auth" && row.live.integrationID != null) {
                 changed.Fire();
@@ -225,10 +226,13 @@ module.exports = plugin.defineWindow((ctx) => {
                 task.spawn(settle, res.json.key, scope, item.name);
                 return;
             }
+            if (item.plugin != null) {
+                Object.keys(item.plugin.servers).forEach((key) => task.spawn(settle, key, scope, key));
+            }
             Toast.Show({
                 title: I18n.T("added", { name: item.name }),
                 variant: "success",
-                actions: [{ label: I18n.T("undo"), run: () => remove("skill", { key: res.json.key, scope }, item.name) }],
+                actions: [{ label: I18n.T("undo"), run: () => remove(item.kind, { key: res.json.key, scope }, item.name) }],
             });
         });
     }
@@ -241,14 +245,14 @@ module.exports = plugin.defineWindow((ctx) => {
         fields.forEach((field) => field.SetText(""));
         state.scope = "all";
         state.asked = { item, needs: [] };
-        if (item.kind === "mcp") {
+        if (item.kind !== "skill") {
             // Its needs come with the whole item.
             const res = await Server.RequestAsync("GET", route("/item", { kind: item.kind, id: item.id }));
             if (!res.ok) {
                 Toast.Error(I18n.T("failed"), told(res));
                 return;
             }
-            const needs = res.json.server.needs || [];
+            const needs = (res.json.plugin || res.json.server).needs || [];
             if (needs.length > FIELDS) {
                 Toast.Error(I18n.T("failed"), I18n.T("why.many"));
                 return;
