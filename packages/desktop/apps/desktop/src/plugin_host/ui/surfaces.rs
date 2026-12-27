@@ -505,9 +505,14 @@ fn page_body(app: &App, p: &Pal, i: usize, spec: &opencode_plugin_spec::Settings
     let target = crate::settings::revealed_target_app(app);
     let mut h = std::hash::DefaultHasher::new();
     target.hash(&mut h);
+    let width = crate::settings::page_width();
+    width.hash(&mut h);
     with_prefixed_key("page:", &spec.id, |surf| {
         render_lazy(app, p, i, surf, f, h.finish(), || {
-            map([("target", target.map_or(Data::Nil, |t| Data::String(t.to_owned())))])
+            map([
+                ("target", target.map_or(Data::Nil, |t| Data::String(t.to_owned()))),
+                ("width", if width == 0 { Data::Nil } else { Data::Integer(width.into()) }),
+            ])
         })
     })
 }
@@ -571,9 +576,9 @@ pub fn settings_pages(app: &App, p: &Pal, page: &str) -> Vec<El> {
 }
 
 /// The plugins' own Settings pages, in order, by key, each with whether it belongs beside
-/// Experimental and About (`group: "about"`).
-pub fn settings_page_ids(app: &App) -> Vec<(String, bool)> {
-    page_specs(app, None).into_iter().map(|(_, key, spec, _)| (key.to_owned(), spec.about == Some(true))).collect()
+/// Experimental and About (`group: "about"`), and whether it is wide.
+pub fn settings_page_ids(app: &App) -> Vec<(String, bool, bool)> {
+    page_specs(app, None).into_iter().map(|(_, key, spec, _)| (key.to_owned(), spec.about == Some(true), spec.wide == Some(true))).collect()
 }
 
 fn own_page(app: &App, key: &str) -> Option<(usize, &'static str, opencode_plugin_spec::SettingsPageSpec, Option<JsFn>)> {

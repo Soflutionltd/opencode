@@ -37,6 +37,7 @@ mod identity;
 mod inputs;
 mod interactive;
 mod jobs;
+mod library;
 mod live;
 mod loopback;
 mod mcp;
@@ -128,6 +129,7 @@ struct Host {
     timers: Arc<automations::Timers>,
     works: Arc<studio::Works>,
     searches: Arc<websearch::Searches>,
+    library: Arc<library::Library>,
     browsers: Arc<browser::Browsers>,
     snapshots: Arc<snapshots::Snapshots>,
     /// Of its files, for searches.
@@ -501,6 +503,16 @@ fn router(host: Shared) -> Router {
                 "/api/experimental/session/{session}/pull/fix",
                 post(vcs::pull::fix),
             )
+            .route("/api/experimental/library", get(library::home))
+            .route("/api/experimental/library/items", get(library::list))
+            .route("/api/experimental/library/item", get(library::item))
+            .route(
+                "/api/experimental/library/installed",
+                get(library::installed::list)
+                    .post(library::installed::add)
+                    .patch(library::installed::switch)
+                    .delete(library::installed::remove),
+            )
             .route("/api/mcp", get(mcp::list))
             .route(mcp::hosted::PATH, get(mcp::hosted::connect))
             .route(
@@ -723,6 +735,8 @@ struct Start {
     local_models: Vec<generate::Endpoint>,
     /// Adds the models of models.dev, used through the accounts the user connects.
     catalog: Option<catalog::Launch>,
+    /// Offers skills and MCP servers to install.
+    library: Option<library::Launch>,
     /// Adds the models of the Claude Code program the user signed in to.
     claude: Option<claude::Launch>,
     /// Runs the terminals of the conversations in a program of their own.
@@ -1027,6 +1041,10 @@ async fn run() -> Result<(), &'static str> {
         root.outputs = Some(outputs.join(&project));
     }
     let snapshots = snapshots::Snapshots::new(snapshots, start.data_dir.clone(), &project);
+    let user = opener.as_ref().and_then(|own| own.common.launch.as_ref());
+    let user = user.and_then(config::shown::own);
+    let offered = start.library.filter(|_| open);
+    let library = library::Library::new(offered, &start.data_dir, user);
     let mut host = Host {
         places: projects::Places::new(opener),
         checkout,
@@ -1044,6 +1062,7 @@ async fn run() -> Result<(), &'static str> {
         timers: Default::default(),
         works: Default::default(),
         searches: Arc::new(websearch::Searches::new(start.search_port)),
+        library: Arc::new(library),
         browsers: Arc::new(browser::Browsers::new(start.data_dir.join("browser"))),
         project,
         snapshots: Arc::new(snapshots),

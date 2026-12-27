@@ -1,6 +1,6 @@
 {
   "$comment": "The OpenCode plugin contract: the single source of truth for TypeScript plugin declarations (plugins/opencode.d.ts), plugin.toml schema, API docs and the host's Rust decoders. Edit this file, then run `cargo run -p opencode-plugin-spec -- --write`. Type strings use the canonical contract DSL; `integer` is a whole number (JS `number`), `buffer` maps to `Uint8Array`, and `*Async` methods return `Promise<T>`.",
-  "contract": "1.23",
+  "contract": "1.24",
   "versioning": {
     "format": "MAJOR.MINOR",
     "rules": [
@@ -2247,7 +2247,8 @@
       { "name": "keywords", "type": "string?", "doc": "More words search matches." }
     ] },
     { "name": "SettingsPageProps", "kind": "record", "doc": "What a settings page's render receives.", "fields": [
-      { "name": "target", "type": "string?", "doc": "The entry id settings search is revealing." }
+      { "name": "target", "type": "string?", "doc": "The entry id settings search is revealing." },
+      { "name": "width", "type": "integer?", "since": "1.24", "doc": "The width a `wide` page has, in points, down to a multiple of 20." }
     ] },
     { "name": "SettingsPageSpec", "kind": "record", "rust": true, "official": "SettingsPage", "doc": "A settings page, or a section on a host page.", "fields": [
       { "name": "id", "type": "string", "doc": "The page's id, also for `Layout.OpenSettings`." },
@@ -2256,6 +2257,7 @@
       { "name": "icon", "type": "IconName?", "doc": "Its navigation icon." },
       { "name": "page", "type": "HostSettingsPage?", "doc": "Adds a section to this host page instead of a page of its own." },
       { "name": "about", "type": "boolean?", "doc": "Lists the page in the About group, such as release notes." },
+      { "name": "wide", "type": "boolean?", "since": "1.24", "doc": "Gives the page the width of the window, without the list of pages. `renderActions` draws its whole header. It is not listed: open it with `Layout.OpenSettings`." },
       { "name": "entries", "type": "{ SettingEntry }?", "doc": "Search entries." },
       { "name": "render", "type": "(view: View, props: SettingsPageProps) -> UiNode?", "doc": "Draws the page or section." },
       { "name": "renderActions", "type": "((view: View) -> UiNode?)?", "doc": "Draws controls at the end of the page's header, such as a link out." }

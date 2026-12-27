@@ -283,6 +283,7 @@ impl Host {
             timers: self.timers.clone(),
             works: self.works.clone(),
             searches: self.searches.clone(),
+            library: self.library.clone(),
             browsers: self.browsers.clone(),
             names: before.map_or_else(Default::default, |before| before.names.clone()),
             plugins: Default::default(),

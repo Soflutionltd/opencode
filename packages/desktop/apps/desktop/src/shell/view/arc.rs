@@ -267,6 +267,8 @@ fn shortcuts(s: &App, p: &Pal) -> El {
         _ => (t!("command.session.new"), t!("automations.title"), t!("plugin.review.tab.title")),
     };
     let scheduled = matches!(rune::Tracked::untracked(&s.route), Route::Automations) && !s.settings_open();
+    let library = Page::Plugin(opencode_feature_settings::arc::LIBRARY.to_owned());
+    let extensions = s.settings_open() && s.kernel.slots.get(&crate::settings::SETTINGS_PAGES).page == library;
     col()
         .key("arc-shortcuts")
         .w_full()
@@ -295,14 +297,9 @@ fn shortcuts(s: &App, p: &Pal) -> El {
                     }
                 })
         }))
-        .child(action_row(p, "arc-extensions", &ic::EXTENSIONS, t!("settings.tab.extensions"), vec![], false)
-            .on_press(|s: &mut App, tx: &mut Tx| {
-                #[cfg(target_os = "macos")]
-                if opencode_feature_settings::arc::available(s) {
-                    opencode_feature_settings::arc::open(s, "extensions", tx);
-                    return;
-                }
-                crate::settings::open_settings_tx(s, Page::Extensions, tx);
+        .child(action_row(p, "arc-extensions", &ic::EXTENSIONS, t!("settings.tab.extensions"), vec![], extensions)
+            .on_press(move |s: &mut App, tx: &mut Tx| {
+                crate::settings::open_settings_tx(s, library.clone(), tx);
             }))
 }
 

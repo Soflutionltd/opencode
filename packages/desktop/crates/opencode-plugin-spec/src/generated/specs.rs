@@ -181,11 +181,13 @@ pub struct SettingsPageSpec {
     pub page: Option<HostSettingsPage>,
     /// Lists the page in the About group, such as release notes.
     pub about: Option<bool>,
+    /// Gives the page the width of the window, without the list of pages. `renderActions` draws its whole header. It is not listed: open it with `Layout.OpenSettings`.
+    pub wide: Option<bool>,
     /// Search entries.
     #[serde(default, deserialize_with = "crate::lenient::opt_seq")]
     pub entries: Option<Vec<SettingEntry>>,
 }
-impl_record!(SettingsPageSpec, ["id", "title", "description", "icon", "page", "about", "entries"], ["render", "renderActions"], []);
+impl_record!(SettingsPageSpec, ["id", "title", "description", "icon", "page", "about", "wide", "entries"], ["render", "renderActions"], []);
 
 /// An item of a host menu.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]

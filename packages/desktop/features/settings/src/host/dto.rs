@@ -54,6 +54,8 @@ pub struct PluginPageMeta {
     pub in_about_group: bool,
     /// Placed at the end of the server group (e.g. Pairing).
     pub in_server_group: bool,
+    /// Takes the width of the window, without the rail, and is not listed there.
+    pub wide: bool,
 }
 
 /// An HTTP server added by address (`servers.json` / global `server.list`).

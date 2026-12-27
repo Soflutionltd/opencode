@@ -1,0 +1,484 @@
+[
+ {
+  "name": "Notion",
+  "about": "Read, search and update the pages and databases of your Notion workspace.",
+  "category": "writing",
+  "owner": "makenotion",
+  "url": "https://mcp.notion.com/mcp",
+  "repository": "makenotion/notion-mcp-server"
+ },
+ {
+  "name": "Linear",
+  "about": "Find, create and update Linear issues, projects and comments.",
+  "category": "development",
+  "owner": "linear",
+  "url": "https://mcp.linear.app/mcp"
+ },
+ {
+  "name": "Supabase",
+  "about": "Manage Supabase projects: tables, SQL, migrations, logs and settings.",
+  "category": "data",
+  "owner": "supabase",
+  "url": "https://mcp.supabase.com/mcp",
+  "repository": "supabase/mcp"
+ },
+ {
+  "name": "Sentry",
+  "about": "Look into the errors, issues and releases Sentry collected.",
+  "category": "testing",
+  "owner": "getsentry",
+  "url": "https://mcp.sentry.dev/mcp",
+  "repository": "getsentry/toolkit"
+ },
+ {
+  "name": "Stripe",
+  "about": "Work with Stripe customers, products, invoices and its documentation.",
+  "category": "data",
+  "owner": "stripe",
+  "url": "https://mcp.stripe.com/",
+  "repository": "stripe/ai"
+ },
+ {
+  "name": "Vercel",
+  "about": "Follow Vercel projects, deployments and logs, and search the documentation.",
+  "category": "cloud",
+  "owner": "vercel",
+  "url": "https://mcp.vercel.com/"
+ },
+ {
+  "name": "Cloudflare Workers",
+  "about": "Manage Cloudflare Workers with their storage, databases and buckets.",
+  "category": "cloud",
+  "owner": "cloudflare",
+  "url": "https://bindings.mcp.cloudflare.com/mcp",
+  "repository": "cloudflare/mcp-server-cloudflare"
+ },
+ {
+  "name": "Cloudflare Observability",
+  "about": "Read the logs and analytics of your Cloudflare applications.",
+  "category": "cloud",
+  "owner": "cloudflare",
+  "url": "https://observability.mcp.cloudflare.com/mcp",
+  "repository": "cloudflare/mcp-server-cloudflare"
+ },
+ {
+  "name": "Cloudflare Docs",
+  "about": "Search the current Cloudflare documentation.",
+  "category": "cloud",
+  "owner": "cloudflare",
+  "url": "https://docs.mcp.cloudflare.com/mcp",
+  "repository": "cloudflare/mcp-server-cloudflare"
+ },
+ {
+  "name": "Context7",
+  "about": "Up-to-date documentation and code examples of thousands of libraries.",
+  "category": "development",
+  "owner": "upstash",
+  "url": "https://mcp.context7.com/mcp",
+  "repository": "upstash/context7"
+ },
+ {
+  "name": "Asana",
+  "about": "Search and update Asana tasks, projects and goals.",
+  "category": "writing",
+  "owner": "Asana",
+  "url": "https://mcp.asana.com/v2/mcp"
+ },
+ {
+  "name": "Airtable",
+  "about": "Read and edit the bases, tables and records of Airtable.",
+  "category": "data",
+  "owner": "Airtable",
+  "url": "https://mcp.airtable.com/mcp"
+ },
+ {
+  "name": "Canva",
+  "about": "Create, find and export Canva designs.",
+  "category": "design",
+  "owner": "canva-sdks",
+  "url": "https://mcp.canva.com/mcp"
+ },
+ {
+  "name": "Miro",
+  "about": "Read Miro boards and draw diagrams on them.",
+  "category": "design",
+  "owner": "miroapp",
+  "url": "https://mcp.miro.com/"
+ },
+ {
+  "name": "Webflow",
+  "about": "Build and edit Webflow sites, pages and collections.",
+  "category": "design",
+  "owner": "webflow",
+  "url": "https://mcp.webflow.com/mcp",
+  "repository": "webflow/mcp-server"
+ },
+ {
+  "name": "Wix",
+  "about": "Create and manage Wix sites, stores and bookings.",
+  "category": "design",
+  "owner": "wix",
+  "url": "https://mcp.wix.com/mcp",
+  "repository": "wix/wix-mcp"
+ },
+ {
+  "name": "Netlify",
+  "about": "Create, deploy and manage Netlify projects.",
+  "category": "cloud",
+  "owner": "netlify",
+  "url": "https://netlify-mcp.netlify.app/mcp",
+  "repository": "netlify/netlify-mcp"
+ },
+ {
+  "name": "Neon",
+  "about": "Create Neon Postgres databases, branches and migrations, and query them.",
+  "category": "data",
+  "owner": "neondatabase",
+  "url": "https://mcp.neon.tech/mcp",
+  "repository": "neondatabase/mcp-server-neon"
+ },
+ {
+  "name": "Prisma Postgres",
+  "about": "Create and manage Prisma Postgres databases.",
+  "category": "data",
+  "owner": "prisma",
+  "url": "https://mcp.prisma.io/mcp"
+ },
+ {
+  "name": "Hugging Face",
+  "about": "Search models, datasets, Spaces and papers on Hugging Face.",
+  "category": "data",
+  "owner": "huggingface",
+  "url": "https://hf.co/mcp",
+  "repository": "huggingface/hf-mcp-server"
+ },
+ {
+  "name": "DeepWiki",
+  "about": "Ask questions about any public GitHub repository.",
+  "category": "development",
+  "owner": "CognitionAI",
+  "url": "https://mcp.deepwiki.com/mcp",
+  "repository": "CognitionAI/deepwiki"
+ },
+ {
+  "name": "Exa",
+  "about": "Search the web and read pages, made for models.",
+  "category": "writing",
+  "owner": "exa-labs",
+  "url": "https://mcp.exa.ai/mcp",
+  "repository": "exa-labs/exa-mcp-server"
+ },
+ {
+  "name": "Firecrawl",
+  "about": "Search, read and extract web pages, even large sites.",
+  "category": "writing",
+  "owner": "firecrawl",
+  "url": "https://mcp.firecrawl.dev/v2/mcp-oauth",
+  "repository": "firecrawl/firecrawl-mcp-server"
+ },
+ {
+  "name": "Semgrep",
+  "about": "Scan code for vulnerabilities with the rules of Semgrep.",
+  "category": "security",
+  "owner": "semgrep",
+  "url": "https://mcp.semgrep.ai/mcp",
+  "repository": "semgrep/mcp"
+ },
+ {
+  "name": "Atlassian",
+  "about": "Search and update Jira issues and Confluence pages.",
+  "category": "writing",
+  "owner": "atlassian",
+  "url": "https://mcp.atlassian.com/v1/mcp",
+  "repository": "atlassian/atlassian-mcp-server"
+ },
+ {
+  "name": "Intercom",
+  "about": "Search the conversations and contacts of Intercom.",
+  "category": "writing",
+  "owner": "intercom",
+  "url": "https://mcp.intercom.com/mcp"
+ },
+ {
+  "name": "monday.com",
+  "about": "Read and update the boards and items of monday.com.",
+  "category": "writing",
+  "owner": "mondaycom",
+  "url": "https://mcp.monday.com/mcp",
+  "repository": "mondaycom/mcp"
+ },
+ {
+  "name": "Todoist",
+  "about": "Add, find and complete Todoist tasks.",
+  "category": "writing",
+  "owner": "Doist",
+  "url": "https://ai.todoist.net/mcp",
+  "repository": "todoist/todoist-mcp"
+ },
+ {
+  "name": "PayPal",
+  "about": "Manage PayPal invoices, payments and disputes.",
+  "category": "data",
+  "owner": "paypal",
+  "url": "https://mcp.paypal.com/mcp",
+  "repository": "paypal/agent-toolkit"
+ },
+ {
+  "name": "Square",
+  "about": "Work with Square payments, orders and customers.",
+  "category": "data",
+  "owner": "square",
+  "url": "https://mcp.squareup.com/mcp",
+  "repository": "square/square-mcp-server"
+ },
+ {
+  "name": "Attio",
+  "about": "Search and update the records of the Attio CRM.",
+  "category": "data",
+  "owner": "attio",
+  "url": "https://mcp.attio.com/mcp"
+ },
+ {
+  "name": "Buildkite",
+  "about": "Look into Buildkite pipelines, builds and logs.",
+  "category": "cloud",
+  "owner": "buildkite",
+  "url": "https://mcp.buildkite.com/mcp",
+  "repository": "buildkite/buildkite-mcp-server"
+ },
+ {
+  "name": "Globalping",
+  "about": "Run pings, traceroutes and DNS lookups from anywhere in the world.",
+  "category": "testing",
+  "owner": "jsdelivr",
+  "url": "https://mcp.globalping.dev/mcp",
+  "repository": "jsdelivr/globalping-mcp-server"
+ },
+ {
+  "name": "Jam",
+  "about": "Read Jam bug reports with their video, console and network logs.",
+  "category": "testing",
+  "owner": "jamdotdev",
+  "url": "https://mcp.jam.dev/mcp"
+ },
+ {
+  "name": "Cloudinary",
+  "about": "Upload, find and transform images and videos on Cloudinary.",
+  "category": "design",
+  "owner": "cloudinary",
+  "url": "https://asset-management.mcp.cloudinary.com/mcp",
+  "repository": "cloudinary/mcp-servers"
+ },
+ {
+  "name": "Gamma",
+  "about": "Create presentations, documents and pages with Gamma.",
+  "category": "design",
+  "owner": "gamma-app",
+  "url": "https://mcp.gamma.app/mcp"
+ },
+ {
+  "name": "Granola",
+  "about": "Search the notes and transcripts of your Granola meetings.",
+  "category": "writing",
+  "owner": "",
+  "url": "https://mcp.granola.ai/mcp"
+ },
+ {
+  "name": "Fireflies",
+  "about": "Search the transcripts and summaries of your Fireflies meetings.",
+  "category": "writing",
+  "owner": "firefliesai",
+  "url": "https://api.fireflies.ai/mcp"
+ },
+ {
+  "name": "Calendly",
+  "about": "Manage Calendly events and availability.",
+  "category": "writing",
+  "owner": "calendly",
+  "url": "https://mcp.calendly.com"
+ },
+ {
+  "name": "Zoom",
+  "about": "Search Zoom meetings, summaries and recordings.",
+  "category": "writing",
+  "owner": "zoom",
+  "url": "https://mcp.zoom.us/mcp/zoom/streamable"
+ },
+ {
+  "name": "Port",
+  "about": "Query the software catalog of Port and act on it.",
+  "category": "cloud",
+  "owner": "port-labs",
+  "url": "https://mcp.port.io/v1",
+  "repository": "port-labs/port-mcp-server"
+ },
+ {
+  "name": "InstantDB",
+  "about": "Create and manage Instant applications and databases.",
+  "category": "data",
+  "owner": "instantdb",
+  "url": "https://mcp.instantdb.com/mcp",
+  "repository": "instantdb/instant"
+ },
+ {
+  "name": "Stack Overflow",
+  "about": "Search the questions and answers of Stack Overflow.",
+  "category": "development",
+  "owner": "StackExchange",
+  "url": "https://mcp.stackoverflow.com"
+ },
+ {
+  "name": "Astro Docs",
+  "about": "Search the current Astro documentation.",
+  "category": "development",
+  "owner": "withastro",
+  "url": "https://mcp.docs.astro.build/mcp",
+  "repository": "withastro/docs"
+ },
+ {
+  "name": "AWS Knowledge",
+  "about": "Search the AWS documentation, guides and announcements.",
+  "category": "cloud",
+  "owner": "awslabs",
+  "url": "https://knowledge-mcp.global.api.aws",
+  "repository": "awslabs/mcp"
+ },
+ {
+  "name": "Svelte",
+  "about": "Svelte and SvelteKit documentation, and checks for the code that is written.",
+  "category": "development",
+  "owner": "sveltejs",
+  "url": "https://mcp.svelte.dev/mcp",
+  "repository": "sveltejs/ai-tools"
+ },
+ {
+  "name": "Wolfram",
+  "about": "Compute, plot and look up facts with Wolfram.",
+  "category": "data",
+  "owner": "WolframResearch",
+  "url": "https://agenttools.wolfram.com/mcp"
+ },
+ {
+  "name": "OpenZeppelin Contracts",
+  "about": "Generate Solidity contracts from the audited OpenZeppelin library.",
+  "category": "security",
+  "owner": "OpenZeppelin",
+  "url": "https://mcp.openzeppelin.com/contracts/solidity/mcp"
+ },
+ {
+  "name": "Resemble AI",
+  "about": "Search the documentation of Resemble AI voices.",
+  "category": "writing",
+  "owner": "resemble-ai",
+  "url": "https://mcp.resemble.ai/mcp"
+ },
+ {
+  "name": "Postman",
+  "about": "Work with Postman collections, workspaces and APIs.",
+  "category": "testing",
+  "owner": "postmanlabs",
+  "url": "https://mcp.postman.com/mcp",
+  "repository": "postmanlabs/postman-mcp-server"
+ },
+ {
+  "name": "GitLab",
+  "about": "Read and create GitLab issues, merge requests and pipelines.",
+  "category": "development",
+  "owner": "gitlabhq",
+  "url": "https://gitlab.com/api/v4/mcp"
+ },
+ {
+  "name": "Railway",
+  "about": "Deploy and follow your Railway projects.",
+  "category": "cloud",
+  "owner": "railwayapp",
+  "url": "https://mcp.railway.com/",
+  "repository": "railwayapp/railway-mcp-server"
+ },
+ {
+  "name": "GitHub",
+  "about": "Read and create issues, pull requests and files, and follow workflows on GitHub.",
+  "category": "development",
+  "owner": "github",
+  "repository": "github/github-mcp-server",
+  "url": "https://api.githubcopilot.com/mcp/",
+  "needs": [
+   {
+    "name": "Authorization",
+    "about": "A personal access token of GitHub",
+    "secret": true,
+    "prefix": "Bearer "
+   }
+  ]
+ },
+ {
+  "name": "Playwright",
+  "about": "Drive a browser: open pages, click, fill forms and take captures.",
+  "category": "testing",
+  "owner": "microsoft",
+  "repository": "microsoft/playwright-mcp",
+  "npm": "@playwright/mcp"
+ },
+ {
+  "name": "Chrome DevTools",
+  "about": "Inspect a page in Chrome: network, console, performance and layout.",
+  "category": "testing",
+  "owner": "ChromeDevTools",
+  "repository": "ChromeDevTools/chrome-devtools-mcp",
+  "npm": "chrome-devtools-mcp"
+ },
+ {
+  "name": "Framelink for Figma",
+  "about": "Give the layout of Figma files to the model, so that it codes what was drawn.",
+  "category": "design",
+  "owner": "GLips",
+  "repository": "GLips/Figma-Context-MCP",
+  "npm": "figma-developer-mcp",
+  "arguments": [
+   "--stdio"
+  ],
+  "official": false,
+  "needs": [
+   {
+    "name": "FIGMA_API_KEY",
+    "about": "A personal access token of Figma",
+    "secret": true
+   }
+  ]
+ },
+ {
+  "name": "MongoDB",
+  "about": "Query MongoDB databases and manage Atlas clusters.",
+  "category": "data",
+  "owner": "mongodb-js",
+  "repository": "mongodb-js/mongodb-mcp-server",
+  "npm": "mongodb-mcp-server",
+  "needs": [
+   {
+    "name": "MDB_MCP_CONNECTION_STRING",
+    "about": "The connection string of your database",
+    "secret": true
+   }
+  ]
+ },
+ {
+  "name": "Azure",
+  "about": "Work with the services of Microsoft Azure through your Azure sign-in.",
+  "category": "cloud",
+  "owner": "microsoft",
+  "repository": "microsoft/mcp",
+  "npm": "@azure/mcp",
+  "arguments": [
+   "server",
+   "start"
+  ]
+ },
+ {
+  "name": "Sequential Thinking",
+  "about": "Help the model work through a hard problem step by step.",
+  "category": "development",
+  "owner": "modelcontextprotocol",
+  "repository": "modelcontextprotocol/servers",
+  "npm": "@modelcontextprotocol/server-sequential-thinking"
+ }
+]

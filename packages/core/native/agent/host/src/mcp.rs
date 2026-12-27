@@ -1132,35 +1132,42 @@ impl Offer {
     }
 }
 
+impl Servers {
+    /// What clients see of each.
+    pub fn shown(&self) -> Vec<Value> {
+        let servers = self.all().into_iter().map(|server| {
+            let mut title = None;
+            let status = match &server.state.borrow().phase {
+                Phase::Starting => json!({"status":"pending"}),
+                Phase::Connected(client) => {
+                    title = client.title.clone();
+                    json!({"status":"connected"})
+                }
+                Phase::Disabled => json!({"status":"disabled"}),
+                Phase::Login(error) => json!({"status":"needs_auth","error":error}),
+                Phase::Failed(error) => json!({"status":"failed","error":error}),
+            };
+            let mut item = json!({"name":server.name,"status":status});
+            if let Some(title) = title {
+                item["title"] = json!(title);
+            }
+            if let Some(login) = server.login() {
+                item["integrationID"] = json!(login.integration);
+            }
+            item
+        });
+        servers.collect()
+    }
+}
+
 async fn servers(host: &Shared, scope: &Scope) -> Result<Arc<Servers>, Failure> {
     scope.select(host).await?.mcp.clone().ok_or_else(invalid)
 }
 
 pub async fn list(Extract(host): Extract<Shared>, Query(scope): Query<Scope>) -> Reply {
     let host = scope.select(&host).await?;
-    let servers = host.mcp.as_ref().map(|servers| servers.all());
-    let servers = servers.iter().flatten().map(|server| {
-        let mut title = None;
-        let status = match &server.state.borrow().phase {
-            Phase::Starting => json!({"status":"pending"}),
-            Phase::Connected(client) => {
-                title = client.title.clone();
-                json!({"status":"connected"})
-            }
-            Phase::Disabled => json!({"status":"disabled"}),
-            Phase::Login(error) => json!({"status":"needs_auth","error":error}),
-            Phase::Failed(error) => json!({"status":"failed","error":error}),
-        };
-        let mut item = json!({"name":server.name,"status":status});
-        if let Some(title) = title {
-            item["title"] = json!(title);
-        }
-        if let Some(login) = server.login() {
-            item["integrationID"] = json!(login.integration);
-        }
-        item
-    });
-    let data = servers.collect::<Vec<_>>();
+    let servers = host.mcp.as_ref().map(|servers| servers.shown());
+    let data = servers.unwrap_or_default();
     Ok(Json(json!({"location":host.location(),"data":data})))
 }
 

@@ -741,7 +741,12 @@ pub fn view<H: SettingsHost + PopupHost + 'static>(s: &H, p: &Pal) -> El {
 /// A plugin's own page: its title, description, optional header actions, and body.
 fn plugin_page(s: &dyn SettingsHost, p: &Pal, id: &str) -> El {
     let (title, description, body, actions) = s.plugin_page_view(p, id).unwrap_or_else(|| (id.to_owned(), String::new(), el(), None));
-    page_with(p, &format!("settings-{}-page", id.rsplit('.').next().unwrap_or(id)), header_with(p, &title, &description, actions), body, true)
+    let wide = s.plugin_pages().into_iter().any(|page| page.wide && page.id == id);
+    let header = match actions {
+        Some(header) if wide => header,
+        actions => header_with(p, &title, &description, actions),
+    };
+    page_with(p, &format!("settings-{}-page", id.rsplit('.').next().unwrap_or(id)), header, body, !wide)
 }
 
 /// `row` with the settings search's highlight behind it once a result revealed `target`.

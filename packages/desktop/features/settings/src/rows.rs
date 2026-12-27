@@ -79,6 +79,17 @@ thread_local! {
     static ROWS_WRAP: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
     /// The screen is under 800 pt (`@container settings-screen (max-width: 799px)`).
     static COMPACT: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    /// What a wide page has, down to a multiple of 20 so a resize does not redraw it at each point.
+    static PAGE_WIDTH: std::cell::Cell<u16> = const { std::cell::Cell::new(0) };
+}
+
+pub fn note_page_width(width: f32) {
+    PAGE_WIDTH.set((width / 20.0) as u16 * 20);
+}
+
+/// The width of the wide page that shows, 0 for another.
+pub fn page_width() -> u16 {
+    PAGE_WIDTH.get()
 }
 
 /// Notes the page's width (`.settings-panel`'s, 0 at full size) for the rows this frame builds,

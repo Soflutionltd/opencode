@@ -1,4 +1,4 @@
-# OpenCode plugin API reference (contract 1.23)
+# OpenCode plugin API reference (contract 1.24)
 
 > Generated from crates/opencode-plugin-spec/contract.json by `cargo run -p opencode-plugin-spec -- --write`. Do not edit. For a walkthrough, read [Writing a plugin](writing-a-plugin.md).
 
@@ -6,7 +6,7 @@ Contents: [Versioning](#versioning) · [Modules and globals](#modules-and-global
 
 ## Versioning
 
-Contract versions are `MAJOR.MINOR`. This is contract `1.23`.
+Contract versions are `MAJOR.MINOR`. This is contract `1.24`.
 
 - A plugin names the contract it targets in plugin.toml: `contract = "1.0"`.
 - Minor versions (1.1, 1.2, …) only add: new optional properties on `ui.*` nodes and specs, new semantic tokens (each with a 1.0 fallback token), new services, methods, signals, contribution kinds and enum values. A plugin that targets 1.0 runs unchanged on every 1.x host.
@@ -4697,6 +4697,7 @@ What a settings page's render receives.
 | Field | Type | Description |
 |---|---|---|
 | `target` | `string \| undefined` | The entry id settings search is revealing. |
+| `width` | `number \| undefined` | The width a `wide` page has, in points, down to a multiple of 20. Since 1.24. |
 
 ### SettingsPageSpec
 
@@ -4710,6 +4711,7 @@ A settings page, or a section on a host page. Desktop's plugin API calls it `Set
 | `icon` | `IconName \| undefined` | Its navigation icon. |
 | `page` | `HostSettingsPage \| undefined` | Adds a section to this host page instead of a page of its own. |
 | `about` | `boolean \| undefined` | Lists the page in the About group, such as release notes. |
+| `wide` | `boolean \| undefined` | Gives the page the width of the window, without the list of pages. `renderActions` draws its whole header. It is not listed: open it with `Layout.OpenSettings`. Since 1.24. |
 | `entries` | `SettingEntry[] \| undefined` | Search entries. |
 | `render` | `(view: View, props: SettingsPageProps) => UiNode \| null \| undefined` | Draws the page or section. |
 | `renderActions` | `((view: View) => UiNode \| null \| undefined) \| undefined` | Draws controls at the end of the page's header, such as a link out. |

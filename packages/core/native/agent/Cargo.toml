@@ -1,5 +1,5 @@
 [workspace]
-members = ["engine", "runtime", "settings", "server", "host", "extension", "tools", "jsonc"]
+members = ["engine", "runtime", "settings", "server", "host", "extension", "tools", "jsonc", "library"]
 resolver = "3"
 
 [profile.release]

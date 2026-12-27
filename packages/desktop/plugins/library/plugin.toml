@@ -1,0 +1,7 @@
+#:schema ../plugin.schema.json
+id = "library"
+name = "Library"
+version = "1.0.0"
+contract = "1.24"
+description = "Skills and MCP servers to discover, read, install and turn off"
+entry = "init.js"

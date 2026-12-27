@@ -65,6 +65,22 @@ pub struct Skill {
     origin: Option<Arc<Served>>,
 }
 
+/// Where a skill comes from.
+pub enum Place {
+    Files,
+    Built,
+    Server,
+}
+
+/// What a skill file says of itself, without its instructions.
+pub fn look(path: &Folder) -> Option<Value> {
+    let info = fs::metadata(path).ok().filter(|own| own.len() <= LIMIT)?;
+    let text = info.is_file().then(|| fs::read_to_string(path).ok())??;
+    let mut info = parse(path, &text)?.describe();
+    info.as_object_mut()?.remove("content");
+    Some(info)
+}
+
 impl Skill {
     fn served(id: String, served: Arc<Served>) -> Self {
         Self {
@@ -99,7 +115,15 @@ impl Skill {
         Folder::new(file).parent()
     }
 
-    fn describe(&self) -> Value {
+    pub fn place(&self) -> Place {
+        match &self.origin {
+            Some(_) => Place::Server,
+            None if self.path.starts_with(SCHEME) => Place::Built,
+            None => Place::Files,
+        }
+    }
+
+    pub fn describe(&self) -> Value {
         let mut info = json!({"id":self.id,"name":self.name,"path":self.path,"content":self.body});
         if let Some(about) = &self.about {
             info["description"] = json!(about);

@@ -1937,6 +1937,7 @@ mod tests {
             timers: Default::default(),
             works: Default::default(),
             searches: Default::default(),
+            library: Default::default(),
             browsers: Default::default(),
             shells: Default::default(),
             snapshots: Default::default(),

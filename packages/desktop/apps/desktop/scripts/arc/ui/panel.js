@@ -141,7 +141,7 @@ function label(action) {
   return action
 }
 const pages = () => ({
-  extensions: "Extensions",
+  extensions: "McpHub",
   memory: t("Memory", "Mémoire"),
   rules: t("Rules", "Règles"),
 })

@@ -1,14 +1,14 @@
 {
-  "command": "Épingler une compétence à cette conversation",
-  "menu": "Épingler une compétence",
-  "about": "Une compétence épinglée est suivie dans toutes les réponses de cette conversation.",
-  "search": "Rechercher une compétence",
-  "none": "Il n’y a pas d’autre compétence à épingler",
-  "most": "Une conversation peut avoir {{count}} compétences épinglées au maximum",
-  "count": "{{count}} compétences épinglées",
-  "missing": "{{name}} (supprimée)",
+  "command": "Épingler un skill à cette conversation",
+  "menu": "Épingler un skill",
+  "about": "Un skill épinglé est suivi dans toutes les réponses de cette conversation.",
+  "search": "Rechercher un skill",
+  "none": "Il n’y a pas d’autre skill à épingler",
+  "most": "Une conversation peut avoir {{count}} skills épinglés au maximum",
+  "count": "{{count}} skills épinglés",
+  "missing": "{{name}} (supprimé)",
   "unpin": "Détacher",
   "unpinName": "Détacher {{name}}",
-  "more": "Épingler une autre compétence",
+  "more": "Épingler un autre skill",
   "failed": "La demande a échoué"
 }

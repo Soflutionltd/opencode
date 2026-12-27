@@ -2,6 +2,10 @@
 
 Release notes for OpenCode V2, newest first.
 
+## Soflution Desktop 0.0.135 (2026-12-27)
+
+- Extensions is now a library: skills ranked by GitHub stars and MCP servers to discover, read before adding, connect, turn off and remove, with suggestions for the open project. Its catalog is a file made once a day.
+
 ## Soflution Desktop 0.0.134 (2026-12-27)
 
 - A skill can be pinned to a conversation with /pin or the + menu: it is followed in every reply, summaries included. Clients can attach instructions to a conversation, and models used with the persistent effort are told to keep going.

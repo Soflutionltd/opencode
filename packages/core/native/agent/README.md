@@ -789,6 +789,43 @@ Compared with the main server, organization accounts, `config/project/<id>` and
 `websearch`, `warming` and the agent `summary` are accepted
 and have nothing to act on yet.
 
+### The library
+
+The library offers skills and MCP servers. `arccode-library` (`library/`, feature `make`) makes its
+catalog once a day from skills.sh, the plugin marketplace of Claude, the official MCP registry and the
+services of `known.json`, with the stars, the license and the last change of each GitHub repository:
+
+```sh
+cargo build --release -p arccode-library --features make
+GITHUB_TOKEN=… arccode-library <folder>
+```
+
+It writes `catalog.json.zst` (the lists), `files.json.zst` (the commit and the content identifiers of
+each file) and `state.json` (what the next run does not have to ask again). It stops without replacing
+them when a source gives far too little.
+
+The launch key `library` (`{}`) opens it; `{"port":…}` reads a port of this computer instead of GitHub,
+for fixtures. The copy lives in `<data>/library`, is asked about again after 12 hours, and leaves the
+memory after five idle minutes. Everything is under `/api/experimental/library`:
+
+| Route | Answer |
+| --- | --- |
+| `GET` | What fits the project, what rises, the best skills and the main services |
+| `GET /items` | A list: `kind`, `category`, `sort` (`stars`, `installs`, `rising`), `text`, `limit` |
+| `GET /item?kind=…&id=…` | One item with its files, its `SKILL.md` or its command, and its siblings |
+| `GET /installed` | The skills and servers in use, where they come from and their state |
+| `POST /installed` | Adds one of the library (`kind: "item"`), a folder with a `SKILL.md` or a server address |
+| `PATCH /installed` | Turns one on or off |
+| `DELETE /installed` | Removes one |
+
+What fits a project is found from its manifest files on this computer; none of it is sent. A refusal
+carries a `reason` the app has words for. Each file is checked against its content identifier before a
+skill is put in place, a skill the user changed needs `force`, and nothing updates by itself. Keys of a
+server are written to files only the user can read, and the configuration refers to them with
+`{file:…}`. The policies of the configuration are followed: what they deny is shown as blocked.
+
+Plugins are not installed yet: this service does not run external plugins.
+
 ### MCP servers
 
 With `tools: true`, `mcp` takes the `mcp` object of the main configuration,

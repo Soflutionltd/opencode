@@ -96,7 +96,7 @@ fn read(path: &Path) -> Option<String> {
     fits.then(|| fs::read_to_string(path).ok()).flatten()
 }
 
-fn own(launch: &Launch) -> Option<PathBuf> {
+pub fn own(launch: &Launch) -> Option<PathBuf> {
     let home = env::home_dir().filter(|home| home.is_absolute());
     launch
         .directory
@@ -182,14 +182,14 @@ pub struct Patch {
 }
 
 /// The text of a file, changed in place.
-struct Edited(String);
+pub struct Edited(String);
 
 impl Edited {
-    fn all(&self) -> Value {
+    pub fn all(&self) -> Value {
         serde_json::from_str(&strict(&self.0)).unwrap_or_default()
     }
 
-    fn has(&self, path: &[&str]) -> bool {
+    pub fn has(&self, path: &[&str]) -> bool {
         let all = self.all();
         let mut own = Some(&all);
         for name in path {
@@ -198,7 +198,7 @@ impl Edited {
         own.is_some()
     }
 
-    fn set(&mut self, path: &[&str], value: Option<&Value>) -> Result<(), String> {
+    pub fn set(&mut self, path: &[&str], value: Option<&Value>) -> Result<(), String> {
         if value.is_none() && !self.has(path) {
             return Ok(());
         }
@@ -209,7 +209,7 @@ impl Edited {
     }
 
     /// Removes a setting, then what held only it.
-    fn clear(&mut self, path: &[&str]) -> Result<(), String> {
+    pub fn clear(&mut self, path: &[&str]) -> Result<(), String> {
         self.set(path, None)?;
         for end in (1..path.len()).rev() {
             let all = self.all();
@@ -280,11 +280,29 @@ impl Edited {
     }
 }
 
-fn write(folder: &Path, patch: Patch) -> Result<(), String> {
-    let files = NAMES.map(|name| folder.join(name));
-    let known = files.iter().rev().find(|path| path.is_file());
-    let path = known.unwrap_or(&files[1]);
-    let text = match known {
+/// The file of a folder that settings are written in, when there is one.
+fn known(folder: &Path) -> Option<PathBuf> {
+    let mut files = NAMES.iter().rev().map(|name| folder.join(name));
+    files.find(|path| path.is_file())
+}
+
+/// What the file of a folder sets.
+pub fn written(folder: &Path) -> Value {
+    let text = known(folder).and_then(|path| read(&path));
+    text.map_or(Value::Null, |text| Edited(text).all())
+}
+
+/// One change at a time.
+pub static TURN: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+
+/// Changes the file of a folder in place, with what the user wrote around.
+pub fn edit(
+    folder: &Path,
+    change: impl FnOnce(&mut Edited) -> Result<(), String>,
+) -> Result<(), String> {
+    let known = known(folder);
+    let path = known.clone().unwrap_or_else(|| folder.join(NAMES[1]));
+    let text = match &known {
         Some(path) => read(path).ok_or("It cannot be read")?,
         None => "{}\n".into(),
     };
@@ -292,7 +310,7 @@ fn write(folder: &Path, patch: Patch) -> Result<(), String> {
         return Err(format!("{} has an error to fix first", path.display()));
     }
     let mut edited = Edited(text);
-    edited.apply(patch)?;
+    change(&mut edited)?;
     if !edited.0.ends_with('\n') {
         edited.0.push('\n');
     }
@@ -318,12 +336,12 @@ pub async fn update(
     State(host): State<Shared>,
     Json(patch): Json<Patch>,
 ) -> Result<StatusCode, super::super::Failure> {
-    static TURN: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
     let folder = launch(&host).as_ref().and_then(own).ok_or_else(invalid)?;
     // It is finished even when the client leaves.
     let work = async move {
         let _turn = TURN.lock().await;
-        let done = tokio::task::spawn_blocking(move || write(&folder, patch)).await;
+        let done = tokio::task::spawn_blocking(move || edit(&folder, |own| own.apply(patch)));
+        let done = done.await;
         done.map_err(|_| unavailable())?.map_err(|text| {
             let text = format!("The configuration was not changed: {text}");
             failure(StatusCode::BAD_REQUEST, "InvalidRequestError", &text)
@@ -338,7 +356,7 @@ pub async fn update(
 mod tests {
     use super::*;
 
-    fn edit(text: &str, patch: Value) -> String {
+    fn changed(text: &str, patch: Value) -> String {
         let mut edited = Edited(text.into());
         edited
             .apply(serde_json::from_value(patch).unwrap())
@@ -349,7 +367,7 @@ mod tests {
     #[test]
     fn settings_change_in_place() {
         let text = "{\n  // mine\n  \"shell\": \"zsh\",\n  \"model\": \"a/b\"\n}\n";
-        let done = edit(
+        let done = changed(
             text,
             json!({"shell":"bash","agents":{"explore":{"model":"c/d#high"}}}),
         );
@@ -359,13 +377,13 @@ mod tests {
         );
         let info = select(&done).unwrap();
         assert_eq!(info["agents"]["explore"]["model"], "c/d#high");
-        let done = edit(
+        let done = changed(
             &done,
             json!({"shell":null,"agents":{"explore":{"model":null}}}),
         );
         assert_eq!(select(&done), Some(json!({"model":"a/b"})));
         // What is not mentioned stays.
-        assert_eq!(edit(text, json!({"agents":{"explore":{}}})), text);
+        assert_eq!(changed(text, json!({"agents":{"explore":{}}})), text);
     }
 
     #[test]
@@ -374,11 +392,11 @@ mod tests {
         let info = select(text).unwrap();
         assert_eq!(info["agents"]["plan"]["model"], "a/b#low");
         assert_eq!(info["agents"]["title"]["model"], "s/m");
-        let done = edit(text, json!({"agents":{"plan":{"model":"c/d"}}}));
+        let done = changed(text, json!({"agents":{"plan":{"model":"c/d"}}}));
         let all = Edited(done).all();
         assert_eq!(all["agent"]["plan"], json!({"model":"c/d","prompt":"x"}));
         assert_eq!(all.get("agents"), None);
-        let done = edit(text, json!({"agents":{"title":{"model":null}}}));
+        let done = changed(text, json!({"agents":{"title":{"model":null}}}));
         assert_eq!(Edited(done).all()["agents"]["title"], json!({}));
     }
 

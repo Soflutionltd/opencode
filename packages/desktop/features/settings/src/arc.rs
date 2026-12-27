@@ -1,9 +1,13 @@
 //! Mac-only local settings. Remote servers keep their own native settings.
 use crate::host::SettingsHost;
+use crate::pages::{self, Page};
 use opencode_kit::servers::ServerKey;
 use opencode_ui::palette::Pal;
 use rune::{El, Tx, icon, row, text};
 use rune_theme_opencode::icons as ic;
+
+/// The page of skills and MCP servers, which a plugin draws.
+pub const LIBRARY: &str = "library.library";
 
 pub fn available(host: &dyn SettingsHost) -> bool {
     option_env!("OPENCODE_RUNE_BUNDLE_ID") == Some("com.soflution.opencode.live")
@@ -22,7 +26,8 @@ pub fn open(host: &mut dyn SettingsHost, page: &str, tx: &mut Tx) {
 pub(super) fn links<H: SettingsHost + 'static>(p: &Pal) -> El {
     let fr = opencode_i18n::locale().id() == "fr";
     let items = [
-        ("extensions", &ic::EXTENSIONS, "Extensions"),
+        (LIBRARY, &ic::EXTENSIONS, "Extensions"),
+        ("extensions", &ic::MCP, "McpHub"),
         ("memory", &ic::FOLDER, if fr { "Mémoire" } else { "Memory" }),
         ("rules", &ic::LOCK, if fr { "Règles" } else { "Rules" }),
     ];
@@ -31,6 +36,12 @@ pub(super) fn links<H: SettingsHost + 'static>(p: &Pal) -> El {
             .role("button").label(label).focusable(true).hover(p.layer1)
             .child(icon(glyph,16.0).color(p.icon_muted))
             .child(text(label).font(opencode_ui::style::UI).color(p.text).truncate())
-            .on_press(move |host: &mut H, tx: &mut Tx| open(host, key, tx))
+            .on_press(move |host: &mut H, tx: &mut Tx| {
+                if key == LIBRARY {
+                    pages::open_page(host, Page::Plugin(LIBRARY.to_owned()), tx);
+                } else {
+                    open(host, key, tx);
+                }
+            })
     }))
 }

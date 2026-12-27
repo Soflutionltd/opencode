@@ -1,4 +1,4 @@
-// OpenCode plugin contract 1.23: TypeScript ambient declarations for Psychoscript JS plugins.
+// OpenCode plugin contract 1.24: TypeScript ambient declarations for Psychoscript JS plugins.
 // Generated from crates/opencode-plugin-spec/contract.json by `cargo run -p opencode-plugin-spec -- --write`. Do not edit.
 // Type-check plugins with `tsc --noEmit -p plugins/tsconfig.json`.
 
@@ -9807,6 +9807,11 @@ interface SettingEntry {
 interface SettingsPageProps {
     /** The entry id settings search is revealing. */
     target?: string;
+    /**
+     * The width a `wide` page has, in points, down to a multiple of 20.
+     * @since 1.24
+     */
+    width?: number;
 }
 
 /** A settings page, or a section on a host page. Desktop's plugin API calls it `SettingsPage`. */
@@ -9823,6 +9828,11 @@ interface SettingsPageSpec {
     page?: HostSettingsPage;
     /** Lists the page in the About group, such as release notes. */
     about?: boolean;
+    /**
+     * Gives the page the width of the window, without the list of pages. `renderActions` draws its whole header. It is not listed: open it with `Layout.OpenSettings`.
+     * @since 1.24
+     */
+    wide?: boolean;
     /** Search entries. */
     entries?: SettingEntry[];
     /** Draws the page or section. */

@@ -78,7 +78,7 @@ pub(crate) fn groups_with(s: &dyn SettingsHost, plugin_pages: &[PluginPageMeta])
     server.extend([Page::Extensions, Page::Projects, Page::Worktrees, Page::Servers]);
     let mut plugins = Vec::new();
     let mut last = Vec::new();
-    for p in plugin_pages {
+    for p in plugin_pages.iter().filter(|p| !p.wide) {
         if p.in_about_group {
             last.push(Page::Plugin(p.id.clone()));
         } else if p.in_server_group {
@@ -183,6 +183,9 @@ pub fn view<H: SettingsHost + PopupHost + 'static>(s: &H, p: &Pal, size: (f32, f
     view_inner(s, s, p, size)
 }
 
+/// The most a wide page takes.
+const WIDE: f32 = 1120.0;
+
 #[inline(never)]
 fn view_inner(s: &dyn SettingsHost, ops: &dyn ShellViewOps, p: &Pal, (width, height): (f32, f32)) -> El {
     // `.settings-panel` (`padding-inline: 4px`) is the rows' container.
@@ -190,6 +193,9 @@ fn view_inner(s: &dyn SettingsHost, ops: &dyn ShellViewOps, p: &Pal, (width, hei
     crate::note_panel_width(if narrow { width - 8.0 } else { 0.0 }, s.narrow_sm());
     let frame = FrameData::default();
     let resolved = pages::resolved_page(s);
+    let wide = matches!(&resolved, Page::Plugin(id) if frame.plugin_pages(s).iter().any(|p| p.wide && p.id == *id));
+    let wide_inset = if narrow { 16.0 } else { 28.0 };
+    crate::note_page_width(if wide { (width - 2.0 * wide_inset).clamp(0.0, WIDE) } else { 0.0 });
     let content = ops.content_region(p, &resolved, &frame);
     // The whole screen scrolls with no bar, as Desktop hides it.
     let screen = |inner: El| {
@@ -210,6 +216,10 @@ fn view_inner(s: &dyn SettingsHost, ops: &dyn ShellViewOps, p: &Pal, (width, hei
     };
     let page_root = || ops.wire_key_preview(col().key("settings-page").w_full().grow(1.0).shrink().min_h(0.0));
 
+    if wide {
+        let page = col().key("settings-content").w_full().max_w(WIDE).child(content);
+        return page_root().child(screen(row().w_full().px(wide_inset).justify_center().child(page)));
+    }
     if narrow {
         // `--settings-mobile-inner-inset`: 8 in a narrow window, else 16 (`settings.css:33`).
         let inset = if s.narrow() { 8.0 } else { 16.0 };
@@ -297,7 +307,7 @@ fn content_region_inputs(s: &dyn SettingsHost, p: &Pal, page: &Page, frame: &Fra
     let mut h = DefaultHasher::new();
     (
         pages::pal_key(p),
-        (crate::rows_wrap(), crate::compact()),
+        (crate::rows_wrap(), crate::compact(), crate::page_width()),
         opencode_i18n::locale().id(),
         opencode_ui::scroller::device_scale().to_bits(),
         (opencode_ui::style::touch_controls(), opencode_ui::style::hover_none(), opencode_ui::style::settled_software()),
@@ -385,7 +395,7 @@ fn nav_region_inputs(s: &dyn SettingsHost, p: &Pal, width: f32, height: f32, fra
     let plugin_tabs = frame.plugin_pages(s);
     plugin_tabs.len().hash(&mut h);
     for meta in plugin_tabs {
-        (&meta.id, &meta.title, meta.in_about_group, meta.in_server_group).hash(&mut h);
+        (&meta.id, &meta.title, meta.in_about_group, meta.in_server_group, meta.wide).hash(&mut h);
         match &meta.icon {
             rune::IconSource::Static(ic) => (0u8, ic.name).hash(&mut h),
             rune::IconSource::Dynamic(ic) => (1u8, ic.view().to_bits(), ic.body()).hash(&mut h),
