@@ -17,7 +17,7 @@ use super::{header_with, page_with};
 use crate::host::SettingsHost;
 use crate::preferences::{self, ChoiceCurrent, ChoiceWrite, PreferenceKey, PreferencePage, PreferenceRow, RowDescription};
 use crate::types::{DockPlacement, TerminalMarkShell};
-use crate::{Choice as _, FollowUp, Settings, StartIn, TitlebarPosition, Worktree, change_settings, list, set_terminal_placement, setting, switch};
+use crate::{Choice as _, FollowUp, Settings, ArchiveAfter, StartIn, TitlebarPosition, Worktree, change_settings, list, set_terminal_placement, setting, switch};
 
 fn is_macos(_: &Settings, _: &dyn SettingsHost) -> bool {
     cfg!(target_os = "macos")
@@ -159,6 +159,9 @@ pub(crate) const MAIN_PREFERENCES: &[PreferenceRow] = &[
     gen_choice::<FollowUp>("settings-follow-up-behavior", "settings-follow-up-behavior-select", key!("settings.general.row.followUpBehavior.title"), RowDescription::Dynamic(follow_up_description), |s| s.follow_up.name(), |x, id| x.follow_up = FollowUp::parse(Some(id)))
         .keywords("queue steer follow up")
         .omit_search_description(),
+    gen_choice::<ArchiveAfter>("settings-archive-after", "settings-archive-after-select", key!("rune.settings.archiveAfter.title"), RowDescription::Static(key!("rune.settings.archiveAfter.description")), |s| s.archive_after.name(), |x, id| x.archive_after = ArchiveAfter::parse(Some(id)))
+        .keywords("archive tidy clean finished old conversations chats")
+        .visible(|_, _| opencode_i18n::ARCCODE),
     // Moved below Follow-up behavior (`packages/app/src/settings/general/general.tsx:327-337`, `opencode#67951`).
     gen_switch("settings-shared-side-panel", "shared-side-panel-switch", key!("settings.general.row.sharedSidePanel.title"), key!("settings.general.row.sharedSidePanel.description"), |s| s.shared_side_panel, |x, on| x.shared_side_panel = on)
         .keywords("right side panel review sidebar persist keep open sessions switch"),

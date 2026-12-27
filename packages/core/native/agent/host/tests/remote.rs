@@ -5844,3 +5844,45 @@ async fn work_of_another_checkout_comes_to_the_project_and_goes_back() {
     assert_eq!(read("a.txt").unwrap(), b"other\ntwo\nthree\n");
     assert!(read("new.bin").is_none());
 }
+
+#[tokio::test]
+async fn only_conversations_nobody_needs_are_named_as_finished() {
+    let set = scripted_project().await;
+    let server = Server::open(&set.home, &set.config);
+    for sid in ["ses_read", "ses_unread", "ses_planned", "ses_archived"] {
+        server.prompt(sid, "go").await;
+        server.settle(sid).await;
+    }
+    for sid in ["ses_read", "ses_planned", "ses_archived"] {
+        let (_, session) = server
+            .send("GET", &format!("session/{sid}"), json!({}))
+            .await;
+        let seen = json!({"idle":session["data"]["time"]["idle"]});
+        let (status, _) = server
+            .send("POST", &format!("session/{sid}/view"), seen)
+            .await;
+        assert!(status.is_success(), "{status}");
+    }
+    server
+        .send(
+            "POST",
+            "session/ses_planned/prompt",
+            json!({"text":"wait","resume":false}),
+        )
+        .await;
+    server
+        .send("PATCH", "session/ses_archived", json!({"archived":true}))
+        .await;
+    let late = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_millis()
+        + 60_000;
+    let named = async |before: u128| {
+        server
+            .get(&format!("experimental/session/finished?before={before}"))
+            .await
+    };
+    assert_eq!(named(late).await, json!(["ses_read"]));
+    assert_eq!(named(late - 3_600_000).await, json!([]));
+}

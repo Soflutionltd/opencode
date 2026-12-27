@@ -9,7 +9,8 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 /// The names of `opencode.goal`, as the main server spells them.
-const PREFIX: &str = "plugin:006f00700065006e0063006f00640065002e0067006f0061006c:session:";
+pub(super) const PREFIX: &str =
+    "plugin:006f00700065006e0063006f00640065002e0067006f0061006c:session:";
 /// The last message that set the goal or asked to go on. A reminder is neither.
 const MARK: &str = "SELECT max(seq) FROM session_message WHERE session_id=?1 AND type IN ('user','synthetic') AND json_extract(data,'$.metadata.goalID')=?2 AND coalesce(json_extract(data,'$.metadata.reminder'),0)=0";
 

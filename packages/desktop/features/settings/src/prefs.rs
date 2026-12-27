@@ -101,6 +101,22 @@ choice! {
     Worktree { Default => "default", "rune.settings.newSession.worktree.default", New => "new", "rune.settings.newSession.worktree.new", LastUsed => "last-used", "rune.settings.newSession.worktree.lastUsed" } default Default
 }
 
+choice! {
+    /// How long after its last use a read conversation is archived by itself (`archiveAfter`).
+    ArchiveAfter { Never => "never", "rune.settings.archiveAfter.never", Week => "7d", "rune.settings.archiveAfter.week", Fortnight => "14d", "rune.settings.archiveAfter.fortnight", Month => "30d", "rune.settings.archiveAfter.month" } default Never
+}
+
+impl ArchiveAfter {
+    pub fn days(self) -> Option<i64> {
+        match self {
+            Self::Never => None,
+            Self::Week => Some(7),
+            Self::Fortnight => Some(14),
+            Self::Month => Some(30),
+        }
+    }
+}
+
 impl Worktree {
     /// The setting this replaced (`workspaces.defaultDestination`): only an explicit New
     /// worktree carries over, since Last used was written for everyone as the old default.

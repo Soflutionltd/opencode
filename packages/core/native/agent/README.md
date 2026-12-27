@@ -520,6 +520,11 @@ asked is refused. It gets `state`, `now`, `runs` and `args`, and returns nothing
 at once, one never twice. A run that fails, or that the service stops, keeps nothing and is not counted. Automations
 started by MCP events are refused with a message.
 
+### Finished conversations
+
+`GET /api/experimental/session/finished?before=` names the conversations at rest and read since before that time, without a
+message waiting, an automation that is not over or a goal still to reach. Nothing is archived by the service itself.
+
 ### Deleting a conversation
 
 `DELETE /api/session/{id}` deletes a conversation and those it started. Their work is stopped first: runs, commands,

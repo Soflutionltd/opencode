@@ -38,7 +38,7 @@ pub use host::{
 };
 pub use jobs::{SettingsJob, SettingsReply, SettingsRequest, apply_reply, execute_request};
 pub use preferences::{PreferenceKey, PreferenceRow};
-pub use prefs::{BackgroundActivity, Choice, FileLinks, FollowUp, SOUNDS, Sounds, StartIn, TimelineWidth, TitlebarPosition, Worktree};
+pub use prefs::{ArchiveAfter, BackgroundActivity, Choice, FileLinks, FollowUp, SOUNDS, Sounds, StartIn, TimelineWidth, TitlebarPosition, Worktree};
 pub use types::{
     CODE_FONTS, DockPlacement, FONT_SIZE_DEFAULT, FONT_SIZE_MAX, FONT_SIZE_MIN, Font, NotifyKind, NotifyKinds, ReduceMotion, Renderer, RendererOverride, Scheme, ScreenReaderMode, TERMINAL_FONTS, TabLayout,
     TerminalMarkShell, TextRenderer, UI_FONTS, ZOOM_LEVELS, ZOOM_MAX, ZOOM_MIN, clamp_font_size, css_family, custom_name, font_index, matches_font_name, step_zoom,
@@ -142,6 +142,8 @@ pub struct Settings {
     pub start_in: StartIn,
     /// Which checkout of the current project a new session uses (`workspaces.worktree`).
     pub worktree: Worktree,
+    /// When a read conversation nobody uses is archived (Rune's own `archiveAfter`); never by default.
+    pub archive_after: ArchiveAfter,
     /// Where each project's last session started: "default" for main or a worktree directory.
     /// Older versions recorded only "workspace" for a worktree.
     pub last_used: BTreeMap<String, String>,
@@ -234,6 +236,7 @@ impl Default for Settings {
             language: None,
             start_in: StartIn::default(),
             worktree: Worktree::default(),
+            archive_after: ArchiveAfter::default(),
             last_used: BTreeMap::new(),
             follow_up: FollowUp::default(),
             pinch_zoom: false,
@@ -318,6 +321,7 @@ impl Settings {
         m.insert("terminalFontName".into(), json!(self.terminal_font_name));
         m.insert("fontSize".into(), json!(self.font_size.clamp(FONT_SIZE_MIN, FONT_SIZE_MAX)));
         m.insert("developer".into(), json!({ "rewind": self.record_glitches }));
+        m.insert("archiveAfter".into(), json!(self.archive_after.name()));
         m.insert("sharedSidePanel".into(), json!(self.shared_side_panel));
         m.insert("terminal".into(), json!({ "optionAsMeta": self.terminal_option_meta, "marks": self.terminal_marks, "leaderKey": self.terminal_leader_key }));
         m.insert("language".into(), json!(self.language));
@@ -396,6 +400,7 @@ impl Settings {
             terminal_marks: strings(&v["terminal"]["marks"]),
             terminal_leader_key: parse_leader_key(v["terminal"]["leaderKey"].as_str()),
             language: v["language"].as_str().filter(|l| opencode_i18n::locales().iter().any(|locale| locale.id() == *l)).map(str::to_owned),
+            archive_after: ArchiveAfter::parse(v["archiveAfter"].as_str()),
             start_in: StartIn::parse(v["workspaces"]["startIn"].as_str()),
             worktree: match v["workspaces"]["worktree"].as_str() {
                 Some(name) => Worktree::parse(Some(name)),

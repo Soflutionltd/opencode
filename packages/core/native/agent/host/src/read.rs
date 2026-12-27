@@ -140,6 +140,18 @@ enum Archived {
     False,
 }
 
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Finished {
+    before: i64,
+}
+
+/// The conversations that can be put away: a client leaves those it pinned or shows.
+pub async fn finished(State(host): State<Shared>, Query(query): Query<Finished>) -> Reply {
+    let found = host.read(move |db| db.finished(query.before).map_err(|_| unavailable()));
+    Ok(Json(json!({"data":found.await?})))
+}
+
 // The protocol encodes archived and a root parent as strings even inside a cursor.
 #[derive(Serialize, Deserialize)]
 pub struct List {

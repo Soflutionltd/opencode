@@ -2,6 +2,10 @@
 
 Release notes for OpenCode V2, newest first.
 
+## Soflution Desktop 0.0.132 (2026-12-27)
+
+- Finished chats can be archived by themselves after 7, 14 or 30 days. It is off by default.
+
 ## Soflution Desktop 0.0.131 (2026-12-27)
 
 - The work of a worktree can be brought to the project, and taken back. The /debug command finds the cause of a bug from temporary logs.

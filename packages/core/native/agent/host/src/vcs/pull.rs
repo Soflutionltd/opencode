@@ -220,6 +220,7 @@ pub async fn fix(
     let pull = read(&git).await.ok_or_else(gone)?;
     let number = &pull["number"];
     let mut text;
+    let mut cards = vec![];
     let said = match input.what {
         What::Checks => {
             let all = pull["checks"].as_array().into_iter().flatten();
@@ -234,6 +235,10 @@ pub async fn fix(
             );
             for (index, check) in failed.iter().enumerate() {
                 let (name, url) = (&check["name"], &check["url"]);
+                cards.push(
+                    json!({"type":"note","origin":"review","label":name,"subject":name,
+                    "comment":"This check failed.","href":url}),
+                );
                 let _ = write!(text, "\n- {name}: {url}");
                 if index < READ
                     && let Some(log) = log(&git, check).await
@@ -258,6 +263,10 @@ pub async fn fix(
                     "\n<comment file={} line={}>",
                     own["file"], own["line"]
                 );
+                let line = &own["line"];
+                let first = &own["said"][0]["text"];
+                cards.push(json!({"path":own["file"],"comment":first,"origin":"review",
+                    "selection":{"startLine":line,"endLine":line,"startChar":0,"endChar":0,"side":"additions"}}));
                 for own in own["said"].as_array().into_iter().flatten() {
                     let word = |name: &str| own[name].as_str().unwrap_or_default().to_owned();
                     let _ = write!(text, "\n{}: {}", word("author"), word("text"));
@@ -278,7 +287,7 @@ pub async fn fix(
             said
         }
     };
-    let payload = json!({"text":text,"metadata":{"displayText":said,"comments":[]}});
+    let payload = json!({"text":text,"metadata":{"displayText":said,"comments":cards}});
     let item = interactive::say(host, sid, payload).await?;
     Ok(Json(json!({"data":item})))
 }

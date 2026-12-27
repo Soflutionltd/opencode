@@ -29,6 +29,60 @@ pub(crate) fn set_archived(s: &mut App, server: &opencode_kit::servers::ServerKe
     }
 }
 
+/// Seconds between two looks for finished conversations, and before the first one.
+const TIDY_EVERY: f64 = 3600.0;
+const TIDY_FIRST: f64 = 90.0;
+
+thread_local! {
+    static TIDY_AT: std::cell::Cell<Option<f64>> = const { std::cell::Cell::new(None) };
+}
+
+/// Archives the conversations nobody uses any more, when the user chose after how long.
+fn tidy(s: &App, now: f64) {
+    let due = TIDY_AT.get().unwrap_or_else(|| {
+        TIDY_AT.set(Some(now + TIDY_FIRST));
+        now + TIDY_FIRST
+    });
+    if now < due {
+        return;
+    }
+    TIDY_AT.set(Some(now + TIDY_EVERY));
+    let Some(days) = rune::Tracked::untracked(&s.settings).archive_after.days() else { return };
+    if !s.can_write() {
+        return;
+    }
+    let server = crate::servers::runtime::active(s).clone();
+    s.job_async(move |srv| async move {
+        let wall = rune::time::SystemTime::now().duration_since(rune::time::UNIX_EPOCH);
+        let before = wall.map_or(0, |wall| wall.as_millis() as i64) - days * 86_400_000;
+        let path = format!("/api/experimental/session/finished?before={before}");
+        // A service that does not know them has none.
+        let found = srv.write("GET", &path, None).await.unwrap_or_default();
+        let found = found["data"].as_array().into_iter().flatten();
+        let ids = found.filter_map(|id| id.as_str().map(str::to_owned)).collect::<Vec<_>>();
+        Box::new(move |s: &mut App, tx: &mut Tx| put_away(s, &server, &ids, tx)) as crate::jobs::Apply
+    });
+}
+
+fn put_away(s: &mut App, server: &opencode_kit::servers::ServerKey, ids: &[String], tx: &mut Tx) {
+    if crate::servers::runtime::active(s) != server {
+        return;
+    }
+    for id in ids {
+        let own = |pin: &opencode_runtime::pins::PinRef| pin.server == *server && pin.session_id == *id;
+        let pinned = crate::tabs::pins::state(s).doc.items.iter().any(|item| match item {
+            opencode_runtime::pins::PinItem::Session(pin) => own(pin),
+            opencode_runtime::pins::PinItem::Group(group) => group.sessions.iter().any(own),
+        });
+        let open = s.tabs.iter().any(|tab| !tab.is_draft() && tab.server == *server && s.root_of(&tab.id) == id.as_str());
+        let marks = s.marks(id);
+        if pinned || open || marks.busy || marks.unread || marks.attention || s.session(id).is_none() {
+            continue;
+        }
+        set_archived(s, server, id, true, tx);
+    }
+}
+
 /// What UID to select when `uid` leaves the list: the next row at `<= depth`, else the one before.
 pub fn next_after_removal(view: &ListView, uid: &str) -> Option<String> {
     let idx = view.order.iter().position(|u| u == uid)?;
@@ -73,7 +127,8 @@ pub fn select_next_if_current(s: &mut App, uid: &str, tx: &mut Tx) {
 
 /// Periodic navigation housekeeping: places the open session (`Placed`) and resurfaces hidden
 /// sessions that replied or whose time ran out, their rows moving on the list's springs.
-pub fn poll(s: &mut App, _now: f64, tx: &mut Tx) -> bool {
+pub fn poll(s: &mut App, now: f64, tx: &mut Tx) -> bool {
+    tidy(s, now);
     // A held key stepping through the list places each session it opens at once, so rows don't
     // fade out from under the keyboard on every step (`OpenMode::RapidRepeat`).
     let placed = crate::session::meta::open::repeating(s) && super::place_open(s);

@@ -618,6 +618,26 @@ impl Store {
             .ok_or(rusqlite::Error::QueryReturnedNoRows)
     }
 
+    /// Conversations nobody needs any more: at rest and read since before `limit`, with nothing
+    /// planned, waiting or left to reach.
+    pub fn finished(&self, limit: i64) -> Result<Vec<String>> {
+        let goal = super::goals::PREFIX;
+        self.0
+            .prepare_cached(
+                "SELECT s.id FROM session_v2 s WHERE s.parent_id IS NULL AND s.time_archived IS NULL
+                AND s.time_idle IS NOT NULL AND coalesce(s.time_busy,0)<=s.time_idle AND coalesce(s.time_viewed,0)>=s.time_idle
+                AND max(s.time_updated,s.time_idle,coalesce(s.time_viewed,0))<?1
+                AND NOT EXISTS(SELECT 1 FROM session_v2 c WHERE c.parent_id=s.id AND max(c.time_updated,coalesce(c.time_busy,0))>=?1)
+                AND NOT EXISTS(SELECT 1 FROM session_inbox i WHERE i.session_id=s.id)
+                AND NOT EXISTS(SELECT 1 FROM automation a WHERE a.status<>'done'
+                    AND (a.session_id=s.id OR json_extract(a.action,'$.to.session')=s.id))
+                AND NOT EXISTS(SELECT 1 FROM kv k WHERE k.key=?2||s.id AND json_extract(k.value,'$.status')<>'complete')
+                ORDER BY s.time_updated LIMIT 500",
+            )?
+            .query_map(params![limit, goal], |row| row.get(0))?
+            .collect()
+    }
+
     pub fn edit_native(&mut self, sid: &str, patch: &Value) -> Result<Vec<(Recorded, Value)>> {
         let tx = self.0.transaction()?;
         let (archived, idle, viewed) = tx.query_row(

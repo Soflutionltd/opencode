@@ -575,6 +575,7 @@ fn router(host: Shared) -> Router {
                 get(read::sessions).post(interactive::create),
             )
             .route("/api/session/active", get(interactive::active))
+            .route("/api/experimental/session/finished", get(read::finished))
             .route(
                 "/api/session/{session}",
                 axum::routing::patch(edits::update).delete(operations::remove),
