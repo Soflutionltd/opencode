@@ -302,6 +302,15 @@ impl Git {
         })
     }
 
+    pub async fn named_commit(&self, name: &str) -> Option<String> {
+        self.commit(name).await
+    }
+
+    /// Whether a copy of the repository is kept elsewhere.
+    pub async fn hosted(&self) -> bool {
+        self.remote().await.is_some()
+    }
+
     async fn commit(&self, name: &str) -> Option<String> {
         let name = format!("{name}^{{commit}}");
         self.line(&["rev-parse", "--verify", "--end-of-options", &name])

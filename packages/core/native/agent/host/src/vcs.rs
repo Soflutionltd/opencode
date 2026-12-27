@@ -3,6 +3,7 @@
 pub mod blocks;
 pub mod git;
 pub mod patch;
+pub mod pull;
 
 use super::{
     Failure, Reply, Shared, failure, files,

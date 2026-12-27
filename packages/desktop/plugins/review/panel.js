@@ -7,6 +7,7 @@
 const ui = require("@opencode/ui");
 const kinds = require("./kinds");
 const check = require("./check");
+const pull = require("./pull");
 
 const panel = {};
 
@@ -739,6 +740,10 @@ panel.wide = function (env, view, props) {
     const hasRows = doc.Totals().files > 0;
     if (hasRows || !bar.opened) {
         main.push(toolbar(env, view, sid, doc, order, active, bar.opened, cur.treeVersion, bar.side, mainWidth));
+    }
+    const request = status === "no-vcs" ? null : pull.bar(env, sid, mainWidth);
+    if (request != null) {
+        main.push(request);
     }
     if (status === "loading" && order.length === 0) {
         main.push(loading(env));

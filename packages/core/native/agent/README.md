@@ -596,6 +596,14 @@ still holds what it was about. `DELETE` stops it and forgets it. `/review/fix` a
 all of them, and `DELETE /review/{remark}` dismisses one. `review.changed` is sent at each step. There are at most 60
 remarks; changes over 200 KB are named to the reviewer, which reads them itself.
 
+### The pull request of a branch
+
+`GET /api/experimental/vcs/pull` reads the pull request of the current branch with the user's own `gh`: its state, its
+checks, the discussions nobody resolved and whether it conflicts. It answers `null` on the default branch, without a
+remote, without `gh`, when `gh` is not signed in, and without a pull request. Nothing is written on GitHub.
+`POST /api/experimental/session/{session}/pull/fix` with `checks`, `remarks` or `conflict` sends the conversation a message
+about it, with the end of the logs of up to three failed GitHub Actions jobs. Only GitHub is supported.
+
 ### Names and usage
 
 With `tools: true`, a new conversation without a title gets one beside its first

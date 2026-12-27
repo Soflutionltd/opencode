@@ -1148,6 +1148,17 @@ async fn complete(
     Ok((offer, inventory))
 }
 
+/// Sends a message written for the user, at once.
+pub async fn say(host: Shared, sid: String, payload: Value) -> Result<Value, Failure> {
+    // Once an admission starts, losing the HTTP client must not lose the wake.
+    let work = tokio::spawn(async move {
+        let mid = id("msg").map_err(|_| unavailable())?;
+        let mut state = host.live()?.lock().await;
+        admit(&mut state, &host, sid, mid, payload, "steer".into()).await
+    });
+    work.await.map_err(|_| unavailable())?
+}
+
 /// The tools and the text a conversation is sent with, for a question beside it.
 pub async fn kit(
     host: &Shared,

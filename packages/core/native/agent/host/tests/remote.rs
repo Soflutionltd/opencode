@@ -5705,3 +5705,77 @@ async fn a_review_leaves_remarks_on_changed_lines_and_the_conversation_fixes_the
     server.send("DELETE", route, json!({})).await;
     assert!(state().await.is_null());
 }
+
+#[tokio::test]
+async fn the_pull_request_of_a_branch_is_followed_and_dealt_with() {
+    let set = scripted_project().await;
+    let (project, programs) = (&set.project, set.home.join(".local/bin"));
+    std::fs::create_dir_all(&programs).unwrap();
+    let check = |name: &str, ended: &str, at: &str, job: u32| {
+        json!({"name":name,"workflowName":"ci","status":"COMPLETED","conclusion":ended,"startedAt":at,
+            "detailsUrl":format!("https://github.com/me/it/actions/runs/1/job/{job}")})
+    };
+    let pull = json!({"number":7,"title":"Better","url":"https://github.com/me/it/pull/7","state":"OPEN",
+        "isDraft":false,"mergeable":"MERGEABLE","reviewDecision":"CHANGES_REQUESTED","headRefOid":"x","baseRefName":"main",
+        "statusCheckRollup":[check("lint","SUCCESS","1",1),check("test","SUCCESS","1",2),check("test","FAILURE","2",3),
+            {"context":"deploy","state":"PENDING","targetUrl":""}]});
+    let said = json!({"nodes":[{"author":{"login":"ann"},"body":"Why two?"}]});
+    let thread = |done: bool| json!({"isResolved":done,"isOutdated":false,"path":"a.txt","line":2,"comments":said});
+    let threads = json!({"data":{"repository":{"pullRequest":{"reviewThreads":{"nodes":[thread(true),thread(false)]}}}}});
+    let script = format!(
+        "#!/bin/sh\ncase \"$1 $2\" in\n'pr view') echo '{pull}';;\n'api graphql') echo '{threads}';;\n'run view') [ \"$4\" = 3 ] && printf 'test\\tRun\\tit broke\\n';;\nesac\n"
+    );
+    let program = programs.join("gh");
+    std::fs::write(&program, script).unwrap();
+    std::fs::set_permissions(
+        &program,
+        std::os::unix::fs::PermissionsExt::from_mode(0o700),
+    )
+    .unwrap();
+    git(project, &["init", "-q", "-b", "main"]);
+    git(project, &["commit", "-qm", "first", "--allow-empty"]);
+    let server = Server::open(&set.home, &set.config);
+    let state = async || server.get("experimental/vcs/pull").await;
+    git(project, &["switch", "-qc", "better"]);
+    assert!(state().await.is_null(), "nothing is asked without a remote");
+    git(
+        project,
+        &["remote", "add", "origin", "https://github.com/me/it.git"],
+    );
+    let found = state().await;
+    assert_eq!(
+        (&found["state"], &found["review"]),
+        (&json!("open"), &json!("changes"))
+    );
+    let checks = found["checks"].as_array().unwrap().iter();
+    let checks = checks.map(|own| format!("{}={}", own["name"], own["state"]).replace('"', ""));
+    assert_eq!(
+        checks.collect::<Vec<_>>(),
+        ["ci / test=failed", "deploy=running", "ci / lint=passed"]
+    );
+    assert_eq!(found["remarks"].as_array().unwrap().len(), 1);
+
+    server.prompt("ses_main", "go").await;
+    server.settle("ses_main").await;
+    let route = "session/ses_main/pull/fix";
+    let fix = async |what: &str| {
+        server
+            .send(
+                "POST",
+                &format!("experimental/{route}"),
+                json!({"what":what}),
+            )
+            .await
+            .0
+    };
+    assert_eq!(fix("conflict").await, StatusCode::CONFLICT);
+    assert_eq!(fix("checks").await, StatusCode::OK);
+    let messages = server.settle("ses_main").await.to_string();
+    assert!(
+        messages.contains("ci / test") && messages.contains("<log>\\nit broke\\n</log>"),
+        "{messages}"
+    );
+    assert_eq!(fix("remarks").await, StatusCode::OK);
+    let messages = server.settle("ses_main").await.to_string();
+    assert!(messages.contains("ann: Why two?"), "{messages}");
+}

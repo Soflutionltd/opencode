@@ -37,5 +37,22 @@
   "check.found.one": "{{count}} remark",
   "check.found.other": "{{count}} remarks",
   "check.runningFound.one": "Reviewing… {{count}} remark so far",
-  "check.runningFound.other": "Reviewing… {{count}} remarks so far"
+  "check.runningFound.other": "Reviewing… {{count}} remarks so far",
+  "pull.open": "Open pull request #{{number}} on GitHub",
+  "pull.draft": "Draft",
+  "pull.merged": "Merged",
+  "pull.closed": "Closed",
+  "pull.conflict": "Conflicts",
+  "pull.checksPassed": "Checks passed",
+  "pull.approved": "Approved",
+  "pull.changes": "Changes requested",
+  "pull.fixConflict": "Resolve conflicts",
+  "pull.fixChecks": "Fix failing checks",
+  "pull.failed": "Couldn't act on the pull request",
+  "pull.checksFailed.one": "{{count}} check failed",
+  "pull.checksFailed.other": "{{count}} checks failed",
+  "pull.checksRunning.one": "{{count}} running",
+  "pull.checksRunning.other": "{{count}} running",
+  "pull.fixRemarks.one": "Address {{count}} comment",
+  "pull.fixRemarks.other": "Address {{count}} comments"
 }

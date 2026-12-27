@@ -36,6 +36,11 @@ module.exports = plugin.defineWindow((ctx) => {
         Theme: ctx.GetService("Theme"),
         Server: ctx.GetService("Server"),
         Toast: ctx.GetService("Toast"),
+        Sessions,
+        System: ctx.GetService("System"),
+        // Fires when the pull request of the branch has to be read again.
+        pulled: ctx.CreateSignal(),
+        pullTimer: null,
         // Fires when a code review started, found something or ended.
         checked: ctx.CreateSignal(),
         menuTrigger: true,
@@ -56,6 +61,10 @@ module.exports = plugin.defineWindow((ctx) => {
         env.routedId = s != null ? s.id : null;
     });
 
+    // An answer may have pushed commits or opened a pull request.
+    env.Server.OnEvent("session.execution.succeeded").Connect(() => {
+        env.pulled.Fire();
+    });
     env.Server.OnEvent("review.changed").Connect(() => {
         env.checked.Fire();
     });
@@ -254,6 +263,10 @@ module.exports = plugin.defineWindow((ctx) => {
 
     // A changed source or file set redraws the tab's title and the menu's count.
     ctx.Disposing.Connect(() => {
+        if (env.pullTimer != null) {
+            task.cancel(env.pullTimer);
+            env.pullTimer = null;
+        }
         for (const doc of Object.values(env.docs)) {
             doc.Close();
         }

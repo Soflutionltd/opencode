@@ -2,6 +2,10 @@
 
 Release notes for OpenCode V2, newest first.
 
+## Soflution Desktop 0.0.130 (2026-12-27)
+
+- The review shows the pull request of the branch: its checks, review comments and conflicts, with buttons to have them dealt with.
+
 ## Soflution Desktop 0.0.129 (2026-12-27)
 
 - The assistant can review the uncommitted changes: its remarks show under the lines, with buttons to fix or dismiss each one.

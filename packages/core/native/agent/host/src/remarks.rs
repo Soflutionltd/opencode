@@ -293,20 +293,12 @@ pub async fn fix(
     let metadata = json!({"displayText":said,"comments":shown.collect::<Vec<_>>()});
     let payload = json!({"text":text,"metadata":metadata});
     let ids = chosen.into_iter().map(|own| own.id).collect::<Vec<_>>();
-    // Once an admission starts, losing the HTTP client must not lose the wake.
-    let work = tokio::spawn(async move {
-        let mid = id("msg").map_err(|_| unavailable())?;
-        let item = {
-            let mut state = host.live()?.lock().await;
-            interactive::admit(&mut state, &host, sid.clone(), mid, payload, "steer".into()).await?
-        };
-        change(&host, &sid, move |own| {
-            own.remarks.retain(|own| !ids.contains(&own.id))
-        })
-        .await?;
-        Ok(Json(json!({"data":item})))
-    });
-    work.await.map_err(|_| unavailable())?
+    let item = interactive::say(host.clone(), sid.clone(), payload).await?;
+    change(&host, &sid, move |own| {
+        own.remarks.retain(|own| !ids.contains(&own.id))
+    })
+    .await?;
+    Ok(Json(json!({"data":item})))
 }
 
 #[derive(Deserialize)]
