@@ -1,0 +1,22 @@
+{
+  "title": "Conversation",
+  "open": "Ouvrir à côté",
+  "command": "Ouvrir une conversation à côté de celle-ci",
+  "command.description": "Lire deux conversations et y répondre en même temps",
+  "search": "Rechercher une conversation",
+  "none": "Il n’y a pas d’autre conversation à ouvrir",
+  "missing": "Cette conversation ne peut pas être affichée. Elle a peut-être été supprimée.",
+  "failed": "La demande a échoué",
+  "toolFailed": "Échec",
+  "asks": "Demande à utiliser : {{action}}",
+  "allow": "Autoriser une fois",
+  "deny": "Refuser",
+  "question": "Elle attend ta réponse à une question.",
+  "answer": "Répondre",
+  "working": "En cours",
+  "stop": "Arrêter",
+  "stopped": "Arrêtée",
+  "full": "Ouvrir en grand",
+  "placeholder": "Écrire à cette conversation",
+  "send": "Envoyer"
+}

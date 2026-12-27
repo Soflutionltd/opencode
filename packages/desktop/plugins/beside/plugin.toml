@@ -1,0 +1,7 @@
+#:schema ../plugin.schema.json
+id = "beside"
+name = "Side by side"
+version = "1.0.0"
+contract = "1.22"
+description = "Another conversation beside the one on screen: read it live, answer it and stop it without leaving the first"
+entry = "init.js"

@@ -2,6 +2,10 @@
 
 Release notes for OpenCode V2, newest first.
 
+## Soflution Desktop 0.0.133 (2026-12-27)
+
+- Two conversations can be read side by side: right-click one and choose Open beside. It updates live, takes messages and permission answers, and can be stopped.
+
 ## Soflution Desktop 0.0.132 (2026-12-27)
 
 - Finished chats can be archived by themselves after 7, 14 or 30 days. It is off by default.

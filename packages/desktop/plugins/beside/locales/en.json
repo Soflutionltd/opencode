@@ -1,0 +1,22 @@
+{
+  "title": "Conversation",
+  "open": "Open beside",
+  "command": "Open a conversation beside this one",
+  "command.description": "Read and answer two conversations at once",
+  "search": "Search conversations",
+  "none": "There is no other conversation to open",
+  "missing": "This conversation can’t be shown. It may have been deleted.",
+  "failed": "Request failed",
+  "toolFailed": "Failed",
+  "asks": "Asks to use: {{action}}",
+  "allow": "Allow once",
+  "deny": "Deny",
+  "question": "It is waiting for your answer to a question.",
+  "answer": "Answer",
+  "working": "Working",
+  "stop": "Stop",
+  "stopped": "Stopped",
+  "full": "Open full size",
+  "placeholder": "Message this conversation",
+  "send": "Send"
+}
