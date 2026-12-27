@@ -20,5 +20,22 @@
   "load.timeout": "The server took too long to answer",
   "offline": "Can't reach this server",
   "settings.wrapLines.title": "Wrap lines",
-  "settings.wrapLines.description": "Wrap long lines in mobile diffs instead of scrolling horizontally"
+  "settings.wrapLines.description": "Wrap long lines in mobile diffs instead of scrolling horizontally",
+  "check.offer": "Have the assistant check your changes before you commit",
+  "check.start": "Review with AI",
+  "check.running": "Reviewing your changes…",
+  "check.stop": "Stop",
+  "check.unfinished": "The review stopped before the end",
+  "check.clean": "No problem to fix",
+  "check.again": "Review again",
+  "check.close": "Clear",
+  "check.fixAll": "Fix all",
+  "check.failed": "Couldn't update the code review",
+  "check.bug": "Bug",
+  "check.risk": "Risk",
+  "check.suggestion": "Suggestion",
+  "check.found.one": "{{count}} remark",
+  "check.found.other": "{{count}} remarks",
+  "check.runningFound.one": "Reviewing… {{count}} remark so far",
+  "check.runningFound.other": "Reviewing… {{count}} remarks so far"
 }

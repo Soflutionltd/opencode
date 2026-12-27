@@ -2,6 +2,10 @@
 
 Release notes for OpenCode V2, newest first.
 
+## Soflution Desktop 0.0.129 (2026-12-27)
+
+- The assistant can review the uncommitted changes: its remarks show under the lines, with buttons to fix or dismiss each one.
+
 ## Soflution Desktop 0.0.128 (2026-12-27)
 
 - Each change of a review can be undone or kept for the next commit. Messages with comments on lines or pages are sent again.

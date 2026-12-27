@@ -252,6 +252,14 @@ impl Agents {
                 ..Agent::new(super::titles::AGENT)
             },
             planner(),
+            Agent {
+                name: "Reviewer".into(),
+                system: Some(super::remarks::PROMPT.into()),
+                only: Some(&["read", "grep", "glob", super::remarks::NAME]),
+                mode: Mode::Subagent,
+                hidden: true,
+                ..Agent::new(super::remarks::AGENT)
+            },
         ];
         for (id, entry) in entries {
             if INTERNAL.contains(&id.as_str()) {
@@ -459,7 +467,7 @@ fn fresh() -> Result<String, Failure> {
     id("ses").map_err(|_| unavailable())
 }
 
-async fn begin(host: &Shared, child: String, payload: Value) -> Result<(), Failure> {
+pub async fn begin(host: &Shared, child: String, payload: Value) -> Result<(), Failure> {
     let mut state = host.live()?.lock().await;
     let mid = id("msg").map_err(|_| unavailable())?;
     interactive::admit(&mut state, host, child, mid, payload, "steer".into()).await?;
@@ -575,6 +583,10 @@ pub async fn report(
     text: &str,
 ) -> Result<Option<Report>, Failure> {
     if sid.starts_with(super::automations::CHILD) {
+        return Ok(None);
+    }
+    if sid.starts_with(super::remarks::CHILD) {
+        super::remarks::ended(host, sid).await?;
         return Ok(None);
     }
     let owner = sid.to_owned();

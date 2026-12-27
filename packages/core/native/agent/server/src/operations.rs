@@ -3,7 +3,7 @@
 use super::{
     Store, attached, claude,
     conversation::{Recorded, event, event_as, id, message, now},
-    goals, instructions,
+    goals, instructions, remarks,
 };
 use rusqlite::{Connection, OptionalExtension, Result, params};
 use serde_json::{Value, json};
@@ -114,6 +114,7 @@ impl Store {
             tx.execute("DELETE FROM event_sequence WHERE aggregate_id=?", [&kin.id])?;
             claude::forget(&tx, &kin.id)?;
             goals::forget(&tx, &kin.id)?;
+            remarks::forget(&tx, &kin.id)?;
         }
         tx.commit()?;
         attached::discard(self.1.as_deref(), &unused);

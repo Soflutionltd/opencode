@@ -1721,7 +1721,8 @@ async fn configuration_files_set_agents_rules_servers_and_instructions() {
             "explore",
             "compaction",
             "title",
-            "plan"
+            "plan",
+            "arccode-review"
         ]
     );
     assert_eq!(agents[0]["steps"], 2);
@@ -5598,4 +5599,109 @@ async fn one_change_of_a_file_is_undone_brought_back_or_kept_for_the_next_commit
     assert_eq!(kept().await.len(), 3);
     let (status, _) = order("undo", "../other", json!([1, 1, 1, 1])).await;
     assert_eq!(status, StatusCode::BAD_REQUEST);
+}
+
+#[tokio::test]
+async fn a_review_leaves_remarks_on_changed_lines_and_the_conversation_fixes_them() {
+    let set = scripted_project().await;
+    let (project, server) = (&set.project, Server::open(&set.home, &set.config));
+    let route = "experimental/session/ses_main/review";
+    git(project, &["init", "-q", "-b", "main"]);
+    std::fs::write(project.join("a.txt"), "one\ntwo\n").unwrap();
+    git(project, &["add", "-A"]);
+    git(project, &["commit", "-qm", "first"]);
+    server.prompt("ses_main", "please count").await;
+    server.settle("ses_main").await;
+    let state = async || server.send("GET", route, json!({})).await.1["data"].clone();
+    assert!(state().await.is_null());
+    let (status, _) = server.send("POST", route, json!({})).await;
+    assert_eq!(status, StatusCode::CONFLICT);
+
+    std::fs::write(project.join("a.txt"), "one\n2\nthree\n").unwrap();
+    let remark = |file: &str, line: u32| {
+        let input = json!({"file":file,"line":line,"kind":"bug","text":format!("Wrong {line}")});
+        ("remark", input)
+    };
+    set.log.lock().unwrap().clear();
+    set.run(vec![
+        remark("a.txt", 2),
+        remark("b.txt", 1),
+        remark("a.txt", 3),
+    ]);
+    let (status, started) = server.send("POST", route, json!({})).await;
+    assert_eq!(status, StatusCode::OK, "{started}");
+    let child = started["data"]["session"].as_str().unwrap().to_owned();
+    let messages = server.settle(&child).await;
+    let given = messages[0]["text"].as_str().unwrap();
+    assert!(given.contains("please count"), "{given}");
+    assert!(
+        given.contains("    1   one\n      - two\n    2 + 2\n    3 + three"),
+        "{given}"
+    );
+    assert_eq!(result(&messages[1]), "Noted.");
+    let refused = messages[2]["content"][0]["state"].to_string();
+    assert!(refused.contains("b.txt is not a changed file"), "{refused}");
+    // It has what it needs to look, and nothing to change files with.
+    let offered = set.log.lock().unwrap()[0]["tools"].clone();
+    let offered = offered.as_array().unwrap().iter();
+    let mut names = offered
+        .map(|own| own["name"].as_str().unwrap().to_owned())
+        .collect::<Vec<_>>();
+    names.sort();
+    assert_eq!(names, ["glob", "grep", "read", "remark"]);
+
+    let found = state().await;
+    assert_eq!(
+        (&found["running"], &found["outcome"]),
+        (&json!(false), &json!("succeeded"))
+    );
+    let lines = found["remarks"].as_array().unwrap().iter();
+    assert_eq!(
+        lines.map(|own| own["line"].clone()).collect::<Vec<_>>(),
+        [2, 3]
+    );
+    // The conversation was not told, and does not see the tool.
+    let before = server.settle("ses_main").await;
+    assert_eq!(before.as_array().unwrap().len(), 3);
+
+    // A remark follows its line.
+    std::fs::write(project.join("a.txt"), "zero\none\n2\nthree\n").unwrap();
+    let moved = state().await["remarks"].clone();
+    let moved = moved.as_array().unwrap().iter();
+    assert_eq!(
+        moved.map(|own| own["line"].clone()).collect::<Vec<_>>(),
+        [3, 4]
+    );
+
+    let wish = json!({"id":found["remarks"][0]["id"]});
+    let (status, _) = server
+        .send("POST", &format!("{route}/fix"), wish.clone())
+        .await;
+    assert_eq!(status, StatusCode::OK);
+    let messages = server.settle("ses_main").await;
+    assert!(
+        messages[3]["text"]
+            .as_str()
+            .unwrap()
+            .ends_with("- `a.txt`, line 3 (bug): Wrong 2")
+    );
+    assert_eq!(
+        messages[3]["metadata"]["comments"][0]["selection"]["startLine"],
+        3
+    );
+    let sent = set.log.lock().unwrap().last().unwrap()["tools"].to_string();
+    assert!(!sent.contains("remark"));
+    let (status, _) = server.send("POST", &format!("{route}/fix"), wish).await;
+    assert_eq!(status, StatusCode::CONFLICT);
+    let left = state().await["remarks"][0]["id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let (status, _) = server
+        .send("DELETE", &format!("{route}/{left}"), json!({}))
+        .await;
+    assert_eq!(status, StatusCode::NO_CONTENT);
+    assert_eq!(state().await["remarks"], json!([]));
+    server.send("DELETE", route, json!({})).await;
+    assert!(state().await.is_null());
 }

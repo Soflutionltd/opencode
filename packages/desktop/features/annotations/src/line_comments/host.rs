@@ -122,7 +122,12 @@ impl<H: LineCommentsHost + 'static> LineNotes<H> for Notes {
     }
 
     fn version(&self, s: &H, path: &str) -> u64 {
-        version_impl(self, s, path)
+        if self.surface == Surface::Files {
+            return version_impl(self, s, path);
+        }
+        let mut h = std::hash::DefaultHasher::new();
+        (version_impl(self, s, path), s.remarks_version(&self.spot(s, path))).hash(&mut h);
+        h.finish()
     }
 
     fn commented(&self, s: &H, path: &str, side: Side, line: u32) -> bool {
@@ -130,10 +135,13 @@ impl<H: LineCommentsHost + 'static> LineNotes<H> for Notes {
     }
 
     fn commented_lines(&self, s: &H, path: &str) -> Vec<(Side, u32)> {
-        s.line_comments()
-            .session_matching(&self.server, &self.session, |a, b| s.same_peer_key(a, b))
-            .map(|c| c.on_file(path).map(|it| (it.selection.anchor_side(), it.selection.anchor_line())).collect())
-            .unwrap_or_default()
+        let session = s.line_comments().session_matching(&self.server, &self.session, |a, b| s.same_peer_key(a, b));
+        let own = session.into_iter().flat_map(|c| c.on_file(path)).map(|it| (it.selection.anchor_side(), it.selection.anchor_line()));
+        let mut lines: Vec<(Side, u32)> = own.collect();
+        if self.surface != Surface::Files {
+            lines.extend(s.remark_lines(&self.spot(s, path)).into_iter().map(|line| (Side::New, line)));
+        }
+        lines
     }
 
     fn saved_comments_version(&self, s: &H, path: &str) -> u64 {
@@ -143,15 +151,24 @@ impl<H: LineCommentsHost + 'static> LineNotes<H> for Notes {
                 (c.selection.anchor_side(), c.selection.anchor_line()).hash(&mut h);
             }
         }
+        if self.surface != Surface::Files {
+            s.remarks_version(&self.spot(s, path)).hash(&mut h);
+        }
         h.finish()
     }
 
     fn annotations(&self, s: &H, p: &Pal, path: &str, side: Side, line: u32) -> Vec<El> {
-        super::view::annotations::<H>(s, p, &self.spot(s, path), side, line)
+        let spot = self.spot(s, path);
+        let mut shown = super::view::annotations::<H>(s, p, &spot, side, line);
+        if side == Side::New && self.surface != Surface::Files {
+            shown.extend(s.remark_cards(p, &spot, line));
+        }
+        shown
     }
 
     fn has_annotations(&self, s: &H, _p: &Pal, path: &str, side: Side, line: u32) -> bool {
-        s.line_comments().session_matching(&self.server, &self.session, |a, b| s.same_peer_key(a, b)).is_some_and(|c| {
+        let remarked = || self.surface != Surface::Files && side == Side::New && s.remark_lines(&self.spot(s, path)).contains(&line);
+        remarked() || s.line_comments().session_matching(&self.server, &self.session, |a, b| s.same_peer_key(a, b)).is_some_and(|c| {
             c.on_file(path).any(|it| it.selection.anchor_side() == side && it.selection.anchor_line() == line)
                 || c.mode(self.surface, path).draft_range().is_some_and(|r| r.anchor_side() == side && r.anchor_line() == line)
         })
@@ -185,7 +202,8 @@ impl<H: LineCommentsHost + 'static> LineNotes<H> for Notes {
     }
 
     fn pose_quiet(&self, s: &H, path: &str) -> bool {
-        pose_quiet_matching(s.line_comments(), &self.server, &self.session, self.surface, path, |a, b| s.same_peer_key(a, b))
+        (self.surface == Surface::Files || s.remark_lines(&self.spot(s, path)).is_empty())
+            && pose_quiet_matching(s.line_comments(), &self.server, &self.session, self.surface, path, |a, b| s.same_peer_key(a, b))
     }
 }
 

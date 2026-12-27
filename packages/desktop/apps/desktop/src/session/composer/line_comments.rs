@@ -329,6 +329,24 @@ impl LineCommentsHost for App {
         crate::review::changes::actions(self, p, &spot.session, &spot.path, block)
     }
 
+    fn remark_cards(&self, p: &opencode_ui::palette::Pal, spot: &Spot, line: u32) -> Vec<El> {
+        if !self.is_active_comment_server(&spot.server) {
+            return Vec::new();
+        }
+        crate::review::remarks::cards(self, p, &spot.session, &spot.path, line)
+    }
+
+    fn remark_lines(&self, spot: &Spot) -> Vec<u32> {
+        crate::review::remarks::on(self, &spot.session, &spot.path).map(|own| own.line).collect()
+    }
+
+    fn remarks_version(&self, spot: &Spot) -> u64 {
+        use std::hash::{Hash, Hasher};
+        let mut h = std::hash::DefaultHasher::new();
+        crate::review::remarks::on(self, &spot.session, &spot.path).for_each(|own| own.hash(&mut h));
+        h.finish()
+    }
+
     fn wrap_comment_menu_button(
         &self,
         trigger: El,

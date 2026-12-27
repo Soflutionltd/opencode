@@ -168,6 +168,24 @@ pub trait LineCommentsHost: QuoteHost + opencode_kernel::AppEnv {
         None
     }
 
+    /// What a code review says under line `line` of `spot`, as it is now.
+    fn remark_cards(&self, p: &opencode_ui::palette::Pal, spot: &Spot, line: u32) -> Vec<El> {
+        let _ = (p, spot, line);
+        Vec::new()
+    }
+
+    /// The lines of `spot` with such remarks.
+    fn remark_lines(&self, spot: &Spot) -> Vec<u32> {
+        let _ = spot;
+        Vec::new()
+    }
+
+    /// Changes with the remarks of `spot`.
+    fn remarks_version(&self, spot: &Spot) -> u64 {
+        let _ = spot;
+        0
+    }
+
     /// Whether persistent storage is initialized and ready for loading/saving comments.
     fn storage_ready(&self) -> bool {
         false

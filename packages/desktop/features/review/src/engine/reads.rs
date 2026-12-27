@@ -227,6 +227,9 @@ fn ensure_session_with_scope(host: &mut dyn ReviewHost, session_id: &str, scope:
         }
     };
     host.trace_review_asked(session_id, rev);
+    if scope == ReviewFetchScope::Full {
+        crate::remarks::read(host, session_id);
+    }
     host.review_mut().diff_fetch.request(spec, move |spec| async move {
         match scope {
             ReviewFetchScope::SummaryOnly => fetch_live_summary_only(&srv, spec).await,

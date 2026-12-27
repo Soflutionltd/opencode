@@ -55,6 +55,7 @@ mod quota;
 mod reach;
 mod read;
 mod recall;
+mod remarks;
 mod remote;
 mod revert;
 mod service;
@@ -572,6 +573,20 @@ fn router(host: Shared) -> Router {
             .route("/api/session/{session}/view", post(edits::view))
             .route("/api/session/{session}/agent", post(agents::change))
             .route("/api/session/{session}/model", post(agents::change_model))
+            .route(
+                "/api/experimental/session/{session}/review",
+                get(remarks::state)
+                    .post(remarks::start)
+                    .delete(remarks::clear),
+            )
+            .route(
+                "/api/experimental/session/{session}/review/fix",
+                post(remarks::fix),
+            )
+            .route(
+                "/api/experimental/session/{session}/review/{remark}",
+                axum::routing::delete(remarks::dismiss),
+            )
             .route(
                 "/api/session/{session}/prompt",
                 post(interactive::prompt).layer(DefaultBodyLimit::max(attach::BODY)),

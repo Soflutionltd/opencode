@@ -34,6 +34,10 @@ module.exports = plugin.defineWindow((ctx) => {
         Layout,
         Menu: ctx.GetService("Menu"),
         Theme: ctx.GetService("Theme"),
+        Server: ctx.GetService("Server"),
+        Toast: ctx.GetService("Toast"),
+        // Fires when a code review started, found something or ended.
+        checked: ctx.CreateSignal(),
         menuTrigger: true,
         routedId: initialRouted != null ? initialRouted.id : null,
         docs: {},
@@ -50,6 +54,10 @@ module.exports = plugin.defineWindow((ctx) => {
     // `panel.doc` so per-session renders never acquire an unintended `Dep::Routed` subscription.
     Sessions.RoutedChanged.Connect((s) => {
         env.routedId = s != null ? s.id : null;
+    });
+
+    env.Server.OnEvent("review.changed").Connect(() => {
+        env.checked.Fire();
     });
 
     env.Diff.SetMode(env.style.Get().diffStyle);

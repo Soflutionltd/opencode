@@ -1206,6 +1206,9 @@ async fn run(
         tools.definitions.extend(basics(host, &selected).await?);
     }
     let agent = host.setup.agents.find(&step.agent).ok_or_else(invalid)?;
+    if builtin.is_some() && agent.id == super::remarks::AGENT {
+        tools.definitions.push(super::remarks::definition());
+    }
     let prompt = builtin.map(|_| told(&selected, &agent, &tools.definitions));
     let limit = if builtin.is_some() {
         STEPS
@@ -1766,6 +1769,9 @@ pub async fn perform(
         }
         if call.name == super::question::NAME {
             return super::question::execute(host, sid, mid, call).await;
+        }
+        if call.name == super::remarks::NAME && agent == super::remarks::AGENT {
+            return super::remarks::execute(host, sid, call).await;
         }
         if call.name == super::websearch::NAME && kit.wanted(&call.name).is_some() {
             return super::websearch::execute(host, sid, mid, call).await;

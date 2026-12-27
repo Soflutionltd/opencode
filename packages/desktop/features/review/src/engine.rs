@@ -37,6 +37,11 @@ pub async fn execute_job(server: &Server, job: ReviewJob) -> ReviewReply {
             let result = server.write("POST", &path, Some(order.clone())).await;
             ReviewReply::Changed { session_id, directory, order, result }
         }
+        ReviewJob::Remarks { session_id, order } => {
+            let asked = order.is_some();
+            let result = crate::remarks::run(server, &session_id, order).await;
+            ReviewReply::Remarks { session_id, asked, result }
+        }
         ReviewJob::ReadFolder { session_id, server_base, path, mode, generation, url } => {
             // Matches `REVIEW_DIFF_TIMEOUT_MS = 30_000` (`packages/gui-plugins/src/review/model.ts`).
             let server_base = if server_base.is_empty() { server.base.clone() } else { server_base };
@@ -54,6 +59,10 @@ pub fn apply_reply(host: &mut dyn ReviewHost, reply: ReviewReply, tx: &mut Tx) {
     match reply {
         ReviewReply::Changed { session_id, directory, order, result } => {
             crate::changes::done(host, session_id, directory, &order, result);
+        }
+        ReviewReply::Remarks { session_id, asked, result } => {
+            tx.instant();
+            crate::remarks::landed(host, session_id, asked, result);
         }
         ReviewReply::FolderLoaded { session_id, server_base, path, mode, generation, result } => {
             folders::apply_loaded(host, &session_id, &server_base, &path, mode, generation, result, tx);
@@ -278,6 +287,12 @@ pub fn show(host: &mut dyn ReviewHost, sid: &str, tx: &mut Tx) {
 /// refresh when a Review diff surface is visible, or an immediate lightweight summary refresh on
 /// step/execution/revert events while the side pane or a Review surface is shown.
 pub fn note_event(host: &mut dyn ReviewHost, ty: &str, data: &Value) -> bool {
+    if ty == "review.changed" {
+        if let Some(sid) = data["sessionID"].as_str() {
+            crate::remarks::read(host, sid);
+        }
+        return false;
+    }
     if !matches!(ty, "filesystem.changed" | "session.execution.succeeded" | "session.step.ended" | "session.revert.committed") {
         return false;
     }

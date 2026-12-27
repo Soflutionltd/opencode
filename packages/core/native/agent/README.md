@@ -587,6 +587,15 @@ as a comparison without context gives them. `undo` puts the committed lines back
 bring them back, while the file is as it left it. `keep` adds the change to Git's index and `release` takes it out; the
 `working` comparison lists them as `kept`. Lines that are no longer there are refused, never guessed.
 
+### Review of the changes
+
+`POST /api/experimental/session/{session}/review` starts a session of its own, `ses_rev_*`, whose agent
+`arccode-review` reads the uncommitted changes with `read`, `grep` and `glob` and leaves remarks with `remark`. It uses the
+model of the conversation and does not write in it. `GET` answers with its state and its remarks, each on the line that
+still holds what it was about. `DELETE` stops it and forgets it. `/review/fix` asks the conversation to fix one remark, or
+all of them, and `DELETE /review/{remark}` dismisses one. `review.changed` is sent at each step. There are at most 60
+remarks; changes over 200 KB are named to the reviewer, which reads them itself.
+
 ### Names and usage
 
 With `tools: true`, a new conversation without a title gets one beside its first

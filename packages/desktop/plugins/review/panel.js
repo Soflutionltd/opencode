@@ -6,6 +6,7 @@
 
 const ui = require("@opencode/ui");
 const kinds = require("./kinds");
+const check = require("./check");
 
 const panel = {};
 
@@ -748,6 +749,10 @@ panel.wide = function (env, view, props) {
     } else if (!hasRows) {
         main.push(emptyChanges(env));
     } else {
+        const bar = check.bar(env, sid, doc, mainWidth, (path) => panel.focus(env, sid, path));
+        if (bar != null) {
+            main.push(bar);
+        }
         const diffProps = {
             diff: doc,
             mode: env.style.Get().diffStyle,

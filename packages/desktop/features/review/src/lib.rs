@@ -32,6 +32,7 @@ use rune_kit::diff::{DiffMode, FileDiff};
 use serde_json::Value;
 
 pub mod changes;
+pub mod remarks;
 
 pub use engine::{
     apply_reply, ensure_session, ensure_session_summary, execute_job, flush_deferred_pane_widths,
@@ -288,6 +289,8 @@ pub(crate) struct FetchedFileText {
 
 pub struct ReviewPane {
     pub sessions: HashMap<String, SessionReview>,
+    /// What the code review of a session found.
+    pub remarks: HashMap<String, Vec<remarks::Remark>>,
     pub empty_diffs: DiffDocState,
     pub diff_mode: DiffMode,
     pub expand_mode: ExpandMode,
@@ -316,7 +319,7 @@ pub struct ReviewPane {
 impl Default for ReviewPane {
     fn default() -> Self {
         Self {
-            sessions: HashMap::new(), empty_diffs: DiffDocState::default(),
+            sessions: HashMap::new(), remarks: HashMap::new(), empty_diffs: DiffDocState::default(),
             // Desktop's `review.diffStyle` starts split; `FILESYSTEM_DEBOUNCE` runs in `Refresh`.
             diff_mode: DiffMode::Split, expand_mode: ExpandMode::Collapse, refresh: Refresh::Idle, revision: 1,
             diff_fetch: AsyncLatest::default(), vcs_fetch: AsyncLatest::default(), file_fetch: AsyncLatest::default(),
@@ -472,6 +475,9 @@ impl ReviewPane {
 pub enum ReviewJob {
     /// Undoes, keeps or brings back one change: `POST /api/experimental/vcs/change`.
     Change { session_id: String, directory: String, order: Value },
+    /// Reads what the code review found, after acting on it with `order`: a path under the
+    /// review's route and the body to post there, or null to delete it.
+    Remarks { session_id: String, order: Option<(String, Value)> },
     /// Lists an untracked folder's entries from `/api/vcs/diff?...&untracked=folders`.
     ReadFolder { session_id: String, server_base: String, path: String, mode: ChangeMode, generation: u64, url: String },
 }
@@ -479,6 +485,7 @@ pub enum ReviewJob {
 /// Result of a [`ReviewJob`], applied back on the UI thread via [`apply_reply`].
 pub enum ReviewReply {
     Changed { session_id: String, directory: String, order: Value, result: Result<Value, WireError> },
+    Remarks { session_id: String, asked: bool, result: Result<Vec<remarks::Remark>, WireError> },
     FolderLoaded { session_id: String, server_base: String, path: String, mode: ChangeMode, generation: u64, result: Result<ChangeList, String> },
 }
 
@@ -487,6 +494,9 @@ impl std::fmt::Debug for ReviewReply {
         match self {
             Self::Changed { order, result, .. } => {
                 f.debug_struct("Changed").field("order", order).field("done", &result.is_ok()).finish()
+            }
+            Self::Remarks { session_id, result, .. } => {
+                f.debug_struct("Remarks").field("session_id", session_id).field("done", &result.is_ok()).finish()
             }
             Self::FolderLoaded { session_id, server_base, path, mode, generation, result } => f
                 .debug_struct("FolderLoaded")
@@ -542,4 +552,6 @@ pub trait ReviewHost: opencode_kernel::AppEnv {
     fn offer_change_back(&mut self, _taken: changes::Taken) {}
     /// A change could not be undone, kept or brought back.
     fn change_failed(&mut self, _why: String) {}
+    /// A remark of the code review could not be sent or dismissed.
+    fn remark_failed(&mut self, _why: String) {}
 }

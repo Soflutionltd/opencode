@@ -404,6 +404,19 @@ async fn compare(
     Ok(rows)
 }
 
+/// What is not committed, file by file.
+pub async fn working(host: &Shared, lines: u32) -> Result<Vec<Value>, Failure> {
+    let Some(git) = repository(host) else {
+        return Ok(vec![]);
+    };
+    let head = Span {
+        from: "HEAD",
+        to: None,
+    };
+    let span = git.has_commits().await.then_some(head);
+    compare(&git, span, false, lines).await
+}
+
 /// The patch of one file, unless it is too large or says nothing.
 async fn alone(git: &Git, span: Option<Span<'_>>, item: &Item, lines: u32) -> Option<String> {
     if item.file.ends_with('/') {
