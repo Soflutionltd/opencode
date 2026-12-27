@@ -580,7 +580,12 @@ the main server on a repository with staged, deleted, binary, renamed-mode, nest
 and oddly named files, from its root and from new folders, and on a copy of this repository: they are the same.
 The branch is read for each request and is therefore right from the first one.
 
-Mercurial, `fs/watch`, `filesystem.changed` and `vcs.branch.updated` are missing.
+Mercurial and `vcs.branch.updated` are missing.
+
+`POST /api/experimental/vcs/change` acts on one change of a file, named by its first line and number of lines on each side
+as a comparison without context gives them. `undo` puts the committed lines back and answers with what `restore` needs to
+bring them back, while the file is as it left it. `keep` adds the change to Git's index and `release` takes it out; the
+`working` comparison lists them as `kept`. Lines that are no longer there are refused, never guessed.
 
 ### Names and usage
 

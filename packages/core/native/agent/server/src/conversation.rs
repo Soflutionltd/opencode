@@ -696,6 +696,7 @@ impl Store {
         mid: &str,
         mut payload: Value,
         delivery: &str,
+        resume: bool,
     ) -> Result<Option<Admission>> {
         // Written first: a file nothing names is harmless, a name without its file is not.
         let files = payload.get_mut("files").and_then(Value::as_array_mut);
@@ -717,7 +718,7 @@ impl Store {
         }
         // Going on from there leaves what followed behind.
         let noted = revert::commit(&tx, sid)?;
-        let mut admission = enqueue(&tx, sid, mid, "user", &payload, delivery, true)?;
+        let mut admission = enqueue(&tx, sid, mid, "user", &payload, delivery, resume)?;
         admission.noted = noted;
         if let Some(recorded) = &admission.enqueued {
             attached::link(&tx, sid, mid, recorded.seq, &kept)?;
@@ -1138,13 +1139,13 @@ mod tests {
             .create_native(sid, "example", &json!({"id":"model","providerID":"local"}))
             .unwrap();
         store
-            .admit_native(sid, "msg_a", json!({"text":"alpha"}), "steer")
+            .admit_native(sid, "msg_a", json!({"text":"alpha"}), "steer", true)
             .unwrap();
         store
-            .admit_native(sid, "msg_b", json!({"text":"beta"}), "queue")
+            .admit_native(sid, "msg_b", json!({"text":"beta"}), "queue", true)
             .unwrap();
         store
-            .admit_native(sid, "msg_c", json!({"text":"gamma"}), "steer")
+            .admit_native(sid, "msg_c", json!({"text":"gamma"}), "steer", true)
             .unwrap();
         let step = store.next_native(sid, None).unwrap().unwrap();
         assert_eq!(step.messages.len(), 1);

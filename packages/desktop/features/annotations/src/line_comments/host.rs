@@ -157,6 +157,13 @@ impl<H: LineCommentsHost + 'static> LineNotes<H> for Notes {
         })
     }
 
+    fn change_actions(&self, s: &H, p: &Pal, path: &str, block: &dyn Fn() -> Option<opencode_code_view::notes::Block>) -> Option<El> {
+        if self.surface != Surface::Review {
+            return None;
+        }
+        s.change_actions(p, &self.spot(s, path), block)
+    }
+
     fn handoff(&self, s: &mut H, path: &str, h: Handoff, tx: &mut Tx) {
         handoff_impl(self, s, path, h, tx);
     }

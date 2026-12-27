@@ -72,6 +72,8 @@ pub struct ReviewFileMeta {
     /// Its place in the server's list, the order the narrow Changes view keeps (`mobile.tsx`
     /// passes `review.diffs()` unsorted; only the wide tree sorts).
     pub listed: usize,
+    /// The changes already in the next commit, when the server says so.
+    pub kept: Vec<crate::notes::Block>,
 }
 
 pub struct ReviewFetchSpec {

@@ -268,7 +268,7 @@ mod tests {
         assert!(!round.progress && round.users.is_empty());
         let reminder = json!({"text":"r","metadata":{"goalID":"g","reminder":true}});
         store
-            .admit_native("ses_1", "msg_b", json!({"text":" wait "}), "steer")
+            .admit_native("ses_1", "msg_b", json!({"text":" wait "}), "steer", true)
             .unwrap();
         store.resume_native("ses_1", None).unwrap();
         store.remind("ses_1", reminder).unwrap();

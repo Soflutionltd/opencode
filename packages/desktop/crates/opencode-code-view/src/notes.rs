@@ -95,6 +95,47 @@ pub enum Handoff {
     Unselected(LineRange),
 }
 
+/// One change of a file, as [`block_at`] finds it: the first line and the number of lines removed,
+/// then added. With no line on a side, the first is the one they would come before.
+pub type Block = [u32; 4];
+
+/// The change whose first row shows `old` and `new`, one of them missing beside a line alone.
+pub fn block_at(file: &rune_kit::diff::FileDiff, old: Option<u32>, new: Option<u32>) -> Option<Block> {
+    let covers = |h: &&rune_kit::diff::Hunk| {
+        let on = |side, line: Option<u32>| {
+            line.is_some_and(|n| (h.first_u64(side)..h.end_u64(side)).contains(&u64::from(n)))
+        };
+        on(Side::Old, old) || on(Side::New, new)
+    };
+    let hunk = file.hunks.iter().find(covers)?;
+    let (mut o, mut n) = (hunk.first(Side::Old), hunk.first(Side::New));
+    let mut lines = hunk.lines.iter().peekable();
+    while let Some(line) = lines.peek() {
+        if line.old.is_some() && line.new.is_some() {
+            (o, n) = (o + 1, n + 1);
+            lines.next();
+            continue;
+        }
+        let mut block = [o, 0, n, 0];
+        while let Some(line) = lines.next_if(|line| line.old.is_none() || line.new.is_none()) {
+            block[if line.new.is_none() { 1 } else { 3 }] += 1;
+        }
+        let [first_old, removed, first_new, added] = block;
+        let begins = match removed {
+            0 => old.is_none() && new == Some(first_new),
+            _ => old == Some(first_old) && new.is_none_or(|n| added > 0 && n == first_new),
+        };
+        if begins {
+            return Some(block);
+        }
+        (o, n) = (o + removed, n + added);
+        if old.is_some_and(|line| line < o) || new.is_some_and(|line| line < n) {
+            return None;
+        }
+    }
+    None
+}
+
 /// The host of a view's line comments. `path` is the file the lines belong to.
 pub trait LineNotes<S> {
     fn text_selection(&self, s: &mut S, viewer: &str, dragging: bool, selected: Option<(&str, LineRange, bool)>, tx: &mut Tx);
@@ -112,6 +153,8 @@ pub trait LineNotes<S> {
     fn has_annotations(&self, s: &S, p: &Pal, path: &str, side: Side, line: u32) -> bool {
         !self.annotations(s, p, path, side, line).is_empty()
     }
+    /// What can be done with the change that begins on a row, shown at its end. `block` finds it.
+    fn change_actions(&self, _s: &S, _p: &Pal, _path: &str, _block: &dyn Fn() -> Option<Block>) -> Option<El> { None }
     /// The view's selection changed under a gesture, or the gesture ended.
     fn handoff(&self, s: &mut S, path: &str, h: Handoff, tx: &mut Tx);
     /// The gutter's `+` on line `line` (`draft.opened`).

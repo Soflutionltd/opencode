@@ -318,6 +318,11 @@ fn wrap_notes_row(pal: &Pal, doc: &DiffDocState, file: usize, gutters: &NoteGutt
 fn decorate_notes_row<S: 'static>(s: &S, pal: &Pal, doc: &DiffDocState, notes: &dyn LineNotes<S>, meta: DiffRowMeta, gutters: &NoteGutters, row_el: El) -> El {
     if meta.kind != DiffRowKind::Line { return row_el; }
     let Some(file) = doc.files().get(meta.file) else { return row_el };
+    let actions = notes.change_actions(s, pal, file.path(), &|| crate::notes::block_at(file, meta.old_line, meta.new_line));
+    let row_el = match actions {
+        Some(actions) => row_el.child(el().pin(None, Some(2.0), Some(10.0), None).child(actions)),
+        None => row_el,
+    };
     let (old, new) = (meta.old_line.map_or_else(Vec::new, |n| notes.annotations(s, pal, file.path(), Side::Old, n)), meta.new_line.map_or_else(Vec::new, |n| notes.annotations(s, pal, file.path(), Side::New, n)));
     if old.is_empty() && new.is_empty() { return row_el; }
     wrap_notes_row(pal, doc, meta.file, gutters, (old, new), row_el)

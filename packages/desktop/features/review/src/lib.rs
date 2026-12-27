@@ -31,6 +31,8 @@ use rune::{Tx, Waker};
 use rune_kit::diff::{DiffMode, FileDiff};
 use serde_json::Value;
 
+pub mod changes;
+
 pub use engine::{
     apply_reply, ensure_session, ensure_session_summary, execute_job, flush_deferred_pane_widths,
     note_branch_updated, note_event, open_for_session, poll, prefetch_vcs, refresh,
@@ -468,18 +470,24 @@ impl ReviewPane {
 /// Off-thread server work scheduled through [`ReviewHost::spawn_job`].
 #[derive(Clone, Debug)]
 pub enum ReviewJob {
+    /// Undoes, keeps or brings back one change: `POST /api/experimental/vcs/change`.
+    Change { session_id: String, directory: String, order: Value },
     /// Lists an untracked folder's entries from `/api/vcs/diff?...&untracked=folders`.
     ReadFolder { session_id: String, server_base: String, path: String, mode: ChangeMode, generation: u64, url: String },
 }
 
 /// Result of a [`ReviewJob`], applied back on the UI thread via [`apply_reply`].
 pub enum ReviewReply {
+    Changed { session_id: String, directory: String, order: Value, result: Result<Value, WireError> },
     FolderLoaded { session_id: String, server_base: String, path: String, mode: ChangeMode, generation: u64, result: Result<ChangeList, String> },
 }
 
 impl std::fmt::Debug for ReviewReply {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
+            Self::Changed { order, result, .. } => {
+                f.debug_struct("Changed").field("order", order).field("done", &result.is_ok()).finish()
+            }
             Self::FolderLoaded { session_id, server_base, path, mode, generation, result } => f
                 .debug_struct("FolderLoaded")
                 .field("session_id", session_id)
@@ -530,4 +538,8 @@ pub trait ReviewHost: opencode_kernel::AppEnv {
     fn trace_review_asked(&self, _sid: &str, _revision: u64) {}
     fn trace_review_landed(&self, _sid: &str, _revision: u64, _swap: Instant, _files: usize) {}
     fn on_review_changed(&mut self, _sid: &str) {}
+    /// One change was undone: `taken` brings it back.
+    fn offer_change_back(&mut self, _taken: changes::Taken) {}
+    /// A change could not be undone, kept or brought back.
+    fn change_failed(&mut self, _why: String) {}
 }

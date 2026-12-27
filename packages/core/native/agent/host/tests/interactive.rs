@@ -685,6 +685,25 @@ async fn desktop_boot_and_first_text_prompt_respect_the_selected_project() {
         service.get("session/ses_desktop/message").await[0]["outcome"],
         "succeeded"
     );
+    // What a client notes on a message stays with it, and only the service says where it comes from.
+    let notes = json!({"displayText":"fix","comments":[{"path":"a.txt","comment":"rename"}]});
+    let mut noted = notes.clone();
+    noted["source"] = json!("goal");
+    let held = json!({"id":"msg_noted","text":"fix a.txt","metadata":noted,"resume":false});
+    let item = service.submit(route, held).await;
+    assert_eq!(item["data"]["payload"]["metadata"], notes);
+    let active = service.whole("session/active").await;
+    assert!(active["data"]["ses_desktop"].is_null(), "{active}");
+    service.submit(route, json!({"text":"go"})).await;
+    service.wait("ses_desktop").await;
+    let list = service.get("session/ses_desktop/message").await;
+    let list = list.as_array().unwrap();
+    let kept = list.iter().find(|own| own["id"] == "msg_noted").unwrap();
+    assert_eq!(kept["metadata"], notes);
+    let child = json!({"id":"ses_child","parentID":"ses_desktop"});
+    let child = service.submit("session", child).await;
+    assert_eq!(child["data"]["parentID"], "ses_desktop");
+    assert_eq!(child["data"]["location"]["directory"], json!(path));
     let info = service.get("session/ses_desktop").await;
     let idle = info["time"]["idle"].as_i64().unwrap();
     for stamp in [idle + 1, idle, idle - 1] {
@@ -726,6 +745,7 @@ async fn inspection_does_not_read_or_resume_the_profile_inbox() {
                 "msg_waiting",
                 serde_json::json!({"text":"pending"}),
                 "queue",
+                true,
             )
             .unwrap()
             .unwrap();

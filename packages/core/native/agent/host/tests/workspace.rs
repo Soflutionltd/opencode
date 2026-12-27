@@ -256,6 +256,7 @@ fn older_history_without_identity_is_not_silently_bound() {
         "msg_old",
         serde_json::json!({"text":"private"}),
         "steer",
+        true,
     )
     .unwrap();
     db().next_native("ses_old", None).unwrap().unwrap();

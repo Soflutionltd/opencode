@@ -2,6 +2,10 @@
 
 Release notes for OpenCode V2, newest first.
 
+## Soflution Desktop 0.0.128 (2026-12-27)
+
+- Each change of a review can be undone or kept for the next commit. Messages with comments on lines or pages are sent again.
+
 ## Soflution Desktop 0.0.127 (2026-12-27)
 
 - The original TypeScript code is gone. ArcCode is built, checked and shipped without Bun.

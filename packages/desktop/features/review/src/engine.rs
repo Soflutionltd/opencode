@@ -31,6 +31,12 @@ use reads::{
 /// Executes a [`ReviewJob`] off the UI thread against the live [`Server`].
 pub async fn execute_job(server: &Server, job: ReviewJob) -> ReviewReply {
     match job {
+        ReviewJob::Change { session_id, directory, order } => {
+            let folder = opencode_search::query::percent_encode(&directory);
+            let path = format!("/api/experimental/vcs/change?location%5Bdirectory%5D={folder}");
+            let result = server.write("POST", &path, Some(order.clone())).await;
+            ReviewReply::Changed { session_id, directory, order, result }
+        }
         ReviewJob::ReadFolder { session_id, server_base, path, mode, generation, url } => {
             // Matches `REVIEW_DIFF_TIMEOUT_MS = 30_000` (`packages/gui-plugins/src/review/model.ts`).
             let server_base = if server_base.is_empty() { server.base.clone() } else { server_base };
@@ -46,6 +52,9 @@ pub async fn execute_job(server: &Server, job: ReviewJob) -> ReviewReply {
 /// Applies a completed [`ReviewReply`] back onto `host` on the UI thread.
 pub fn apply_reply(host: &mut dyn ReviewHost, reply: ReviewReply, tx: &mut Tx) {
     match reply {
+        ReviewReply::Changed { session_id, directory, order, result } => {
+            crate::changes::done(host, session_id, directory, &order, result);
+        }
         ReviewReply::FolderLoaded { session_id, server_base, path, mode, generation, result } => {
             folders::apply_loaded(host, &session_id, &server_base, &path, mode, generation, result, tx);
         }

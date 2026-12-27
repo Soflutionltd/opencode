@@ -489,6 +489,7 @@ fn router(host: Shared) -> Router {
             .route("/api/vcs/status", get(vcs::status))
             .route("/api/vcs/branch", get(vcs::branches))
             .route("/api/vcs/diff", get(vcs::diff))
+            .route("/api/experimental/vcs/change", post(vcs::blocks::change))
             .route("/api/mcp", get(mcp::list))
             .route(mcp::hosted::PATH, get(mcp::hosted::connect))
             .route(

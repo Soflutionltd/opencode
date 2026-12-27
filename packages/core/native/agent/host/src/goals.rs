@@ -675,7 +675,7 @@ pub async fn command(host: &Shared, sid: String, asked: Asked) -> Result<(), Hal
             let mid = id("msg").map_err(|_| unavailable())?;
             let owner = sid.clone();
             let delivery = asked.delivery;
-            interactive::admit(&mut state, &host, owner, mid, payload, delivery, None).await?;
+            interactive::admit(&mut state, &host, owner, mid, payload, delivery.into()).await?;
             return write(Some(created)).await;
         }
         say(&host, &sid, payload, &asked.delivery, created, None).await?;

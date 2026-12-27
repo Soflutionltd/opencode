@@ -321,7 +321,7 @@ mod tests {
         assert_eq!(row["title"], "");
         let child = row["id"].as_str().unwrap();
         store
-            .admit_native(child, "msg_e", json!({"text":"gamma"}), "steer")
+            .admit_native(child, "msg_e", json!({"text":"gamma"}), "steer", true)
             .unwrap();
         let step = store.next_native(child, None).unwrap().unwrap();
         assert_eq!(step.messages.len(), 2);

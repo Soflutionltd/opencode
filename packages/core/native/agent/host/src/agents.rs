@@ -437,16 +437,22 @@ pub async fn spawn(
     title: String,
     model: Option<Value>,
 ) -> Result<String, Failure> {
-    let mut attributes = json!({"parentID":parent["id"],"agent":agent.id});
-    // The family is treated the same way by whoever reads these.
-    for (name, column) in [("metadata", "metadata"), ("permissions", "permission")] {
-        if !parent[column].is_null() {
-            attributes[name] = parent[column].clone();
-        }
-    }
+    let mut attributes = json!({"agent":agent.id});
+    inherit(&mut attributes, parent);
     let model = model.unwrap_or_else(|| parent["model"].clone());
     interactive::open(host, key.clone(), title, model, attributes).await?;
     Ok(key)
+}
+
+/// Makes a session the child of another one, whose own rules apply unless it has its own.
+pub fn inherit(attributes: &mut Value, parent: &Value) {
+    attributes["parentID"] = parent["id"].clone();
+    // The family is treated the same way by whoever reads these.
+    for (name, column) in [("metadata", "metadata"), ("permissions", "permission")] {
+        if attributes[name].is_null() && !parent[column].is_null() {
+            attributes[name] = parent[column].clone();
+        }
+    }
 }
 
 fn fresh() -> Result<String, Failure> {
@@ -456,7 +462,7 @@ fn fresh() -> Result<String, Failure> {
 async fn begin(host: &Shared, child: String, payload: Value) -> Result<(), Failure> {
     let mut state = host.live()?.lock().await;
     let mid = id("msg").map_err(|_| unavailable())?;
-    interactive::admit(&mut state, host, child, mid, payload, "steer".into(), None).await?;
+    interactive::admit(&mut state, host, child, mid, payload, "steer".into()).await?;
     Ok(())
 }
 

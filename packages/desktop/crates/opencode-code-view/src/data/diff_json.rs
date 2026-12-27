@@ -37,6 +37,7 @@ struct RawDiffRow<'a> {
     patch_raw: Option<&'a str>,
     additions: Option<u64>,
     deletions: Option<u64>,
+    kept: Vec<crate::notes::Block>,
     more: bool,
 }
 
@@ -96,6 +97,7 @@ impl ChangeListBuilder {
                     additions: row.additions.map_or_else(|| fd.additions() as u32, |n| n as u32),
                     deletions: row.deletions.map_or_else(|| fd.deletions() as u32, |n| n as u32),
                     listed: self.raw_paths.len(),
+                    kept: row.kept,
                 };
                 self.raw_paths.push(path.clone());
                 self.by_path.insert(path, (Some(fd), meta));
@@ -125,6 +127,7 @@ impl ChangeListBuilder {
                     additions: row.additions.map_or(pa, |n| n as u32),
                     deletions: row.deletions.map_or(pd, |n| n as u32),
                     listed: self.raw_paths.len(),
+                    kept: row.kept,
                 };
                 self.raw_paths.push(path.clone());
                 self.by_path.insert(path, (None, meta));
@@ -168,6 +171,7 @@ pub(super) fn read_value_rows(v: &Value) -> ChangeList {
             patch_raw: None,
             additions: item["additions"].as_u64(),
             deletions: item["deletions"].as_u64(),
+            kept: serde_json::from_value(item["kept"].clone()).unwrap_or_default(),
             more: item["more"] == true,
         });
     }
@@ -438,6 +442,12 @@ impl<'a> DiffJsonScanner<'a> {
                 },
                 "additions" => row.additions = self.read_opt_u64(field_depth)?,
                 "deletions" => row.deletions = self.read_opt_u64(field_depth)?,
+                "kept" => {
+                    self.skip_ws();
+                    let start = self.pos;
+                    self.skip_value(field_depth)?;
+                    row.kept = serde_json::from_str(&self.src[start..self.pos]).unwrap_or_default();
+                }
                 "more" => {
                     self.skip_ws();
                     if self.peek() == Some(b't') {

@@ -452,7 +452,7 @@ async fn send(
     // Once an admission starts, stopping the caller must not lose the wake.
     let work = tokio::spawn(async move {
         let mut state = host.live()?.lock().await;
-        interactive::admit(&mut state, &host, sid, mid, payload, delivery.into(), None).await
+        interactive::admit(&mut state, &host, sid, mid, payload, delivery.into()).await
     });
     work.await.map_err(|_| unavailable())?.map(|_| ())
 }

@@ -501,7 +501,7 @@ async fn execute(host: &Shared, sid: String, command: Known, input: Input) -> Re
         }
         let mut state = host.live()?.lock().await;
         let mid = id("msg").map_err(|_| unavailable())?;
-        interactive::admit(&mut state, &host, sid, mid, payload, delivery, None).await?;
+        interactive::admit(&mut state, &host, sid, mid, payload, delivery.into()).await?;
         Ok(())
     });
     work.await.map_err(|_| unavailable())?

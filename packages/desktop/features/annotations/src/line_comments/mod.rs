@@ -162,6 +162,12 @@ pub trait LineCommentsHost: QuoteHost + opencode_kernel::AppEnv {
         trigger
     }
 
+    /// What can be done with one change of `path` in the review of `spot`'s session.
+    fn change_actions(&self, p: &opencode_ui::palette::Pal, spot: &Spot, block: &dyn Fn() -> Option<opencode_code_view::notes::Block>) -> Option<El> {
+        let _ = (p, spot, block);
+        None
+    }
+
     /// Whether persistent storage is initialized and ready for loading/saving comments.
     fn storage_ready(&self) -> bool {
         false

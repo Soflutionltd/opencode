@@ -54,6 +54,8 @@ pub(crate) enum Undoable {
     Unqueued { server: ServerKey, session: String, removed: opencode_feature_inbox::queue::Removed },
     /// A comment box closed with words in it (`what` says which): it opens again with them.
     Comment(crate::line_comments::Discarded),
+    /// One change of a file, undone in the review: its lines come back.
+    Change(crate::review::changes::Taken),
     /// Side tab sections as they were before one was removed: they come back, tabs and all.
     Sections(Box<crate::tabs::sections::Doc>),
     /// Several sessions deleted at once (`tabs::sections::delete`, sidebar bulk delete), each on
@@ -478,6 +480,7 @@ fn run(s: &mut App, what: Undoable, toast: u64, tx: &mut Tx) {
             let _ = crate::servers::runtime::with_server(s, &server, |s| s.unwithdraw(&session, removed));
         }
         Undoable::Comment(discarded) => s.restore_discarded_comment(discarded, tx),
+        Undoable::Change(taken) => crate::review::changes::bring_back(s, taken),
         Undoable::Sections(doc) => crate::tabs::sections::put_back(s, *doc, toast),
         Undoable::Snoozed { uid, shown } => crate::tabs::snooze::wake(s, &uid, crate::tabs::snooze::How::Undone { shown }, tx),
     }

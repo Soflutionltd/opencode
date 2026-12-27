@@ -5512,3 +5512,90 @@ async fn clients_can_look_beside_a_conversation_without_writing_in_it() {
         assert_eq!(status, StatusCode::BAD_REQUEST, "{wrong}");
     }
 }
+
+#[tokio::test]
+async fn one_change_of_a_file_is_undone_brought_back_or_kept_for_the_next_commit() {
+    let set = scripted_project().await;
+    let (project, server) = (&set.project, Server::open(&set.home, &set.config));
+    let write = |name: &str, text: &[u8]| std::fs::write(project.join(name), text).unwrap();
+    let read = |name: &str| std::fs::read(project.join(name)).unwrap();
+    git(project, &["init", "-q", "-b", "main"]);
+    write("a.txt", b"one\ntwo\nthree\nfour\nfive\n");
+    write("gone.txt", b"last\xff");
+    git(project, &["add", "-A"]);
+    git(project, &["commit", "-qm", "first"]);
+    let edited = b"zero\none\n2\nthree\nfour\nsix";
+    write("a.txt", edited);
+    write("new.txt", b"new\n");
+    std::fs::remove_file(project.join("gone.txt")).unwrap();
+
+    let route = "experimental/vcs/change";
+    let order = |action: &str, file: &str, block: Value| {
+        server.send(
+            "POST",
+            route,
+            json!({"action":action,"file":file,"block":block}),
+        )
+    };
+    let kept = async || {
+        let rows = server.get("vcs/diff?mode=working").await;
+        let rows = rows.as_array().unwrap().clone().into_iter();
+        rows.filter(|row| !row["kept"].is_null())
+            .map(|row| json!([row["file"], row["kept"]]))
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(kept().await, Vec::<Value>::new());
+    // The last change first, so that the others move its place.
+    for block in [
+        json!([5, 1, 6, 1]),
+        json!([1, 0, 1, 1]),
+        json!([2, 1, 3, 1]),
+    ] {
+        let (status, told) = order("keep", "a.txt", block).await;
+        assert_eq!(status, StatusCode::OK, "{told}");
+    }
+    let all = json!(["a.txt", [[1, 0, 1, 1], [2, 1, 3, 1], [5, 1, 6, 1]]]);
+    assert_eq!(kept().await, [all]);
+    assert_eq!(read("a.txt"), edited);
+    order("release", "a.txt", json!([1, 0, 1, 1])).await;
+    let two = json!(["a.txt", [[2, 1, 3, 1], [5, 1, 6, 1]]]);
+    assert_eq!(kept().await, std::slice::from_ref(&two));
+
+    // Undone in the file and in the next commit, then brought back in both.
+    let (status, told) = order("undo", "a.txt", json!([2, 1, 3, 1])).await;
+    assert_eq!(status, StatusCode::OK, "{told}");
+    assert_eq!(read("a.txt"), b"zero\none\ntwo\nthree\nfour\nsix");
+    assert_eq!(kept().await, [json!(["a.txt", [[5, 1, 6, 1]]])]);
+    let told = &told["data"];
+    let again = json!({"action":"restore","file":"a.txt","patch":told["patch"],"state":told["state"],"kept":told["kept"]});
+    let (status, _) = server.send("POST", route, again.clone()).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(read("a.txt"), edited);
+    assert_eq!(kept().await, [two]);
+    // Neither twice, nor for lines that are no longer there.
+    let (status, _) = server.send("POST", route, again).await;
+    assert_eq!(status, StatusCode::CONFLICT);
+    let (status, _) = order("undo", "a.txt", json!([2, 1, 2, 1])).await;
+    assert_eq!(status, StatusCode::CONFLICT);
+    assert_eq!(read("a.txt"), edited);
+
+    // Whole files, to the last byte.
+    for (file, block) in [("gone.txt", [1, 1, 1, 0]), ("new.txt", [1, 0, 1, 1])] {
+        let before = std::fs::read(project.join(file)).ok();
+        let (status, told) = order("undo", file, json!(block)).await;
+        assert_eq!(status, StatusCode::OK, "{file} {told}");
+        let after = std::fs::read(project.join(file)).ok();
+        let expected = (file == "gone.txt").then(|| b"last\xff".to_vec());
+        assert_eq!(after, expected, "{file}");
+        let told = &told["data"];
+        let again = json!({"action":"restore","file":file,"patch":told["patch"],"state":told["state"],"kept":false});
+        let (status, told) = server.send("POST", route, again).await;
+        assert_eq!(status, StatusCode::OK, "{file} {told}");
+        assert_eq!(std::fs::read(project.join(file)).ok(), before, "{file}");
+        let (status, _) = order("keep", file, json!(block)).await;
+        assert_eq!(status, StatusCode::OK, "{file}");
+    }
+    assert_eq!(kept().await.len(), 3);
+    let (status, _) = order("undo", "../other", json!([1, 1, 1, 1])).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+}

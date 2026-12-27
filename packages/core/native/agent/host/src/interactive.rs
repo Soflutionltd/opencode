@@ -175,6 +175,8 @@ struct Location {
 #[serde(deny_unknown_fields)]
 pub struct Session {
     location: Option<Location>,
+    #[serde(rename = "parentID")]
+    parent: Option<String>,
     agent: Option<String>,
     id: Option<String>,
     model: Option<generate::Model>,
@@ -201,12 +203,22 @@ pub(super) fn key(candidate: Option<String>, prefix: &str) -> Result<String, Fai
 
 pub async fn create(State(host): State<Shared>, Json(input): Json<Session>) -> Reply {
     host.live()?;
-    let host = host
-        .at(input
-            .location
-            .as_ref()
-            .map(|location| location.directory.as_path()))
-        .await?;
+    let location = input.location.as_ref();
+    let location = location.map(|location| location.directory.as_path());
+    let (host, parent) = match input.parent {
+        // A session of another one works where it does.
+        Some(_) if location.is_some() => return Err(invalid()),
+        Some(id) => {
+            let host = host.owner(&id).await?;
+            let row = host.read(move |db| {
+                let row = db.session(&id).map_err(|_| unavailable())?;
+                row.ok_or_else(|| read::missing(&id))
+            });
+            let row = row.await?;
+            (host, Some(row))
+        }
+        None => (host.at(location).await?, None),
+    };
     let agents = &host.setup.agents;
     let agent = match &input.agent {
         Some(id) => agents.find(id),
@@ -236,6 +248,9 @@ pub async fn create(State(host): State<Shared>, Json(input): Json<Session>) -> R
     let title = input.title.unwrap_or_default();
     let mut attributes = super::edits::attributes(input.metadata, input.permissions)?;
     attributes["agent"] = json!(agent.id);
+    if let Some(parent) = parent {
+        super::agents::inherit(&mut attributes, &parent);
+    }
     let row = open(&host, sid, title, model, attributes).await?;
     Ok(Json(json!({"data":read::session_info(row)})))
 }
@@ -279,6 +294,7 @@ pub async fn active(State(host): State<Shared>) -> Reply {
     Ok(Json(json!({"data":map})))
 }
 
+/// The agent and model a client saw when it sent its message.
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Selection {
@@ -298,7 +314,8 @@ struct SelectedModel {
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Prompt {
-    metadata: Option<Selection>,
+    metadata: Option<serde_json::Map<String, Value>>,
+    resume: Option<bool>,
     id: Option<String>,
     text: String,
     delivery: Option<String>,
@@ -332,23 +349,27 @@ pub async fn prompt(
         false => None,
     };
     let mut payload = compose(&host, input.text, input.files, input.agents, input.skills).await?;
-    if let Some(mark) = mark {
-        payload["metadata"] = mark;
+    let mut metadata = input.metadata.unwrap_or_default();
+    // What the service notes itself is not for clients to say.
+    metadata.retain(|name, _| !matches!(name.as_str(), "source" | super::recall::MARK));
+    // Another client may use these names for something else: only this shape is checked.
+    let mut seen = metadata.clone();
+    seen.retain(|name, _| matches!(name.as_str(), "agent" | "model"));
+    let selection = serde_json::from_value(seen.into()).ok();
+    metadata.extend(mark);
+    if !metadata.is_empty() {
+        payload["metadata"] = metadata.into();
     }
+    let terms = Terms {
+        delivery,
+        selection,
+        resume: input.resume.unwrap_or(true),
+    };
     // Once an admission starts, losing the HTTP client must not lose the wake.
     tokio::spawn(async move {
         let mut state = host.live()?.lock().await;
-        let steers = delivery == "steer";
-        let item = admit(
-            &mut state,
-            &host,
-            sid.clone(),
-            mid,
-            payload,
-            delivery,
-            input.metadata,
-        )
-        .await?;
+        let steers = terms.resume && terms.delivery == "steer";
+        let item = admit(&mut state, &host, sid.clone(), mid, payload, terms).await?;
         // Its question would keep the model from reading the message. The message is stored
         // first, so the next model call has it.
         if steers {
@@ -383,6 +404,24 @@ pub async fn compose(
     Ok(payload)
 }
 
+/// How a prompt joins its conversation.
+pub struct Terms {
+    delivery: String,
+    selection: Option<Selection>,
+    /// Without it the message waits for the next time the session works.
+    resume: bool,
+}
+
+impl<T: Into<String>> From<T> for Terms {
+    fn from(delivery: T) -> Self {
+        Self {
+            delivery: delivery.into(),
+            selection: None,
+            resume: true,
+        }
+    }
+}
+
 /// Records a prompt and starts the session unless it is at work.
 pub async fn admit(
     state: &mut StateMap,
@@ -390,8 +429,7 @@ pub async fn admit(
     sid: String,
     mid: String,
     payload: Value,
-    delivery: String,
-    selection: Option<Selection>,
+    terms: Terms,
 ) -> Result<Value, Failure> {
     if state.stopping {
         return Err(unavailable());
@@ -401,6 +439,11 @@ pub async fn admit(
         return Err(busy(&sid));
     }
     let owner = sid.clone();
+    let Terms {
+        delivery,
+        selection,
+        resume,
+    } = terms;
     let admission = host
         .read(move |db| {
             read::require_session(db, &owner)?;
@@ -426,7 +469,7 @@ pub async fn admit(
                     ));
                 }
             }
-            let admission = db.admit_native(&owner, &mid, payload, &delivery);
+            let admission = db.admit_native(&owner, &mid, payload, &delivery, resume);
             let admission = admission.map_err(|_| unavailable())?;
             let mut admission = admission.ok_or_else(|| {
                 super::failure(
@@ -445,7 +488,9 @@ pub async fn admit(
     }
     if let Some(record) = admission.enqueued {
         host.feed.committed(&sid,record,json!({"sessionID":sid,"inboxID":admission.item["id"],"item":{"type":"user","payload":admission.item["payload"],"delivery":admission.item["delivery"]}}));
-        wake(state, host, sid);
+        if resume {
+            wake(state, host, sid);
+        }
     }
     Ok(admission.item)
 }

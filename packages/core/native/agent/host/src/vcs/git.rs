@@ -1,5 +1,7 @@
-//! What Git says of a project. Reads only, apart from the throwaway index of `Git::batch`.
+//! What Git says of a project. Reads only, apart from the throwaway index of `Git::batch` and what
+//! `blocks` asks.
 use super::patch::Patch;
+use crate::{Failure, unavailable};
 use std::{
     collections::BTreeMap,
     env,
@@ -406,14 +408,50 @@ impl Git {
         counts(&self.compare("--numstat", span).await.text)
     }
 
-    async fn print(&self, folder: &Path, lines: u32, most: u64, asked: &[&str]) -> Patch {
+    pub async fn print(&self, folder: &Path, lines: u32, most: u64, asked: &[&str]) -> Patch {
         let lines = format!("--unified={lines}");
-        let form = ["diff", "--patch", "--no-ext-diff", "--no-renames", &lines];
+        let form = [
+            "--literal-pathspecs",
+            "diff",
+            "--patch",
+            "--no-ext-diff",
+            "--no-renames",
+            &lines,
+        ];
         let done = self.run(folder, &[&form, asked].concat(), Some(most)).await;
         Patch {
             text: done.text,
             truncated: done.truncated,
         }
+    }
+
+    /// A patch without lines around its changes, that can be applied to the last byte.
+    pub async fn exact(&self, asked: &[&str]) -> Result<Vec<u8>, Failure> {
+        let folder = tempfile::tempdir().map_err(|_| unavailable())?;
+        let file = folder.path().join("patch");
+        let output = format!("--output={}", file.display());
+        let form = [
+            "--literal-pathspecs",
+            "diff",
+            "--patch",
+            "--no-ext-diff",
+            "--no-textconv",
+            "--no-renames",
+            "--no-color",
+            "--src-prefix=a/",
+            "--dst-prefix=b/",
+            "--inter-hunk-context=0",
+            "--unified=0",
+            &output,
+        ];
+        self.run(&self.root, &[&form, asked].concat(), None).await;
+        // Without a commit there is nothing to compare with, and no file.
+        Ok(std::fs::read(&file).unwrap_or_default())
+    }
+
+    /// Runs a command at the root of the project. Whether it worked.
+    pub async fn done(&self, asked: &[&str]) -> bool {
+        self.run(&self.root, asked, None).await.ok
     }
 
     pub async fn patches(&self, span: Span<'_>, lines: u32, most: u64) -> Patch {

@@ -1,5 +1,6 @@
 //! The state of a project's Git repository, for clients. Behaves as
 //! `packages/core/src/vcs.ts` and its Git provider.
+pub mod blocks;
 pub mod git;
 pub mod patch;
 
@@ -281,7 +282,19 @@ pub async fn diff(State(host): State<Shared>, Query(query): Query<Compare>) -> R
         from: &from,
         to: (query.mode == Mode::Committed).then_some("HEAD"),
     };
-    let rows = compare(&git, Some(span), folders, lines).await?;
+    let mark = query.mode == Mode::Working;
+    let (rows, mut kept) = tokio::join!(compare(&git, Some(span), folders, lines), async {
+        match mark {
+            true => blocks::kept(&git).await,
+            false => BTreeMap::new(),
+        }
+    });
+    let mut rows = rows?;
+    for row in &mut rows {
+        if let Some(own) = row["file"].as_str().and_then(|file| kept.remove(file)) {
+            row["kept"] = json!(own);
+        }
+    }
     reply(&host, Value::Array(rows))
 }
 

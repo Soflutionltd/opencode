@@ -103,6 +103,15 @@ impl ReviewHost for App {
         self.open_link(sid, None, path, tx);
     }
 
+    fn offer_change_back(&mut self, taken: changes::Taken) {
+        let title = opencode_i18n::t!("rune.review.change.undone");
+        crate::undo::offer(self, title, crate::undo::Undoable::Change(taken));
+    }
+
+    fn change_failed(&mut self, why: String) {
+        crate::status_toast::fail(self, opencode_i18n::t!("rune.review.change.failed"), why);
+    }
+
     fn trace_review_asked(&self, sid: &str, revision: u64) {
         crate::files::trace::review_asked(sid, revision);
     }

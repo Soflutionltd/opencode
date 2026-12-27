@@ -317,6 +317,18 @@ impl LineCommentsHost for App {
         crate::undo::offer(self, title, crate::undo::Undoable::Comment(discarded));
     }
 
+    fn change_actions(
+        &self,
+        p: &opencode_ui::palette::Pal,
+        spot: &Spot,
+        block: &dyn Fn() -> Option<opencode_code_view::notes::Block>,
+    ) -> Option<El> {
+        if !self.is_active_comment_server(&spot.server) {
+            return None;
+        }
+        crate::review::changes::actions(self, p, &spot.session, &spot.path, block)
+    }
+
     fn wrap_comment_menu_button(
         &self,
         trigger: El,
