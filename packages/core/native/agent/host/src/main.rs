@@ -66,6 +66,7 @@ mod shell;
 mod skills;
 mod snapshots;
 mod studio;
+mod tasks;
 mod terminal;
 mod titles;
 mod transcripts;
@@ -616,6 +617,10 @@ fn router(host: Shared) -> Router {
             .route(
                 "/api/experimental/session/{session}/plan/start",
                 post(plans::start),
+            )
+            .route(
+                "/api/experimental/session/{session}/tasks",
+                get(tasks::state).delete(tasks::clear),
             )
             .route(
                 "/api/experimental/session/{session}/review",

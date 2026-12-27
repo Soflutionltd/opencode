@@ -613,6 +613,17 @@ the user's changes through `arccode.plan`. `POST .../plan/start` goes back to th
 itself, and asks the conversation to carry the plan out. `plan.changed` says whether the `user` or the `agent` changed it.
 A copy of a conversation does not have its plan.
 
+The agent stays unable to change files when the rules of every agent allow it: only its own rules in the configuration can
+open more.
+
+### Coordinator
+
+The agent `coordinator` splits a large request between subagents and cannot change files itself, unless its own rules allow
+it. At most three of its subagents work at once, all in the folder of the conversation: two tasks that may change the same
+file are meant to follow each other, which its instructions ask for and nothing enforces. Its tool `tasks` keeps the list, a
+subagent of the conversation at most on each. `GET /api/experimental/session/{session}/tasks` gives the list with who is at
+work, `DELETE` clears it without stopping anyone, and `tasks.changed` is sent at each change. It is never the default agent.
+
 ### Review of the changes
 
 `POST /api/experimental/session/{session}/review` starts a session of its own, `ses_rev_*`, whose agent
@@ -759,7 +770,7 @@ subagent, also while it runs. When the service stops or crashes, work under way 
 not repeated: the conversation is told with its next prompt.
 
 The `plan` agent, which a conversation can use instead of `build`, talks a change over without making it:
-it can only write in `~/.opencode/plan`, unless the configuration says otherwise. The model is told when it
+it can only write in `~/.opencode/plan`, unless its own rules in the configuration say otherwise. The model is told when it
 begins and when another agent takes over.
 
 Compared with the main server, interrupted subagents do not resume by themselves,

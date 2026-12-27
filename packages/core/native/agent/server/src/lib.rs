@@ -31,6 +31,7 @@ pub mod subagents;
 /// What reading or writing the database gives.
 pub use rusqlite::Result as Stored;
 pub use spaces::{Page as SpacePage, Query as SpaceQuery};
+pub mod tasks;
 #[cfg(test)]
 mod tests;
 pub mod titles;

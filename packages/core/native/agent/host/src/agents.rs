@@ -162,7 +162,8 @@ fn planner() -> Agent {
             "Read-only agent for exploring the codebase and planning work before implementation."
                 .into(),
         ),
-        base: vec![
+        // After what the configuration allows every agent: only what it says of this one goes further.
+        rules: vec![
             edit("*".into(), Effect::Deny),
             edit(format!("{folder}/*"), Effect::Allow),
         ],
@@ -252,6 +253,23 @@ impl Agents {
                 ..Agent::new(super::titles::AGENT)
             },
             planner(),
+            Agent {
+                name: "Coordinator".into(),
+                about: Some(
+                    "Splits a large request between subagents, follows them and checks their work."
+                        .into(),
+                ),
+                rules: vec![Rule {
+                    action: "edit".into(),
+                    resource: "*".into(),
+                    effect: Effect::Deny,
+                }],
+                told: Some([
+                    super::tasks::prompt(),
+                    "You are no longer the coordinator: do the work yourself, or as the current instructions say. The subagents you started go on until they are done.".into(),
+                ]),
+                ..Agent::new(super::tasks::AGENT)
+            },
             Agent {
                 name: "Reviewer".into(),
                 system: Some(super::remarks::PROMPT.into()),
@@ -401,6 +419,10 @@ async fn start(host: &Shared, sid: &str, mid: &str, call: &Call) -> Result<Strin
             ))
         })
         .await?;
+    let full = super::tasks::full(host, sid, parent["agent"].as_str(), known.as_deref());
+    if let Some(reason) = full.await? {
+        return Err(refused(reason));
+    }
     let title = input.description.chars().take(200).collect::<String>();
     let mut text = input.prompt;
     let child = match (known, child) {

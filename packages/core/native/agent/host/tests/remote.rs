@@ -1722,6 +1722,7 @@ async fn configuration_files_set_agents_rules_servers_and_instructions() {
             "compaction",
             "title",
             "plan",
+            "coordinator",
             "arccode-review"
         ]
     );
@@ -5959,7 +5960,9 @@ async fn pinned_skills_and_entries_stay_with_the_model() {
 
 #[tokio::test]
 async fn a_plan_is_written_changed_and_started() {
-    let fixture = scripted_project().await;
+    let mut fixture = scripted_project().await;
+    fixture.config["interactive"]["permissions"] =
+        json!([{"action":"*","resource":"*","effect":"allow"}]);
     let server = Server::open(&fixture.home, &fixture.config);
     let last = || fixture.log.lock().unwrap().last().unwrap().clone();
     let tools = |sent: &Value| {
@@ -5979,10 +5982,15 @@ async fn a_plan_is_written_changed_and_started() {
     server
         .post("session/ses_plan/agent", json!({"agent":"plan"}))
         .await;
-    fixture.run(vec![("plan", json!({"plan":"# Paint it\n1. Red"}))]);
+    // What every agent is allowed does not let this one change files.
+    fixture.run(vec![
+        ("write", json!({"path":"a.txt","content":"x"})),
+        ("plan", json!({"plan":"# Paint it\n1. Red"})),
+    ]);
     server.prompt("ses_plan", "plan it").await;
     server.settle("ses_plan").await;
     assert_eq!(tools(&last()), 1);
+    assert!(!fixture.project.join("a.txt").exists());
     assert!(!last().to_string().contains("The user changed the plan"));
     let plan = server.get(path).await;
     assert_eq!(
@@ -6021,4 +6029,76 @@ async fn a_plan_is_written_changed_and_started() {
     let (status, _) = server.send("DELETE", path, json!({})).await;
     assert_eq!(status, StatusCode::NO_CONTENT);
     assert!(server.get(path).await.is_null());
+}
+
+#[tokio::test]
+async fn the_coordinator_shares_the_work_and_keeps_the_list() {
+    let mut fixture = scripted_project().await;
+    fixture.config["interactive"]["permissions"] =
+        json!([{"action":"*","resource":"*","effect":"allow"}]);
+    let server = Server::open(&fixture.home, &fixture.config);
+    let last = || fixture.log.lock().unwrap().last().unwrap().clone();
+    let path = "experimental/session/ses_lead/tasks";
+    fixture.run(vec![]);
+    server.prompt("ses_lead", "hello").await;
+    server.settle("ses_lead").await;
+    assert_eq!(server.get(path).await, json!([]));
+    server
+        .post("session/ses_lead/agent", json!({"agent":"coordinator"}))
+        .await;
+
+    // It cannot change files, and three of the four subagents start.
+    let work =
+        |name: &str| json!(["subagent", {"agent":"general","description":name,"prompt":"stay"}]);
+    let held = || {
+        (
+            "child:shell",
+            json!({"command":"until [ -e go ]; do sleep 0.05; done"}),
+        )
+    };
+    fixture.run(vec![
+        ("write", json!({"path":"a.txt","content":"x"})),
+        ("together", json!([work("one"), work("two"), work("three")])),
+        held(),
+        held(),
+        held(),
+        (
+            "subagent",
+            json!({"agent":"general","description":"four","prompt":"stay"}),
+        ),
+        (
+            "tasks",
+            json!({"tasks":[{"title":"One","status":"doing","sessionID":"ses_other"}]}),
+        ),
+    ]);
+    server.prompt("ses_lead", "share it").await;
+    let messages = server.settle("ses_lead").await;
+    let sent = messages.to_string();
+    assert!(!fixture.project.join("a.txt").exists());
+    assert!(sent.contains("3 subagents are already at work"), "{sent}");
+    assert!(sent.contains("ses_other is not a subagent of this conversation"));
+
+    let children = server.get("session?parentID=ses_lead").await;
+    let child = children[0]["id"].as_str().unwrap().to_owned();
+    assert_eq!(children.as_array().unwrap().len(), 3);
+    let tasks = json!({"tasks":[
+        {"title":"One","status":"doing","sessionID":child,"files":["a.txt"]},
+        {"title":"Four","status":"todo"}]});
+    fixture.run(vec![("tasks", tasks)]);
+    server.prompt("ses_lead", "note it").await;
+    server.settle("ses_lead").await;
+    assert!(last().to_string().contains("You are the coordinator"));
+    let list = server.get(path).await;
+    assert_eq!(
+        (&list[0]["running"], &list[1]["running"]),
+        (&json!(true), &json!(false))
+    );
+
+    std::fs::write(fixture.project.join("go"), "").unwrap();
+    server.settle(&child).await;
+    server.settle("ses_lead").await;
+    assert_eq!(server.get(path).await[0]["running"], false);
+    let (status, _) = server.send("DELETE", path, json!({})).await;
+    assert_eq!(status, StatusCode::NO_CONTENT);
+    assert_eq!(server.get(path).await, json!([]));
 }
