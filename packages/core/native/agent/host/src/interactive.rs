@@ -1008,6 +1008,114 @@ enum Ran {
 }
 
 /// `from` is set for work that goes on.
+/// The tools of the service itself.
+async fn basics(host: &Shared, endpoint: &generate::Endpoint) -> Result<Vec<Value>, Failure> {
+    // GPT edits with patches, the others with replacements. Both would only confuse them.
+    let hidden: &[&str] = if patches(&endpoint.id) {
+        &["edit", "write"]
+    } else {
+        &["patch"]
+    };
+    let own = arccode_tools::definitions().into_iter();
+    let own = own.filter(|tool| {
+        let name = tool["function"]["name"].as_str().unwrap_or_default();
+        !hidden.contains(&name)
+    });
+    let mut tools = own.collect::<Vec<_>>();
+    tools.push(arccode_tools::shell::definition());
+    tools.push(super::question::definition());
+    if host.setup.automations {
+        tools.extend(super::automations::definitions());
+    }
+    tools.extend(super::peers::definitions());
+    tools.push(codemode::definition());
+    if !super::skills::all(host).await?.is_empty() {
+        tools.push(super::skills::definition());
+    }
+    Ok(tools)
+}
+
+/// What the model is told before the conversation.
+fn told(endpoint: &generate::Endpoint, agent: &Agent, tools: &[Value]) -> String {
+    if let Some(system) = agent.system.as_ref().filter(|text| !text.is_empty()) {
+        return system.clone();
+    }
+    let names = tools.iter();
+    let names = names.filter_map(|tool| tool["function"]["name"].as_str());
+    super::guidance::prompt(&endpoint.id, &names.collect::<Vec<_>>())
+}
+
+/// Adds what can change between two steps, and leaves out what the session may not use.
+async fn complete(
+    host: &Shared,
+    sid: &str,
+    tools: &mut Vec<Value>,
+    builtin: bool,
+) -> Result<(Offer, Option<codemode::Inventory>), Failure> {
+    let offer = match (&host.mcp, builtin) {
+        (Some(servers), true) => {
+            let names = tools.iter();
+            let names = names.filter_map(|tool| tool["function"]["name"].as_str());
+            servers.offer(&names.collect::<Vec<_>>())
+        }
+        _ => Offer::default(),
+    };
+    let mut inventory = None;
+    if !builtin {
+        tools.extend(offer.definitions(false));
+    } else {
+        let access = super::access::access(host, sid).await?;
+        let kinds = studio::offered(host).await?;
+        if !access.closed(codemode::NAME)? {
+            let own = codemode::Inventory::gather(host, &access, &offer, &kinds)?;
+            inventory = Some(own);
+            let direct = |tool: &Value| {
+                let name = tool["function"]["name"].as_str().unwrap_or_default();
+                !super::automations::named(name) && !super::peers::named(name)
+            };
+            tools.retain(direct);
+        }
+        let coded = inventory.is_some();
+        if !coded {
+            tools.extend(studio::definitions(&kinds));
+        }
+        if access.browser && !coded {
+            tools.extend(super::browser::tools::definitions());
+        }
+        if super::websearch::offered(host).await? {
+            tools.push(super::websearch::definition());
+        }
+        tools.extend(offer.definitions(coded));
+        tools.extend(super::agents::definition(&host.setup.agents, &access)?);
+        let mut kept = Vec::with_capacity(tools.len());
+        for tool in tools.drain(..) {
+            let name = tool["function"]["name"].as_str().unwrap_or_default();
+            if !access.closed(codemode::action(name))? {
+                kept.push(tool);
+            }
+        }
+        *tools = kept;
+    }
+    Ok((offer, inventory))
+}
+
+/// The tools and the text a conversation is sent with, for a question beside it.
+pub async fn kit(
+    host: &Shared,
+    sid: &str,
+    endpoint: &generate::Endpoint,
+    agent: &Agent,
+) -> Result<(Tools, Option<String>), Failure> {
+    let mut tools = Tools::load(&[]).await.map_err(|_| unavailable())?;
+    if !endpoint.callable() || host.tools.is_none() {
+        return Ok((tools, None));
+    }
+    tools.definitions = basics(host, endpoint).await?;
+    let prompt = told(endpoint, agent, &tools.definitions);
+    complete(host, sid, &mut tools.definitions, true).await?;
+    Ok((tools, Some(prompt)))
+}
+
 async fn run(
     host: &Shared,
     sid: &str,
@@ -1046,38 +1154,10 @@ async fn run(
         return Err(unavailable());
     }
     if builtin.is_some() {
-        // GPT edits with patches, the others with replacements. Both would only confuse them.
-        let hidden: &[&str] = if patches(&selected.id) {
-            &["edit", "write"]
-        } else {
-            &["patch"]
-        };
-        let own = arccode_tools::definitions().into_iter();
-        let own = own.filter(|tool| {
-            let name = tool["function"]["name"].as_str().unwrap_or_default();
-            !hidden.contains(&name)
-        });
-        tools.definitions.extend(own);
-        tools.definitions.push(arccode_tools::shell::definition());
-        tools.definitions.push(super::question::definition());
-        if host.setup.automations {
-            tools.definitions.extend(super::automations::definitions());
-        }
-        tools.definitions.extend(super::peers::definitions());
-        tools.definitions.push(codemode::definition());
-        if !super::skills::all(host).await?.is_empty() {
-            tools.definitions.push(super::skills::definition());
-        }
+        tools.definitions.extend(basics(host, &selected).await?);
     }
     let agent = host.setup.agents.find(&step.agent).ok_or_else(invalid)?;
-    let prompt = builtin.map(|_| {
-        if let Some(system) = agent.system.as_ref().filter(|text| !text.is_empty()) {
-            return system.clone();
-        }
-        let names = tools.definitions.iter();
-        let names = names.filter_map(|tool| tool["function"]["name"].as_str());
-        super::guidance::prompt(&selected.id, &names.collect::<Vec<_>>())
-    });
+    let prompt = builtin.map(|_| told(&selected, &agent, &tools.definitions));
     let limit = if builtin.is_some() {
         STEPS
     } else {
@@ -1095,54 +1175,8 @@ async fn run(
     let mut beside = Beside::default();
     'steps: while number <= limit {
         tools.definitions.clone_from(&own);
-        let offer = match (&host.mcp, builtin) {
-            (Some(servers), Some(_)) => {
-                let names = tools.definitions.iter();
-                let names = names.filter_map(|tool| tool["function"]["name"].as_str());
-                servers.offer(&names.collect::<Vec<_>>())
-            }
-            _ => Offer::default(),
-        };
-        let mut inventory = None;
-        if builtin.is_none() {
-            tools.definitions.extend(offer.definitions(false));
-        } else {
-            let access = super::access::access(host, sid).await?;
-            let kinds = studio::offered(host).await?;
-            if !access.closed(codemode::NAME)? {
-                let own = codemode::Inventory::gather(host, &access, &offer, &kinds)?;
-                inventory = Some(own);
-                let direct = |tool: &Value| {
-                    let name = tool["function"]["name"].as_str().unwrap_or_default();
-                    !super::automations::named(name) && !super::peers::named(name)
-                };
-                tools.definitions.retain(direct);
-            }
-            let coded = inventory.is_some();
-            if !coded {
-                tools.definitions.extend(studio::definitions(&kinds));
-            }
-            if access.browser && !coded {
-                tools
-                    .definitions
-                    .extend(super::browser::tools::definitions());
-            }
-            if super::websearch::offered(host).await? {
-                tools.definitions.push(super::websearch::definition());
-            }
-            tools.definitions.extend(offer.definitions(coded));
-            tools
-                .definitions
-                .extend(super::agents::definition(&host.setup.agents, &access)?);
-            let mut kept = Vec::with_capacity(tools.definitions.len());
-            for tool in tools.definitions.drain(..) {
-                let name = tool["function"]["name"].as_str().unwrap_or_default();
-                if !access.closed(codemode::action(name))? {
-                    kept.push(tool);
-                }
-            }
-            tools.definitions = kept;
-        }
+        let (offer, inventory) =
+            complete(host, sid, &mut tools.definitions, builtin.is_some()).await?;
         let frame = |size| Frame {
             kind: Kind::Answer,
             size,
@@ -1843,7 +1877,8 @@ mod tests {
             names: Default::default(),
             plugins: Default::default(),
             epoch: String::new(),
-            address: String::new(),
+            reach: crate::reach::Reach::new((std::net::Ipv4Addr::LOCALHOST, 0).into()),
+            surroundings: Default::default(),
             jobs,
         };
         let dir = tempfile::tempdir().unwrap();

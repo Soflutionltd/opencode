@@ -295,7 +295,7 @@ pub async fn terminals(input: String) -> Result<()> {
     let listener = tokio::net::TcpListener::bind((std::net::Ipv4Addr::LOCALHOST, 0))
         .await
         .map_err(|_| "listener")?;
-    let address = listener.local_addr().map_err(|_| "address")?.to_string();
+    let reach = super::reach::Reach::new(listener.local_addr().map_err(|_| "address")?);
     let mut terminals = terminal::Terminals::default();
     terminals.enabled = true;
     let feed = events::Feed::new(config.directory);
@@ -323,9 +323,10 @@ pub async fn terminals(input: String) -> Result<()> {
         snapshots: Default::default(),
         names: Default::default(),
         plugins: Default::default(),
+        surroundings: Default::default(),
         interactive: None,
         epoch: String::new(),
-        address: address.clone(),
+        reach: reach.clone(),
         jobs: tokio::sync::mpsc::channel(1).0,
     });
     let app = terminal_routes()
@@ -336,7 +337,7 @@ pub async fn terminals(input: String) -> Result<()> {
     writeln!(
         io::stdout(),
         "{}",
-        json!({"url":format!("http://{address}")})
+        json!({"url":format!("http://{}", reach.local())})
     )
     .and_then(|_| io::stdout().flush())
     .map_err(|_| "ready")?;

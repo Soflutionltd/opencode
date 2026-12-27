@@ -232,7 +232,8 @@ impl Drop for Permission {
 }
 
 fn is_required(request: &PermissionRequest) -> bool {
-    request.metadata.as_ref().and_then(|meta| meta.get("required")).is_some_and(|value| value == true)
+    let metadata = request.metadata.as_ref();
+    opencode_util::must_ask(|name| metadata.and_then(|meta| meta.get(name)).is_some_and(|value| value == true))
 }
 
 /// Is this call waiting on the session's first prompted permission request? Read from the supplied state so the
@@ -644,7 +645,7 @@ impl Inner {
         let (mark, title, subtitle) = (
             Text::new(app, "△"),
             Text::new(app, "Reject permission"),
-            Text::new(app, "Tell OpenCode what to do differently"),
+            Text::new(app, &*opencode_util::product("Tell OpenCode what to do differently")),
         );
         let heading = View::new(app)
             .column()

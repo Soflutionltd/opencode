@@ -155,8 +155,10 @@ fn poster(read: &dyn Read, stats: &SessionStatsInfo) -> Node {
         + stats.tokens.cache.write;
     let total = number(tokens);
     let mut children = Vec::new();
-    let title =
-        vec![bold("opencode / stats", "text.base"), text(dates(stats.range.from, stats.range.to), "text.muted")];
+    let title = vec![
+        bold(format!("{} / stats", opencode_util::COMMAND), "text.base"),
+        text(dates(stats.range.from, stats.range.to), "text.muted"),
+    ];
     let title = if width < 44 { Node::column(title) } else { Node::row(title) };
     children.push(title.justify(Justify::SpaceBetween).layout(full()));
     if !compact {
@@ -190,7 +192,8 @@ fn poster(read: &dyn Read, stats: &SessionStatsInfo) -> Node {
         })
         .collect();
     children.push(Node::row(metrics).justify(Justify::SpaceAround).layout(full()));
-    children.push(Node::row(vec![text("opencode.ai", "text.base")]).justify(Justify::End).layout(full()));
+    let address = if opencode_util::ARCCODE { "" } else { "opencode.ai" };
+    children.push(Node::row(vec![text(address, "text.base")]).justify(Justify::End).layout(full()));
     Node::column(children)
         .align(Align::Center)
         .gap(if compact { 1 } else { 2 })

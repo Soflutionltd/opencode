@@ -6,8 +6,11 @@ use super::RouteView;
 
 use crate::prelude::*;
 
-pub(crate) const LOGO_LEFT: [&str; 4] =
-    ["                   ", "█▀▀█ █▀▀█ █▀▀█ █▀▀▄", "█__█ █__█ █^^^ █__█", "▀▀▀▀ █▀▀▀ ▀▀▀▀ ▀~~▀"];
+pub(crate) const LOGO_LEFT: [&str; 4] = if opencode_util::ARCCODE {
+    ["              ", "█▀▀█ █▀▀▄ █▀▀▀", "█^^█ █^█^ █___", "▀~~▀ ▀~▀~ ▀▀▀▀"]
+} else {
+    ["                   ", "█▀▀█ █▀▀█ █▀▀█ █▀▀▄", "█__█ █__█ █^^^ █__█", "▀▀▀▀ █▀▀▀ ▀▀▀▀ ▀~~▀"]
+};
 pub(crate) const LOGO_RIGHT: [&str; 4] =
     ["             ▄     ", "█▀▀▀ █▀▀█ █▀▀█ █▀▀█", "█___ █__█ █__█ █^^^", "▀▀▀▀ ▀▀▀▀ ▀▀▀▀ ▀▀▀▀"];
 pub(crate) const GO_RIGHT: [&str; 4] = ["    ", "█▀▀█", "█__█", "▀▀▀▀"];

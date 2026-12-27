@@ -2,6 +2,10 @@
 
 Release notes for OpenCode V2, newest first.
 
+## Soflution Desktop 0.0.124 (2026-12-27)
+
+- The `arccode` command in Rust comes with the app: conversations, models, accounts, MCP servers, statistics and phone pairing from a terminal, and the ACP server for editors. The service reads a changed configuration by itself, opens to other devices when asked, and the default shell and the models of agents can be set again
+
 ## Soflution Desktop 0.0.123 (2026-12-27)
 
 - Show a question card above the chat field, so you can answer it or write something else

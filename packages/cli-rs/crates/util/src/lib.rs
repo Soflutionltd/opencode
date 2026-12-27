@@ -18,6 +18,31 @@ pub mod time;
 #[cfg(windows)]
 pub mod win;
 
+/// Whether this is the client ArcCode carries. It is named `arccode`, sits beside `arccode-server` in the app, and
+/// shares the conversations of the app through the one service that owns them, so it never starts a private server
+/// and never finds another program's.
+pub const ARCCODE: bool = cfg!(feature = "arccode");
+
+/// The product's name, as people read it.
+pub const PRODUCT: &str = if ARCCODE { "ArcCode" } else { "OpenCode" };
+/// How it is typed in a terminal.
+pub const COMMAND: &str = if ARCCODE { "arccode" } else { "opencode" };
+
+/// Whether only the user may answer a permission request, from what its metadata has set to true. ArcCode marks what it asks by default,
+/// without a rule of the user, with `arcDefault`: `--auto` covers it.
+pub fn must_ask(marked: impl Fn(&str) -> bool) -> bool {
+    marked("required") && !(ARCCODE && marked("arcDefault"))
+}
+
+/// `text` with the product's name, for texts shared with OpenCode. The files keep theirs.
+pub fn product(text: &str) -> std::borrow::Cow<'_, str> {
+    if !ARCCODE {
+        return text.into();
+    }
+    let own = text.replace("OpenCode", "ArcCode").replace("opencode", "arccode");
+    own.replace("arccode.json", "opencode.json").replace(".arccode", ".opencode").into()
+}
+
 /// Locks `mutex`, and takes the guard of a poisoned one: a panic on another thread leaves the data usable.
 pub fn lock<T: ?Sized>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
     mutex.lock().unwrap_or_else(PoisonError::into_inner)

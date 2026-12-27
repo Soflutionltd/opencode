@@ -24,6 +24,7 @@ mod recovery;
 pub mod revert;
 pub mod schedule;
 mod spaces;
+pub mod stats;
 pub mod subagents;
 /// What reading or writing the database gives.
 pub use rusqlite::Result as Stored;
@@ -140,6 +141,13 @@ impl Store {
         selection: messages::Selection,
     ) -> Result<Vec<messages::Message>> {
         messages::select(&mut self.0, selection)
+    }
+
+    /// What the model still reads: the last summary and what follows it.
+    pub fn context_rows(&mut self, sid: &str) -> Result<Vec<messages::Message>> {
+        let from = compaction::start(&self.0, sid)?;
+        let session = sid.to_owned();
+        messages::select(&mut self.0, messages::Selection::Since { session, from })
     }
 
     pub fn execute(&mut self, request: &str) -> Result<String> {

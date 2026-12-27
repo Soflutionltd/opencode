@@ -244,9 +244,3 @@ pub async fn preferred(State(host): State<Shared>, Query(scope): Query<Scope>) -
     }
     Ok(Json(reply))
 }
-
-pub async fn config(State(host): State<Shared>, Query(scope): Query<Scope>) -> Reply {
-    let host = scope.select(&host).await?;
-    // The launcher provides endpoints over stdin. There are no editable config documents.
-    Ok(Json(json!({"location":host.location(),"data":[]})))
-}

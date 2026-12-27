@@ -177,6 +177,9 @@ pub async fn resolve(
         return Ok(Connection { endpoint, version, source: Source::Server, warning });
     }
     if options.standalone {
+        if opencode_util::ARCCODE {
+            return Err(Error::new("ArcCode has one service for all its conversations; run this without --standalone"));
+        }
         return start_standalone(env).await;
     }
     let channels = Channels::from_vars(|name| match name {
@@ -184,7 +187,7 @@ pub async fn resolve(
         _ => None,
     });
     let config = ServiceConfig::new(paths, &channels.channel).read().map_err(Error::config)?;
-    if config.disabled == Some(true) {
+    if config.disabled == Some(true) && !opencode_util::ARCCODE {
         return start_standalone(env).await;
     }
     let own = registration::Files::new(paths, &channels.channel).file;
@@ -197,7 +200,7 @@ pub async fn resolve(
     .await
     {
         Ok(found) => found,
-        Err(_) if options.standalone_fallback => return start_standalone(env).await,
+        Err(_) if options.standalone_fallback && !opencode_util::ARCCODE => return start_standalone(env).await,
         Err(missing) => {
             ensure_missing(transport.clone(), paths, env, &config, own.clone(), options.on_start, missing).await?
         }

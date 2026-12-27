@@ -137,6 +137,11 @@ impl Flag {
         self.kind == Kind::Boolean
     }
 
+    /// Whether help and completions mention it. ArcCode has one service, so its client starts no private server.
+    pub fn shown(&self) -> bool {
+        !self.hidden && !(opencode_util::ARCCODE && self.name == "standalone")
+    }
+
     /// The long name that sets a boolean to false.
     /// `--no-<name>` of a boolean flag, but of one that is a negation already (`--no-plugins`).
     pub fn negation(&self) -> Option<String> {
@@ -217,7 +222,10 @@ impl Spec {
 
     /// The subcommands its help, completions, typo suggestions and wizard show.
     pub fn listed(&self) -> impl Iterator<Item = &Spec> {
-        self.commands.iter().filter(|sub| !sub.hidden)
+        // The app takes care of these for the client it carries.
+        let app =
+            |sub: &Spec| opencode_util::ARCCODE && matches!(sub.name, "upgrade" | "uninstall" | "serve" | "machine");
+        self.commands.iter().filter(move |sub| !sub.hidden && !app(sub))
     }
 
     /// The subcommand named `name` or aliased so.

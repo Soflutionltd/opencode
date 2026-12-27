@@ -20,7 +20,7 @@ fn descriptor(spec: &'static Spec, name: &str) -> Command {
     Command {
         name: name.to_string(),
         description: spec.description,
-        flags: spec.flags().filter(|flag| !flag.hidden).collect(),
+        flags: spec.flags().filter(|flag| flag.shown()).collect(),
         arguments: spec.arguments().collect(),
         subcommands,
     }

@@ -20,6 +20,20 @@ session there.
 The client runs the server from `OPENCODE_TS_BIN`, else the `opencode` beside its own executable, else `opencode` on
 `PATH`. It shares sessions, the background service, and `cli.json` with the TypeScript client.
 
+## ArcCode
+
+With the `arccode` feature the client is `arccode`, which ArcCode carries in `Contents/MacOS` beside `arccode-server`. It only
+uses that service, on the channel `arccode-internal`, and leaves updates, removal and plugin changes to the app
+(`opencode_util::ARCCODE`). It builds without Bun:
+
+```sh
+cd packages/cli-rs
+OPENTUI_LIB_DIR=$(script/opentui-native.sh) cargo build --bin opencode-native --no-default-features --features arccode,script
+```
+
+OpenTUI's library links LGPL code (FFmpeg) statically: its licenses are copied into the app, and a public release must also
+let people relink it.
+
 ## Editor
 
 rust-analyzer finds no project at the repository root. Open `packages/cli-rs`, or set

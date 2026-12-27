@@ -94,6 +94,9 @@ pub struct Run {
     end: watch::Sender<Option<End>>,
 }
 
+/// By session, for as long as the service runs.
+pub type Surroundings = Mutex<BTreeMap<String, BTreeMap<String, String>>>;
+
 /// The commands of one project.
 #[derive(Default)]
 pub struct Shells {
@@ -492,7 +495,11 @@ fn start(host: &Shared, sid: &str, request: &Request, about: Value) -> Result<Ar
     let key = id("sh").map_err(|error| error.to_string())?;
     let (path, file) = shells.create(&format!("{key}.out")).map_err(failed)?;
     let errors = file.try_clone().map_err(failed)?;
-    let mut child = tokio::process::Command::new(request.program.path())
+    let mut child = tokio::process::Command::new(request.program.path());
+    if let Some(variables) = locked(&host.surroundings).get(sid) {
+        child.env_clear().envs(variables);
+    }
+    let mut child = child
         .args(request.program.arguments(&request.command))
         .current_dir(&request.directory)
         .env_remove("OPENCODE_PTY_HANDOFF")

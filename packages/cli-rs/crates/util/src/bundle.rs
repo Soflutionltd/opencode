@@ -6,7 +6,12 @@ use std::sync::OnceLock;
 use crate::path::realpath;
 
 /// The bundled TypeScript binary's file name.
-pub const SERVER: &str = if cfg!(windows) { "opencode.exe" } else { "opencode" };
+pub const SERVER: &str = match (crate::ARCCODE, cfg!(windows)) {
+    (true, true) => "arccode-server.exe",
+    (true, false) => "arccode-server",
+    (false, true) => "opencode.exe",
+    (false, false) => "opencode",
+};
 
 /// This executable's real path, as it was when first asked (at startup). An upgrade moves the running file away, and
 /// Linux's `current_exe` follows it there, so a client already open keeps the folder it was installed in.

@@ -4,6 +4,7 @@ mod access;
 mod accounts;
 mod agents;
 mod api;
+mod aside;
 mod attach;
 mod auth;
 mod automations;
@@ -48,6 +49,7 @@ mod policies;
 mod projects;
 mod question;
 mod quota;
+mod reach;
 mod read;
 mod recall;
 mod remote;
@@ -125,8 +127,10 @@ struct Host {
     /// Of its files, for searches.
     names: Arc<files::Index>,
     plugins: tokio::sync::OnceCell<Vec<Value>>,
+    /// The variables that commands of a session run with, when a client gave them.
+    surroundings: Arc<shell::Surroundings>,
     epoch: String,
-    address: String,
+    reach: reach::Reach,
     jobs: mpsc::Sender<Task>,
 }
 type Shared = Arc<Host>;
@@ -201,44 +205,38 @@ impl Host {
 
 async fn guard(State(host): State<Shared>, req: Request, next: Next) -> Response {
     let headers = req.headers();
-    let allowed_host = headers
-        .get(header::HOST)
-        .is_some_and(|h| h.as_bytes() == host.address.as_bytes());
-    let allowed_site = headers
-        .get_all(header::ORIGIN)
-        .iter()
-        .all(|h| h.as_bytes() == format!("http://{}", host.address).as_bytes())
-        && headers
-            .get("sec-fetch-site")
-            .is_none_or(|v| v == "none" || v == "same-origin");
     let redeem = req.method() == axum::http::Method::GET
         && req
             .uri()
             .path()
             .strip_prefix("/auth/connect/")
             .is_some_and(valid_code);
-    let mut response = if !allowed_host || !allowed_site || req.uri().authority().is_some() {
-        failure(
+    let refused = if !host.reach.allows(headers) || req.uri().authority().is_some() {
+        Some(failure(
             StatusCode::FORBIDDEN,
             "ForbiddenError",
             "Local client required",
-        )
-        .into_response()
-    } else if !redeem
-        && !terminal::ticket_request(&host, &req)
-            .or_else(|| persistent::admitted(&host, &req))
-            .or_else(|| mcp::hosted::admitted(&host, &req))
-            .unwrap_or_else(|| {
-                host.auth.authorized(
-                    headers,
-                    host.interactive.is_none()
-                        && !req.uri().path().starts_with("/api/experimental/generate"),
-                )
-            })
-    {
-        denied().into_response()
+        ))
     } else {
-        legible(next.run(req).await).await
+        let known = host.auth.authorized(
+            headers,
+            host.interactive.is_some()
+                || !req.uri().path().starts_with("/api/experimental/generate"),
+        );
+        let ticket = || {
+            terminal::ticket_request(&host, &req)
+                .or_else(|| persistent::admitted(&host, &req))
+                .or_else(|| mcp::hosted::admitted(&host, &req))
+        };
+        if redeem || ticket().unwrap_or(known.is_some()) {
+            reach::refused(&host, &req, known)
+        } else {
+            Some(denied())
+        }
+    };
+    let mut response = match refused {
+        Some(refused) => refused.into_response(),
+        None => legible(next.run(req).await).await,
     };
     let headers = response.headers_mut();
     for (name, value) in [
@@ -294,11 +292,14 @@ async fn connect(
     if !valid_code(&code) {
         return Err(denied());
     }
+    if let Some(refused) = reach::denied(&host) {
+        return Err(refused);
+    }
     if headers
         .get(header::ACCEPT)
         .is_some_and(|a| a.to_str().is_ok_and(|s| s.contains("text/html")))
     {
-        // This read-only process has no browser UI. Do not consume a pairing code on navigation.
+        // There is no page to show. Do not consume a pairing code on navigation.
         return Err(failure(
             StatusCode::NOT_ACCEPTABLE,
             "InvalidRequestError",
@@ -310,22 +311,26 @@ async fn connect(
 }
 
 async fn pair(State(host): State<Shared>) -> Reply {
+    if let Some(refused) = reach::denied(&host) {
+        return Err(refused);
+    }
     let code = host.auth.issue(Instant::now()).ok_or_else(unavailable)?;
     Ok(Json(json!({"code":code,"expires_in":auth::LIFETIME})))
 }
 async fn info(State(host): State<Shared>) -> Json<Value> {
     Json(
         json!({"version":env!("CARGO_PKG_VERSION"),"pid":std::process::id(),
-      "urls":[format!("http://{}",host.address)],"paths":{"tmp":std::env::temp_dir()},
+      "hostname":rustix::system::uname().nodename().to_str().ok().filter(|own| !own.is_empty()),
+      "urls":host.reach.urls(),"paths":{"tmp":std::env::temp_dir()},
       "capabilities":{"persistentPty":host.persistent.is_some(),"readOnly":host.interactive.is_none()}}),
     )
 }
 
-async fn unsupported() -> Failure {
+async fn unsupported(method: axum::http::Method, uri: axum::http::Uri) -> Failure {
     failure(
         StatusCode::NOT_IMPLEMENTED,
         "UnsupportedOperation",
-        "Not supported by the read-only server",
+        &format!("ArcCode does not support {method} {}", uri.path()),
     )
 }
 
@@ -432,7 +437,16 @@ fn router(host: Shared) -> Router {
             )
             .route("/api/model", get(desktop::models))
             .route("/api/model/default", get(desktop::preferred))
-            .route("/api/config", get(desktop::config))
+            .route("/api/config", get(config::shown::get))
+            .route(
+                "/api/experimental/config",
+                axum::routing::patch(config::shown::update),
+            )
+            .route("/api/reference", get(config::shown::references))
+            .route(
+                "/api/experimental/migration/v1",
+                get(config::shown::migration),
+            )
             .route("/api/agent", get(agents::list))
             .route("/api/agent/{id}", get(agents::one))
             .route("/api/command", get(commands::list))
@@ -560,6 +574,17 @@ fn router(host: Shared) -> Router {
             .route("/api/session/{session}/compact", post(interactive::compact))
             .route("/api/session/{session}/fork", post(operations::fork))
             .route(
+                "/api/session/{session}/environment",
+                axum::routing::put(aside::environment),
+            )
+            .route("/api/session/{session}/context", get(aside::context))
+            .route("/api/session/{session}/synthetic", post(aside::synthetic))
+            .route(
+                "/api/session/{session}/generate",
+                post(aside::generate).layer(DefaultBodyLimit::max(attach::BODY)),
+            )
+            .route("/api/experimental/session/stats", get(aside::stats))
+            .route(
                 "/api/experimental/session/import",
                 post(transcripts::import).layer(DefaultBodyLimit::max(transcripts::BODY)),
             )
@@ -609,14 +634,14 @@ fn router(host: Shared) -> Router {
         Router::new()
             .route("/api/session", get(read::sessions))
             .route("/api/session/active", get(unsupported))
-            .route("/api/pair", post(pair))
-            .route(
-                "/auth/connect/{code}",
-                get(connect).head(|| async { StatusCode::METHOD_NOT_ALLOWED }),
-            )
     };
     router
         .route("/api/info", get(info))
+        .route("/api/pair", post(pair))
+        .route(
+            "/auth/connect/{code}",
+            get(connect).head(|| async { StatusCode::METHOD_NOT_ALLOWED }),
+        )
         .route("/api/experimental/space/sync", post(read::sync))
         .route("/api/experimental/generate/text", post(generate::text))
         .route("/api/experimental/generate", post(generate::text))
@@ -919,7 +944,7 @@ async fn run() -> Result<(), &'static str> {
         None => TcpListener::bind((std::net::Ipv4Addr::LOCALHOST, 0)).await,
     };
     let listener = listener.map_err(|_| "listener")?;
-    let address = listener.local_addr().map_err(|_| "address")?.to_string();
+    let reach = reach::Reach::new(listener.local_addr().map_err(|_| "address")?);
     let (jobs, mut queue) = mpsc::channel::<Task>(32);
     let worker = std::thread::Builder::new()
         .name("catalog".into())
@@ -977,11 +1002,12 @@ async fn run() -> Result<(), &'static str> {
         snapshots: Arc::new(snapshots),
         names: Default::default(),
         plugins: Default::default(),
+        surroundings: Default::default(),
         auth: Arc::new(auth),
         accounts: Arc::new(connect::Accounts::new(chatgpt::Issuer(start.sign_in_port))),
         models: Arc::new(models),
         epoch: format!("{:032x}", u128::from_be_bytes(epoch)),
-        address: address.clone(),
+        reach: reach.clone(),
         jobs,
     };
     host.attach(group, &start.data_dir, &outputs);
@@ -1015,6 +1041,7 @@ async fn run() -> Result<(), &'static str> {
         // The folders of these conversations are opened again, which must not hold up the others.
         following.push(tokio::spawn(resume(host.clone(), waiting)));
         following.push(tokio::spawn(projects::sweep(host.clone())));
+        following.push(tokio::spawn(projects::follow(host.clone())));
     } else if let Some(lock) = &host.interactive {
         let mut recovery = Vec::with_capacity(waiting.len());
         for sid in waiting {
@@ -1050,7 +1077,7 @@ async fn run() -> Result<(), &'static str> {
             std::mem::replace(&mut own.over, oneshot::channel().1)
         }
         None => {
-            let ready = json!({"url":format!("http://{address}"),"readOnly":!live});
+            let ready = json!({"url":format!("http://{}", reach.local()),"readOnly":!live});
             writeln!(io::stdout(), "{ready}").map_err(|_| "ready")?;
             io::stdout().flush().map_err(|_| "flush")?;
             supervisor_shutdown()?
@@ -1060,7 +1087,11 @@ async fn run() -> Result<(), &'static str> {
     {
         let stopping = host.clone();
         let serving = std::future::IntoFuture::into_future(
-            axum::serve(listener, app).with_graceful_shutdown(async move {
+            axum::serve(
+                listener,
+                app.into_make_service_with_connect_info::<std::net::SocketAddr>(),
+            )
+            .with_graceful_shutdown(async move {
                 let _ = shutdown.await;
                 stopping.feed.stop.send_replace(true);
                 stopping.terminals.stop();

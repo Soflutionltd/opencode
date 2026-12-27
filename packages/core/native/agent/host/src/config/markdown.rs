@@ -28,24 +28,33 @@ const NATIVE: [&str; 4] = ["permissions", "request", "system", "disabled"];
 
 pub fn agents(folder: &Path) -> Vec<Document> {
     let mut found = Vec::new();
-    for (names, pattern, primary) in [
-        (["agent", "agents"], "**/*.md", false),
-        (["mode", "modes"], "*.md", true),
-    ] {
-        for name in names {
-            let base = folder.join(name);
-            for path in scan::files(&base, pattern) {
-                match describe(&base, &path, primary) {
-                    Some(agent) => found.push(Document {
-                        agents: vec![agent],
-                        ..Document::default()
-                    }),
-                    None => eprintln!("ArcCode configuration: ignored {}", path.display()),
-                }
-            }
+    for (base, path, primary) in files(folder) {
+        match describe(&base, &path, primary) {
+            Some(agent) => found.push(Document {
+                agents: vec![agent],
+                ..Document::default()
+            }),
+            None => eprintln!("ArcCode configuration: ignored {}", path.display()),
         }
     }
     found
+}
+
+/// The files that describe agents, with the folder they are named from and whether they are modes.
+pub fn files(folder: &Path) -> impl Iterator<Item = (PathBuf, PathBuf, bool)> {
+    let places = [
+        ("agent", "**/*.md", false),
+        ("agents", "**/*.md", false),
+        ("mode", "*.md", true),
+        ("modes", "*.md", true),
+    ];
+    places
+        .into_iter()
+        .flat_map(move |(name, pattern, primary)| {
+            let base = folder.join(name);
+            let found = scan::files(&base, pattern).into_iter();
+            found.map(move |path| (base.clone(), path, primary))
+        })
 }
 
 fn describe(base: &Path, path: &PathBuf, primary: bool) -> Option<(String, Entry)> {

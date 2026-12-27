@@ -57,7 +57,8 @@ pub async fn discover_with(
             Err(unusable) => missing.add(file, unusable),
         }
     }
-    let scanned = scan(&paths.state, &preferred);
+    // ArcCode's client never takes the service of an OpenCode that is also installed.
+    let scanned = if opencode_util::ARCCODE { Vec::new() } else { scan(&paths.state, &preferred) };
     // Probes run together so that unresponsive registrations cost one timeout, not one each.
     let results = join_all(scanned.iter().map(|file| usable(transport, file))).await;
     let mut ready = Vec::new();

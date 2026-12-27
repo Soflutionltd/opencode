@@ -20,10 +20,10 @@ pub const COMMIT: &str = match option_env!("OPENCODE_NATIVE_COMMIT") {
 };
 
 pub fn name() -> String {
-    std::env::var("OPENCODE_CLI_NAME")
-        .ok()
-        .filter(|name| !name.is_empty())
-        .map_or_else(|| "opencode-native".into(), |name| opencode_tui_ui::terminal_text(&name).into_owned())
+    std::env::var("OPENCODE_CLI_NAME").ok().filter(|name| !name.is_empty()).map_or_else(
+        || if opencode_util::ARCCODE { "arccode" } else { "opencode-native" }.into(),
+        |name| opencode_tui_ui::terminal_text(&name).into_owned(),
+    )
 }
 
 /// `TerminalCapabilities.canColor`: never for `TERM=dumb` or with `NO_COLOR`, always with `FORCE_COLOR`, else when
@@ -65,7 +65,7 @@ pub fn print(names: &[&str]) -> error::Result<()> {
 
 /// Prints the help of the command at `path` to stdout.
 pub fn show(path: &[&'static Spec]) -> error::Result<()> {
-    output::print(&format!("{}\n", render(path, &name(), colors())))
+    output::print(&format!("{}\n", opencode_util::product(&render(path, &name(), colors()))))
 }
 
 pub fn version() -> error::Result<()> {
@@ -200,7 +200,7 @@ pub fn render(path: &[&'static Spec], program: &str, colors: bool) -> String {
 
     let mut flag_section = |title: &str, flags: Vec<&Flag>| {
         let rows: Vec<(String, String)> =
-            flags.iter().filter(|flag| !flag.hidden).map(|flag| flag_row(flag, style)).collect();
+            flags.iter().filter(|flag| flag.shown()).map(|flag| flag_row(flag, style)).collect();
         if !rows.is_empty() {
             sections.extend([style.bold(title), table(&rows, None), String::new()]);
         }

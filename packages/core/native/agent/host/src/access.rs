@@ -463,6 +463,7 @@ impl Access {
         if let Some(fields) = about.as_object_mut() {
             // Only this decision may ask the window for an automatic answer.
             fields.remove("arcReview");
+            fields.remove("arcDefault");
         }
         // A pattern too long to be read back would stop every later check.
         let save = wanted.save.iter().all(|pattern| pattern.len() <= 512);
@@ -563,6 +564,11 @@ impl Access {
             },
             _ => {
                 about["required"] = json!(true);
+                // ArcCode asks by itself: the user wrote no rule about it, so a client told to
+                // approve everything may.
+                if origin == "builtin" && !required {
+                    about["arcDefault"] = json!(true);
+                }
                 Verdict::Ask {
                     save: vec![],
                     metadata: about,

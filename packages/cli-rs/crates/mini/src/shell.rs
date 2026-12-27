@@ -2034,7 +2034,7 @@ impl Mini {
             return;
         }
         match title.filter(|title| !title.is_empty() && !is_fallback_title(title)) {
-            None => self.app.set_title("OpenCode"),
+            None => self.app.set_title(opencode_util::PRODUCT),
             Some(title) => {
                 let short = if title.encode_utf16().count() > 40 {
                     format!("{}…", title.chars().take(37).collect::<String>())

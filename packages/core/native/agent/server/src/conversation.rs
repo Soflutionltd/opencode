@@ -750,6 +750,39 @@ impl Store {
         Ok(admission)
     }
 
+    /// The same from a client, under its own name, so that asking twice adds it once. Nothing when the
+    /// name belongs to something else.
+    pub fn admit_synthetic(
+        &mut self,
+        sid: &str,
+        mid: &str,
+        payload: &Value,
+        delivery: &str,
+        resume: bool,
+    ) -> Result<Option<Admission>> {
+        let tx = self.0.transaction()?;
+        let known = "SELECT session_id,type FROM session_inbox WHERE id=?1 UNION ALL SELECT session_id,type FROM session_message WHERE id=?1";
+        let known = tx.query_row(known, [mid], |row| {
+            Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
+        });
+        if let Some((owner, kind)) = known.optional()? {
+            if owner != sid || kind != "synthetic" {
+                return Ok(None);
+            }
+            let raw = "SELECT data FROM event WHERE aggregate_id=? AND type='session.inbox.enqueued' AND json_extract(data,'$.id')=? ORDER BY seq DESC LIMIT 1";
+            let raw = tx.query_row(raw, params![sid, mid], |row| row.get::<_, String>(0))?;
+            let item = serde_json::from_str(&raw).map_err(|_| rusqlite::Error::InvalidQuery)?;
+            return Ok(Some(Admission {
+                item,
+                enqueued: None,
+                noted: None,
+            }));
+        }
+        let admission = enqueue(&tx, sid, mid, "synthetic", payload, delivery, resume)?;
+        tx.commit()?;
+        Ok(Some(admission))
+    }
+
     /// Adds a skill to the conversation, also while the model works.
     pub fn activate_skill(&mut self, sid: &str, mut body: Value) -> Result<(Recorded, Value)> {
         let tx = self.0.transaction()?;

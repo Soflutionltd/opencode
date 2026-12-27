@@ -42,6 +42,9 @@ const STALL: Duration = Duration::from_secs(30);
 const INTERRUPTED: &str = "Interrupted; nothing was changed";
 
 pub fn run(_context: &Context, args: &UpgradeArgs) -> error::Result<()> {
+    if opencode_util::ARCCODE {
+        bail!("This command comes with ArcCode and is updated with it");
+    }
     if args.method.is_some() {
         bail!(
             "opencode-native updates from its own releases and takes no --method; `opencode upgrade --method` updates \

@@ -40,7 +40,8 @@ pub enum Error {
     #[error("Server process {0} is still running")]
     StillRunning(u32),
     #[error(
-        "Process {pid} is not the OpenCode server registered in {}, so it was not stopped. Remove that file if the server is gone.",
+        "Process {pid} is not the {} server registered in {}, so it was not stopped. Remove that file if the server is gone.",
+        opencode_util::PRODUCT,
         file.display()
     )]
     NotTheServer { pid: u32, file: PathBuf },

@@ -42,7 +42,7 @@ fn file_path(file: &Value) -> Option<String> {
 }
 
 /// The text of a user message with its skills and text files, and the media to show with it.
-pub(super) fn user(message: &Value) -> (String, Vec<Value>) {
+pub fn user(message: &Value) -> (String, Vec<Value>) {
     let own = message["skills"].as_array().into_iter().flatten();
     let own = own.filter_map(|skill| skill["text"].as_str());
     let own = own.chain(message["text"].as_str().filter(|text| !text.is_empty()));

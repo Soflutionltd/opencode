@@ -21,18 +21,26 @@ use std::{
     path::{Path, PathBuf},
     process::{Command, Stdio},
     sync::Arc,
+    time::SystemTime,
 };
 
 mod document;
 mod instructions;
 pub mod markdown;
 mod scan;
+pub mod shown;
 pub use document::{Entry, Flags, Mode, Request, Selection};
 pub use instructions::{Instructions, Source};
 pub use scan::files;
 
 const NAMES: [&str; 2] = ["opencode.json", "opencode.jsonc"];
 const LIMIT: u64 = 4 * 1024 * 1024;
+/// The administrator's folder.
+const SYSTEM: &str = if cfg!(target_os = "macos") {
+    "/Library/Application Support/opencode"
+} else {
+    "/etc/opencode"
+};
 
 /// Where to look, besides the project and the folders above it.
 #[derive(Deserialize, Clone)]
@@ -107,7 +115,12 @@ pub struct Setup {
     pub addresses: BTreeMap<String, Address>,
     /// Providers and models of the user, each file over the ones before.
     pub providers: Vec<(String, super::own::Provider)>,
+    /// As they were just before they were read.
+    pub stamp: Stamp,
 }
+
+/// The files a folder was configured from, with their dates and sizes.
+pub type Stamp = BTreeMap<PathBuf, (Option<SystemTime>, u64)>;
 
 /// What the launch object says for one project. It comes after the files.
 pub struct Given<'a> {
@@ -143,6 +156,7 @@ pub fn load(project: &Path, given: Given) -> Result<Loaded, &'static str> {
     let home = env::home_dir().filter(|home| home.is_absolute());
     let own = given.launch.and_then(|launch| launch.directory.clone());
     let own = own.or_else(|| home.as_deref().map(directory));
+    let stamp = given.launch.map(|launch| stamp(project, launch));
     let files = match given.launch {
         Some(launch) => read(project, launch, own.as_deref(), home.as_deref()),
         None => Files::default(),
@@ -248,10 +262,46 @@ pub fn load(project: &Path, given: Given) -> Result<Loaded, &'static str> {
             skills: Skills::new(skills),
             commands: Commands::new(commands),
             model: model.map(|own| (own.provider, own.model)),
+            stamp: stamp.unwrap_or_default(),
         },
         permissions,
         mcp: given.mcp.over(settings),
     })
+}
+
+/// Every file `read` looks at for the settings and the agents, as it is now. Instructions, skills and
+/// commands are read when they are used.
+pub fn stamp(project: &Path, launch: &Launch) -> Stamp {
+    let home = env::home_dir().filter(|home| home.is_absolute());
+    let own = launch.directory.clone();
+    let own = own.or_else(|| home.as_deref().map(directory));
+    let system = launch.system.as_deref().unwrap_or(Path::new(SYSTEM));
+    let inner = project.ancestors().map(|folder| folder.join(".opencode"));
+    let folders = inner.chain(own).chain([system.to_owned()]);
+    let mut files = launch.file.iter().cloned().collect::<Vec<_>>();
+    for folder in folders {
+        files.extend(NAMES.map(|name| folder.join(name)));
+        files.extend(markdown::files(&folder).map(|(_, path, _)| path));
+    }
+    let above = project.ancestors();
+    files.extend(above.flat_map(|folder| NAMES.map(|name| folder.join(name))));
+    let known = files.into_iter().filter_map(|path| {
+        let info = fs::metadata(&path).ok().filter(fs::Metadata::is_file)?;
+        Some((path, (info.modified().ok(), info.len())))
+    });
+    known.collect()
+}
+
+/// A file that changed since `before` and cannot be read, as one that is half written.
+pub fn broken(before: &Stamp, now: &Stamp) -> Option<PathBuf> {
+    let mut changed = now
+        .iter()
+        .filter(|(path, at)| before.get(*path) != Some(at));
+    let found = changed.find(|(path, _)| {
+        let json = path.extension().is_none_or(|own| own != "md");
+        json && Reader { home: None }.file(path).is_none()
+    });
+    found.map(|(path, _)| path.clone())
 }
 
 /// Both from the least to the most important.
@@ -305,12 +355,7 @@ impl Reader<'_> {
 
 fn read(project: &Path, launch: &Launch, own: Option<&Path>, home: Option<&Path>) -> Files {
     let reader = Reader { home };
-    let platform = if cfg!(target_os = "macos") {
-        "/Library/Application Support/opencode"
-    } else {
-        "/etc/opencode"
-    };
-    let system = launch.system.as_deref().unwrap_or(Path::new(platform));
+    let system = launch.system.as_deref().unwrap_or(Path::new(SYSTEM));
     let mut managed = reader.folder(system);
     if launch.system.is_none() {
         managed.extend(preferences(&reader));

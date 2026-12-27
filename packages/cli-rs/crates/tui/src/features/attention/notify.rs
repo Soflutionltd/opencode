@@ -9,7 +9,7 @@ use regex::Regex;
 use super::focus::{self, Focus, Skip, When};
 use crate::app::Tui;
 
-const DEFAULT_TITLE: &str = "OpenCode";
+const DEFAULT_TITLE: &str = opencode_util::PRODUCT;
 const TITLE_LIMIT: usize = 80;
 const MESSAGE_LIMIT: usize = 240;
 

@@ -387,7 +387,9 @@ async fn answers_retry_throttling_and_never_expose_the_key() {
     assert_eq!(failed["reason"], "authentication");
     assert!(!failed.to_string().contains(KEY));
     for path in ["model", "provider", "config"] {
-        assert!(!server.get(path).await.to_string().contains(KEY));
+        let (status, body) = server.send("GET", path, Value::Null).await;
+        assert_eq!(status, StatusCode::OK);
+        assert!(!body.to_string().contains(KEY));
     }
     drop(server);
     assert!(!database(&dir).contains(KEY));
@@ -5295,4 +5297,109 @@ async fn calls_with_small_mistakes_run_and_the_others_say_what_was_expected() {
     );
     assert!(texts[4].contains("\"total\":0"), "{}", texts[4]);
     assert!(texts[5].starts_with("No tool named \"nothing\""));
+}
+
+#[tokio::test]
+async fn clients_can_look_beside_a_conversation_without_writing_in_it() {
+    let fixture = scripted_project().await;
+    let shell = |command: &str| ("shell", json!({"command":command}));
+    let server = Server::open(&fixture.home, &fixture.config);
+    fixture.run(vec![shell("printf %s \"$MARK\"")]);
+    server.post("session", json!({"id":"ses_beside"})).await;
+
+    // Commands get the variables of the terminal the client runs in, and no others.
+    let own = json!({"variables":{"MARK":"mine","PATH":"/usr/bin:/bin"}});
+    let (status, _) = server
+        .send("PUT", "session/ses_beside/environment", own)
+        .await;
+    assert_eq!(status, StatusCode::NO_CONTENT);
+    let wrong = json!({"variables":{"A=B":"x"}});
+    let (status, _) = server
+        .send("PUT", "session/ses_beside/environment", wrong)
+        .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    let (status, _) = server
+        .send(
+            "PUT",
+            "session/ses_none/environment",
+            json!({"variables":{}}),
+        )
+        .await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+    server.prompt("ses_beside", "go").await;
+    server.decide("ses_beside", "once").await;
+    let before = server.settle("ses_beside").await;
+    assert_eq!(result(&before[1]), "mine");
+
+    // A question beside it is answered from the conversation, and only its cost stays.
+    let asked = fixture.log.lock().unwrap().len();
+    let (status, body) = server
+        .send(
+            "POST",
+            "session/ses_beside/generate",
+            json!({"prompt":"what was printed?"}),
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert!(body["data"]["text"].is_string() && body["data"]["tokens"]["input"].is_u64());
+    let sent = fixture.log.lock().unwrap()[asked].clone();
+    let text = sent.to_string();
+    assert!(
+        text.contains("what was printed?") && text.contains("printf"),
+        "{text}"
+    );
+    assert!(!sent["tools"].as_array().unwrap().is_empty());
+    assert_eq!(server.settle("ses_beside").await, before);
+    let context = server.get("session/ses_beside/context").await;
+    assert_eq!(context, before);
+
+    // A notice is delivered once however often it is sent, and can wait for the next prompt.
+    let notice =
+        json!({"id":"msg_notice","text":"The build is green","description":"CI","resume":false});
+    let first = server
+        .send("POST", "session/ses_beside/synthetic", notice.clone())
+        .await;
+    assert_eq!(first.0, StatusCode::OK, "{}", first.1);
+    assert_eq!(
+        first,
+        server
+            .send("POST", "session/ses_beside/synthetic", notice.clone())
+            .await
+    );
+    assert_eq!(server.reports_waiting("ses_beside").await, 1);
+    server.post("session", json!({"id":"ses_else"})).await;
+    let (status, _) = server
+        .send("POST", "session/ses_else/synthetic", notice)
+        .await;
+    assert_eq!(status, StatusCode::CONFLICT);
+    server.prompt("ses_beside", "and now?").await;
+    let after = server.settle("ses_beside").await;
+    let told = after.as_array().unwrap().iter();
+    assert_eq!(told.filter(|own| own["type"] == "synthetic").count(), 1);
+
+    // All of it is counted.
+    let stats = server
+        .get("experimental/session/stats?tools=detail&timezone=Europe/Paris")
+        .await;
+    assert_eq!(
+        (&stats["sessions"], &stats["prompts"]),
+        (&json!(1), &json!(2)),
+        "{stats}"
+    );
+    assert_eq!(stats["tools"]["usage"][0]["name"], "shell");
+    assert_eq!(stats["tools"]["totals"]["succeeded"], 1);
+    assert_eq!(
+        (&stats["activeDays"], &stats["streak"]),
+        (&json!(1), &json!(1))
+    );
+    let steps = stats["steps"].as_u64().unwrap();
+    assert!(
+        steps >= 3 && stats["models"][0]["steps"] == steps,
+        "{stats}"
+    );
+    for wrong in ["timezone=Nowhere", "from=5&to=5", "tools=all"] {
+        let path = format!("experimental/session/stats?{wrong}");
+        let (status, _) = server.send("GET", &path, Value::Null).await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{wrong}");
+    }
 }

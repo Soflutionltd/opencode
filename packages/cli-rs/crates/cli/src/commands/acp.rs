@@ -23,6 +23,15 @@ pub fn run(context: &Context, args: &AcpArgs) -> error::Result<()> {
         let login = AuthLoginArgs { target: None, method: None, answer: Vec::new() };
         return super::auth::run(context, &AuthArgs { command: Some(AuthCommand::Login(login)) });
     }
+    if opencode_util::ARCCODE {
+        let failure = super::client::block_on(async {
+            let server = super::client::connect(context).await?;
+            error::Result::<_>::Ok(opencode_acp::attach(server.client.clone(), crate::help::VERSION).await)
+        })??;
+        let Some(failure) = failure else { return Ok(()) };
+        eprintln!("arccode acp: {failure}");
+        return Err(Exit(1).into());
+    }
     let print_logs = std::env::var("OPENCODE_PRINT_LOGS").as_deref() == Ok("1");
     let failure = opencode_acp::run(&TsCommand::from_env().standalone(), print_logs, crate::help::VERSION)?;
     let Some(failure) = failure else { return Ok(()) };

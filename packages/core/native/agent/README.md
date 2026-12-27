@@ -624,7 +624,9 @@ meanwhile wins, and a failure leaves the conversation without a name.
 
 Each reply keeps its `tokens` and `cost`, and the session their totals, announced by
 `session.usage.updated`. A price the provider reports beats the catalog's. Calls that
-failed and those of the `client` models are not counted.
+failed and those of the `client` models are not counted. `GET /api/experimental/session/stats` adds them up by day, model
+and tool. `POST /api/session/{session}/generate` answers a question beside a conversation: it reads the conversation, writes
+nothing in it, and only its cost is counted. What a prompt is made of (`context/usage`) is missing.
 
 ### Long conversations
 
@@ -674,7 +676,8 @@ nothing else can allow what they deny. `tool.use`, `experimental.tool.auto` and
 `experimental.permission.save` limit actions. `mcp.use`, `plugin.use`,
 `provider.use`, `integration.use` and `integration.connect` withhold servers,
 extensions, models and accounts, `skill.use` skills and `websearch.use` services that search the
-web. Statements about pairing are accepted and have nothing to act on, since this service has none.
+web. `experimental.server.pair` refuses pairing and
+every other device, those already paired too.
 
 Compared with the main server, plugin hooks do not take part.
 
@@ -751,10 +754,15 @@ An agent has its own prompt, rules, model, request headers and body, and a numbe
 `steps`, the last without tools. `POST /api/session/{session}/agent` and `/model` change
 what a conversation uses from its next prompt on.
 
-Compared with the main server, a change of these files needs a reload or a restart, except for
-the instructions. Organization accounts, `config/project/<id>` and
+A folder is opened again a few seconds after one of these files changes, whoever changed it, with `config.updated`. One
+that cannot be read changes nothing until it is fixed. `GET /api/config` gives the documents from the least to the most
+important, with only the settings clients use: nothing else is shown, since it may hold keys.
+`PATCH /api/experimental/config` changes `shell`, the model of an agent and `experimental.mcp_apps` in the user's file and
+keeps its comments and its form.
+
+Compared with the main server, organization accounts, `config/project/<id>` and
 `OPENCODE_CONFIG_CONTENT` are not used. `plugins`,
-`references`, `formatter`, `lsp`, `shell`, `tool_output`,
+`references` (named on the standard error, and `GET /api/reference` is empty), `formatter`, `lsp`, `shell`, `tool_output`,
 `websearch`, `warming` and the agent `summary` are accepted
 and have nothing to act on yet.
 
@@ -1066,12 +1074,14 @@ Its data is in `arccode-internal` of the main server's data folder. The first ti
 `opencode-arccode-internal.db`, which stays as it was. If that fails it does not start, since an empty list would look like
 lost conversations. Accounts come too, so do not run the main server on this profile afterwards: a renewed sign-in ends
 the other one. The password, the port and `OPENCODE_CONFIG`, `OPENCODE_CONFIG_DIR` are those of the main server. The app
-applies the saved environment. A profile open to other devices (`hostname`, `remote`) is refused.
+applies the saved environment. `hostname` opens it to other
+devices, over plain HTTP: requests for a foreign host name or from a foreign site are refused, the password is asked for, and
+`/api/pair` gives a link that works once within five minutes. There is no tunnel, so a profile with `remote` is refused.
 
 A Mac build of ArcCode with `ARCCODE_NATIVE_ONLY=1` uses it, and leaves out the old CLI and its bridge. The other internal
 builds use it when started with `ARCCODE_NATIVE_SERVER=1`. `arccode-server`, `arccode-extension` and `opencode-pty` are
-beside the app's program and run from there. The command line (`opencode pair`, `opencode run`) is not part of it, so the app
-offers no command to install and no pairing.
+beside the app's program and run from there, with `arccode`: the Rust client of `packages/cli-rs` built with its `arccode`
+feature. It finds or starts this service and never a private one, since the service alone has the conversations open.
 
 ### Measurement
 

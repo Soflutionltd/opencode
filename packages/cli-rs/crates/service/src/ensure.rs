@@ -204,8 +204,9 @@ impl Run<'_> {
             return Ok(());
         }
         if !self.pool.owns(info.pid) && stop::running(info.pid) {
+            let stop = opencode_util::product("`opencode service stop`");
             return Err(Error(format!(
-                "Background service at {} (pid {}) is not responding. Stop it with `opencode service stop`, or pass --server.",
+                "Background service at {} (pid {}) is not responding. Stop it with {stop}, or pass --server.",
                 info.url, info.pid
             )));
         }

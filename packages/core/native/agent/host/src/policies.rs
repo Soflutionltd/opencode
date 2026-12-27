@@ -33,9 +33,9 @@ pub enum Action {
     Skill,
     #[serde(rename = "websearch.use")]
     Search,
-    /// About a feature this service does not have.
+    /// Denied: other devices are neither paired nor answered.
     #[serde(rename = "experimental.server.pair")]
-    Absent,
+    Remote,
 }
 
 #[derive(Deserialize, Clone)]

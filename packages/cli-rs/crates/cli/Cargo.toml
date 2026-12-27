@@ -59,6 +59,8 @@ default = ["ts", "script"]
 ts = ["opencode-tui/ts", "opencode-plugin/ts"]
 # Script plugins, in process. On by default; `OPENCODE_PLUGIN_SCRIPT=0` turns them off at run time.
 script = ["opencode-tui/script"]
+# The client ArcCode carries (`opencode_util::ARCCODE`).
+arccode = ["opencode-util/arccode"]
 
 [dev-dependencies]
 serde_json.workspace = true

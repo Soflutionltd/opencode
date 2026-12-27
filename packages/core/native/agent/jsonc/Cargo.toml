@@ -1,0 +1,17 @@
+[package]
+name = "arccode-jsonc"
+version = "0.0.124"
+edition = "2024"
+publish = false
+license = "MIT"
+description = "Edits of JSON with comments, from the one file the command line has for them."
+
+[lib]
+path = "../../../../cli-rs/crates/local/src/jsonc.rs"
+test = false
+doctest = false
+
+[dependencies]
+serde_json = "1"
+thiserror = "2"
+opencode-util = { path = "../../../../cli-rs/crates/util", default-features = false }

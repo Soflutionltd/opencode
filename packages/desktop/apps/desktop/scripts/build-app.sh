@@ -763,6 +763,17 @@ if [ "$BUNDLE_ID" = com.soflution.opencode.live ]; then
       tar -xzf "$cli_dir/pty.tgz" -C "$cli_dir" package/bin/opencode-pty
       install -m 755 "$cli_dir/package/bin/opencode-pty" "$APP/Contents/MacOS/opencode-pty"
       codesign --force --sign - "$APP/Contents/MacOS/opencode-pty"
+      # The `arccode` command, for a terminal or an editor. It uses the service above.
+      opentui=$(sh "$ROOT/../cli-rs/script/opentui-native.sh" "$target_triple")
+      # From its folder, for its own toolchain and flags.
+      (cd "$ROOT/../cli-rs" && OPENTUI_LIB_DIR="$opentui" OPENCODE_VERSION="$OPENCODE_RUNE_VERSION" \
+        cargo build --locked --profile dist --target "$target_triple" --target-dir "$cli_dir/target-cli" \
+        -p opencode-cli --bin opencode-native --no-default-features --features arccode,script)
+      cp "$cli_dir/target-cli/$target_triple/dist/opencode-native" "$APP/Contents/MacOS/arccode"
+      strip -S "$APP/Contents/MacOS/arccode"
+      codesign --force --sign - "$APP/Contents/MacOS/arccode"
+      mkdir -p "$APP/Contents/Resources/licenses"
+      cp -R "$opentui/licenses" "$APP/Contents/Resources/licenses/opentui"
       if [ "$ARCCODE_NATIVE_ONLY" = 0 ]; then
         agent="$cli_dir/arccode-agent.node"
         cp "$cli_dir/target/$target_triple/release/libarccode_agent.dylib" "$agent"

@@ -362,7 +362,7 @@ pub fn joined(model: Option<&str>, variant: Option<&str>) -> Option<String> {
 }
 
 /// JSON without the comments and last commas these files may have.
-fn strict(text: &str) -> String {
+pub fn strict(text: &str) -> String {
     let mut out = String::with_capacity(text.len());
     let mut rest = text.strip_prefix('\u{feff}').unwrap_or(text);
     // Where the last comma went, while only blanks follow it.
@@ -798,6 +798,11 @@ impl Document {
             reader.skipped.push("everything".into());
             return None;
         };
+        for name in ["references", "reference"] {
+            if fields.contains_key(name) {
+                reader.skipped.push(name.into());
+            }
+        }
         let given = reader.field::<Fields>(&fields, "experimental");
         let depth = given
             .as_ref()

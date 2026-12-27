@@ -10,6 +10,14 @@ use std::sync::Mutex;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use subtle::ConstantTimeEq;
 
+/// How a request signed in.
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub enum Known {
+    Password,
+    /// With the token a pairing link gave.
+    Paired,
+}
+
 pub const LIFETIME: u64 = 300;
 type Signer = Hmac<Sha256>;
 
@@ -31,50 +39,41 @@ impl Auth {
         }
     }
 
-    pub fn authorized(&self, headers: &HeaderMap, allow_pair: bool) -> bool {
-        let Some((scheme, encoded)) = headers
-            .get(header::AUTHORIZATION)
-            .and_then(|h| h.to_str().ok())
-            .and_then(|s| s.split_once(' '))
-        else {
-            return false;
-        };
+    pub fn authorized(&self, headers: &HeaderMap, allow_pair: bool) -> Option<Known> {
+        let (scheme, encoded) = headers
+            .get(header::AUTHORIZATION)?
+            .to_str()
+            .ok()?
+            .split_once(' ')?;
         if !scheme.eq_ignore_ascii_case("Basic")
             || headers.get_all(header::AUTHORIZATION).iter().count() != 1
         {
-            return false;
+            return None;
         }
         let Ok(bytes) = STANDARD.decode(encoded) else {
-            return false;
+            return None;
         };
-        let Some(pass) = bytes.strip_prefix(b"opencode:") else {
-            return false;
-        };
+        let pass = bytes.strip_prefix(b"opencode:")?;
         if bool::from(self.password.ct_eq(&Sha256::digest(pass))) {
-            return true;
+            return Some(Known::Password);
         }
         if !allow_pair {
-            return false;
+            return None;
         }
-        let Some((stamp, signature)) = std::str::from_utf8(pass)
-            .ok()
-            .and_then(|token| token.split_once('.'))
-        else {
-            return false;
-        };
+        let (stamp, signature) = std::str::from_utf8(pass).ok()?.split_once('.')?;
         if !stamp.bytes().all(|c| c.is_ascii_digit())
             || stamp
                 .parse::<u64>()
                 .map_or(true, |expiry| expiry > 9_007_199_254_740_991)
         {
-            return false;
+            return None;
         }
         let Ok(tag) = URL_SAFE_NO_PAD.decode(signature) else {
-            return false;
+            return None;
         };
         let mut signer = self.signing.clone();
         signer.update(stamp.as_bytes());
-        signer.verify_slice(&tag).is_ok()
+        signer.verify_slice(&tag).ok().map(|()| Known::Paired)
     }
     pub fn issue(&self, now: Instant) -> Option<String> {
         let mut bytes = [0; 16];

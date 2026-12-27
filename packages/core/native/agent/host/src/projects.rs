@@ -284,9 +284,10 @@ impl Host {
             browsers: self.browsers.clone(),
             names: before.map_or_else(Default::default, |before| before.names.clone()),
             plugins: Default::default(),
+            surroundings: self.surroundings.clone(),
             models: self.models.clone(),
             interactive: self.interactive.clone(),
-            address: self.address.clone(),
+            reach: self.reach.clone(),
             epoch: self.epoch.clone(),
             jobs: self.jobs.clone(),
         })
@@ -428,9 +429,10 @@ impl Host {
                 self.retire(&new);
                 return Ok(());
             };
-            *cell = Arc::new(OnceCell::new_with(Some(new)));
+            *cell = Arc::new(OnceCell::new_with(Some(new.clone())));
         }
         self.retire(old);
+        new.feed.send("config.updated", &json!({}));
         Ok(())
     }
 
@@ -577,6 +579,47 @@ pub async fn reload(State(host): State<Shared>) -> Result<StatusCode, Failure> {
     let work = async move { host.renew_all(None).await };
     tokio::spawn(work).await.map_err(|_| unavailable())??;
     Ok(StatusCode::NO_CONTENT)
+}
+
+/// Opens a folder again when a file it is configured from changes, whoever changed it.
+pub async fn follow(host: Shared) {
+    const EVERY: Duration = Duration::from_secs(2);
+    let Some(opener) = host.places.open.clone() else {
+        return;
+    };
+    let Some(launch) = opener.common.launch.clone() else {
+        return;
+    };
+    // What was seen the time before: a file still being written is left until it stays the same.
+    let mut seen = BTreeMap::<PathBuf, config::Stamp>::new();
+    loop {
+        tokio::time::sleep(EVERY).await;
+        let folders = host.others();
+        let launch = launch.clone();
+        let work = move || {
+            let look = |own: Shared| {
+                let now = config::stamp(&own.feed.directory, &launch);
+                (now != own.setup.stamp).then_some((own, now))
+            };
+            folders.into_iter().filter_map(look).collect::<Vec<_>>()
+        };
+        let Ok(changed) = tokio::task::spawn_blocking(work).await else {
+            continue;
+        };
+        let before = std::mem::take(&mut seen);
+        for (own, now) in changed {
+            let directory = own.feed.directory.clone();
+            let still = before.get(&directory) == Some(&now);
+            // One that cannot be read keeps the folder as it is until it changes again.
+            if still && config::broken(&own.setup.stamp, &now).is_none() {
+                let _turn = host.places.renewing.lock().await;
+                if host.renew(opener.clone(), &own).await.is_err() {
+                    eprintln!("ArcCode could not read a changed configuration");
+                }
+            }
+            seen.insert(directory, now);
+        }
+    }
 }
 
 /// Puts away projects whose folders are gone, now and every hour.

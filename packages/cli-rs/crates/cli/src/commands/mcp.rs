@@ -141,9 +141,9 @@ fn auth(context: &Context, args: &McpAuthArgs) -> error::Result<()> {
     let choices = auth_choices(&servers, &integrations);
     if name.is_none() && choices.is_empty() {
         prompt::log::warn("No OAuth-capable MCP servers configured");
-        prompt::log::info(&format!(
+        prompt::log::info(&opencode_util::product(&format!(
             "Remote MCP servers support OAuth by default. Add one with `opencode mcp add` or in opencode.json:\n{EXAMPLE}"
-        ));
+        )));
         prompt::outro("Done");
         return Ok(());
     }

@@ -16,11 +16,12 @@ pub fn entry_layout(width: usize, version: &str, detail: &str, mono: bool) -> (S
     if !detail.is_empty() {
         paths.push(detail.to_owned());
     }
-    let mut label = take_width("oc mini", width);
+    let name = if opencode_util::ARCCODE { "arccode mini" } else { "oc mini" };
+    let mut label = take_width(name, width);
     let (mut current_version, mut path) = (String::new(), String::new());
     let mut metadata = String::new();
     let mut stages: Vec<(Option<String>, Option<String>, Option<String>)> =
-        vec![(Some(format!("{} oc mini", if mono { "[O]" } else { "▪" })), None, None)];
+        vec![(Some(format!("{} {name}", if mono { "[O]" } else { "▪" })), None, None)];
     if !leaf.is_empty() {
         stages.push((None, None, Some(leaf.to_owned())));
     }
@@ -82,7 +83,11 @@ pub fn title(text: Option<&str>, mono: bool) -> String {
 
 /// The `go.right` logo without its blank first row; `_` is a full cell, `^` a half block over the shadow, `~` a
 /// half block in the shadow.
-const MARK: [&str; 3] = ["█▀▀█", "█__█", "▀▀▀▀"];
+const MARK: [&str; 3] = if opencode_util::ARCCODE {
+    ["█▀▀█", "█^^█", "▀~~▀"]
+} else {
+    ["█▀▀█", "█__█", "▀▀▀▀"]
+};
 
 /// `exitSplash`: the banner written when mini closes: the logo, the session's title, and `Continue opencode mini
 /// -s <id>`. A terminal too narrow for the row writes the command alone, wrapped.
@@ -92,7 +97,7 @@ pub fn exit(app: &App, width: u32, title: &str, session_id: &str, theme: &Splash
     let top = 1;
     let body = mark[0].chars().count() as u32 + 2;
     let (session, label) = ("Session  ", "Continue ");
-    let command = format!("opencode mini -s {session_id}");
+    let command = format!("{} mini -s {session_id}", opencode_util::COMMAND);
     let wide = body as usize + (label.to_owned() + &command).width() <= width as usize;
     let command_height = if wide { 1 } else { (command.width() as u32).div_ceil(width) };
     let height = top + if wide { (mark.len() as u32).max(2) } else { command_height };

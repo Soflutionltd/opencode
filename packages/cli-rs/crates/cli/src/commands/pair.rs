@@ -26,7 +26,12 @@ pub fn run(_context: &Context, args: &PairArgs) -> error::Result<()> {
     let local = Local::from_env()?;
     let config = local.config().read()?;
     if config.disabled == Some(true) {
-        bail!("Pairing requires the background service; run `opencode service unset disabled` first");
+        bail!(
+            "{}",
+            opencode_util::product(
+                "Pairing requires the background service; run `opencode service unset disabled` first"
+            )
+        );
     }
     if args.remote && args.url.is_some() {
         bail!("--remote cannot be combined with --url");
@@ -134,7 +139,8 @@ fn ssh_hint(endpoint: &str) -> Option<String> {
             format!("  ssh -L {port}:{host}:{port} <host>"),
             format!("  If port {port} is busy locally, forward another port and use it in the link."),
             String::new(),
-            "  To connect from other devices, run `opencode service set hostname 0.0.0.0`.".into(),
+            opencode_util::product("  To connect from other devices, run `opencode service set hostname 0.0.0.0`.")
+                .into(),
             String::new(),
         ]
         .join("\n")

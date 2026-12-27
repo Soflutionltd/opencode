@@ -146,11 +146,138 @@ async fn it_does_not_start_when_something_would_be_lost() {
     assert_eq!(fs::read(&before).unwrap(), b"not a database");
     assert!(!file(&home).exists());
 
-    // Other devices were let in: it would not answer them.
+    // Other devices were let in through a tunnel it does not have.
     fs::remove_file(before).unwrap();
     let config = home.join(".config/opencode");
     fs::create_dir_all(&config).unwrap();
     let remote = json!({"remote":{"route":"a"}}).to_string();
     fs::write(config.join("service-arccode-internal.json"), &remote).unwrap();
     assert!(!start(&home, free()).ends());
+}
+
+fn configure(home: &Path, name: &str, config: &Value) {
+    let folder = home.join(".config/opencode");
+    fs::create_dir_all(&folder).unwrap();
+    fs::write(folder.join(name), config.to_string()).unwrap();
+}
+
+async fn paired(known: &Value) -> (StatusCode, Value) {
+    let client = reqwest::Client::builder().no_proxy().build().unwrap();
+    let sent = client
+        .post(format!("{}/api/pair", known["url"].as_str().unwrap()))
+        .basic_auth("opencode", known["password"].as_str());
+    let answer = sent.send().await.unwrap();
+    (answer.status(), answer.json().await.unwrap())
+}
+
+#[tokio::test]
+async fn a_link_lets_another_device_in_once() {
+    let folder = tempfile::tempdir().unwrap();
+    let home = folder.path().canonicalize().unwrap();
+    configure(
+        &home,
+        "service-arccode-internal.json",
+        &json!({"hostname":"0.0.0.0"}),
+    );
+    let port = free();
+    let mut service = start(&home, port);
+    let known = registered(&home).await;
+    // Programs of this computer still find it here.
+    assert_eq!(known["url"], format!("http://127.0.0.1:{port}"));
+    let (_, info) = ask(&known, "info").await;
+    assert_eq!(info["urls"][0], known["url"]);
+
+    let (status, link) = paired(&known).await;
+    assert_eq!((status, &link["expires_in"]), (StatusCode::OK, &json!(300)));
+    let client = reqwest::Client::builder().no_proxy().build().unwrap();
+    let url = known["url"].as_str().unwrap();
+    let open = async || {
+        let sent = client.get(format!(
+            "{url}/auth/connect/{}",
+            link["code"].as_str().unwrap()
+        ));
+        let answer = sent.send().await.unwrap();
+        (answer.status(), answer.json::<Value>().await.unwrap())
+    };
+    let (status, given) = open().await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(open().await.0, StatusCode::UNAUTHORIZED);
+
+    // The token it gave stands for the password.
+    let mut device = known.clone();
+    device["password"] = given["token"].clone();
+    assert_eq!(ask(&device, "session").await.0, StatusCode::OK);
+    device["password"] = json!(format!("{}x", given["token"].as_str().unwrap()));
+    assert_eq!(ask(&device, "session").await.0, StatusCode::UNAUTHORIZED);
+
+    // A page that gave this address its own name is refused.
+    let sent = client
+        .get(format!("{url}/api/info"))
+        .header("host", "evil.test")
+        .basic_auth("opencode", known["password"].as_str());
+    assert_eq!(sent.send().await.unwrap().status(), StatusCode::FORBIDDEN);
+    assert!(service.end());
+
+    // A policy turns all of it off, for devices already let in too.
+    let policy = json!({"experimental":{"policies":[{"action":"experimental.server.pair","resource":"*","effect":"deny"}]}});
+    configure(&home, "opencode.json", &policy);
+    let _service = start(&home, port);
+    let known = registered(&home).await;
+    assert_eq!(paired(&known).await.0, StatusCode::FORBIDDEN);
+    device["password"] = given["token"].clone();
+    assert_eq!(ask(&device, "session").await.0, StatusCode::FORBIDDEN);
+    assert_eq!(ask(&known, "session").await.0, StatusCode::OK);
+}
+
+#[tokio::test]
+async fn a_changed_configuration_is_used_without_a_restart() {
+    let folder = tempfile::tempdir().unwrap();
+    let home = folder.path().canonicalize().unwrap();
+    let project = home.join("project");
+    fs::create_dir_all(&project).unwrap();
+    configure(&home, "opencode.json", &json!({"shell":"zsh"}));
+    let _service = start(&home, free());
+    let known = registered(&home).await;
+    let place = format!("location[directory]={}", project.display());
+    let own = format!("config?{place}");
+    let (status, config) = ask(&known, &own).await;
+    assert_eq!(
+        (status, &config[0]["info"]),
+        (StatusCode::OK, &json!({"shell":"zsh"}))
+    );
+    assert_eq!(config[1]["type"], "directory");
+
+    // By a client.
+    let client = reqwest::Client::builder().no_proxy().build().unwrap();
+    let sent = client
+        .patch(format!(
+            "{}/api/experimental/config",
+            known["url"].as_str().unwrap()
+        ))
+        .basic_auth("opencode", known["password"].as_str())
+        .json(&json!({"shell":null,"agents":{"explore":{"model":"a/b"}}}));
+    assert_eq!(sent.send().await.unwrap().status(), StatusCode::NO_CONTENT);
+    let (_, config) = ask(&known, &own).await;
+    let info = json!({"agents":{"explore":{"model":"a/b"}}});
+    assert_eq!(config[0]["info"], info);
+
+    // By hand. A file that is half written changes nothing.
+    let agents = format!("agent?{place}");
+    let has = async |name: &str| {
+        let (_, agents) = ask(&known, &agents).await;
+        let agents = agents["data"].as_array().unwrap().clone();
+        agents.iter().any(|agent| agent["id"] == name)
+    };
+    let file = project.join("opencode.json");
+    fs::write(&file, r#"{"agents":{"mine":{"mode":"subagent"}}}"#).unwrap();
+    for _ in 0..100 {
+        if has("mine").await {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    assert!(has("mine").await);
+    fs::write(&file, r#"{"agents":{"#).unwrap();
+    tokio::time::sleep(Duration::from_secs(5)).await;
+    assert!(has("mine").await);
 }

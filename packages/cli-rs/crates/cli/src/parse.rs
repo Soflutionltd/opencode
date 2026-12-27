@@ -814,7 +814,7 @@ fn unrecognized_flag(token: &Token, flags: &[&Flag], command: &[String]) -> Stri
     };
     let names: Vec<String> = flags
         .iter()
-        .filter(|flag| !flag.hidden)
+        .filter(|flag| flag.shown())
         .flat_map(|flag| {
             std::iter::once(flag.name.to_string())
                 .chain(flag.negation())

@@ -1,6 +1,7 @@
 //! macOS `Install CLI…` app-menu action: links `/usr/local/bin/opencode` (with native macOS
 //! privilege escalation via `osascript` when needed, falling back to `~/.opencode/bin/opencode`
-//! if admin elevation is unavailable) to the app bundle's `Contents/Resources/opencode-cli`.
+//! if admin elevation is unavailable) to the app bundle's `Contents/Resources/opencode-cli`. ArcCode
+//! links `arccode` to `Contents/MacOS/arccode` instead, and leaves an `opencode` that is there alone.
 
 #[cfg(not(target_os = "macos"))]
 mod stub {
@@ -38,7 +39,15 @@ mod macos {
     use crate::App;
     use crate::status_toast;
 
-    const SYSTEM_TARGET: &str = "/usr/local/bin/opencode";
+    const SYSTEM_FOLDER: &str = "/usr/local/bin";
+
+    /// The command, and where the bundle has its program.
+    fn command() -> (&'static str, &'static str) {
+        if crate::view::arc::enabled() {
+            return ("arccode", "MacOS/arccode");
+        }
+        ("opencode", "Resources/opencode-cli")
+    }
 
     /// Per-window CLI installer state slot.
     pub(crate) static INSTALL_CLI: Slot<InstallCli> = Slot::new();
@@ -134,7 +143,11 @@ mod macos {
                 status_toast::succeed(
                     s,
                     t!("desktop.cli.installed.title"),
-                    t!("desktop.cli.installed.message", path = path_str),
+                    // The texts name the command of OpenCode.
+                    ["'opencode2'", "'opencode'"].iter().fold(
+                        t!("desktop.cli.installed.message", path = path_str).to_string(),
+                        |text, name| text.replace(name, &format!("'{}'", command().0)),
+                    ),
                 );
             }
             InstallResult::Cancelled => {}
@@ -156,17 +169,16 @@ mod macos {
         }
         let Some(source) = find_bundled_cli() else {
             return InstallResult::Failed(
-                "Bundled opencode-cli was not found in this build. Install from a packaged macOS app bundle."
-                    .into(),
+                "The command was not found in this build. Install from a packaged macOS app bundle.".into(),
             );
         };
         let Some(source_str) = source.to_str() else {
-            return InstallResult::Failed("Bundled opencode-cli path is not valid UTF-8.".into());
+            return InstallResult::Failed("The path of the app is not valid UTF-8.".into());
         };
         if source_str.contains(['\0', '\r', '\n']) {
-            return InstallResult::Failed("Bundled opencode-cli path contains invalid characters.".into());
+            return InstallResult::Failed("The path of the app contains invalid characters.".into());
         }
-        let target = Path::new(SYSTEM_TARGET);
+        let target = &Path::new(SYSTEM_FOLDER).join(command().0);
         if std::fs::symlink_metadata(target).is_ok_and(|m| m.file_type().is_dir()) {
             return InstallResult::Failed(format!("{} is a directory", target.display()));
         }
@@ -192,7 +204,7 @@ mod macos {
     fn find_bundled_cli() -> Option<PathBuf> {
         let exe = std::env::current_exe().ok()?;
         let exe = std::fs::canonicalize(&exe).unwrap_or(exe);
-        let candidate = exe.parent()?.parent()?.join("Resources").join("opencode-cli");
+        let candidate = exe.parent()?.parent()?.join(command().1);
         let meta = std::fs::metadata(&candidate).ok()?;
         if !meta.is_file() || (meta.permissions().mode() & 0o111 == 0) {
             return None;
@@ -265,7 +277,7 @@ end run"#;
         let home = rune::dirs::home_from(|k| std::env::var_os(k)).ok_or_else(|| {
             std::io::Error::new(std::io::ErrorKind::NotFound, "Home directory unavailable")
         })?;
-        let target = home.join(".opencode").join("bin").join("opencode");
+        let target = home.join(".opencode").join("bin").join(command().0);
         install_symlink_direct(source, &target)?;
         Ok(target)
     }

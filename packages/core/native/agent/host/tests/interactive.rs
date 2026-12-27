@@ -111,6 +111,9 @@ impl Server {
             .unwrap()
     }
     async fn get(&self, path: &str) -> Value {
+        self.whole(path).await["data"].take()
+    }
+    async fn whole(&self, path: &str) -> Value {
         self.client
             .get(format!("{}/{path}", self.base))
             .basic_auth("opencode", Some(&self.secret))
@@ -121,8 +124,7 @@ impl Server {
             .unwrap()
             .json::<Value>()
             .await
-            .unwrap()["data"]
-            .take()
+            .unwrap()
     }
     async fn wait(&self, sid: &str) {
         assert_eq!(
@@ -642,7 +644,7 @@ async fn desktop_boot_and_first_text_prompt_respect_the_selected_project() {
     let home = tempfile::tempdir().unwrap();
     let path = home.path().canonicalize().unwrap();
     let service = Server::new(&path, port);
-    assert_eq!(service.get("config").await, json!([]));
+    assert_eq!(service.whole("config").await, json!([]));
     assert_eq!(service.get("provider").await[0]["id"], "local");
     let agent = service.get("agent").await;
     assert_eq!(agent[0], service.get("agent/build").await);

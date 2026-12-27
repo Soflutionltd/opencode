@@ -6,7 +6,7 @@ use crate::lock;
 
 /// The channel when `OPENCODE_CHANNEL` is not set. It shares `service.json` and port `0xC0DE` with
 /// `dev`, `beta`, and `next`, so it finds a released client's service.
-pub const DEFAULT: &str = "latest";
+pub const DEFAULT: &str = if opencode_util::ARCCODE { "arccode-internal" } else { "latest" };
 
 /// The channel and the TUI storage channel.
 #[derive(Clone, Debug, PartialEq, Eq)]

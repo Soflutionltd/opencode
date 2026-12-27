@@ -36,6 +36,9 @@ impl TsCommand {
         if let Some(bundled) = bundled {
             return Self::new(bundled);
         }
+        if opencode_util::ARCCODE {
+            return Self::new(opencode_util::bundle::SERVER);
+        }
         let found = if windows {
             var("PATH").and_then(|path| {
                 search(

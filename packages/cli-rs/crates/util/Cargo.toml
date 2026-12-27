@@ -12,6 +12,8 @@ workspace = true
 [features]
 # `hash`, on the `ring` that TLS already links; crates without it do not compile `ring`.
 ring = ["dep:ring"]
+# The client ArcCode carries: it only uses ArcCode's own service (`ARCCODE`).
+arccode = []
 
 [dependencies]
 libc.workspace = true

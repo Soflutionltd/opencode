@@ -49,7 +49,7 @@ checksum = "2cb931c189b85683d69a5cfad41d4d418671e1ac413dd209f3f2fc31e3cfd902"
 
 [[package]]
 name = "arccode-agent"
-version = "0.0.123"
+version = "0.0.124"
 dependencies = [
  "arccode-agent-engine",
  "arccode-agent-runtime",
@@ -64,11 +64,11 @@ dependencies = [
 
 [[package]]
 name = "arccode-agent-engine"
-version = "0.0.123"
+version = "0.0.124"
 
 [[package]]
 name = "arccode-agent-runtime"
-version = "0.0.123"
+version = "0.0.124"
 dependencies = [
  "futures-util",
  "reqwest",
@@ -79,7 +79,7 @@ dependencies = [
 
 [[package]]
 name = "arccode-extension"
-version = "0.0.123"
+version = "0.0.124"
 dependencies = [
  "arccode-agent-runtime",
  "boa_engine",
@@ -101,10 +101,11 @@ dependencies = [
 
 [[package]]
 name = "arccode-host"
-version = "0.0.123"
+version = "0.0.124"
 dependencies = [
  "arccode-agent-engine",
  "arccode-agent-runtime",
+ "arccode-jsonc",
  "arccode-server",
  "arccode-settings",
  "arccode-tools",
@@ -119,6 +120,7 @@ dependencies = [
  "jiff",
  "mime_guess",
  "neo_frizbee",
+ "nix",
  "opencode-ai",
  "portable-pty",
  "regex",
@@ -144,8 +146,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "arccode-jsonc"
+version = "0.0.124"
+dependencies = [
+ "opencode-util",
+ "serde_json",
+ "thiserror 2.0.21",
+]
+
+[[package]]
 name = "arccode-server"
-version = "0.0.123"
+version = "0.0.124"
 dependencies = [
  "base64 0.23.1",
  "getrandom 0.4.4",
@@ -162,7 +173,7 @@ dependencies = [
 
 [[package]]
 name = "arccode-settings"
-version = "0.0.123"
+version = "0.0.124"
 dependencies = [
  "regex",
  "serde",
@@ -175,7 +186,7 @@ dependencies = [
 
 [[package]]
 name = "arccode-tools"
-version = "0.0.123"
+version = "0.0.124"
 dependencies = [
  "grep-matcher",
  "grep-regex",
@@ -1885,6 +1896,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "memoffset"
+version = "0.9.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "488016bfae457b036d996092f6cb448677611ce4449e970ceaf42695203f218a"
+dependencies = [
+ "autocfg",
+]
+
+[[package]]
 name = "mime"
 version = "0.3.18"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2042,6 +2062,7 @@ dependencies = [
  "cfg-if",
  "cfg_aliases",
  "libc",
+ "memoffset",
 ]
 
 [[package]]
@@ -2151,6 +2172,14 @@ dependencies = [
  "thiserror 2.0.21",
  "tokio",
  "url",
+]
+
+[[package]]
+name = "opencode-util"
+version = "0.1.0"
+dependencies = [
+ "libc",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]

@@ -15,12 +15,16 @@ use super::Context;
 use crate::args::{PluginArgs, PluginCommand};
 use crate::output::Exit;
 
-pub fn run(_context: &Context, args: &PluginArgs) -> error::Result<()> {
+pub fn run(context: &Context, args: &PluginArgs) -> error::Result<()> {
     // The TypeScript binary replaces this process, or runs beside it, so this process's queued records go first.
     match &args.command {
         None => crate::help::print(&["plugin"]),
+        Some(PluginCommand::List) if opencode_util::ARCCODE => list(context),
         Some(PluginCommand::Types { dir }) => types(dir.as_deref()),
         Some(PluginCommand::Check { target: Some(target) }) if is_local_plugin(target) => check(Path::new(target)),
+        Some(_) if opencode_util::ARCCODE => {
+            Err(error::Error::msg("Add, update and remove plugins on the Extensions page of ArcCode"))
+        }
         Some(PluginCommand::Add) => {
             crate::telemetry::flush();
             add()
@@ -30,6 +34,24 @@ pub fn run(_context: &Context, args: &PluginArgs) -> error::Result<()> {
             Err(delegate::forward().into())
         }
     }
+}
+
+/// What the service loaded for this folder.
+fn list(context: &Context) -> error::Result<()> {
+    use super::client::{block_on, connect, here, wait_for_plugins};
+    let plugins = block_on(async {
+        let server = connect(context).await?;
+        wait_for_plugins(&server.client, Some(here()?)).await;
+        let input = opencode_api::generated::types::PluginListInput { location: Some(here()?) };
+        error::Result::<_>::Ok(serde_json::to_value(server.client.plugin_list(&input).await?.data)?)
+    })??;
+    let lines = plugins.as_array().into_iter().flatten().map(|plugin| {
+        let word = |at: &str| plugin.pointer(at).and_then(serde_json::Value::as_str).unwrap_or_default();
+        let line = [word("/id"), word("/source/type"), word("/state/status"), word("/state/error")].join("\t");
+        format!("{}\n", opencode_tui_ui::terminal_text(line.trim_end()))
+    });
+    let lines = lines.collect::<String>();
+    crate::output::print(if lines.is_empty() { "No plugins\n" } else { &lines })
 }
 
 /// Whether `target` names a local script plugin directory rather than an npm package specifier.

@@ -5,7 +5,7 @@ use serde_json::{Value, json};
 use std::{
     env, fs,
     io::{self, Write},
-    net::{Ipv4Addr, TcpListener},
+    net::{IpAddr, Ipv4Addr, TcpListener},
     os::unix::fs::{DirBuilderExt, OpenOptionsExt},
     path::{Path, PathBuf},
     time::{Duration, Instant},
@@ -127,13 +127,13 @@ async fn incumbent(file: &Path, port: u16) -> bool {
 }
 
 /// The address of the service, or nothing when another one has it.
-async fn bind(file: &Path, port: u16) -> Result<Option<TcpListener>, &'static str> {
+async fn bind(file: &Path, host: IpAddr, port: u16) -> Result<Option<TcpListener>, &'static str> {
     let until = Instant::now() + TAKEN;
     loop {
         if incumbent(file, port).await {
             return Ok(None);
         }
-        match TcpListener::bind((Ipv4Addr::LOCALHOST, port)) {
+        match TcpListener::bind((host, port)) {
             Ok(listener) => return Ok(Some(listener)),
             Err(error) if error.kind() != io::ErrorKind::AddrInUse => return Err("listener"),
             Err(_) if Instant::now() > until => {
@@ -161,17 +161,24 @@ pub async fn begin(options: &[String]) -> Result<Option<Service>, &'static str> 
     if !config.is_object() {
         return Err("service configuration");
     }
-    let host = config["hostname"].as_str().unwrap_or("127.0.0.1");
-    if !matches!(host, "127.0.0.1" | "localhost") || !config["remote"].is_null() {
-        // Better than to look available to other devices and not be.
-        eprintln!(
-            "This service only answers to this computer. Turn remote access off to start it."
-        );
+    if !config["remote"].is_null() {
+        // Better than to look available from the internet and not be.
+        eprintln!("This service has no tunnel. Unset `remote` to start it.");
         return Err("service configuration");
     }
+    let host = match config["hostname"].as_str() {
+        None | Some("localhost") => Ipv4Addr::LOCALHOST.into(),
+        Some(own) => own
+            .trim_matches(['[', ']'])
+            .parse::<IpAddr>()
+            .map_err(|_| {
+                eprintln!("`hostname` must be an address, such as 0.0.0.0 for every network.");
+                "service configuration"
+            })?,
+    };
     let own = config["port"].as_u64().and_then(|own| own.try_into().ok());
     let port = port.or(own).unwrap_or(PORT);
-    let Some(listener) = bind(&file, port).await? else {
+    let Some(listener) = bind(&file, host, port).await? else {
         return Ok(None);
     };
     let (password, new) = password(&mut config).map_err(|_| "password")?;
@@ -239,7 +246,7 @@ impl Service {
         getrandom::fill(&mut id)?;
         let text = json!({
             "id":format!("{:032x}", u128::from_be_bytes(id)),"version":env!("CARGO_PKG_VERSION"),
-            "url":format!("http://{}", self.listener.local_addr()?),"pid":std::process::id(),
+            "url":format!("http://{}", super::reach::Reach::new(self.listener.local_addr()?).local()),"pid":std::process::id(),
             "password":self.password})
         .to_string();
         let (stop, over) = oneshot::channel();

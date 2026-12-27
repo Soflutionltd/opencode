@@ -45,6 +45,11 @@ pub enum Selection {
         session: String,
         after: Option<i64>,
     },
+    /// From this one on.
+    Since {
+        session: String,
+        from: i64,
+    },
 }
 
 #[derive(Serialize)]
@@ -136,6 +141,10 @@ pub(super) fn select(db: &mut Connection, selection: Selection) -> Result<Vec<Me
                 values.push(upper);
             }
             query.push_str(" ORDER BY seq DESC LIMIT 20");
+        }
+        Selection::Since { session, from } => {
+            query.push_str("session_id=? AND seq>=? ORDER BY seq ASC");
+            values.extend([session as &dyn ToSql, from]);
         }
         Selection::Finals { session, after } => {
             query.push_str("session_id=? AND type IN ('assistant','idle')");

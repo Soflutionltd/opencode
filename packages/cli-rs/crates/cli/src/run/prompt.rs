@@ -609,7 +609,7 @@ impl Run {
     /// Nobody can approve here: reject with feedback so the tool fails as ordinary model-visible output, or
     /// approve once with `--auto` unless the permission requires explicit approval.
     async fn reply_permission(&self, request: &Value) {
-        let approve = self.input.auto && request["metadata"]["required"] != true;
+        let approve = self.input.auto && !opencode_util::must_ask(|name| request["metadata"][name] == true);
         if !approve {
             let resources =
                 request["resources"].as_array().into_iter().flatten().map(text).collect::<Vec<_>>().join(", ");
