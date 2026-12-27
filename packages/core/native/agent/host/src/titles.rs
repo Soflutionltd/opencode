@@ -72,7 +72,7 @@ type Asked = (Arc<Endpoint>, Option<String>);
 
 /// The models to ask, in order: a small one of the same provider, then the one of the session. A
 /// name needs little thought.
-async fn models(host: &Host, subject: &Subject) -> Result<Vec<Asked>, Failure> {
+pub async fn models(host: &Host, subject: &Subject) -> Result<Vec<Asked>, Failure> {
     let ready = connect::ready(host).await?;
     let find = |provider: &str, id: &str| {
         let mut same = ready

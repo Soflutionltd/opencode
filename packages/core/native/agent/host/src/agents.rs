@@ -76,6 +76,16 @@ impl Agent {
         }
     }
 
+    /// One that answers beside a conversation and is not listed.
+    pub fn beside(id: &str, system: &str) -> Self {
+        Self {
+            system: Some(system.into()),
+            only: Some(&[]),
+            hidden: true,
+            ..Self::new(id)
+        }
+    }
+
     fn update(&mut self, entry: Entry) {
         self.model = entry.model.or(self.model.take());
         self.system = entry.system.or(self.system.take());

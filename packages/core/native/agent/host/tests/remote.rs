@@ -6102,3 +6102,35 @@ async fn the_coordinator_shares_the_work_and_keeps_the_list() {
     assert_eq!(status, StatusCode::NO_CONTENT);
     assert_eq!(server.get(path).await, json!([]));
 }
+
+#[tokio::test]
+async fn the_next_message_is_offered_only_when_asked() {
+    let fixture = scripted_project().await;
+    let server = Server::open(&fixture.home, &fixture.config);
+    let path = "experimental/session/ses_next/suggestion";
+    fixture.run(vec![("say", json!("Shall I run the tests?"))]);
+    server.prompt("ses_next", "fix the parser").await;
+    server.settle("ses_next").await;
+    let count = || fixture.log.lock().unwrap().len();
+    let before = count();
+    let held = server.get("session/ses_next/message?order=asc").await;
+    fixture.run(vec![
+        ("say", json!("\"Yes, run them\"")),
+        ("say", json!("NONE")),
+    ]);
+    let (status, said) = server.send("POST", path, json!({})).await;
+    assert_eq!(
+        (status, &said["data"]),
+        (StatusCode::OK, &json!("Yes, run them"))
+    );
+    assert_eq!(count(), before + 1);
+    let asked = fixture.log.lock().unwrap().last().unwrap().clone();
+    let words = asked["messages"].to_string();
+    assert!(words.contains("fix the parser") && words.contains("Shall I run the tests?"));
+    assert!(asked["tools"].as_array().is_none_or(Vec::is_empty));
+    let (_, said) = server.send("POST", path, json!({})).await;
+    assert!(said["data"].is_null());
+    // The conversation does not hold any of it.
+    let messages = server.get("session/ses_next/message?order=asc").await;
+    assert_eq!(messages, held);
+}

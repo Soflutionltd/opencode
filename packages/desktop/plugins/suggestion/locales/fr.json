@@ -1,0 +1,6 @@
+{
+  "section": "Zone de message",
+  "title": "Proposer le message suivant",
+  "about": "Après une réponse, un message est proposé en gris dans la zone vide. Tab le prend. Chaque proposition interroge un petit modèle du même fournisseur, ce qui consomme un peu de quota.",
+  "take": "Prendre le message proposé"
+}

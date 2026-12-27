@@ -624,6 +624,13 @@ file are meant to follow each other, which its instructions ask for and nothing 
 subagent of the conversation at most on each. `GET /api/experimental/session/{session}/tasks` gives the list with who is at
 work, `DELETE` clears it without stopping anyone, and `tasks.changed` is sent at each change. It is never the default agent.
 
+### Suggested message
+
+`POST /api/experimental/session/{session}/suggestion` asks what the user may want to send next, with the models that name
+conversations: a small one of the same provider first. It is given the last 8,000 characters of the conversation, and
+answers `null` when nothing clearly follows, while a reply is under way or when the last word is the user's. Nothing is
+kept but the usage. The app only asks once the user turned it on.
+
 ### Review of the changes
 
 `POST /api/experimental/session/{session}/review` starts a session of its own, `ses_rev_*`, whose agent

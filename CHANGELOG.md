@@ -2,6 +2,10 @@
 
 Release notes for OpenCode V2, newest first.
 
+## Soflution Desktop 0.0.139 (2026-12-27)
+
+- After a reply, ArcCode can suggest your next message in gray: Tab takes it. Off by default, in Settings > Preferences.
+
 ## Soflution Desktop 0.0.138 (2026-12-27)
 
 - Share a large request between several agents: with /coordinate or the + menu, one agent splits the work, hands it to at most three others at a time and checks it. Their tasks show beside the conversation. The Plan agent no longer changes files when a general rule allows it.
