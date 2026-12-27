@@ -91,7 +91,7 @@ fn no_local_cassettes_under_ai_rs() {
 
     let root = ai_rs_root();
     let mut files = Vec::new();
-    walk_files(&root, &["target", ".git"], &mut files);
+    walk_files(&root, &["target", ".git", "fixtures"], &mut files);
 
     let mut violations = Vec::new();
     for path in files {
@@ -112,7 +112,7 @@ fn no_local_cassettes_under_ai_rs() {
     }
     assert!(
         violations.is_empty(),
-        "Cassette-like JSON recordings are forbidden under packages/ai-rs (replay packages/ai/test/fixtures/recordings in place instead): {violations:?}"
+        "Cassette-like JSON recordings belong in packages/ai-rs/fixtures/recordings only: {violations:?}"
     );
 }
 
@@ -120,11 +120,11 @@ fn no_local_cassettes_under_ai_rs() {
 fn replayer_cannot_read_outside_ts_recordings() {
     let dir = fixtures_dir()
         .canonicalize()
-        .expect("TS recordings directory exists");
-    let suffix = Path::new("packages/ai/test/fixtures/recordings");
+        .expect("recordings directory exists");
+    let suffix = Path::new("packages/ai-rs/fixtures/recordings");
     assert!(
         dir.ends_with(suffix),
-        "fixtures_dir() must resolve to packages/ai/test/fixtures/recordings, got {}",
+        "fixtures_dir() must resolve to packages/ai-rs/fixtures/recordings, got {}",
         dir.display()
     );
 
@@ -133,7 +133,7 @@ fn replayer_cannot_read_outside_ts_recordings() {
         "",
         "/etc/passwd",
         "../package",
-        "../../ai/package",
+        "../../package",
         "openai-compatible-chat/../../package",
         "foo\\bar",
         "\\absolute",
@@ -163,11 +163,11 @@ fn hash_all_recordings(root: &Path) -> BTreeMap<PathBuf, [u8; 32]> {
 async fn replayer_never_mutates_cassettes() {
     let root = fixtures_dir()
         .canonicalize()
-        .expect("TS recordings directory exists");
+        .expect("recordings directory exists");
     let before = hash_all_recordings(&root);
     assert!(
         !before.is_empty(),
-        "expected TS recordings under {}",
+        "expected recordings under {}",
         root.display()
     );
 
@@ -375,7 +375,7 @@ fn model_id_literals_do_not_trip_missing_cassette_check() {
 fn cassette_coverage_report_and_existence_check() {
     let root = fixtures_dir()
         .canonicalize()
-        .expect("TS recordings directory exists");
+        .expect("recordings directory exists");
     let mut recording_files = Vec::new();
     walk_files(&root, &[], &mut recording_files);
 
@@ -427,7 +427,7 @@ fn cassette_coverage_report_and_existence_check() {
 
     assert!(
         missing.is_empty(),
-        "Rust tests/examples reference non-existent TS cassettes (renamed or deleted in packages/ai/test/fixtures/recordings?):\n  {}",
+        "Rust tests/examples reference missing cassettes (renamed or deleted in packages/ai-rs/fixtures/recordings?):\n  {}",
         missing.join("\n  ")
     );
 

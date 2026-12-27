@@ -208,9 +208,7 @@ impl Agents {
                 "The default agent. Executes tools based on configured permissions.",
             ),
             Agent {
-                system: Some(
-                    include_str!("../../../../src/plugin/system-prompt/explore.txt").into(),
-                ),
+                system: Some(include_str!("../../texts/prompts/explore.txt").into()),
                 only: Some(&[
                     "shell",
                     "grep",

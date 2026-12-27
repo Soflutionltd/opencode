@@ -7,7 +7,7 @@ decoding into contract types.
 Reproduce from `packages/cli-rs`:
 
 ```sh
-bun run cargo test --release -p opencode-plugin --lib script::measure:: -- --ignored --nocapture --test-threads=1
+cargo test --release -p opencode-plugin --lib script::measure:: -- --ignored --nocapture --test-threads=1
 ```
 
 ## Gates

@@ -24,7 +24,7 @@ use std::{
 
 macro_rules! text {
     ($name:literal) => {
-        include_str!(concat!("../../../../src/plugin/goal/", $name, ".txt"))
+        include_str!(concat!("../../texts/goals/", $name, ".txt"))
     };
 }
 

@@ -43,7 +43,7 @@ pub(super) struct ResolvedCli {
     /// Set only when we staged a bundled binary into <data>/cli/<stage>/, so clean_stages
     /// never touches external/official-Desktop directories.
     pub(super) staged_binary: Option<PathBuf>,
-    /// True when resolved from a bundled binary or OPENCODE_DESKTOP_CLI_DEV.
+    /// True when resolved from a bundled binary.
     pub(super) bundled: bool,
 }
 
@@ -102,21 +102,6 @@ pub(super) fn resolve(env: &BTreeMap<String, String>, isolated: bool) -> Result<
     result
 }
 
-fn development_command(directory: &str) -> Vec<String> {
-    let mut command = vec![
-        "bun".into(),
-        "run".into(),
-        "--cwd".into(),
-        directory.into(),
-        "--define=OPENCODE_VERSION=process.env.OPENCODE_VERSION".into(),
-    ];
-    if crate::view::arc::enabled() {
-        command.push(format!(r#"--define=OPENCODE_CHANNEL="{}""#, super::arc_channel()));
-    }
-    command.push("src/index.ts".into());
-    command
-}
-
 /// Fast non-spawning CLI lookup for `App:CliCommand()`: returns the cached resolved CLI command
 /// when already resolved, else checks dev/bundled/system paths without running `--version`.
 pub(super) fn resolve_fast(env: &BTreeMap<String, String>, isolated: bool) -> Option<Vec<String>> {
@@ -125,11 +110,6 @@ pub(super) fn resolve_fast(env: &BTreeMap<String, String>, isolated: bool) -> Op
         && let ResolveState::Resolved(cli) = &*state
     {
         return Some(cli.command.clone());
-    }
-    if !packaged()
-        && let Some(dev_dir) = env.get("OPENCODE_DESKTOP_CLI_DEV").map(String::as_str).filter(|s| !s.is_empty())
-    {
-        return Some(development_command(dev_dir));
     }
     if let Some(bundled) = find_bundled_cli(isolated) {
         return Some(vec![bundled.to_string_lossy().into_owned()]);
@@ -176,16 +156,13 @@ pub(super) fn bundled_probe_version() -> Option<String> {
     read_bundled_version_file(&bundled)
 }
 
-/// The Rust service beside this executable, when it replaces the bundled CLI: always in a build without
-/// one, and with `ARCCODE_NATIVE_SERVER=1` in the others.
+/// The service of ArcCode beside this executable.
 pub(super) fn native() -> Option<PathBuf> {
     static FOUND: OnceLock<Option<PathBuf>> = OnceLock::new();
     FOUND
         .get_or_init(|| {
-            let wanted = option_env!("ARCCODE_NATIVE_ONLY") == Some("1")
-                || std::env::var_os("ARCCODE_NATIVE_SERVER").is_some_and(|value| value == "1");
             let file = std::env::current_exe().ok()?.with_file_name("arccode-server");
-            (wanted && cfg!(target_os = "macos") && crate::view::arc::enabled() && file.is_file()).then_some(file)
+            (cfg!(target_os = "macos") && crate::view::arc::enabled() && file.is_file()).then_some(file)
         })
         .clone()
 }
@@ -372,24 +349,7 @@ fn resolve_uncached(env: &BTreeMap<String, String>, isolated: bool) -> Result<Re
         });
     }
 
-    // 1. Development CLI override (desktop-cli.ts:55-68).
-    if !packaged()
-        && let Some(dev_dir) = env.get("OPENCODE_DESKTOP_CLI_DEV").map(String::as_str).filter(|s| !s.is_empty())
-    {
-        let version = env
-            .get("OPENCODE_VERSION")
-            .cloned()
-            .filter(|s| !s.is_empty())
-            .unwrap_or_else(|| "local".into());
-        return Ok(ResolvedCli {
-            version: Some(version),
-            command: development_command(dev_dir),
-            staged_binary: None,
-            bundled: true,
-        });
-    }
-
-    // 2. Bundled opencode-cli shipped alongside this app (desktop-cli.ts:74-86).
+    // 1. Bundled opencode-cli shipped alongside this app (desktop-cli.ts:74-86).
     if let Some(bundled) = find_bundled_cli(isolated) {
         let version = bundled_version(&bundled)?;
         let (binary, staged) = if packaged() || isolated {
@@ -421,7 +381,7 @@ fn resolve_uncached(env: &BTreeMap<String, String>, isolated: bool) -> Result<Re
         return Err(opencode_i18n::t!("error.page.description.localServerStartup").to_owned());
     }
 
-    // 3. System-installed opencode CLI or official OpenCode Desktop's CLI.
+    // 2. System-installed opencode CLI or official OpenCode Desktop's CLI.
     if let Some(command) = find_system_or_official_cli(env) {
         return Ok(ResolvedCli { version: None, command, staged_binary: None, bundled: false });
     }
@@ -700,12 +660,12 @@ fn find_system_or_official_cli(env: &BTreeMap<String, String>) -> Option<Vec<Str
         return Some(command_for_path(&found));
     }
 
-    // 3. Official OpenCode Desktop's staged CLI (<official_userData>/cli/<newest>/opencode-cli).
+    // 2. Official OpenCode Desktop's staged CLI (<official_userData>/cli/<newest>/opencode-cli).
     if let Some(staged) = find_official_staged_cli() {
         return Some(command_for_path(&staged));
     }
 
-    // 4. Official OpenCode Desktop's bundled app resources.
+    // 3. Official OpenCode Desktop's bundled app resources.
     find_official_app_cli().map(|p| command_for_path(&p))
 }
 

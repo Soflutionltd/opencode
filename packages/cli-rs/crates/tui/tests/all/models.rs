@@ -1,7 +1,6 @@
 //! Model selection and usage dialogs against recorded cells and server responses.
 
-use std::path::{Path, PathBuf};
-use std::process::Command;
+use std::path::PathBuf;
 use std::rc::Rc;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -623,37 +622,6 @@ fn usage_opens_from_its_command_and_a_row_opens_its_limits() {
 }
 
 #[test]
-fn model_json_is_shared_with_the_typescript_client() {
-    let Some(oracle) = support::oracle("E.16-model-json.ts") else { return };
-    let h = mount();
-    h.app.press("ctrl+x");
-    h.app.press("m");
-    h.wait_for("Search models");
-    h.app.type_text("haiku");
-    h.wait_for("Claude Haiku");
-    h.app.press("ctrl+f");
-    h.wait_file(|file| file["favorite"][0] == model_ref("anthropic", "claude-haiku"));
-    h.app.press("escape");
-    h.app.press("ctrl+t");
-    h.wait_file(|file| file["variant"]["anthropic/claude-sonnet"] == "default");
-    let read = run(&oracle, &["load", h.state.to_str().unwrap()]);
-    assert_eq!(
-        read,
-        json!({
-            "recent": [model_ref("anthropic", "claude-haiku")],
-            "favorite": [model_ref("anthropic", "claude-haiku"), model_ref("openai", "gpt-5")],
-            "variant": { "anthropic/claude-sonnet": "default" },
-        })
-    );
-    // An independent writer uses the same lock; the TUI should pick up its update through the watcher.
-    run(&oracle, &["recent", h.state.to_str().unwrap(), "openai", "gpt-5-mini"]);
-    let local = h.tui.local.clone();
-    let reloaded = h.app.wait_until(WAIT, || local.recent().first() == Some(&Model::new("openai", "gpt-5-mini")));
-    assert!(reloaded, "the watcher never reloaded: {:?}", local.recent());
-    assert_eq!(local.favorite().len(), 2);
-}
-
-#[test]
 fn go_upsell_is_offered_once_a_day_and_remembers_dont_show() {
     let h = mount();
     let local = h.tui.local.clone();
@@ -1121,9 +1089,4 @@ fn assert_no_writes(fixture: &Server) {
     let seen = fixture.seen();
     assert!(seen.iter().all(|(method, _)| method == "GET"), "a dialog sent a mutating request: {seen:?}");
     assert!(seen.iter().all(|(_, path)| !path.contains("session/stats")));
-}
-
-fn run(script: &Path, args: &[&str]) -> Value {
-    let cache = std::env::temp_dir().join("opencode-rs-e16-bun-cache");
-    support::bun_json(Command::new("bun").arg(script).args(args).env("BUN_RUNTIME_TRANSPILER_CACHE_PATH", cache), None)
 }

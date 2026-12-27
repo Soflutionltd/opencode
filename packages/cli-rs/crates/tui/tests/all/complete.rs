@@ -194,9 +194,8 @@ const SLASH_ELSEWHERE: &[&str] = &["restart", "update", "highlights", "redo", "t
 // Compare registered slash names and aliases with their declarations in the reference client.
 #[test]
 fn slash_names_and_aliases_match_the_typescript_sources() {
-    let tui = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../tui/src");
-    let mut expected: Vec<String> = typescript_slashes(&tui);
-    expected.sort();
+    let recorded = include_str!("../../../../parity/fixtures/app/slashes.txt");
+    let expected: Vec<String> = recorded.lines().map(str::to_owned).collect();
     let setup = Setup::new();
     let mut actual: Vec<String> = setup
         .tui
@@ -221,52 +220,6 @@ fn slash_names_and_aliases_match_the_typescript_sources() {
     let own = "automations.list /automations []";
     let extra: Vec<_> = actual.iter().filter(|entry| !expected.contains(entry) && *entry != own).collect();
     assert!(missing.is_empty() && extra.is_empty(), "TypeScript only: {missing:#?}\nRust only: {extra:#?}");
-}
-
-/// Find command IDs and aliases in slash declarations, ignoring lines outside each declaration.
-fn typescript_slashes(dir: &Path) -> Vec<String> {
-    let mut entries: Vec<_> = std::fs::read_dir(dir).unwrap().map(|entry| entry.unwrap().path()).collect();
-    entries.sort();
-    entries
-        .into_iter()
-        .flat_map(|path| {
-            if path.is_dir() {
-                return typescript_slashes(&path);
-            }
-            if !path.extension().is_some_and(|extension| extension == "ts" || extension == "tsx") {
-                return Vec::new();
-            }
-            let text = std::fs::read_to_string(&path).unwrap();
-            text.match_indices("slash: {")
-                .map(|(at, _)| {
-                    let block = &text[at..at + text[at..].find('}').unwrap()];
-                    let name = quoted_after(block, "name: ").unwrap();
-                    let mut aliases: Vec<String> = block
-                        .find("aliases: [")
-                        .map(|start| {
-                            let list = &block[start + "aliases: [".len()..];
-                            list[..list.find(']').unwrap()].split('"').skip(1).step_by(2).map(str::to_owned).collect()
-                        })
-                        .unwrap_or_default();
-                    aliases.sort();
-                    let before = &text[..at];
-                    let id = ["id: \"", "name: \""]
-                        .iter()
-                        .filter_map(|key| before.rfind(key).map(|start| start + key.len() - 1))
-                        .max()
-                        .and_then(|start| quoted_after(&before[start..], ""))
-                        .unwrap();
-                    format!("{id} /{name} {aliases:?}")
-                })
-                .collect()
-        })
-        .collect()
-}
-
-fn quoted_after(text: &str, key: &str) -> Option<String> {
-    let rest = &text[text.find(key)? + key.len()..];
-    let rest = &rest[rest.find('"')? + 1..];
-    Some(rest[..rest.find('"')?].to_owned())
 }
 
 #[test]
@@ -710,37 +663,23 @@ fn mention_main(setup: &Setup) {
     setup.app.press("ctrl+c");
 }
 
+/// The last frequency of a path wins, and a client that starts later goes on from it.
 #[test]
-fn frecency_file_is_shared_with_typescript() {
-    let Some(root) = support::ts_root() else { return };
+fn frecency_is_kept_for_the_next_client() {
     let setup = Setup::new();
     mention_main(&setup);
     mention_main(&setup);
-    let rust = setup.wait_file("frecency.jsonl", "\"frequency\":2");
-    assert_eq!(rust.lines().count(), 2, "{rust}");
-    let state = setup.home.path().join("state");
-
-    // The last frequency line for a path wins.
-    let frequencies = support::solid_oracle(
-        "E.3-frecency.ts",
-        &root,
-        &[&state, Path::new("/project")],
-        &json!(["src/main.rs", "README.md"]),
-    );
-    assert_eq!(frequencies, json!({ "/project/src/main.rs": 3, "/project/README.md": 1 }));
-    let typescript = std::fs::read_to_string(state.join("frecency.jsonl")).unwrap();
-    assert_eq!(typescript.lines().next(), rust.lines().nth(1));
-    assert_eq!(typescript.lines().count(), 3, "{typescript}");
+    let first = setup.wait_file("frecency.jsonl", "\"frequency\":2");
+    assert_eq!(first.lines().count(), 2, "{first}");
 
     let home = opencode_util::temp::TempDir::new().unwrap();
     std::fs::create_dir_all(home.path().join("state")).unwrap();
-    std::fs::copy(state.join("frecency.jsonl"), home.path().join("state/frecency.jsonl")).unwrap();
+    std::fs::write(home.path().join("state/frecency.jsonl"), &first).unwrap();
     let again = Setup::with_home(home);
     mention_main(&again);
-    let written = again.wait_file("frecency.jsonl", "\"frequency\":4");
+    let written = again.wait_file("frecency.jsonl", "\"frequency\":3");
     let last: Value = serde_json::from_str(written.lines().last().unwrap()).unwrap();
-    assert_eq!((last["path"].clone(), last["frequency"].clone()), (json!("/project/src/main.rs"), json!(4)));
-    assert_eq!(written.lines().count(), 3, "{written}");
+    assert_eq!(last["path"], "/project/src/main.rs");
 }
 
 /// The configured references of `prompt-reference-autocomplete.test.tsx` and their listings, in the location `/project`

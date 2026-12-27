@@ -1,6 +1,6 @@
 //! In-place cassette replayer for `opencode-ai` matching `@opencode/http-recorder` exactly.
 //!
-//! Cassettes are loaded strictly read-only from `packages/ai/test/fixtures/recordings/` and
+//! Cassettes are loaded strictly read-only from `packages/ai-rs/fixtures/recordings/` and
 //! hashed with SHA-256 on open so tests can assert recordings are never mutated.
 
 pub mod clock;
@@ -29,7 +29,7 @@ pub use model::{
 pub use redactor::{REDACTED, RedactOptions, Redactor};
 pub use ws_replay::CassetteWebSocketConnector;
 
-/// A validated cassette loaded read-only from `packages/ai/test/fixtures/recordings/`
+/// A validated cassette loaded read-only from `packages/ai-rs/fixtures/recordings/`
 /// along with its canonical path and SHA-256 digest captured at open time.
 #[derive(Debug, Clone)]
 pub struct LoadedCassette {
@@ -38,9 +38,9 @@ pub struct LoadedCassette {
     pub sha256: [u8; 32],
 }
 
-/// Absolute path to `packages/ai/test/fixtures/recordings` resolved from `CARGO_MANIFEST_DIR`.
+/// Absolute path to `packages/ai-rs/fixtures/recordings` resolved from `CARGO_MANIFEST_DIR`.
 pub fn fixtures_dir() -> PathBuf {
-    PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../../ai/test/fixtures/recordings")
+    PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../fixtures/recordings")
 }
 
 /// Open `path` strictly read-only and compute its SHA-256 digest.
@@ -81,10 +81,10 @@ pub fn verify_cassette_unchanged(path: &Path, expected_sha256: &[u8; 32]) -> Res
 }
 
 /// Read and validate a cassette JSON file (`version == 1`) strictly from
-/// `packages/ai/test/fixtures/recordings/<name>.json`.
+/// `packages/ai-rs/fixtures/recordings/<name>.json`.
 ///
 /// Rejects path traversal, absolute paths, Windows separators, and symlinks resolving outside
-/// `packages/ai/test/fixtures/recordings/`.
+/// `packages/ai-rs/fixtures/recordings/`.
 pub fn load_cassette(name: &str) -> Result<LoadedCassette, String> {
     if name.is_empty()
         || name.starts_with('/')
@@ -111,7 +111,7 @@ pub fn load_cassette(name: &str) -> Result<LoadedCassette, String> {
     })?;
     if !canonical.starts_with(&root) {
         return Err(format!(
-            "Cassette \"{name}\" resolves outside packages/ai/test/fixtures/recordings"
+            "Cassette \"{name}\" resolves outside packages/ai-rs/fixtures/recordings"
         ));
     }
 

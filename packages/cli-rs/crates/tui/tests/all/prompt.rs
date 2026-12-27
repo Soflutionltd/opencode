@@ -652,58 +652,6 @@ fn an_early_enter_is_dropped_when_the_text_changes_before_the_catalog_loads() {
     assert_eq!(setup.textarea().text(), "Reply with ok");
 }
 
-/// Check history-file interoperability in both directions.
-#[test]
-fn history_file_is_shared_with_typescript() {
-    let Some(root) = support::ts_root() else { return };
-    let setup = Setup::new(session_route());
-    setup.ready();
-    setup.app.type_text("first");
-    setup.app.press("return");
-    setup.app.type_text("!ls -la");
-    setup.app.press("return");
-    setup.app.type_text("second \"quoted\" ünïcode");
-    setup.app.press("return");
-    let rust = setup.wait_history(3);
-    let state = setup._home.path().join("state");
-
-    let entry =
-        json!({ "text": "from typescript", "files": [], "agents": [], "skills": [], "pasted": [], "mode": "normal" });
-    let moves = support::solid_oracle(
-        "E.2-history.ts",
-        &root,
-        &[&state],
-        &json!([
-            { "move": [-1, ""] },
-            { "move": [-1, "second \"quoted\" ünïcode"] },
-            { "move": [-1, "ls -la"] },
-            { "move": [-1, "first"] },
-            { "append": entry },
-        ]),
-    );
-    assert_eq!(moves, json!(["second \"quoted\" ünïcode", "ls -la", "first", null]));
-    let typescript = std::fs::read_to_string(state.join("prompt-history.jsonl")).unwrap();
-    assert_eq!(typescript, format!("{rust}{}\n", entry));
-
-    let home = opencode_util::temp::TempDir::new().unwrap();
-    std::fs::create_dir_all(home.path().join("state")).unwrap();
-    std::fs::copy(state.join("prompt-history.jsonl"), home.path().join("state/prompt-history.jsonl")).unwrap();
-    let again = Setup::with_home(session_route(), home);
-    again.ready();
-    let loaded = again.app.wait_until(WAIT, || {
-        again.app.press("up");
-        let found = again.textarea().text() == "from typescript";
-        // Until the history loads, Up does nothing; Ctrl+C on an empty prompt would exit.
-        if !found && !again.textarea().text().is_empty() {
-            again.app.press("ctrl+c");
-        }
-        found
-    });
-    assert!(loaded, "{:?}", again.textarea().text());
-    again.app.press("up");
-    assert_eq!(again.textarea().text(), "second \"quoted\" ünïcode");
-}
-
 fn interrupt_undo_harness(
     content: Value,
     pending: Value,

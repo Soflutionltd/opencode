@@ -1231,22 +1231,8 @@ mod tests {
 
     #[test]
     fn the_first_layer_follows_app_tsx() {
-        let source = std::fs::read_to_string(concat!(env!("CARGO_MANIFEST_DIR"), "/../../../tui/src/app.tsx")).unwrap();
-        let start = source.find("const appCommands = createMemo").unwrap();
-        let end = start + source[start..].find("Keymap.createLayer").unwrap();
-        let mut length = 0;
-        let mut names = Vec::new();
-        for line in source[start..end].lines().map(str::trim) {
-            if let Some(count) = line.strip_prefix("...Array.from({ length: ").and_then(|rest| rest.split(' ').next()) {
-                length = count.parse().unwrap();
-            }
-            let Some(name) = line.strip_prefix("name: ").and_then(|rest| rest.strip_suffix(',')) else { continue };
-            match name.strip_suffix("${i + 1}`") {
-                Some(prefix) => names.extend((1..=length).map(|n| format!("{}{n}", &prefix[1..]))),
-                None if name == "COMMAND_PALETTE_COMMAND" => names.push(COMMAND_PALETTE_COMMAND.to_owned()),
-                None => names.push(name.trim_matches('"').to_owned()),
-            }
-        }
+        let recorded = include_str!("../../../parity/fixtures/app/first-layer.txt");
+        let names: Vec<&str> = recorded.lines().collect();
         assert_eq!(app_commands(), names);
     }
 

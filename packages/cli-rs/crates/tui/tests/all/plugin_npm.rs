@@ -9,7 +9,6 @@ use crate::support::{self, Fake};
 
 #[test]
 fn a_spec_is_keyed_as_ts_keys_it() {
-    let Some(root) = support::ts_root() else { return };
     let specs = [
         "foo",
         "foo@1.2.3",
@@ -107,18 +106,8 @@ fn a_spec_is_keyed_as_ts_keys_it() {
         "https://github.com/u/r%zz",
         "foo@npm:bar@1",
     ];
-    let script = format!(
-        "const {{ Npm }} = await import({:?}); const specs = JSON.parse(process.argv[1]); \
-         console.log(JSON.stringify(await Promise.all(specs.map((spec) => Npm.cacheKey(spec)))))",
-        root.join("packages").join("util").join("src").join("npm.ts").to_string_lossy()
-    );
-    let output = std::process::Command::new("bun")
-        .args(["-e", &script, &serde_json::to_string(&specs[..]).unwrap()])
-        .current_dir(std::env::temp_dir())
-        .output()
-        .unwrap();
-    assert!(output.status.success(), "{output:?}");
-    let ts: Vec<String> = serde_json::from_slice(&output.stdout).unwrap();
+    let recorded = opencode_parity::recorded("npm", &[], &serde_json::json!(specs.to_vec()));
+    let ts: Vec<String> = serde_json::from_value(recorded).unwrap();
     let rust: Vec<String> = specs.iter().map(|spec| opencode_plugin::loader::npm::cache_key(spec)).collect();
     let differ: Vec<String> = specs
         .iter()

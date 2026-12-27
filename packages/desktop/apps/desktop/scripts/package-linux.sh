@@ -82,7 +82,7 @@ fi
 scheme=${scheme,,}
 install -Dm755 "$bin" "$root/usr/bin/$slug"
 # Strip the executable, removing ~45 MB of .symtab/.strtab while keeping .eh_frame for panic
-# unwinding. RPM disables __strip globally so bundled opencode-cli's EOF Bun payload stays intact.
+# unwinding.
 if [ "${OPENCODE_RUNE_KEEP_SYMBOLS:-0}" != "1" ]; then
   if command -v strip >/dev/null 2>&1; then
     strip --strip-unneeded "$root/usr/bin/$slug"
@@ -132,21 +132,6 @@ office_out=$("$root/usr/bin/$slug" --office-check 2>&1) || {
   exit 1
 }
 echo "package-linux: $office_out" >&2
-cli_rpm_files=""
-if [ "${OPENCODE_RUNE_BUNDLE_CLI:-1}" != "0" ]; then
-  bash "$repo_root/scripts/guardrails/run-js.sh" "$repo_root/scripts/fetch-cli.mjs" \
-    --target "linux-$arch" --dest "$root/usr/share/$slug" --channel "$OPENCODE_RUNE_BUILD_CHANNEL"
-  if [ -f "$root/usr/share/$slug/opencode-cli" ]; then
-    chmod 0755 "$root/usr/share/$slug/opencode-cli"
-    if [ -n "${OPENCODE_RUNE_MAX_GLIBC:-}" ]; then
-      check_elf_glibc "$root/usr/share/$slug/opencode-cli" "$OPENCODE_RUNE_MAX_GLIBC"
-    fi
-  fi
-  if [ -f "$root/usr/share/$slug/opencode-cli.version" ]; then
-    chmod 0644 "$root/usr/share/$slug/opencode-cli.version"
-  fi
-  cli_rpm_files=$'/usr/share/'$slug$'/opencode-cli\n/usr/share/'$slug$'/opencode-cli.version'
-fi
 i18n_src="$(dirname "$bin")/i18n"
 i18n_rpm_files=""
 i18n_staged=0
@@ -375,7 +360,7 @@ ln -s "usr/$icon" "$work/AppDir/.DirIcon"
 ln -s "usr/$desktop" "$work/AppDir/$wm_class.desktop"
 # Pack startup files at the front of the SquashFS image (higher priority comes first in mksquashfs,
 # range -32768..32767, default 0) so the desktop ELF sits contiguously at the head of the image
-# ahead of the optional non-English locales and bundled opencode-cli at the tail.
+# ahead of the optional non-English locales at the tail.
 {
   printf 'AppRun 32000\n'
   printf 'usr/bin/%s 31000\n' "$slug"
@@ -386,12 +371,6 @@ ln -s "usr/$desktop" "$work/AppDir/$wm_class.desktop"
   printf 'usr/%s 10000\n' "$icon_dir"
   if (( i18n_staged )); then
     printf 'usr/share/%s/i18n -20000\n' "$slug"
-  fi
-  if [[ -e "$work/AppDir/usr/share/$slug/opencode-cli.version" ]]; then
-    printf 'usr/share/%s/opencode-cli.version -31000\n' "$slug"
-  fi
-  if [[ -e "$work/AppDir/usr/share/$slug/opencode-cli" ]]; then
-    printf 'usr/share/%s/opencode-cli -32000\n' "$slug"
   fi
 } > "$work/squashfs.sort"
 if [[ $OPENCODE_RUNE_BUILD_CHANNEL == stable ]]; then
@@ -419,7 +398,7 @@ if [[ -n $appimage_update_info ]]; then
   python3 "$script_dir/make-zsync.py" verify "$stem.AppImage" "$stem.AppImage.zsync"
 fi
 
-# Deterministic .tar.zst preserving the $root/usr tree (bin/$slug, share/$slug/opencode-cli,
+# Deterministic .tar.zst preserving the $root/usr tree (bin/$slug, 
 # share/$slug/i18n, share/applications/..., share/icons/hicolor/...) for unpacked installs and ocpatch-v1 binary
 # deltas. Uses strict POSIX ustar + zstd -19 (8 MiB window) matching crates/tar-zst.
 if command -v zstd >/dev/null 2>&1; then
@@ -431,9 +410,6 @@ if command -v zstd >/dev/null 2>&1; then
   for size in 16 22 24 32 48 64 128 256 512; do
     grep -Eq "^-rw-r--r-- 0/0 .* $icon_dir/${size}x${size}/apps/$slug\.png\$" <<< "$tar_listing"
   done
-  if [ "${OPENCODE_RUNE_BUNDLE_CLI:-1}" != "0" ] && [ -f "$root/usr/share/$slug/opencode-cli" ]; then
-    grep -Eq "^-rwxr-xr-x 0/0 .* share/$slug/opencode-cli\$" <<< "$tar_listing"
-  fi
   if (( i18n_staged )); then
     grep -Eq "^-rw-r--r-- 0/0 .* share/$slug/i18n/[^/]+\.txt\$" <<< "$tar_listing"
     grep -Eq "^-rw-r--r-- 0/0 .* share/$slug/i18n/[^/]+\.spans\$" <<< "$tar_listing"
@@ -479,7 +455,6 @@ $compat_rpm_files
 /usr/$doc/LICENSE
 /usr/$doc/THIRD_PARTY_NOTICES.md
 /usr/$apparmor_src
-$cli_rpm_files
 $i18n_rpm_files
 
 %post
@@ -535,7 +510,6 @@ fi
 exit 0
 EOF
 fi
-# Keep __strip a no-op: opencode-cli is a Bun single-file executable whose payload sits at EOF.
 # Use multi-threaded zstd level 19 payload (RPM 4.14+: Fedora 31+, RHEL 8+, openSUSE, Ubuntu 20.04+).
 rpmbuild -bb --define "_topdir $work/rpm" --define 'debug_package %{nil}' --define '__strip /bin/true' --define "_binary_payload w${zstd_level}T0.zstdio" "$work/app.spec"
 cp "$work/rpm/RPMS/$machine/"*.rpm "$stem.rpm"

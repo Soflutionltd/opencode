@@ -128,14 +128,6 @@ if [ "$expect_legacy_trampoline" = 1 ] && [ "$expected_exe" != opencode-desktop 
   printf '%s\n' "$legacy_sig" | grep -Eq 'flags=.*runtime' || fail "legacy opencode-desktop trampoline is not signed with the hardened runtime"
   [ "$("$legacy_exe" --version)" = "opencode-rune $version ($channel)" ] || fail "legacy opencode-desktop trampoline --version did not forward to $expected_exe"
 fi
-# Bundled opencode-cli, when this build ships one: arch matches and signed by the app's team.
-cli="$bundle/Contents/Resources/opencode-cli"
-if [ -e "$cli" ]; then
-  [ -x "$cli" ] || fail "bundled opencode-cli is not executable"
-  [ "$(lipo -archs "$cli")" = "$(uname -m)" ] || fail "bundled opencode-cli does not match the native verify runner"
-  codesign -d --verbose=4 "$cli" 2>&1 | grep -Fq "TeamIdentifier=$team_id" || fail "bundled opencode-cli is not signed by the app's team"
-  [ -s "$bundle/Contents/Resources/opencode-cli.version" ] || fail "bundled opencode-cli.version is missing or empty"
-fi
 signature=$(codesign -d --verbose=4 "$bundle" 2>&1)
 printf '%s\n' "$signature" | grep -Fq "Identifier=$expected_id" || fail "code signature has the wrong identifier"
 printf '%s\n' "$signature" | grep -Fq "TeamIdentifier=$team_id" || fail "code signature has the wrong team"

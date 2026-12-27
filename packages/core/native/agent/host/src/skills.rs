@@ -332,7 +332,7 @@ fn built_in(plugins: &[String]) -> [Skill; 3] {
     let or = |text: String, other: &str| if text.is_empty() { other.into() } else { text };
     let report = format!(
         "{}\n\n## Runtime Diagnostics Snapshot\n\nThese values were captured when the built-in report skill was registered. Verify them before publishing.\n\n- opencode version: {}\n- install/channel: arccode-server (native)\n- OS: {} {} ({platform} {machine})\n- Terminal: {}\n- Shell: {}\n- Active plugins: {}\n- Log directory: Unavailable: this server only writes to its standard error",
-        include_str!("../../../../src/plugin/skill/report.md"),
+        include_str!("../../texts/skills/report.md"),
         env!("CARGO_PKG_VERSION"),
         text(system.sysname()),
         text(system.release()),
@@ -357,7 +357,7 @@ fn built_in(plugins: &[String]) -> [Skill; 3] {
             "opencode",
             "OpenCode",
             ABOUT,
-            include_str!("../../../../src/plugin/skill/opencode.md").into(),
+            include_str!("../../texts/skills/opencode.md").into(),
         ),
         skill("report", "Report", REPORT, report),
         // Only told while a browser is attached.

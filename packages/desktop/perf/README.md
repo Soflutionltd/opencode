@@ -158,7 +158,6 @@ New-Item -ItemType Directory -Force $work | Out-Null
 $env:CARGO_TARGET_DIR = "$work\target"
 $env:OPENCODE_RUNE_VERSION = '0.0.0-dev-1'
 $env:OPENCODE_RUNE_BUILD_CHANNEL = 'dev'
-$env:OPENCODE_RUNE_BUNDLE_CLI = '0'
 
 # 1) PGO-off control (exact same thin loader + DLL layout, PGO disabled via -NoPgo / OPENCODE_NO_PGO=1 / OPENCODE_RUNE_PGO_USE=0)
 pwsh -NoProfile -File apps/installer/scripts/package.ps1 -Out "$work\off" -Arch x64 -NoPgo -StageOnly
@@ -249,19 +248,19 @@ Get-Content "$work\coverage.json"
 
 ```sh
 # 1) Unprofiled thin control (order unchanged)
-OPENCODE_RUNE_VERSION=0.0.0-dev-1 OPENCODE_RUNE_BUILD_CHANNEL=dev OPENCODE_RUNE_BUNDLE_CLI=0 \
+OPENCODE_RUNE_VERSION=0.0.0-dev-1 OPENCODE_RUNE_BUILD_CHANNEL=dev \
   OPENCODE_RUNE_TARGET=aarch64-apple-darwin OPENCODE_RUNE_PROFILE=release-thin OPENCODE_RUNE_PGO_USE=0 \
   apps/desktop/scripts/build-app.sh "$WORK/off"
 
 # 2) Instrumented thin training build + staged candidate profile (leaves startup-order.txt untouched)
-OPENCODE_RUNE_VERSION=0.0.0-dev-1 OPENCODE_RUNE_BUILD_CHANNEL=dev OPENCODE_RUNE_BUNDLE_CLI=0 \
+OPENCODE_RUNE_VERSION=0.0.0-dev-1 OPENCODE_RUNE_BUILD_CHANNEL=dev \
   OPENCODE_RUNE_TARGET=aarch64-apple-darwin OPENCODE_RUNE_PROFILE=release-thin OPENCODE_RUNE_PGO_TRAIN=1 \
   apps/desktop/scripts/build-app.sh "$WORK/train"
 OPENCODE_RUNE_PROFILE=release-thin OPENCODE_RUNE_PGO_OUT="$WORK/aarch64-apple-darwin-release-thin" \
   apps/desktop/scripts/pgo-train-macos.sh "$WORK/train/OpenCode (Rune).app"
 
 # 3) Profiled thin candidate build on the same unchanged tree
-OPENCODE_RUNE_VERSION=0.0.0-dev-1 OPENCODE_RUNE_BUILD_CHANNEL=dev OPENCODE_RUNE_BUNDLE_CLI=0 \
+OPENCODE_RUNE_VERSION=0.0.0-dev-1 OPENCODE_RUNE_BUILD_CHANNEL=dev \
   OPENCODE_RUNE_TARGET=aarch64-apple-darwin OPENCODE_RUNE_PROFILE=release-thin \
   OPENCODE_RUNE_PGO_PROFILE="$WORK/aarch64-apple-darwin-release-thin.profdata" \
   apps/desktop/scripts/build-app.sh "$WORK/new"

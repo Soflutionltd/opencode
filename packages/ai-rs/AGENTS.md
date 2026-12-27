@@ -1,16 +1,14 @@
 # AI Rust Package Guide
 
-`@opencode/ai` (`packages/ai`) and `opencode-ai` (`packages/ai-rs`) must stay in sync at all times. See `packages/ai/AGENTS.md` for the TypeScript side and full shared details.
+`opencode-ai` is the library that talks to model providers. It was written from OpenCode's TypeScript library, which left the
+repository (tag `old-bun-code`), and the names it is compared with below are of that library.
 
-## Sync with `@opencode/ai` (`packages/ai`)
+- **Bundled catalogs.** `crates/opencode-ai/catalog/*.json` come from models.dev.
+- **Changelog.** A change users of the library see adds a line under `## [Unreleased]` in
+  `crates/opencode-ai/CHANGELOG.md`.
+- **Examples** live flat in `crates/opencode-ai/examples/`, each with its own `#[cfg(test)]` cassette test.
 
-- **Same capabilities, wire behavior, and cassettes.** `@opencode/ai` (`packages/ai`) and `opencode-ai` (`packages/ai-rs`) stay in sync on capabilities, wire formats, defaults, error classification, providers, models, and cassettes. Any behavioral, wire, or provider change ships in both libraries (in the same PR, or a linked follow-up PR opened at the same time).
-- **Bundled catalogs.** `crates/opencode-ai/catalog/*.json` are generated copies of `packages/ai/src/providers/catalog/*.json`. Never edit or sync them by hand—run `bun run --cwd packages/ai catalog` (or `bun run catalog` in `packages/ai`), which writes both sides together from models.dev.
-- **Keep changelogs in step.** Any user-facing change adds a line under `## [Unreleased]` in `packages/ai-rs/crates/opencode-ai/CHANGELOG.md` in the same PR, and shared changes update `packages/ai/CHANGELOG.md` to match.
-- **Idiomatic per language.** Rust uses Rust-idiomatic public API shapes rather than mirroring TypeScript literally. Every intentional public API divergence is listed under **Divergences from `@opencode/ai`** below — keep that list current.
-- **Mirrored examples.** Examples mirror each other (`packages/ai-rs/crates/opencode-ai/examples/<topic>_<name>.rs` ↔ `packages/ai/examples/<topic>/<name>.ts`) with the same `#region` ids and the same cassettes. Because `packages/ai-rs` is a virtual workspace, examples live flat inside `crates/opencode-ai/examples/` so Cargo auto-discovers them with no `[[example]]` entries and parallel PRs do not conflict on `Cargo.toml`. Each example file carries its own `#[cfg(test)]` cassette test, run in CI by `cargo test --examples` against the same cassette as the TS example. Intentional parity differences: Rust has 14 additional per-provider examples (`providers_alibaba.rs`, `providers_amazon_bedrock.rs`, `providers_anthropic.rs`, `providers_anthropic_cache.rs`, `providers_anthropic_compatible.rs`, `providers_anthropic_pdf.rs`, `providers_azure.rs`, `providers_google.rs`, `providers_google_vertex.rs`, `providers_meta.rs`, `providers_minimax.rs`, `providers_moonshot.rs`, `providers_tier1_fleet.rs`, `providers_zai.rs`) showcasing typed provider handles and options; TS has Effect-only `testing/test-ai.effect.ts`, `testing/test-llm.effect.ts`, and `tutorial.ts`.
-
-## Divergences from `@opencode/ai`
+## Divergences from the TypeScript library
 
 - **`IntoFuture` call builders instead of trailing option arguments.** `Client` / `ai` / media sub-client verbs return fluent `IntoFuture` call builders (`client.generate(req).websocket(ws).await?`, `client.agent_loop(req).until(stop).collect().await?`) instead of `*_with` method pairs or trailing `options?` arguments. `Client` implements `Default` and consumes `self` in `Client::close(self)`.
 - **Typed per-provider handles instead of one dynamic provider object.** Built-in providers expose typed structs (`OpenAi::from_env()`, `Anthropic::from_env()`, `ElevenLabs::from_env()`, `Azure::resource(...).build()?`) exposing only the modalities and named APIs each provider serves, so unsupported modalities fail at compile time instead of panicking. Dynamic custom `Provider` values expose fallible `try_model` / `try_image` / … methods. `Model` is `Arc`-backed for O(1) cloning.
@@ -50,10 +48,10 @@
 
 ## Cassettes and tests
 
-- **Single cassette store.** Cassettes live only in `packages/ai/test/fixtures/recordings/`. Replay them exactly and in place; never copy, edit, or re-record a cassette for one side only.
-- **Never loosen matching.** If a cassette fails to match in Rust, fix the Rust code rather than loosening the matcher. Any cassette change means both libraries' tests must pass.
+- **Single cassette store.** Cassettes live only in `fixtures/recordings/`. Replay them exactly and in place, and never edit one.
+- **Never loosen matching.** If a cassette fails to match, fix the code rather than the matcher.
 - **Property tests (`tear-pbt`).** `crates/opencode-ai/src/property_tests.rs` and `crates/opencode-ai/tests/protocol_properties.rs` use `tear-pbt` to verify arbitrary chunk-boundary rechunking invariance across every streaming protocol decoder, partial JSON parsing, SSE/event-stream framing, and data URL parsing. They run automatically with `cargo test --locked --workspace --all-features`.
-- **Run both test suites.** Before finishing a change in either library, run `cargo test` and `cargo test --examples` in `packages/ai-rs` and `bun test` in `packages/ai`. Keep `cargo fmt --check`, `cargo clippy --locked --workspace --all-targets --all-features -- -D warnings`, and `RUSTDOCFLAGS='-D warnings' cargo doc --locked -p opencode-ai --all-features --no-deps` clean in `packages/ai-rs`.
+- **Before finishing a change** run `cargo test` and `cargo test --examples`. Keep `cargo fmt --check`, `cargo clippy --locked --workspace --all-targets --all-features -- -D warnings`, and `RUSTDOCFLAGS='-D warnings' cargo doc --locked -p opencode-ai --all-features --no-deps` clean in `packages/ai-rs`.
 
 ## Fuzzing
 

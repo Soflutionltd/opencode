@@ -1,5 +1,5 @@
 //! In-place cassette replay conformance tests for all 22 dedicated image generation/editing cassettes
-//! in `packages/ai/test/fixtures/recordings/`.
+//! in `packages/ai-rs/fixtures/recordings/`.
 
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -15,8 +15,8 @@ use serde_json::json;
 use std::num::NonZeroU32;
 
 fn edit_source_jpeg() -> MediaAsset {
-    let path = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-        .join("../../../ai/test/fixtures/images/edit-source.jpg");
+    let path =
+        PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../fixtures/images/edit-source.jpg");
     let bytes = std::fs::read(&path).expect("edit-source.jpg fixture exists");
     MediaAsset::from_bytes(bytes, "image/jpeg")
 }

@@ -1,7 +1,7 @@
 //! In-place cassette replay conformance tests and full unit test port for AWS Bedrock
 //! (Converse, AWS Event-Stream, SigV4, Cache, Options, Thinking Binding, Mistral IDs, Mantle Chat).
 //!
-//! Replays all 13 Bedrock Converse cassettes in `packages/ai/test/fixtures/recordings/` bit-for-bit.
+//! Replays all 13 Bedrock Converse cassettes in `packages/ai-rs/fixtures/recordings/` bit-for-bit.
 
 use std::collections::BTreeMap;
 use std::sync::Arc;

@@ -1,5 +1,5 @@
 //! Seed `packages/ai-rs/fuzz/corpus/<target>/` read-only from recorded cassettes in
-//! `packages/ai/test/fixtures/recordings/`.
+//! `packages/ai-rs/fixtures/recordings/`.
 
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -100,7 +100,7 @@ fn protocol_targets_for_prefix(prefix: &str) -> &'static [&'static str] {
 
 fn main() {
     let manifest_dir = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
-    let recordings_dir = manifest_dir.join("../../ai/test/fixtures/recordings");
+    let recordings_dir = manifest_dir.join("../fixtures/recordings");
     let corpus_root = manifest_dir.join("corpus");
 
     let mut files = Vec::new();

@@ -1,5 +1,5 @@
 //! In-place cassette conformance tests for all 61 Tier 1 router & OpenAI-compatible provider
-//! cassettes under `packages/ai/test/fixtures/recordings/`.
+//! cassettes under `packages/ai-rs/fixtures/recordings/`.
 //!
 //! Every test replays the exact TypeScript cassette byte-for-byte with strict `http-recorder`
 //! matching and asserts `transport.assert_exhausted()`.

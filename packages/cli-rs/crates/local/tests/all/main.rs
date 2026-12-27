@@ -4,8 +4,4 @@
 // `config_interop`'s `json!` literals nest deeper than the default limit.
 #![recursion_limit = "512"]
 
-mod support;
-
 mod config_interop;
-mod interop;
-mod shared_files;

@@ -2,6 +2,10 @@
 
 Release notes for OpenCode V2, newest first.
 
+## Soflution Desktop 0.0.127 (2026-12-27)
+
+- The original TypeScript code is gone. ArcCode is built, checked and shipped without Bun.
+
 ## Soflution Desktop 0.0.126 (2026-12-27)
 
 - Protected commands: on Mac, a conversation can run commands and edits without asking, held inside the project and without network. Open files follow changes made by other programs.

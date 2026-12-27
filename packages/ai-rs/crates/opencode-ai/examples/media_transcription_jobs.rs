@@ -55,7 +55,7 @@ mod example {
 async fn main() -> opencode_ai::Result<()> {
     let client = opencode_ai::Client::default_http();
     let audio_path = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-        .join("../../../ai/examples/assets/hello.mp3");
+        .join("../../fixtures/assets/hello.mp3");
     let text = example::run(&client, &audio_path, None).await?;
     println!("text={text:?}");
     Ok(())
@@ -137,7 +137,7 @@ mod tests {
             .build()
             .unwrap();
         let audio_path =
-            PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../../ai/examples/assets/hello.mp3");
+            PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../fixtures/assets/hello.mp3");
         let text = super::example::run(&client, &audio_path, Some("fixture"))
             .await
             .expect("transcription jobs example succeeds");

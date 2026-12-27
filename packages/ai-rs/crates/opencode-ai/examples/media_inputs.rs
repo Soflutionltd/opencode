@@ -54,7 +54,7 @@ async fn run(
 
 #[tokio::main]
 async fn main() -> Result<()> {
-    let photo = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../ai/examples/assets/photo.jpg");
+    let photo = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../fixtures/assets/photo.jpg");
     let copy = std::env::temp_dir().join("opencode-ai-photo-copy.jpg");
     let (streamed, description) = run(
         &Client::default_http(),
@@ -84,8 +84,7 @@ mod tests {
             .transport(Arc::new(transport.clone()))
             .build()
             .unwrap();
-        let photo =
-            Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../ai/examples/assets/photo.jpg");
+        let photo = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../fixtures/assets/photo.jpg");
         let copy =
             std::env::temp_dir().join(format!("opencode-ai-photo-copy-{}.jpg", std::process::id()));
         let (streamed, description) = super::run(

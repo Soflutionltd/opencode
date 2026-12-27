@@ -4,7 +4,7 @@ use opentui::style::Color;
 use serde_json::Value;
 
 const FIXTURE: &str = include_str!("../../../../parity/fixtures/U.1/tokens.json");
-const ASSETS: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../../../tui/src/theme/assets");
+const ASSETS: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../../parity/fixtures/themes");
 
 fn fixture() -> Value {
     serde_json::from_str(FIXTURE).unwrap()

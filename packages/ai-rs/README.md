@@ -1329,7 +1329,7 @@ let answer = client
 
 ## Running examples & tests
 
-All 54 examples in `crates/opencode-ai/examples/` carry `#[cfg(test)]` tests that replay the shared cassettes in `packages/ai/test/fixtures/recordings/` offline with no API keys required. The workspace test suite also includes `tear-pbt` property tests (`src/property_tests.rs` and `tests/protocol_properties.rs`) verifying decoder invariance across arbitrary chunk boundaries:
+All 54 examples in `crates/opencode-ai/examples/` carry `#[cfg(test)]` tests that replay the shared cassettes in `packages/ai-rs/fixtures/recordings/` offline with no API keys required. The workspace test suite also includes `tear-pbt` property tests (`src/property_tests.rs` and `tests/protocol_properties.rs`) verifying decoder invariance across arbitrary chunk boundaries:
 
 ```bash
 cargo test --locked --workspace --all-features --examples

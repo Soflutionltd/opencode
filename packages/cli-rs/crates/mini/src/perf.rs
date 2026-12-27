@@ -1,4 +1,4 @@
-//! Mini's performance scenario, run with the TUI's by `bun run perf` in `packages/cli-rs`: the long session replayed
+//! Mini's performance scenario, run with the TUI's by `cargo test --profile perf -- --ignored`: the long session replayed
 //! into mini's scrollback. It shares the counting allocator and the measured region with the TUI's scenarios
 //! (`crates/tui/tests/all/perf.rs`).
 
@@ -24,7 +24,7 @@ static HEAP: heap::Counting = heap::Counting;
 
 /// Hydrates the long session into mini's transcript and writes every commit to a split footer's scrollback.
 #[test]
-#[ignore = "performance scenario; run with `bun run perf`"]
+#[ignore = "performance scenario"]
 fn mini_replay() {
     let messages: Vec<SessionMessageInfo> =
         long_messages(TURNS, PARTS).iter().map(|value| SessionMessageInfo::deserialize(value).unwrap()).collect();

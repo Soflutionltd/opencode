@@ -1,22 +1,20 @@
 #!/bin/sh
+# Checks the Rust workspaces that a push changes.
 set -e
-# Check if bun version matches package.json
-# keep in sync with packages/script/src/index.ts semver qualifier
-bun -e '
-import { semver } from "bun";
-const pkg = await Bun.file("package.json").json();
-const expectedBunVersion = pkg.packageManager?.split("@")[1];
-if (!expectedBunVersion) {
-  throw new Error("packageManager field not found in root package.json");
-}
-const expectedBunVersionRange = `^${expectedBunVersion}`;
-if (!semver.satisfies(process.versions.bun, expectedBunVersionRange)) {
-  throw new Error(`This script requires bun@${expectedBunVersionRange}, but you are using bun@${process.versions.bun}`);
-}
-if (process.versions.bun !== expectedBunVersion) {
-  console.warn(`Warning: Bun version ${process.versions.bun} differs from expected ${expectedBunVersion}`);
-}
-'
-# CI fails on warn-level anti-slop rules in changed GUI files, which `oxlint` in `bun run check` lets through
-bun run lint:changed --committed
-bun run check
+cd "$(git rev-parse --show-toplevel)"
+base=$(git merge-base HEAD @{upstream} 2>/dev/null || git rev-parse HEAD~1)
+changed() { ! git diff --quiet "$base" HEAD -- "$@"; }
+
+if changed packages/core/native packages/ai-rs; then
+  export SQLITE3_NO_PKG_CONFIG=1
+  cargo fmt --manifest-path packages/core/native/agent/Cargo.toml --all --check
+  cargo clippy --manifest-path packages/core/native/agent/Cargo.toml --locked --workspace --all-targets -- -D warnings
+fi
+if changed packages/ai-rs; then
+  (cd packages/ai-rs && cargo fmt --all --check)
+fi
+if changed packages/cli-rs; then
+  (cd packages/cli-rs && cargo fmt --all --check)
+  (cd packages/cli-rs && OPENTUI_LIB_DIR=$(sh script/opentui-native.sh) \
+    cargo clippy --locked --workspace --all-targets -- -D warnings)
+fi

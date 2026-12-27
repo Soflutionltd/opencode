@@ -1,51 +1,19 @@
-# ArcCode agent engine
+# ArcCode service
 
-The `engine` crate runs without Bun, Node-API or third-party dependencies. It
-selects inbox entries by admission index, schedules the next action at each
-session boundary and handles step completion and recovery. Each drain owns its
-own scheduler. Retries share a step policy only within one logical step.
-Each attempt has a separate tool batch. Provider-executed tools bypass local
-dispatch. Local tools report success by slot, independent of completion order.
-The engine resolves competing failures and selects UTF-8 output boundaries.
+The service of ArcCode, in Rust. It holds the conversations, runs the agents and their tools, and answers the app and the
+`arccode` command over HTTP. The crates:
 
-On macOS the same Rust engine tracks run interruption, joining, late wakes
-and settlement. Each location owns a pending approval index. Claiming a
-request before the first asynchronous action prevents a second reply and
-excludes it from shutdown cancellation. Only pending, non-mandatory
-requests are reconsidered after a saved grant. Extension selectors, guarded
-IDs, package replacement and first-wins activation order run in Rust.
-The host retains fibers, pending callbacks, policy evaluation, plugin
-imports, lifecycle hooks and the loaded modules. These controls are not
-a standalone session executor.
+- `host`: the service itself (`arccode-server`): its routes, the tools, the sign-ins and the model connections.
+- `server`: what is stored in SQLite, and the read-only mode.
+- `engine`: the order of the work of a conversation: which message is next, steps, retries, recovery.
+- `runtime`: bounded frames of MCP programs, HTTP and WebSocket connections, grants.
+- `tools`: the tools on files, commands and the web, without the service around them.
+- `settings`: rules, approvals and their history, and `arccode-settings`, which serves the assistant panel.
+- `extension`: `arccode-extension`, which runs one JavaScript extension each.
+- `jsonc`: configuration files with comments, edited in place.
 
-Connection policy selects session WebSocket timeouts, classifies one-shot
-failures and tracks retry budgets per request. The host supplies timestamps,
-jitter samples and failure metadata. A certificate error stops before retry.
-Claude account rotation works on indexes and stops after any visible output.
-
-The `runtime` crate also runs without Bun or Node-API. It owns bounded MCP
-stdio frame assembly, local file reads, OpenAI grant POSTs and direct Responses
-HTTP streams and WebSockets. The HTTP adapter sends opaque bytes (including
-Zstandard-encoded bodies), pulls response chunks on demand and propagates
-cancellation. Custom fetch implementations take precedence.
-Credentials are supplied per request. OAuth requests disable
-redirects and automatic retries. WebSocket connections are scoped to one
-session pool entry. Proxied WebSockets and custom trust stores stay on the
-host transport. A debug build with `ARCCODE_TRACE_TRANSPORT=1` writes fixed
-markers to stderr for WebSocket handshakes and first frames per transport
-(MCP, HTTP and WebSocket). It never logs
-the URL, headers or frame contents.
-
-The `arccode-server` library handles file-backed key-value operations, leases,
-space revisions and synchronization, execution claims, restart cleanup, pending
-wake discovery and message queries. Each page and its ordered parts share a
-read snapshot. It also evaluates HTTP validators and ranges
-without moving file contents across the binding. Use `SQLITE3_NO_PKG_CONFIG=1`
-for local macOS Cargo builds and tests to link the system SQLite library.
-The host owns migrations. In-memory databases, injected connections and active
-host transactions stay on the original connection so reads see uncommitted
-writes and rollbacks remain atomic. The standard desktop profile still uses
-the Bun service. The isolated native profile uses the Rust service described below.
+Nothing here needs a JavaScript runtime. The original TypeScript service left the repository; the tag `old-bun-code`
+still holds it, and "the main server" below is that one.
 
 ## Isolated JavaScript tools
 
@@ -1108,8 +1076,7 @@ applies the saved environment. `hostname` opens it to other
 devices, over plain HTTP: requests for a foreign host name or from a foreign site are refused, the password is asked for, and
 `/api/pair` gives a link that works once within five minutes. There is no tunnel, so a profile with `remote` is refused.
 
-A Mac build of ArcCode with `ARCCODE_NATIVE_ONLY=1` uses it, and leaves out the old CLI and its bridge. The other internal
-builds use it when started with `ARCCODE_NATIVE_SERVER=1`. `arccode-server`, `arccode-extension` and `opencode-pty` are
+ArcCode for Mac uses it. `arccode-server`, `arccode-extension` and `opencode-pty` are
 beside the app's program and run from there, with `arccode`: the Rust client of `packages/cli-rs` built with its `arccode`
 feature. It finds or starts this service and never a private one, since the service alone has the conversations open.
 
@@ -1123,62 +1090,14 @@ throughput on the same queries. An optimized standalone executable and a
 full service loaded from source have different startup work. These figures
 cannot predict desktop memory or generation speed.
 
-## Desktop integration
-
-Standard internal ArcCode macOS builds embed the Node-API adapter and a worker-based
-Zstandard codec for code execution snapshots. The scheduler only receives tags,
-counts and flags. The codec owns a copy of the input bytes until its worker
-finishes. Existing frames without a declared size are read as streams.
-
-The standalone `arccode-settings` binary serves the macOS assistant panel over
-stdin and stdout without a JavaScript runtime. Only builds with the `internal`
-feature can query the organization catalog. The internal agent uses the same
-Rust permission and review functions as the native settings preview. The
-preview covers local rules only. The server still enforces the base policy,
-mandatory confirmations and session-specific approval settings.
-
-The TypeScript host still requires Bun. It serializes inbox changes, commits
-events, runs hooks, enforces permissions, and owns the server, credential
-storage, browser sign-in, Claude SDK, other provider transports, shell execution and
-other tool implementations. Keep the portable implementations in sync.
-To switch back, rebuild with the portable modules before starting a session. Never replay effects
-through another implementation after an error.
-
-## Local verification on macOS
-
-From the repository root, use a temporary target directory. The preload checks
-that the tests actually resolve the Rust class bundled by the CLI plugin.
+## Checks
 
 ```sh
-set -eu
-test "$(uname -s)" = Darwin
-work=$(mktemp -d)
-cd packages/desktop
-export SQLITE3_NO_PKG_CONFIG=1
-cargo test --locked --manifest-path ../core/native/agent/Cargo.toml -p arccode-agent-engine -p arccode-agent-runtime -p arccode-server -p arccode-host -p arccode-tools --target-dir "$work"
-cargo build --locked --manifest-path ../core/native/agent/Cargo.toml --target-dir "$work"
-cp "$work/debug/libarccode_agent.dylib" "$work/agent.node"
-cd ../core
-set -- ./test/database-storage.test.ts ./test/arc-control.test.ts ./test/session-agent-policy.test.ts ./test/session-runner.test.ts \
-  ./test/session-step.test.ts ./test/session-runner-retry.test.ts \
-  ./test/session-step-duplicate-tool-id.test.ts ./test/session-inbox-plan.test.ts \
-  ./test/session-runner-tool-events.test.ts ./test/codemode/snapshot-codec.test.ts \
-  ./test/codemode/repl.test.ts ./test/codemode/snapshot-sweep.test.ts \
-  ./test/codemode/snapshot-file.test.ts ./test/session-model-request-hooks.test.ts \
-  ./test/session-model-request.test.ts ./test/session-model-transport.test.ts \
-  ./test/session-model-transport-live.test.ts ./test/tool-output.test.ts \
-  ./test/tool-cancel.test.ts ./test/tool-execute.test.ts ./test/session-tool-progress.test.ts \
-  ./test/session-compaction-transport.test.ts ./test/session-checkpoint-transport.test.ts \
-  ./test/oauth-grant.test.ts ./test/responses-fetch.test.ts ./test/plugin/provider-chatgpt.test.ts ./test/plugin/provider-openai.test.ts \
-  ./test/plugin/provider/claude-agent/claude/accounts.test.ts ./test/plugin/provider/claude-agent/claude/status.test.ts \
-  ./test/plugin/provider/claude-agent/claude/sessions.test.ts ./test/mcp/stdio.test.ts ./test/mcp/tool.test.ts \
-  ./test/mcp/client.test.ts ./test/environment.test.ts ./test/environments.test.ts ./test/tool-read.test.ts \
-  ./test/tool-read-filesystem.test.ts ./test/tool-target-environment.test.ts ./test/tool-media-target-environment.test.ts \
-  ./test/tool-search-target-environment.test.ts ./test/effect-app-node-platform.test.ts
-bun test --timeout 30000 "$@"
-ARCCODE_AGENT_BINARY="$work/agent.node" bun test --timeout 30000 \
-  --preload ../cli/script/agent-policy-preload.ts "$@"
+cd packages/core/native/agent
+export SQLITE3_NO_PKG_CONFIG=1   # the SQLite of macOS
+cargo fmt --all --check
+cargo clippy --locked --workspace --all-targets -- -D warnings
+cargo test --locked --workspace
 ```
 
-The test provider replays scripted responses. Suite time and peak memory include
-the test harness. They do not measure production latency or desktop memory.
+The tests answer with scripted models. Their time and memory do not measure the service in use.

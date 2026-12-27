@@ -167,12 +167,12 @@ async fn known(host: &Shared) -> Result<IndexMap<String, Known>, Failure> {
         (
             "init",
             "guided AGENTS.md setup",
-            include_str!("../../../../src/plugin/command/initialize.txt"),
+            include_str!("../../texts/commands/initialize.txt"),
         ),
         (
             "review",
             "review changes [commit|branch|pr], defaults to uncommitted",
-            include_str!("../../../../src/plugin/command/review.txt"),
+            include_str!("../../texts/commands/review.txt"),
         ),
         (
             "automation",

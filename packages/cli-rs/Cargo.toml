@@ -43,7 +43,7 @@ opencode-tui-ui = { path = "crates/ui" }
 opencode-util = { path = "crates/util" }
 
 # OpenTUI's Rust crates (`packages/rust` of anomalyco/opentui), pinned exactly to a release on crates.io. The crate
-# has no native library: script/opentui-native.ts installs the release's, checked against its table; see README.md.
+# has no native library: script/opentui-native.sh installs the release's, checked against its table; see README.md.
 opentui = { version = "=0.9.18", features = ["static", "tokio", "tree-sitter"] }
 
 # Expected third-party crates, declared once so steps rarely edit manifests. A crate takes one with
@@ -170,7 +170,7 @@ debug-assertions = false
 [profile.release]
 debug = "line-tables-only"
 
-# The performance scenarios (`bun run perf`): release code generation, without the line tables and in more units, so
+# The performance scenarios (`cargo test --profile perf`): release code generation, without the line tables and in more units, so
 # compiling the TUI's test binary fits in 4 GB.
 [profile.perf]
 inherits = "release"

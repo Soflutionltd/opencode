@@ -35,3 +35,6 @@ notify.workspace = true
 [[test]]
 name = "all"
 path = "tests/all/main.rs"
+
+[dev-dependencies]
+opencode-parity.workspace = true

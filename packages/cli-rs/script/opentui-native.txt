@@ -1,0 +1,9 @@
+# The native libraries of OpenTUI that opentui-native.sh installs: version, Rust target, platform of the zip, sha256.
+v0.9.18 x86_64-unknown-linux-gnu linux-x64 ccebd8979fd7c8eb1c24f106eb95265f2dfbab39e60dbcd4276f136d82c81e83
+v0.9.18 aarch64-unknown-linux-gnu linux-arm64 6622467ba8ac8310ffb8e545f83603b09fe435827477b483efc5ec5f2623c82c
+v0.9.18 x86_64-unknown-linux-musl linux-x64-musl 748c30ea9e8ba2b70685f39a87c68239d22ff3018d515fbaef32bf5f0382de66
+v0.9.18 aarch64-unknown-linux-musl linux-arm64-musl d7bb29b80c3aa8c5e7bf202c6ecb7e3bc06be78710a518f09c5f46ae533d8d1e
+v0.9.18 x86_64-apple-darwin darwin-x64 f29c5a3dc4ee7ad86e421c12dc93e3225283980f73c75ee0286ac0d8a1bb0b98
+v0.9.18 aarch64-apple-darwin darwin-arm64 e74bc1f841cfeca95b7ca42530afeee2160b811a597988c579c082b1adfed24d
+v0.9.18 x86_64-pc-windows-msvc windows-x64 92cf1041e22471e77939a1ff0653d4f9b8efa19ecf224412505a5936621826d5
+v0.9.18 aarch64-pc-windows-msvc windows-arm64 53033e986c683a21e777e6f229135708c6c1160dd745b7b0d91d8784caa6755b

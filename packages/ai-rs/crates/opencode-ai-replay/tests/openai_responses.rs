@@ -1,7 +1,7 @@
 //! In-place cassette conformance tests for OpenAI Responses (HTTP + WebSocket), async tools,
 //! prompt caching, hosted image generation, PDF input/tool-results, and OpenCode Responses.
 //!
-//! Every cassette in `packages/ai/test/fixtures/recordings/` is replayed in place without copying,
+//! Every cassette in `packages/ai-rs/fixtures/recordings/` is replayed in place without copying,
 //! editing, or loosening matching rules.
 
 use std::path::PathBuf;
@@ -34,8 +34,7 @@ fn client_for(cassette: &str) -> (Client, CassetteTransport) {
 }
 
 fn restroom_png_base64() -> String {
-    let path = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-        .join("../../../ai/test/fixtures/media/restroom.png");
+    let path = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../fixtures/media/restroom.png");
     let bytes = std::fs::read(&path).expect("restroom.png exists");
     STANDARD.encode(bytes)
 }

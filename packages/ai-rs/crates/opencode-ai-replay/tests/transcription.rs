@@ -30,7 +30,7 @@ use serde_json::{Map, Value, json};
 
 fn audio_fixture(name: &str) -> MediaAsset {
     let path = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-        .join("../../../ai/test/fixtures/audio")
+        .join("../../fixtures/audio")
         .join(name);
     let bytes = std::fs::read(&path).expect("audio fixture exists");
     MediaAsset::from_bytes(bytes, "audio/mpeg")

@@ -1,16 +1,17 @@
 # OpenCode native CLI
 
-The OpenCode CLI and TUI in Rust, built on OpenTUI's Rust crates. It is a client of the TypeScript `opencode`
-server and talks to it over HTTP. Its binary is `opencode-native`, and it does not ship yet.
+The command line and terminal interface in Rust, built on OpenTUI's Rust crates. It is a client of the service
+(`packages/core/native/agent`) and talks to it over HTTP. Its binary is `opencode-native`, which ArcCode ships as `arccode`.
 
 ## Build and run
 
 ```sh
-bun run --cwd packages/cli-rs cargo build --release --bin opencode-native
+cd packages/cli-rs
+sh script/opentui-native.sh   # OpenTUI's native library, once for each release of it
+cargo build --release --bin opencode-native
 ```
 
-Always run cargo through `bun run cargo`: it installs OpenTUI's native library first, and cargo reads
-`.cargo/config.toml` only inside `packages/cli-rs`.
+Run cargo inside `packages/cli-rs`: it reads `.cargo/config.toml` only there.
 
 Run `target/release/opencode-native` in a project directory to open the TUI, or add `-c` to continue the last
 session there.
@@ -24,7 +25,7 @@ The client runs the server from `OPENCODE_TS_BIN`, else the `opencode` beside it
 
 With the `arccode` feature the client is `arccode`, which ArcCode carries in `Contents/MacOS` beside `arccode-server`. It only
 uses that service, on the channel `arccode-internal`, and leaves updates, removal and plugin changes to the app
-(`opencode_util::ARCCODE`). It builds without Bun:
+(`opencode_util::ARCCODE`):
 
 ```sh
 cd packages/cli-rs
@@ -41,8 +42,8 @@ rust-analyzer finds no project at the repository root. Open `packages/cli-rs`, o
 
 ## Plugins
 
-The client runs the TypeScript TUI plugins on its own Bun process. It also runs script plugins in its own process:
-a directory with a `plugin.toml` and an `init.js`, in a confined JavaScript.
+With the feature `ts`, which ArcCode leaves out, the client runs TypeScript TUI plugins in a process of Bun. Script
+plugins run in its own process: a directory with a `plugin.toml` and an `init.js`, in a confined JavaScript.
 
 - [`docs/plugins.md`](docs/plugins.md): how plugins work and how to write one.
 - [`docs/plugin-abi.md`](docs/plugin-abi.md): the full plugin contract.
@@ -50,4 +51,4 @@ a directory with a `plugin.toml` and an `init.js`, in a confined JavaScript.
 ## More
 
 - [`docs/architecture.md`](docs/architecture.md): the crates, the server connection, the store, and the TUI.
-- [`docs/testing.md`](docs/testing.md): the parity suites against the TypeScript client and the other checks.
+- [`docs/testing.md`](docs/testing.md): the recordings of the original TypeScript client and the other checks.

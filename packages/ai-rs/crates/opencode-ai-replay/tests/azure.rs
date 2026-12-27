@@ -1,6 +1,6 @@
 //! In-place cassette replay conformance tests and unit test port for Azure OpenAI & Foundry.
 //!
-//! Replays all Azure Chat Completions cassettes in `packages/ai/test/fixtures/recordings/azure/`
+//! Replays all Azure Chat Completions cassettes in `packages/ai-rs/fixtures/recordings/azure/`
 //! bit-for-bit, and covers Azure auth (`api-key`, stripping `authorization`, per-request `api_key`),
 //! URL routing (`resourceName`, Foundry `/models` proxy URL, `useDeploymentBasedUrls`, `api-version`,
 //! `queryParams`), GPT-5 defaults, affinity, unknown `native` pass-through, and configuration errors.

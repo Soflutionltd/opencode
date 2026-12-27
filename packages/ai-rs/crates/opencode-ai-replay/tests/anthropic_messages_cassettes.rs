@@ -1,7 +1,7 @@
 //! In-place cassette conformance tests for Anthropic Messages, Anthropic-compatible,
 //! Anthropic PDF, Anthropic prompt caching, and OpenCode Messages routes.
 //!
-//! Every test replays the exact TypeScript recording from `packages/ai/test/fixtures/recordings/`
+//! Every test replays the exact TypeScript recording from `packages/ai-rs/fixtures/recordings/`
 //! byte for byte. Any wire divergence (URL, method, headers, or canonical JSON body) fails
 //! immediately.
 
@@ -59,8 +59,7 @@ fn weather_tool() -> ToolDefinition {
 }
 
 fn restroom_png_base64() -> String {
-    let path = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-        .join("../../../ai/test/fixtures/media/restroom.png");
+    let path = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../fixtures/media/restroom.png");
     let bytes = std::fs::read(&path).expect("restroom.png fixture exists");
     STANDARD.encode(bytes)
 }

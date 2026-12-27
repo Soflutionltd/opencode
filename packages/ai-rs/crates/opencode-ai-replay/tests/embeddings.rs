@@ -1,6 +1,6 @@
 //! Cross-language conformance and unit tests for embeddings.
 //!
-//! Replays all 7 TS embedding cassettes IN PLACE from `packages/ai/test/fixtures/recordings/`
+//! Replays all 7 TS embedding cassettes IN PLACE from `packages/ai-rs/fixtures/recordings/`
 //! and ports every test case from `packages/ai/test/embedding.test.ts` and
 //! `packages/ai/test/provider/embedding.recorded.test.ts`.
 
@@ -165,8 +165,8 @@ async fn replays_google_embedding_through_batch_embed_contents() {
 async fn replays_google_embedding_image_and_text_into_one_vector_each() {
     let (client, transport) =
         cassette_client("google-embedding/embeds-an-image-and-text-into-one-vector-each");
-    let image_path = Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("../../../ai/test/fixtures/images/edit-source.jpg");
+    let image_path =
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("../../fixtures/images/edit-source.jpg");
     let image = MediaAsset::from_file_sync(&image_path).unwrap();
     assert_eq!(image.media_type, "image/jpeg");
 

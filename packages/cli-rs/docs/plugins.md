@@ -323,7 +323,6 @@ which a test holds to the VM's globals).
 | --- | --- |
 | `opencode-native plugin types [dir]` | Prints `opencode-plugin.d.ts`, or writes both `.d.ts` files into `dir` |
 | `opencode-native plugin check <dir>` | Validates manifest/sources, runs `tsc` (`PATH` or `OPENCODE_TSC`), and compiles the plugin |
-| `bun run check:plugin-types` | In-repo: type-checks every script plugin and verifies `script/script-expect/*.ts` refusals |
 
 `plugin check` runs `tsc` with these options (use the same in a plugin's `tsconfig.json` for editor checks):
 

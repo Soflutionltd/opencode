@@ -47,14 +47,9 @@ fn configured(db: &Path, data_dir: &Path, models: Value) -> (Process, String) {
 }
 
 fn fixture(path: &Path) -> String {
-    // Use the canonical CREATE statements, not a second hand-maintained schema.
-    let schema = include_str!("../../../../src/database/schema.gen.ts");
     let db = Connection::open(path).unwrap();
-    for definition in schema.split("CREATE TABLE ").skip(1) {
-        let (ddl, _) = definition.split_once(");").unwrap();
-        db.execute_batch(&format!("CREATE TABLE {});", ddl.replace("\\`", "`")))
-            .unwrap();
-    }
+    db.execute_batch(include_str!("../../server/src/schema.sql"))
+        .unwrap();
     db.execute_batch(r#"
         INSERT INTO project(id, worktree, time_created,time_updated,sandboxes,time_archived) VALUES
           ('global','/work',1,1,'[]',NULL),('p2','/other',1,1,'[]',3),('scratch-temp','/temp',1,1,'[]',NULL);

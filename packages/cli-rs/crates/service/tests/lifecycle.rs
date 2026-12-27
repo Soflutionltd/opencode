@@ -17,7 +17,7 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 fn fixture_script() -> PathBuf {
-    Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../client/test/fixture/service.ts")
+    Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixture/service.ts")
 }
 
 fn bun() -> bool {

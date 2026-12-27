@@ -270,20 +270,7 @@ cells with the TypeScript client's:
 - **`opencode-drive`** (`OPENCODE_DRIVE`): a WebSocket server that drives a headless TUI with keys and mouse events
   and captures its screen, for [P-TUI](testing.md#p-tui-the-simulated-server).
 
-## Generated files
+## Tables from the original client
 
-Generated files are committed. `bun run generate` runs every generator in `script/gen/` in name order:
-
-| Generator | Writes |
-| --- | --- |
-| `api.ts` | The API types, request builders and methods; the operations table of script plugins' typed client |
-| `commands.ts`, `cli-output.ts` | The CLI's command tree, and its help and usage-error goldens |
-| `config.ts`, `keybinds.ts` | The keybind names of `cli.json`, with each default and description |
-| `flags.ts` | The feature flags, and which are opt-in-only or local-only |
-| `themes.ts` | The built-in themes |
-| `grammars.ts` | The highlight queries (`assets/queries/`) |
-| `plugin-schema.ts`, `plugin-types-ts.ts` | The plugin contract's JSON Schema, and from it the type stubs of script plugins (`opencode-plugin.d.ts`, with psychoscript's `psychoscript.d.ts` copied beside it) |
-| `js-host.ts` | `compat.js`, the JS host's compatibility layer |
-| `accents.ts`, `entities.ts`, `mime.ts`, `structured-patch.ts`, `time.ts` | Tables and known-answer cases from the TypeScript client's libraries |
-
-[`bun run check:drift`](testing.md#generated-files-and-drift) fails when a committed file no longer matches.
+The types and methods of the API, the command tree, keybinds, flags, themes, highlight queries and similar tables were
+generated from OpenCode's TypeScript client. It left the repository (tag `old-bun-code`), so they are edited by hand.

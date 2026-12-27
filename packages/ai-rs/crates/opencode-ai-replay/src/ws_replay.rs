@@ -39,7 +39,7 @@ pub struct CassetteWebSocketConnector {
 
 impl CassetteWebSocketConnector {
     /// Load a WebSocket cassette by relative name (without `.json`) strictly from
-    /// `packages/ai/test/fixtures/recordings/`.
+    /// `packages/ai-rs/fixtures/recordings/`.
     pub fn load(
         name: impl Into<String>,
         redact: RedactOptions,

@@ -21,7 +21,7 @@ use std::{
 
 macro_rules! text {
     ($path:literal) => {
-        include_str!(concat!("../../../../src/", $path))
+        include_str!(concat!("../../texts/prompts/", $path))
     };
 }
 
@@ -35,24 +35,21 @@ const ENVIRONMENT: &str = "core/environment";
 const AGENT: &str = "core/agent";
 const TEMPORARY: &str = "core/temp-dir";
 
-/// The main prompt for a model, as `packages/core/src/plugin/optimize.ts` picks it.
+/// The main prompt for a model.
 pub fn prompt(model: &str, tools: &[&str]) -> String {
     let id = model.to_lowercase();
-    let mut prompt = fill(
-        openai(&id).unwrap_or(text!("session/runner/prompt/system.txt")),
-        tools,
-    );
+    let mut prompt = fill(openai(&id).unwrap_or(text!("system.txt")), tools);
     let append =
         |prompt: &mut String, text: &str| *prompt = format!("{prompt}\n\n{}", fill(text, tools));
     if id.contains("claude") {
-        append(&mut prompt, text!("plugin/system-prompt/anthropic.txt"));
+        append(&mut prompt, text!("anthropic.txt"));
     }
     if id.contains("trinity") {
-        prompt = fill(text!("plugin/system-prompt/trinity.txt"), tools);
+        prompt = fill(text!("trinity.txt"), tools);
     }
     if id.contains("muse-ember") {
         let (head, rest) = prompt.split_once('\n').unwrap_or((&prompt, ""));
-        let ember = fill(text!("plugin/system-prompt/meta-ember.txt"), tools);
+        let ember = fill(text!("meta-ember.txt"), tools);
         prompt = format!(
             "{head}\n\n{}\n\n{}",
             ember.trim_end(),
@@ -60,10 +57,10 @@ pub fn prompt(model: &str, tools: &[&str]) -> String {
         );
     }
     if id.contains("muse") {
-        append(&mut prompt, text!("plugin/system-prompt/meta.txt"));
+        append(&mut prompt, text!("meta.txt"));
     }
     if id.contains("kimi") {
-        append(&mut prompt, text!("plugin/system-prompt/kimi.txt"));
+        append(&mut prompt, text!("kimi.txt"));
     }
     prompt
 }
@@ -80,16 +77,16 @@ fn openai(id: &str) -> Option<&'static str> {
         "gpt-terra-latest",
     ];
     if id.contains("gpt-astra-latest") {
-        return Some(text!("plugin/system-prompt/gpt-astra-6.3.txt"));
+        return Some(text!("gpt-astra-6.3.txt"));
     }
     if LATEST.iter().any(|name| id.contains(name)) {
-        return Some(text!("plugin/system-prompt/gpt-6.2.txt"));
+        return Some(text!("gpt-6.2.txt"));
     }
     if !id.contains("gpt") {
         return None;
     }
     if !id.contains("astra") {
-        return Some(text!("plugin/system-prompt/gpt.txt"));
+        return Some(text!("gpt.txt"));
     }
     let version = ASTRA.as_ref().and_then(|pattern| {
         let found = pattern.captures(id)?;
@@ -99,9 +96,9 @@ fn openai(id: &str) -> Option<&'static str> {
         Some((found[1].parse::<u64>().ok()?, minor.unwrap_or(u64::MAX)))
     });
     if version.is_some_and(|version| version >= (6, 3)) {
-        return Some(text!("plugin/system-prompt/gpt-astra-6.3.txt"));
+        return Some(text!("gpt-astra-6.3.txt"));
     }
-    Some(text!("plugin/system-prompt/gpt-astra.txt"))
+    Some(text!("gpt-astra.txt"))
 }
 
 fn fill(prompt: &str, tools: &[&str]) -> String {
@@ -551,26 +548,17 @@ mod tests {
             assert!(prompt.contains(line), "{model}");
             assert!(!prompt.contains("OPENCODE_TOOL_GUIDANCE"), "{model}");
         };
-        starts("qwen3-coder", text!("session/runner/prompt/system.txt"));
-        starts(
-            "claude-opus-5-6",
-            text!("plugin/system-prompt/anthropic.txt"),
-        );
-        starts("claude-opus-5-6", text!("session/runner/prompt/system.txt"));
-        starts("gpt-5.4", text!("plugin/system-prompt/gpt.txt"));
-        starts("gpt-6.2-codex", text!("plugin/system-prompt/gpt-6.2.txt"));
-        starts("gpt-6-astra", text!("plugin/system-prompt/gpt-astra.txt"));
-        starts(
-            "gpt-6.3-astra",
-            text!("plugin/system-prompt/gpt-astra-6.3.txt"),
-        );
-        starts(
-            "gpt-7-astra",
-            text!("plugin/system-prompt/gpt-astra-6.3.txt"),
-        );
-        starts("kimi-k3", text!("plugin/system-prompt/kimi.txt"));
-        starts("muse-ember-1", text!("plugin/system-prompt/meta-ember.txt"));
-        starts("muse-ember-1", text!("plugin/system-prompt/meta.txt"));
+        starts("qwen3-coder", text!("system.txt"));
+        starts("claude-opus-5-6", text!("anthropic.txt"));
+        starts("claude-opus-5-6", text!("system.txt"));
+        starts("gpt-5.4", text!("gpt.txt"));
+        starts("gpt-6.2-codex", text!("gpt-6.2.txt"));
+        starts("gpt-6-astra", text!("gpt-astra.txt"));
+        starts("gpt-6.3-astra", text!("gpt-astra-6.3.txt"));
+        starts("gpt-7-astra", text!("gpt-astra-6.3.txt"));
+        starts("kimi-k3", text!("kimi.txt"));
+        starts("muse-ember-1", text!("meta-ember.txt"));
+        starts("muse-ember-1", text!("meta.txt"));
         assert!(prompt("claude", &["shell"]).contains("Prefer dedicated tools"));
         assert!(!prompt("claude", &["read"]).contains("Prefer dedicated tools"));
     }

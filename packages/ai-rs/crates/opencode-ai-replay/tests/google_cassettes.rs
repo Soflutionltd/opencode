@@ -1,6 +1,6 @@
 //! Cross-language conformance tests replaying all 14 Google Gemini, Interactions,
 //! Vertex AI, PDF Gemini, and OpenCode Google cassettes from
-//! `packages/ai/test/fixtures/recordings/` IN PLACE, byte for byte.
+//! `packages/ai-rs/fixtures/recordings/` IN PLACE, byte for byte.
 
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -87,8 +87,8 @@ fn normalize_image_text(value: &str) -> String {
 #[tokio::test]
 async fn replays_gemini_2_5_flash_image() {
     let (client, transport) = client_for("gemini/gemini-2-5-flash-image");
-    let png_path = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-        .join("../../../ai/test/fixtures/media/restroom.png");
+    let png_path =
+        PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../fixtures/media/restroom.png");
     let png_bytes = std::fs::read(&png_path).expect("restroom.png fixture exists");
 
     let model = google::Google::from_env()

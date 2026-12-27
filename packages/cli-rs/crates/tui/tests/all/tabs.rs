@@ -2,8 +2,7 @@
 
 use crate::support::{self, Harness, WAIT, deref_harness};
 
-use std::path::{Path, PathBuf};
-use std::process::Command;
+use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -662,36 +661,6 @@ fn a_split_panel_shows_beside_the_session_and_resizes() {
 
     h.open("ses_b");
     assert!(h.app.wait_until(WAIT, || h.tui.panels.current().is_none()));
-}
-
-#[test]
-fn tabs_and_layout_are_shared_with_the_typescript_client() {
-    let Some(script) = support::oracle("E.12-tabs.ts") else { return };
-    let h = mount(120, json!({ "animations": false, "tabs": { "layout": "vertical" } }));
-    h.open("ses_b");
-    h.wait_file("tabs", |file| file["cwd"][cwd()]["tabs"] == both_tabs());
-    h.app.drag((41, 10), (30, 10));
-    h.wait_file("layout", |layout| layout["verticalTabsWidth"] == 31);
-
-    let state = h.state.to_string_lossy().into_owned();
-    let read = run(&script, &["load", &state, CHANNEL]);
-    assert_eq!(read["tabs"]["cwd"][cwd()]["tabs"], both_tabs());
-    assert_eq!(read["layout"]["verticalTabsWidth"], 31);
-
-    run(&script, &["move", &state, CHANNEL, &cwd(), "ses_b", "0"]);
-    run(&script, &["width", &state, CHANNEL, "50"]);
-    let reloaded = h.app.wait_until(WAIT, || h.ids() == ["ses_b", "ses_a"] && h.tui.frame.rail_width(&h.tui) == 50);
-    assert!(reloaded, "tabs {:?}, rail {}", h.ids(), h.tui.frame.rail_width(&h.tui));
-}
-
-fn run(script: &Path, args: &[&str]) -> Value {
-    let mut command = Command::new("bun");
-    command
-        .current_dir(script.parent().unwrap().parent().unwrap())
-        .arg(script)
-        .args(args)
-        .env("BUN_RUNTIME_TRANSPILER_CACHE_PATH", std::env::temp_dir().join("opencode-rs-e12-bun-cache"));
-    support::bun_json(&mut command, None)
 }
 
 #[test]

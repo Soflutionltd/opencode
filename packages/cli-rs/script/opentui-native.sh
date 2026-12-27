@@ -1,15 +1,14 @@
 #!/bin/sh
-# Installs OpenTUI's native library for the pinned release without Bun: the same table and layout as
-# opentui-native.ts, which reads the sha256 rows this script greps. Prints the directory for OPENTUI_LIB_DIR.
+# Installs OpenTUI's native library for the pinned release, checked against opentui-native.txt, and links it as the
+# host's for .cargo/config.toml. Prints the directory for OPENTUI_LIB_DIR.
 # Usage: script/opentui-native.sh [rust-target]
 set -eu
 root=$(cd "$(dirname "$0")/.." && pwd)
 target=${1:-$(rustc -vV | sed -n 's/^host: //p')}
 version=$(sed -n 's/^opentui = .*version = "=\([^"]*\)".*/\1/p' "$root/Cargo.toml")
-platform=$(sed -n "s/^  \"$target\": { platform: \"\([^\"]*\)\".*/\1/p" "$root/script/opentui-native.ts")
-[ -n "$version" ] && [ -n "$platform" ] || { echo "opentui-native: no release for $target" >&2; exit 1; }
-sum=$(sed -n "/^  \"v$version\": {/,/^  },/s/^ *\"$platform\": \"\([0-9a-f]\{64\}\)\".*/\1/p" "$root/script/opentui-native.ts")
-[ -n "$sum" ] || { echo "opentui-native: no sha256 for v$version $platform" >&2; exit 1; }
+set -- $(grep "^v$version $target " "$root/script/opentui-native.txt")
+[ $# = 4 ] || { echo "opentui-native: no release $version for $target" >&2; exit 1; }
+platform=$3 sum=$4
 name=opentui-native-v$version-$platform.zip
 dest=$root/.opentui/v$version/$target
 if [ "$(cat "$dest/SHA256" 2>/dev/null)" != "$sum" ]; then
@@ -28,4 +27,5 @@ if [ "$(cat "$dest/SHA256" 2>/dev/null)" != "$sum" ]; then
   rm -rf "$dest"
   mv "$staged/files" "$dest"
 fi
+[ "$target" != "$(rustc -vV | sed -n 's/^host: //p')" ] || ln -sfn "$target" "$root/.opentui/v$version/host"
 echo "$dest"

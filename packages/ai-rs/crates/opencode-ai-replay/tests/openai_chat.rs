@@ -1,4 +1,4 @@
-//! Cross-language conformance tests replaying `packages/ai/test/fixtures/recordings/` IN PLACE.
+//! Cross-language conformance tests replaying `packages/ai-rs/fixtures/recordings/` IN PLACE.
 //!
 //! If Rust builds a request that diverges from the recorded TypeScript request (URL, method,
 //! headers, or canonical JSON body), the cassette replayer fails the test immediately.

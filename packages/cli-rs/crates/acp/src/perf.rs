@@ -1,4 +1,4 @@
-//! ACP's performance scenario, run with the TUI's by `bun run perf` in `packages/cli-rs`: a long reply as the server
+//! ACP's performance scenario, run with the TUI's by `cargo test --profile perf -- --ignored`: a long reply as the server
 //! streams it, decoded, folded into updates and written by the connection. It shares the counting allocator and the
 //! measured region with the TUI's scenarios (`crates/tui/tests/all/perf.rs`).
 
@@ -42,7 +42,7 @@ const WRITTEN: (u64, u64) = (4_046_973, 2_864_509_620_693_505_320);
 /// input, through the decoder, the fold and the connection's writer, all on the test thread. A permission's ask is an
 /// exchange with the client, which the scenario leaves out; its fold is measured.
 #[test]
-#[ignore = "performance scenario; run with `bun run perf`"]
+#[ignore = "performance scenario"]
 fn acp_stream() {
     let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
     let chunks: Vec<Result<Bytes, String>> =

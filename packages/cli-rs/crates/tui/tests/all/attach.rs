@@ -436,47 +436,6 @@ fn stash_pushes_pops_and_lists_with_delete_confirm() {
     setup.wait_stash_file(str::is_empty);
 }
 
-#[test]
-fn stash_file_is_shared_with_typescript() {
-    let Some(root) = support::ts_root() else { return };
-    let setup = Setup::new();
-    setup.app.type_text("from rust");
-    setup.dispatch("prompt.stash");
-    setup.app.paste("p\nq\nr");
-    setup.dispatch("prompt.stash");
-    let rust = setup.wait_stash_file(|file| file.lines().count() == 2);
-    let state = setup.home.path().join("state");
-
-    let typescript = json!({ "text": "from typescript", "files": [], "agents": [], "skills": [], "pasted": [] });
-    let results = support::solid_oracle(
-        "E.4-stash.ts",
-        &root,
-        &[&state],
-        &json!([{ "list": true }, { "pop": true }, { "push": typescript }, { "list": true }]),
-    );
-    assert_eq!(
-        results,
-        json!([["from rust", "[Pasted ~3 lines] "], "[Pasted ~3 lines] ", ["from rust", "from typescript"],])
-    );
-    let file = std::fs::read_to_string(state.join("prompt-stash.jsonl")).unwrap();
-    let lines: Vec<&str> = file.lines().collect();
-    assert_eq!(lines[0], rust.lines().next().unwrap());
-    assert_eq!(lines.len(), 2);
-
-    let home = opencode_util::temp::TempDir::new().unwrap();
-    std::fs::create_dir_all(home.path().join("state")).unwrap();
-    std::fs::copy(state.join("prompt-stash.jsonl"), home.path().join("state/prompt-stash.jsonl")).unwrap();
-    let again = Setup::with(home, Info::default(), false);
-    let loaded = again.app.wait_until(WAIT, || !again.tui.prompt.stash.is_empty());
-    assert!(loaded);
-    again.dispatch("prompt.stash.pop");
-    again.wait_text("from typescript");
-    again.app.press("ctrl+c");
-    again.dispatch("prompt.stash.pop");
-    again.wait_text("from rust");
-    again.wait_stash_file(str::is_empty);
-}
-
 /// Append one unlocked line as an independent stash writer.
 fn ts_stash(state: &Path, text: &str) {
     use std::io::Write;

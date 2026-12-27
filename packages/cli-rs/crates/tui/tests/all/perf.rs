@@ -1,7 +1,7 @@
 //! Performance scenarios: fixed workloads through the real TUI, store and decoders, each printing one `PERF`
 //! line of JSON with the allocations, bytes and peak live heap of the measured thread and of every thread, the
 //! instructions the measured thread retired, and the wall and process CPU time. They are ignored, so the normal test
-//! run skips them; `bun run perf` in `packages/cli-rs` runs each in a process of its own and compares two runs. Mini's
+//! run skips them; `cargo test --profile perf -- --ignored` runs each in a process of its own and compares two runs. Mini's
 //! scenario is in mini's own tests (`crates/mini/src/perf.rs`), which share `support::probe`.
 //!
 //! The measured thread is the test's: the TUI's UI thread, or the thread that decodes or runs the store. The fake
@@ -46,7 +46,7 @@ const SHELL_OUTPUT: usize = 2 << 20;
 const HEAVY_DELTAS: usize = 200;
 
 #[test]
-#[ignore = "performance scenario; run with `bun run perf`"]
+#[ignore = "performance scenario"]
 fn startup() {
     let server = Server::new().sessions(20);
     let probe = Probe::start();
@@ -60,7 +60,7 @@ fn startup() {
 }
 
 #[test]
-#[ignore = "performance scenario; run with `bun run perf`"]
+#[ignore = "performance scenario"]
 fn open_long() {
     let h = mount(Server::new().long(), Route::Home, 120, 40);
     let tui = h.tui.clone();
@@ -76,7 +76,7 @@ fn open_long() {
 }
 
 #[test]
-#[ignore = "performance scenario; run with `bun run perf`"]
+#[ignore = "performance scenario"]
 fn page_back() {
     let h = mount(Server::new().long(), support::session_route(LONG), 120, 40);
     wait_tail(&h, LONG, TURNS);
@@ -89,7 +89,7 @@ fn page_back() {
 }
 
 #[test]
-#[ignore = "performance scenario; run with `bun run perf`"]
+#[ignore = "performance scenario"]
 fn stream() {
     let h = mount(Server::new().short(), support::session_route(SHORT), 120, 40);
     let tui = h.tui.clone();
@@ -116,7 +116,7 @@ fn stream() {
 }
 
 #[test]
-#[ignore = "performance scenario; run with `bun run perf`"]
+#[ignore = "performance scenario"]
 fn scroll() {
     let h = mount(Server::new().long(), support::session_route(LONG), 120, 40);
     wait_tail(&h, LONG, TURNS);
@@ -141,7 +141,7 @@ fn scroll() {
 /// row holds is OpenTUI's native memory, which the counting allocator does not see, so the line also carries the
 /// process's malloc peak and what malloc still holds at the end, over the start (`malloc_peak`, `malloc_kept`).
 #[test]
-#[ignore = "performance scenario; run with `bun run perf`"]
+#[ignore = "performance scenario"]
 fn scroll_all() {
     let h = mount(Server::new().long(), support::session_route(LONG), 120, 40);
     wait_tail(&h, LONG, TURNS);
@@ -176,7 +176,7 @@ fn scroll_all() {
 /// steps back by user message from the bottom. A step that finds no target among the mounted rows mounts the next
 /// chunk; it used to mount every row.
 #[test]
-#[ignore = "performance scenario; run with `bun run perf`"]
+#[ignore = "performance scenario"]
 fn jump_home_end() {
     let h = mount(Server::new().long(), support::session_route(LONG), 120, 40);
     wait_tail(&h, LONG, TURNS);
@@ -199,7 +199,7 @@ fn jump_home_end() {
 }
 
 #[test]
-#[ignore = "performance scenario; run with `bun run perf`"]
+#[ignore = "performance scenario"]
 fn resize() {
     let h = mount(Server::new().long(), support::session_route(LONG), 120, 40);
     wait_tail(&h, LONG, TURNS);
@@ -222,7 +222,7 @@ fn resize() {
 /// Find-in-session over a long session with unmounted rows: opens Find, types a query character by
 /// character, steps 20 matches forwards and 5 backwards across the bounded window, and closes Find.
 #[test]
-#[ignore = "performance scenario; run with `bun run perf`"]
+#[ignore = "performance scenario"]
 fn find_long() {
     let info = opencode_local::cli_config::Info {
         experimental: Some([("session-find".to_owned(), true)].into_iter().collect()),
@@ -267,7 +267,7 @@ fn find_long() {
 /// and a one-letter query (`"a"`) that matches every fence, mounting all off-window parts for real
 /// while the query is active and releasing them with `fence-gone` when Find closes.
 #[test]
-#[ignore = "performance scenario; run with `bun run perf`"]
+#[ignore = "performance scenario"]
 fn find_plugin_fences() {
     use std::collections::HashSet;
     use std::sync::Mutex;
@@ -344,7 +344,7 @@ fn find_plugin_fences() {
 /// at 200 columns, where patches show split, with each call on a row of its own. `malloc_kept` is what the open session
 /// holds with its rows mounted.
 #[test]
-#[ignore = "performance scenario; run with `bun run perf`"]
+#[ignore = "performance scenario"]
 fn tool_rows() {
     let h = mount_tools(Server::new().heavy(), Route::Home);
     let tui = h.tui.clone();
@@ -365,7 +365,7 @@ fn tool_rows() {
 /// Streams [`HEAVY_DELTAS`] text deltas, one per frame, into the message of [`tool_rows`], whose tool rows each delta
 /// updates.
 #[test]
-#[ignore = "performance scenario; run with `bun run perf`"]
+#[ignore = "performance scenario"]
 fn tool_stream() {
     let h = mount_tools(Server::new().heavy(), support::session_route(HEAVY));
     let tui = h.tui.clone();
@@ -411,7 +411,7 @@ fn tool_stream() {
 }
 
 #[test]
-#[ignore = "performance scenario; run with `bun run perf`"]
+#[ignore = "performance scenario"]
 fn session_list() {
     let server = Server::new().sessions(SESSIONS);
     let searches = server.searches.clone();
@@ -440,7 +440,7 @@ fn session_list() {
 }
 
 #[test]
-#[ignore = "performance scenario; run with `bun run perf`"]
+#[ignore = "performance scenario"]
 fn model_picker() {
     let h = mount(Server::new().models(), Route::Home, 120, 40);
     let tui = h.tui.clone();
@@ -470,7 +470,7 @@ fn model_picker() {
 /// The model picker over 10,000 models in a 200x60 terminal: open it, step a page and a half down, type a query and
 /// erase it. A mounted row is mostly OpenTUI's native memory, so the line carries the malloc peak too.
 #[test]
-#[ignore = "performance scenario; run with `bun run perf`"]
+#[ignore = "performance scenario"]
 fn model_picker_large() {
     let h = mount(Server::new().providers(200), Route::Home, 200, 60);
     let local = h.tui.local.clone();
@@ -510,7 +510,7 @@ fn model_picker_large() {
 /// The model picker opened and closed ten times over 5,000 models. Each close should free the picker's rows, most of
 /// them OpenTUI's native memory, so what malloc still holds at the end (`malloc_kept`) should not grow with the count.
 #[test]
-#[ignore = "performance scenario; run with `bun run perf`"]
+#[ignore = "performance scenario"]
 fn model_picker_cycle() {
     let h = mount(Server::new().providers(100), Route::Home, 120, 40);
     let local = h.tui.local.clone();
@@ -535,7 +535,7 @@ fn model_picker_cycle() {
 }
 
 #[test]
-#[ignore = "performance scenario; run with `bun run perf`"]
+#[ignore = "performance scenario"]
 fn store_open() {
     let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build_local(Default::default()).unwrap();
     let server = Arc::new(Server::new().long());
@@ -556,7 +556,7 @@ fn store_open() {
 
 /// Reads the newest page again over a session loaded to its start, as every reconnect does for each open tab.
 #[test]
-#[ignore = "performance scenario; run with `bun run perf`"]
+#[ignore = "performance scenario"]
 fn store_reread() {
     let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build_local(Default::default()).unwrap();
     let client = Client::with_transport("http://opencode.local", Arc::new(Server::new().long())).unwrap();
@@ -575,7 +575,7 @@ fn store_reread() {
 }
 
 #[test]
-#[ignore = "performance scenario; run with `bun run perf`"]
+#[ignore = "performance scenario"]
 fn store_stream() {
     let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build_local(Default::default()).unwrap();
     let client = Client::with_transport("http://opencode.local", Arc::new(Server::new().short())).unwrap();
@@ -603,7 +603,7 @@ fn store_stream() {
 }
 
 #[test]
-#[ignore = "performance scenario; run with `bun run perf`"]
+#[ignore = "performance scenario"]
 fn decode_events() {
     use futures_util::StreamExt;
     let runtime = tokio::runtime::Builder::new_current_thread().build().unwrap();
@@ -620,7 +620,7 @@ fn decode_events() {
 }
 
 #[test]
-#[ignore = "performance scenario; run with `bun run perf`"]
+#[ignore = "performance scenario"]
 fn decode_responses() {
     use opencode_api::generated::{MessageListInput, MessageListInputOrder, SessionListInput};
     let runtime = tokio::runtime::Builder::new_current_thread().build().unwrap();

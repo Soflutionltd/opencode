@@ -1,6 +1,6 @@
 //! Cross-language conformance and unit tests for experimental extraction.
 //!
-//! Replays the TS extraction cassette IN PLACE from `packages/ai/test/fixtures/recordings/`
+//! Replays the TS extraction cassette IN PLACE from `packages/ai-rs/fixtures/recordings/`
 //! and ports every test case from `packages/ai/test/extraction.test.ts` and
 //! `packages/ai/test/provider/extraction.recorded.test.ts`.
 

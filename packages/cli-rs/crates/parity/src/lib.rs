@@ -17,8 +17,10 @@
 
 pub mod app;
 mod fixture;
+mod recorded;
 
 pub use fixture::Fixture;
+pub use recorded::recorded;
 
 use opentui::native::{Capture, Cell};
 use opentui::style::Attributes;

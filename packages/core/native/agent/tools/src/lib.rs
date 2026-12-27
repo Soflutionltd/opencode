@@ -181,7 +181,7 @@ pub fn definitions() -> Vec<Value> {
         ),
         tool(
             "patch",
-            include_str!("../../../../src/tool/patch.txt"),
+            include_str!("../../texts/patch.txt"),
             json!({"patchText":text("The full patch text describing add, update, and delete operations")}),
             &["patchText"],
         ),

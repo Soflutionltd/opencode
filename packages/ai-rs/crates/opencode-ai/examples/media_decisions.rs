@@ -69,8 +69,8 @@ mod app {
 #[tokio::main]
 async fn main() -> opencode_ai::Result<()> {
     let client = opencode_ai::Client::default_http();
-    let photo = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("../../../ai/examples/assets/photo.jpg");
+    let photo =
+        std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../fixtures/assets/photo.jpg");
     let answers = app::run(&client, app::default_provider(), &photo).await?;
     println!("{answers:?}");
     Ok(())
@@ -95,8 +95,7 @@ mod tests {
             .transport(Arc::new(transport.clone()))
             .build()
             .unwrap();
-        let photo =
-            Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../ai/examples/assets/photo.jpg");
+        let photo = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../fixtures/assets/photo.jpg");
 
         let answers = app::run(&client, app::default_provider().api_key("fixture"), &photo)
             .await

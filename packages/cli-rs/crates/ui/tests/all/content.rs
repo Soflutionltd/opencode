@@ -119,7 +119,7 @@ fn paste_chip_text_is_the_page_color_or_a_readable_one_on_a_transparent_page() {
     }
     // An opaque page is the chip text. A custom theme without a background is black on its orange.
     let mut unknown: serde_json::Value =
-        serde_json::from_str(include_str!("../../../../../tui/src/theme/assets/tokyonight.json")).unwrap();
+        serde_json::from_str(include_str!("../../../../parity/fixtures/themes/tokyonight.json")).unwrap();
     unknown["theme"]["background"] = "none".into();
     let mut catalog = Catalog::default();
     catalog.set_custom(IndexMap::from([("unknown".to_owned(), unknown)]));

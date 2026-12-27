@@ -47,7 +47,7 @@ pub struct CassetteTransport {
 }
 
 impl CassetteTransport {
-    /// Load a cassette by relative name (without `.json`) from `packages/ai/test/fixtures/recordings/`.
+    /// Load a cassette by relative name (without `.json`) from `packages/ai-rs/fixtures/recordings/`.
     pub fn load(name: impl Into<String>, options: ReplayOptions) -> Result<Self, String> {
         let name = name.into();
         let loaded = crate::load_cassette(&name)?;

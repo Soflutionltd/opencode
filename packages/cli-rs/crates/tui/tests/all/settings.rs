@@ -33,14 +33,7 @@ fn assert_dialog(app: &TestApp, name: &str, title: &str) {
 // Visible fixtures cover only a subset of settings; compare the entire settings table with the reference.
 #[test]
 fn settings_table_matches_the_typescript_table() {
-    if support::ts_root().is_none() {
-        return;
-    }
-    let parity = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../parity");
-    let output =
-        std::process::Command::new("bun").arg("oracle/E.18a-settings.ts").current_dir(&parity).output().unwrap();
-    assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
-    let expected: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+    let expected = opencode_parity::recorded("settings", &[], &serde_json::Value::Null);
     // Rust's own rows, recorded in parity/deviations/Q01-quiet-chrome.md and X06-quiet-transcript.md, have no TypeScript counterpart.
     let rust_only: &[&[&str]] = &[&["session", "footer_cost"], &["terminal", "spinner"]];
     let actual: Vec<serde_json::Value> = settings::SETTINGS
@@ -484,26 +477,10 @@ fn settings_writes_match_typescript_and_typescript_reads_them() {
     let written = || std::fs::read_to_string(&file).unwrap();
     assert!(app.wait_until(WAIT, || written().contains("\"timeout\": 2250\n")), "{}", written());
 
-    let twin = opencode_util::temp::tempdir().unwrap();
-    let twin_file = support::xdg_paths(twin.path()).config.join("cli.json");
-    std::fs::create_dir_all(twin_file.parent().unwrap()).unwrap();
-    std::fs::write(&twin_file, ORIGINAL).unwrap();
-    let Some(_) = support::ts_config(twin.path(), json!({ "update": [[["session", "thinking"], "show"]] })) else {
-        return;
-    };
-    support::ts_config(twin.path(), json!({ "update": [[["experimental", "client-mcp"], true]] })).unwrap();
-    assert_eq!(std::fs::read_to_string(&twin_file).unwrap(), text);
-
-    let read = support::ts_config(home.path(), json!({ "get": true })).unwrap();
-    assert_eq!(read["ok"]["session"]["thinking"], json!("show"), "{read}");
-    assert_eq!(read["ok"]["experimental"]["client-mcp"], json!(true), "{read}");
-    let written = support::ts_config(home.path(), json!({ "update": [[["mouse"], false]] })).unwrap();
-    assert!(written.get("ok").is_some(), "{written}");
-    let app = TestApp::new(80, 30);
-    let tui = support::mount_empty(&app, CliConfig::new(&paths).get().unwrap(), None);
-    settings::show(&tui, None);
-    app.type_text("mouse capture");
-    assert_eq!(footer(&app, "Mouse"), "off");
+    // A client that starts later reads what was written.
+    let read = CliConfig::new(&paths).get().unwrap().to_value();
+    assert_eq!(read["session"]["thinking"], json!("show"), "{read}");
+    assert_eq!(read["experimental"]["client-mcp"], json!(true), "{read}");
 }
 
 #[test]

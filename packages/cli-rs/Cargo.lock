@@ -1230,6 +1230,7 @@ dependencies = [
  "log",
  "notify",
  "opencode-api-types",
+ "opencode-parity",
  "opencode-util",
  "rand",
  "rustix",

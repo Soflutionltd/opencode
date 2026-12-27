@@ -1,6 +1,6 @@
 # `cargo deny check` for the client's dependency tree, on every target. `licenses`, `bans` and `sources` read only
-# the lock file and the crates cargo has fetched (`bun run check:deny`); `advisories` fetches the RustSec database
-# (`bun run check:advisories`). `deps-allow.txt` stays the list of which crates may be in the tree; this file
+# the lock file and the crates cargo has fetched (`cargo deny check licenses bans sources`); `advisories` fetches the RustSec database
+# (`cargo deny check advisories`). `deps-allow.txt` stays the list of which crates may be in the tree; this file
 # checks what they are and where they come from.
 
 [advisories]

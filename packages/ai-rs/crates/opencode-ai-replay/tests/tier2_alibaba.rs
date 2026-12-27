@@ -105,8 +105,7 @@ fn lookup_tool() -> ToolDefinition {
 }
 
 fn restroom_png() -> Vec<u8> {
-    let path = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-        .join("../../../ai/test/fixtures/media/restroom.png");
+    let path = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../fixtures/media/restroom.png");
     std::fs::read(&path).expect("restroom.png fixture exists")
 }
 

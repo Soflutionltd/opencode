@@ -22,16 +22,7 @@ pub(super) const OPEN_PROFILE: i32 = 0x41524333;
 
 /// Makes the tables of the main server, as those of a native profile.
 pub(super) fn prepare(db: &Connection, kind: i32) -> Result<()> {
-    let schema = include_str!("../../../../src/database/schema.gen.ts");
-    for section in schema.split("CREATE TABLE ").skip(1) {
-        let (definition, _) = section
-            .split_once(");")
-            .ok_or(rusqlite::Error::InvalidQuery)?;
-        db.execute_batch(&format!(
-            "CREATE TABLE {});",
-            definition.replace("\\`", "`")
-        ))?;
-    }
+    db.execute_batch(include_str!("schema.sql"))?;
     adopt(db, kind)
 }
 

@@ -1,5 +1,5 @@
 //! In-place cassette replay conformance tests for all 5 video generation cassettes
-//! in `packages/ai/test/fixtures/recordings/`.
+//! in `packages/ai-rs/fixtures/recordings/`.
 
 use std::sync::Arc;
 

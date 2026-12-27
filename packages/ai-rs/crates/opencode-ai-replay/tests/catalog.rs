@@ -1,29 +1,7 @@
-//! Bundled models.dev catalog conformance and cross-language drift tests.
-
-use std::path::PathBuf;
+//! Bundled models.dev catalog conformance.
 
 use opencode_ai::providers::{anthropic, openai, opencode};
 use opencode_ai::{ModelDefinition, ModelLimits, ToolUpdateKind};
-
-#[test]
-fn bundled_catalogs_match_ts_catalogs_byte_for_byte() {
-    let manifest_dir = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
-    let rs_dir = manifest_dir.join("../opencode-ai/catalog");
-    let ts_dir = manifest_dir.join("../../../ai/src/providers/catalog");
-
-    for provider in ["anthropic", "openai", "opencode"] {
-        let rs_path = rs_dir.join(format!("{provider}.json"));
-        let ts_path = ts_dir.join(format!("{provider}.json"));
-        let rs_bytes = std::fs::read(&rs_path)
-            .unwrap_or_else(|e| panic!("failed to read {}: {e}", rs_path.display()));
-        let ts_bytes = std::fs::read(&ts_path)
-            .unwrap_or_else(|e| panic!("failed to read {}: {e}", ts_path.display()));
-        assert_eq!(
-            rs_bytes, ts_bytes,
-            "Catalog drift for {provider}.json — run `bun script/sync-catalog.ts` in packages/ai-rs"
-        );
-    }
-}
 
 #[test]
 fn bundled_providers_expose_expected_catalog_metadata() {

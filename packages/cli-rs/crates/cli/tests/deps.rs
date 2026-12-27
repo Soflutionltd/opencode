@@ -81,7 +81,7 @@ const LAYERS: [&[Crate]; 6] = [
     &[
         ("api", &["api-types", "util"], &[]),
         ("drive", &["api-types", "util"], &[]),
-        ("local", &["api-types", "util"], &[]),
+        ("local", &["api-types", "util"], &["parity"]),
         ("plugin-abi", &["api-types"], &[]),
     ],
     &[

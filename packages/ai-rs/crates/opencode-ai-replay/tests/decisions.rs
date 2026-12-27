@@ -1,6 +1,6 @@
 //! Cross-language conformance and unit tests for decisions.
 //!
-//! Replays all 9 TS decision cassettes IN PLACE from `packages/ai/test/fixtures/recordings/`
+//! Replays all 9 TS decision cassettes IN PLACE from `packages/ai-rs/fixtures/recordings/`
 //! and ports every test case from `packages/ai/test/decision.test.ts` and
 //! `packages/ai/test/provider/decision.recorded.test.ts`.
 

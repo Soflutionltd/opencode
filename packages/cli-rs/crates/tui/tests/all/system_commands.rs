@@ -293,7 +293,6 @@ fn toggles_write_cli_json_as_typescript_does_and_typescript_reads_them() {
         });
         assert!(landed, "{key} did not write {path:?}");
     }
-    let text = std::fs::read_to_string(&file).unwrap();
     // A TUI started on the written file reads every toggle as off and names each by what it turns on.
     let started = TestApp::new(100, 30);
     let off = mount(&started, CliConfig::new(&paths).get().unwrap(), None);
@@ -307,24 +306,6 @@ fn toggles_write_cli_json_as_typescript_does_and_typescript_reads_them() {
     ] {
         assert_eq!(title(id).as_deref(), Some(expected), "{id}");
     }
-
-    let twin = opencode_util::temp::tempdir().unwrap();
-    let twin_file = support::xdg_paths(twin.path()).config.join("cli.json");
-    std::fs::create_dir_all(twin_file.parent().unwrap()).unwrap();
-    std::fs::write(&twin_file, &original).unwrap();
-    for (_, path, value) in &toggles {
-        let Some(result) = support::ts_config(twin.path(), json!({ "update": [[path, value]] })) else { return };
-        assert!(result.get("ok").is_some(), "{result}");
-    }
-    assert_eq!(std::fs::read_to_string(&twin_file).unwrap(), text);
-    let read = support::ts_config(home.path(), json!({ "get": true })).unwrap();
-    let ok = &read["ok"];
-    assert_eq!(ok["animations"], json!(false), "{read}");
-    assert_eq!(ok["diffs"]["wrap"], json!("none"), "{read}");
-    assert_eq!(ok["prompt"]["editor"], json!(false), "{read}");
-    assert_eq!(ok["prompt"]["paste"], json!("full"), "{read}");
-    assert_eq!(ok["prompt"]["image_preview"], json!(true), "{read}");
-    assert_eq!(ok["terminal"]["title"], json!(false), "{read}");
 
     app.press("f6");
     assert!(app.wait_until(WAIT, || { tui.settings.info().to_value()["diffs"]["wrap"] == json!("word") }));
