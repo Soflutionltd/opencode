@@ -338,16 +338,24 @@ pub async fn prompt(
     // Once an admission starts, losing the HTTP client must not lose the wake.
     tokio::spawn(async move {
         let mut state = host.live()?.lock().await;
+        let steers = delivery == "steer";
         let item = admit(
             &mut state,
             &host,
-            sid,
+            sid.clone(),
             mid,
             payload,
             delivery,
             input.metadata,
         )
         .await?;
+        // Its question would keep the model from reading the message. The message is stored
+        // first, so the next model call has it.
+        if steers {
+            let question = super::question::NAME;
+            host.forms
+                .release(&sid, question, super::question::REPLACED);
+        }
         Ok(Json(json!({"data":item})))
     })
     .await

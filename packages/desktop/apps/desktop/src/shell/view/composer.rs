@@ -279,6 +279,9 @@ impl session_view::dock::DockHost for App {
     fn dock_refocus(&self) -> bool {
         self.subagent_page().is_none()
     }
+    fn dock_composer_stays(&self) -> bool {
+        self.question_above()
+    }
     fn dock_dictation_key(&mut self, ev: &KeyEvent, tx: &mut Tx) -> bool {
         // A pending sequence owns its next stroke even if that stroke is plain text.
         crate::keys::field_overlay_key(self, ev, tx)
@@ -287,6 +290,11 @@ impl session_view::dock::DockHost for App {
     }
     fn dock_shortcut(&mut self, ev: &KeyEvent, tx: &mut Tx) -> bool {
         self.shortcut_without_dictation(ev, tx)
+    }
+    fn dock_pane_h(&self) -> Option<f32> {
+        let pane = ["story-session", "panel"].into_iter().find_map(|k| rune::memo::layout_with(k, |r| r[3]))?;
+        let below = self.question_above().then(|| rune::memo::layout_with("composer", |r| r[3] + 8.0)).flatten();
+        Some(pane - below.unwrap_or_default())
     }
     fn dock_server(&self) -> Option<&str> {
         Some(self.checkout.active_untracked().as_str())
@@ -543,6 +551,8 @@ impl ComposerHost for App {
         let queued = matches!(rune::Tracked::untracked(&self.route), Route::Session { id, .. } if self.inbox_for(id).is_some_and(|i| i.queued().next().is_some()));
         if self.kernel.slots.get(&crate::add_menu::ADD_MENU).shell() {
             t!("prompt.placeholder.shell", example = "git status")
+        } else if self.question_above() {
+            super::arc::instead().to_owned()
         } else if self.composer_busy() || queued {
             t!("ui.promptInput.placeholder.followUp", slash = "/", at = "@")
         } else {
@@ -574,6 +584,10 @@ impl ComposerHost for App {
         }
     }
     fn composer_face(&self, p: &Pal) -> Option<Vec<El>> {
+        // A question shows above the composer (`dock::composer_dock_with`).
+        if self.question_above() {
+            return None;
+        }
         session_view::dock::face(self, p)
     }
     fn composer_face_transition(&self) -> Transition {

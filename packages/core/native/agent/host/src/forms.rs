@@ -422,6 +422,15 @@ impl Forms {
         }
     }
 
+    /// Takes back the questions a conversation waits on, with the reason its model reads.
+    pub fn release(&self, sid: &str, kind: &str, reason: &str) {
+        for entry in self.lock().values_mut() {
+            if entry.sid() == sid && entry.form["metadata"]["kind"] == kind {
+                entry.cancel(Some(reason.to_owned()));
+            }
+        }
+    }
+
     fn lock(&self) -> MutexGuard<'_, Entries> {
         let mut entries = self.entries.lock().unwrap_or_else(PoisonError::into_inner);
         let fresh = |at: Instant| at.elapsed() < RETENTION;

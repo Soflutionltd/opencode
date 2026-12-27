@@ -305,6 +305,8 @@ struct ActiveDockStamp {
     /// Extends `region` with the active question's tab/check/fold state for `composer-body` inputs
     /// without remounting the region when stepping within the same form.
     state: u64,
+    /// A question, shown above the composer.
+    above: bool,
 }
 
 /// O(1)-when-empty untracked fingerprint of the winning dock request for the routed session,
@@ -343,7 +345,7 @@ fn active_dock_stamp(s: &App, pending_stamp: u64) -> Option<ActiveDockStamp> {
     if let opencode_kit::model::Pending::Permission { .. } = req {
         s.kernel.slots.untracked(&crate::question::QUESTION).permission.expanded().hash(&mut sh);
     }
-    Some(ActiveDockStamp { region, state: sh.finish() })
+    Some(ActiveDockStamp { region, state: sh.finish(), above: s.question_above() })
 }
 
 #[derive(Clone, Copy, Hash)]
@@ -360,6 +362,7 @@ pub(in crate::shell::view) struct ComposerDockStamp {
     has_resume: bool,
     has_queue: bool,
     active_dock_region: Option<u64>,
+    question_state: Option<u64>,
     body_hash: Option<u64>,
     chrome_stamp: Option<u64>,
 }
@@ -599,6 +602,7 @@ pub(in crate::shell::view) fn composer_dock_hash(
         has_resume,
         has_queue,
         active_dock_region: active_dock.map(|d| d.region),
+        question_state: active_dock.filter(|d| d.above).map(|d| d.state),
         body_hash,
         chrome_stamp,
     }
@@ -639,6 +643,7 @@ pub(in crate::shell::view) fn composer_dock_with(
         has_resume,
         has_queue,
         active_dock_region,
+        question_state,
         body_hash,
         chrome_stamp,
     } = stamp;
@@ -722,6 +727,20 @@ pub(in crate::shell::view) fn composer_dock_with(
             col().w_full().max_w(session_view::style::dock_w()).mb(8.0).gap(6.0).children(before)
         })
     });
+    let question = question_state.filter(|_| !missing).map(|state| {
+        let render_epoch = s.kernel.slots.try_untracked(&crate::question::QUESTION).map_or(0, |d| d.prepare_region(active_dock_region));
+        let version = (state, pending_requests_stamp(s), dock_hash, render_epoch);
+        let mut hex = [0u8; 16];
+        with_prefixed_key("composer-question-", hex_u64(active_dock_region.unwrap_or_default(), &mut hex), |key| {
+            rune::region_with(key, version, || {
+                let card = session_view::dock::face(s, p).map(|face| {
+                    col().key("question-dock").w_full().max_w(session_view::style::dock_w()).mb(8.0).children(face)
+                });
+                if let Some(d) = s.kernel.slots.try_untracked(&crate::question::QUESTION) { d.mark_region_built(active_dock_region); }
+                col().transition(Transition::none()).w_full().center().children(card)
+            })
+        })
+    });
     let body = if missing {
         if let Some(d) = s.kernel.slots.try_untracked(&crate::question::QUESTION) { d.clear_rendered(); }
         with_prefixed_key("composer-missing-", target, |miss_key| {
@@ -732,29 +751,36 @@ pub(in crate::shell::view) fn composer_dock_with(
     } else {
         // Plain composer stays on `"composer-body"`; active docks use a per-(session, server,
         // request) region key so Rune never reuses retained dock elements or handlers across tabs.
-        let render_epoch = s.kernel.slots.try_untracked(&crate::question::QUESTION).map_or(0, |d| d.prepare_region(active_dock_region));
+        let replaced = active_dock_region.filter(|_| question.is_none());
+        let render_epoch = if question.is_some() {
+            0
+        } else {
+            s.kernel.slots.try_untracked(&crate::question::QUESTION).map_or(0, |d| d.prepare_region(replaced))
+        };
         let build_body = |body_key: &str| {
             if let Some(slot) = s.kernel.slots.try_untracked(&COMPOSER_EDITOR_REGION) {
                 rune::region_with(body_key, (body_hash.unwrap_or(0), surfaces_ver, render_epoch), || {
                     let inner = composer_retained(s, p, &slot.region, &slot.submit_region);
-                    if let Some(d) = s.kernel.slots.try_untracked(&crate::question::QUESTION) { d.mark_region_built(active_dock_region); }
+                    if let Some(d) = s.kernel.slots.try_untracked(&crate::question::QUESTION)
+                        && replaced.is_some() { d.mark_region_built(replaced); }
                     col().transition(Transition::none()).w_full().center().child(inner)
                 })
             } else {
                 let body_ver = (body_hash.unwrap_or(0), surfaces_ver, render_epoch, rune::Tracked::version(&s.composer));
                 rune::memo(body_key, body_ver, || {
                     let inner = composer(s, p);
-                    if let Some(d) = s.kernel.slots.try_untracked(&crate::question::QUESTION) { d.mark_region_built(active_dock_region); }
+                    if let Some(d) = s.kernel.slots.try_untracked(&crate::question::QUESTION)
+                        && replaced.is_some() { d.mark_region_built(replaced); }
                     col().transition(Transition::none()).w_full().center().child(inner)
                 })
             }
         };
-        match active_dock_region {
+        match replaced {
             None => build_body("composer-body"),
             Some(dh) => { let mut hex = [0u8; 16]; with_prefixed_key("composer-body-dock-", hex_u64(dh, &mut hex), build_body) }
         }
     };
-    dock.children(queue).children(above).children(plugin_before).child(body)
+    dock.children(queue).children(above).children(plugin_before).children(question).child(body)
 }
 
 /// Retained palette guard paired with [`super::AttachQueueUntrackedGuard`] so deferred retained

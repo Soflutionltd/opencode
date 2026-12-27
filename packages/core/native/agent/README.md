@@ -680,7 +680,8 @@ Compared with the main server, plugin hooks do not take part.
 
 ### Questions and forms
 
-The model can ask with the `question` tool, and a run waits until the form is answered.
+The model can ask with the `question` tool, and a run waits until the form is answered. A prompt sent with `steer`
+meanwhile closes the question, and the model reads that message instead.
 Closing the form ends the run, unless the client gives a reason with `?message=`, which the
 model is told. Stopping a run takes its form back. The `general` agent cannot ask.
 

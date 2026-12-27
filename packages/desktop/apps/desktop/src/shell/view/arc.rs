@@ -16,6 +16,11 @@ pub(crate) mod guide;
 pub(crate) mod capture;
 pub(crate) mod system;
 
+/// The composer's hint under a question.
+pub(super) fn instead() -> &'static str {
+    tr("Or write something else…", "Ou écrivez autre chose…")
+}
+
 fn tr(en: &'static str, fr: &'static str) -> &'static str {
     if opencode_i18n::locale().id() == "fr" { fr } else { en }
 }

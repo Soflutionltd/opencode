@@ -15,6 +15,9 @@ use serde_json::{Value, json};
 pub const NAME: &str = "question";
 /// Marks an execution the user ended by closing a question.
 pub const DISMISSED: &str = "QuestionDismissed";
+/// What the model reads when the user writes a message of their own instead of answering.
+pub const REPLACED: &str =
+    "The user dismissed this question and sent a message instead. Read it and go on from there.";
 const ABOUT: &str = r#"Ask the user one or more questions and wait for the answers. The user sees a form with selectable options and a text field.
 
 Always use this tool when you need the user to choose, confirm or clarify something before you can continue, including at the end of your work. Never write the options (such as A, B or C) in your reply and wait for the user to type one: they can't select them there. Write any context the user needs in your reply first, then call this tool with short options.

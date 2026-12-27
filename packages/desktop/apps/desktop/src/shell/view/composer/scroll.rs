@@ -131,7 +131,7 @@ fn current_mounted(s: &App) -> Option<MountedRef<'_>> {
     let (server, id, base) = match Tracked::untracked(&s.route) {
         Route::Session { server, id } => {
             if (narrow && s.narrow_view() != crate::narrow::CONVERSATION)
-                || (s.on_active_peer() && s.dock_request().is_some())
+                || (s.on_active_peer() && s.dock_shown())
             {
                 return None;
             }

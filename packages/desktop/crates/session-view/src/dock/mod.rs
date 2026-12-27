@@ -99,6 +99,10 @@ pub trait DockHost: ComposerHost {
     fn dock_refocus(&self) -> bool {
         true
     }
+    /// Whether the open request shows above the composer instead of in its place.
+    fn dock_composer_stays(&self) -> bool {
+        false
+    }
     /// The answer field gets first refusal on recording shortcuts, before Escape blurs it.
     fn dock_dictation_key(&mut self, _ev: &KeyEvent, _tx: &mut Tx) -> bool {
         false

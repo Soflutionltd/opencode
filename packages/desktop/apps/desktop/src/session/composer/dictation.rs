@@ -166,11 +166,10 @@ impl DictationHost for App {
         // A child session may have a question even though it has no prompt.
         if let Some(request) = self.dock_request() {
             let Pending::Form { id, fields, .. } = request else { return None };
-            if self.dock_busy(id) {
-                return None;
+            let field = if self.dock_busy(id) { None } else { self.dock().focused_field(id, fields) };
+            if let Some(field) = field {
+                return Some(DictationTarget::Question { route, form: id.as_str().into(), field: field.into() });
             }
-            let field = self.dock().focused_field(id, fields)?;
-            return Some(DictationTarget::Question { route, form: id.as_str().into(), field: field.into() });
         }
         if !self.composer_mounted() || !self.composer_uncovered() {
             return None;
@@ -254,9 +253,9 @@ impl DictationHost for App {
     }
 
     fn dictation_notice_anchor(&self) -> &'static str {
-        if session_view::dock::question::asking(self).is_some() {
+        if session_view::dock::question::takes_text(self) {
             "q-input"
-        } else if self.dock_face_str().is_some() {
+        } else if self.dock_shown() {
             "composer"
         } else {
             "mic"

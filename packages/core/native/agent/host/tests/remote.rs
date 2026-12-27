@@ -2074,6 +2074,22 @@ async fn the_model_can_ask_the_user() {
         assert_eq!(fixture.log.lock().unwrap().len(), before + 1 + asked_again);
     }
 
+    // A message sent instead of an answer reaches the model at once. One that waits its turn does
+    // not close the question.
+    fixture.run(vec![("question", asked.clone())]);
+    server.prompt("ses_ask", "once more").await;
+    let form = waiting("ses_ask").await;
+    let later = json!({"text":"for later","delivery":"queue"});
+    server.post("session/ses_ask/prompt", later).await;
+    assert_eq!(waiting("ses_ask").await["id"], form["id"]);
+    let before = fixture.log.lock().unwrap().len();
+    server.prompt("ses_ask", "something else").await;
+    let messages = server.settle("ses_ask").await;
+    let told = last(&messages)["error"]["message"].clone();
+    assert!(told.as_str().unwrap().contains("sent a message instead"));
+    let next = fixture.log.lock().unwrap()[before].to_string();
+    assert!(next.contains("something else") && !next.contains("for later"));
+
     // Stopping the work takes the form back.
     fixture.run(vec![("question", asked)]);
     server.prompt("ses_ask", "stop").await;

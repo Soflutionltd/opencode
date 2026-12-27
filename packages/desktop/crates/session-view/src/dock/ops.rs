@@ -32,6 +32,7 @@ pub(super) trait DockOps: 'static {
     fn dock_waiting(&self, id: &str) -> bool;
     fn dock_busy(&self, id: &str) -> bool;
     fn dock_refocus(&self) -> bool;
+    fn composer_stays(&self) -> bool;
     fn dock_shortcut(&mut self, ev: &KeyEvent, tx: &mut Tx) -> bool;
     fn dock_server(&self) -> Option<&str>;
     fn composer_edit(&self) -> &TextEdit;
@@ -84,6 +85,9 @@ impl<S: DockHost> DockOps for S {
     }
     fn dock_refocus(&self) -> bool {
         <S as DockHost>::dock_refocus(self)
+    }
+    fn composer_stays(&self) -> bool {
+        <S as DockHost>::dock_composer_stays(self)
     }
     fn dock_shortcut(&mut self, ev: &KeyEvent, tx: &mut Tx) -> bool {
         <S as DockHost>::dock_shortcut(self, ev, tx)
@@ -157,6 +161,10 @@ pub(super) fn morph(s: &mut dyn DockOps, tx: &mut Tx) {
         // The dock replaces the composer (`session-composer-region.tsx` unmounts the composer while
         // `blocked()`), so the hidden editor must not retain focus and intercept Escape/Stop.
         let from_composer = s.composer_edit().focused;
+        // A question leaves the composer in place, so a message being written keeps the keyboard.
+        if from_composer && !s.composer_edit().text.is_empty() && s.composer_stays() {
+            return;
+        }
         if from_composer {
             s.composer_edit_mut().focused = false;
         }

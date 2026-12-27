@@ -243,8 +243,15 @@ impl App {
         self.dock_face_str().map(str::to_owned)
     }
 
+    /// Whether a request stands in the composer's place. A question shows above it instead, so
+    /// the person can still write something else.
     pub fn dock_shown(&self) -> bool {
-        self.dock_face_str().is_some()
+        self.dock_request().is_some() && !self.question_above()
+    }
+
+    /// Whether a question shows above the composer.
+    pub(crate) fn question_above(&self) -> bool {
+        matches!(self.dock_request(), Some(Pending::Form { .. })) && self.has_composer()
     }
 
     pub fn reply_permission(&mut self, id: &str, decision: &str) {

@@ -327,7 +327,9 @@ fn items_inner(
             // (`editor.tsx:1430-1440`).
             let editing = editing_ready;
             let steer = editing || s.settings.follow_up == crate::settings::FollowUp::Queue;
-            (queues || editing)
+            // A message written instead of an answer always steers.
+            let same = steer && !editing && s.question_above();
+            ((queues || editing) && !same)
                 .then(|| crate::queue::alternate_hint_for_room::<App>(p, "room", s.layout.narrow.sm(), steer, has_queue))
                 .flatten()
         })

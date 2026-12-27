@@ -424,6 +424,8 @@ impl App {
             // as a steer does.
             let queue_first = mode == SubmitMode::QueueFirst && self.busy(&id);
             let queue = queue_first || ((alternate != (self.settings.follow_up == crate::settings::FollowUp::Queue)) && self.busy(&id));
+            // Written instead of an answer, it cannot wait for the run that waits for that answer.
+            let queue = queue && (alternate || queue_first || !self.question_above());
             if !queue {
                 self.note_pick(&local, &prompt);
             }

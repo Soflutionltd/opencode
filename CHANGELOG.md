@@ -2,6 +2,10 @@
 
 Release notes for OpenCode V2, newest first.
 
+## Soflution Desktop 0.0.123 (2026-12-27)
+
+- Show a question card above the chat field, so you can answer it or write something else
+
 ## Soflution Desktop 0.0.122 (2026-12-27)
 
 - Show your own answer as the last numbered choice of a question card, so it reads apart from the chat field
