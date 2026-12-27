@@ -112,6 +112,11 @@ fn file(id: &str) -> std::io::Result<std::path::PathBuf> {
     {
         return Err(std::io::ErrorKind::InvalidInput.into());
     }
+    Ok(folder()?.join("approvals").join(format!("{id}.json")))
+}
+
+/// ArcCode's own files on this computer.
+pub(super) fn folder() -> std::io::Result<std::path::PathBuf> {
     let profile = match option_env!("OPENCODE_RUNE_BUILD_CHANNEL") {
         Some("local" | "dev") | None => "internal",
         _ => "assistant",
@@ -119,15 +124,17 @@ fn file(id: &str) -> std::io::Result<std::path::PathBuf> {
     Ok(std::env::home_dir()
         .ok_or(std::io::ErrorKind::NotFound)?
         .join("Library/Application Support/ArcCode")
-        .join(profile)
-        .join("approvals")
-        .join(format!("{id}.json")))
+        .join(profile))
 }
 
 fn persist(id: &str, policy: Policy) -> std::io::Result<()> {
+    store(&file(id)?, &serde_json::to_vec(&policy)?)
+}
+
+/// Replaces a private file in one step.
+pub(super) fn store(path: &std::path::Path, bytes: &[u8]) -> std::io::Result<()> {
     use std::fs;
     use std::io::Write;
-    let path = file(id)?;
     let parent = path.parent().ok_or(std::io::ErrorKind::InvalidInput)?;
     let mut folder = fs::DirBuilder::new();
     let mut options = fs::OpenOptions::new();
@@ -140,7 +147,7 @@ fn persist(id: &str, policy: Policy) -> std::io::Result<()> {
     folder.recursive(true).create(parent)?;
     let staging = parent.join(opencode_kit::client::session_id());
     let mut output = options.create_new(true).write(true).open(&staging)?;
-    output.write_all(&serde_json::to_vec(&policy)?)?;
+    output.write_all(bytes)?;
     fs::rename(staging, path)
 }
 

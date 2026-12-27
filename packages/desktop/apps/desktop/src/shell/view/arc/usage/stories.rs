@@ -39,8 +39,9 @@ fn view(s: &App, p: &Pal) -> El {
         Ok(Quota {
             provider: "Claude",
             page: "https://example.com",
-            limit: &usage.windows[0],
-            usage: &usage,
+            limit: usage.windows[0].clone(),
+            usage: usage.clone(),
+            old: None,
         })
     };
     let mut trigger = button(p, "arc-quota", t!("rune.arc.quota"))

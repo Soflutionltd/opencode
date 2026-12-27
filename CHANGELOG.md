@@ -2,6 +2,10 @@
 
 Release notes for OpenCode V2, newest first.
 
+## Soflution Desktop 0.0.121 (2026-12-27)
+
+- Keep Recent and its divider in the sidebar, name the model in three parts, and always show the last plan limits, across restarts too
+
 ## Soflution Desktop 0.0.120 (2026-12-26)
 
 - Conversations brought over from the main server are no longer marked as interrupted, and conversations without a project stay among the recent ones in the Rust service.

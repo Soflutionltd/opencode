@@ -8,15 +8,22 @@ use std::time::{Duration, Instant};
 mod reader;
 #[cfg(feature = "stories")]
 mod stories;
-use reader::{Account, FreeReset, Snapshot, Target, Usage, Window};
+use reader::{Account, FreeReset, Kept, Snapshot, Target, Usage, Window};
 
 /// How often limits are read again: while the details show, while a chat runs, and at rest.
 const OPEN: Duration = Duration::from_secs(30);
 const WORKING: Duration = Duration::from_secs(60);
 const IDLE: Duration = Duration::from_secs(300);
 const RETRY: Duration = Duration::from_secs(45);
+/// Limits older than this say when they were read.
+const OLD: Duration = Duration::from_secs(900);
 static CACHE: Slot<Cache> = Slot::new();
 static DETAILS: Slot<Details> = Slot::new();
+static KEPT: Slot<Readings> = Slot::new();
+
+/// Each provider's last reading.
+#[derive(Default)]
+struct Readings(std::collections::HashMap<&'static str, Kept>);
 
 #[derive(Default)]
 enum Details {
@@ -53,6 +60,7 @@ impl Cache {
 pub(crate) fn register(builder: &mut opencode_kernel::KernelBuilder<App>) {
     builder.register_slot(&CACHE);
     builder.register_slot(&DETAILS);
+    builder.register_slot(&KEPT);
 }
 
 enum Event {
@@ -126,11 +134,18 @@ fn step(s: &mut App, event: Event, tx: &mut Tx) {
             let wake = rune::Tracked::untracked(&s.waker).clone();
             let selected = target(s);
             let working = working(s);
+            let persists = s.persists();
             let server = crate::servers::runtime::own_server().filter(|server| server.is_local());
             let worker = std::thread::Builder::new()
                 .name("arc-usage".into())
                 .spawn(move || {
                     let snapshot = reader::read(selected, server);
+                    if persists
+                        && let Some((family, kept)) = snapshot.kept()
+                        && let Err(err) = reader::keep(family, &kept)
+                    {
+                        eprintln!("usage: the last limits were not saved: {err}");
+                    }
                     let reading = Reading { at: Instant::now(), working, snapshot };
                     if send.send(reading).is_ok()
                         && let Some(wake) = wake
@@ -153,6 +168,9 @@ fn step(s: &mut App, event: Event, tx: &mut Tx) {
         }
         Event::Complete(reading) => {
             tx.wake_after(remaining(s, &reading));
+            if let Some((family, kept)) = reading.snapshot.kept() {
+                s.kernel.slots.get_mut(&KEPT).0.insert(family, kept);
+            }
             Cache::Ready(reading)
         }
     };
@@ -188,7 +206,13 @@ pub(crate) fn poll(s: &mut App, tx: &mut Tx) -> bool {
             })),
             Err(TryRecvError::Empty) => return false,
         },
-        Cache::Empty => Event::Refresh,
+        Cache::Empty => {
+            if s.persists() {
+                let saved = ["chatgpt", "claude"].into_iter().filter_map(|family| Some((family, reader::kept(family)?)));
+                s.kernel.slots.get_mut(&KEPT).0.extend(saved);
+            }
+            Event::Refresh
+        }
     };
     step(s, event, tx);
     true
@@ -204,57 +228,69 @@ pub(in crate::shell::view) fn stamp(s: &App) -> u64 {
     (
         s.kernel.slots.version(&CACHE),
         s.kernel.slots.version(&DETAILS),
+        s.kernel.slots.version(&KEPT),
         s.catalogs_stamp(),
     )
         .hash(&mut stamp);
     stamp.finish()
 }
 
-struct Quota<'a> {
+struct Quota {
     provider: &'static str,
     /// The provider's own page: every limit, its offers and its resets.
     page: &'static str,
-    usage: &'a Usage,
+    usage: Usage,
     /// The window that stops the selected model first.
-    limit: &'a Window,
+    limit: Window,
+    /// When the limits were read, once that is no longer recent.
+    old: Option<u64>,
 }
 
-fn matched<'a>(
-    s: &App,
-    provider: &str,
-    id: &str,
-    snapshot: &'a Snapshot,
-) -> Result<Quota<'a>, &'static str> {
-    let Some(selected) = &snapshot.target else {
-        return Err(t!("rune.arc.missing"));
-    };
-    if target(s).as_ref() != Some(selected) {
-        return Err(t!("rune.arc.missing"));
-    }
-    let (name, page) = match (&selected.account, provider) {
-        (Account::ChatGpt(_), "openai" | "openai-plan" | "chatgpt") => {
-            ("ChatGPT", "https://chatgpt.com/codex/settings/usage")
+/// The account's last reading, whatever the next one is doing.
+fn matched(s: &App, provider: &str, id: &str) -> Result<Quota, &'static str> {
+    let (family, name, page) = match provider {
+        "openai" | "openai-plan" | "chatgpt" => {
+            ("chatgpt", "ChatGPT", "https://chatgpt.com/codex/settings/usage")
         }
-        (Account::Claude { model, .. }, "claude-agent") if model == id => {
-            ("Claude", "https://claude.ai/settings/usage")
-        }
+        "claude-agent" => ("claude", "Claude", "https://claude.ai/settings/usage"),
         _ => return Err(t!("rune.arc.missing")),
     };
-    let Some(usage) = &snapshot.usage else {
-        return Err(t!("rune.arc.unknown"));
-    };
+    let selected = target(s);
+    // The accounts load after the window: until then the last one stands.
+    if selected.is_none() && s.integrations(None).is_some() {
+        return Err(t!("rune.arc.missing"));
+    }
+    let kept = s
+        .kernel
+        .slots
+        .get(&KEPT)
+        .0
+        .get(family)
+        .filter(|kept| selected.is_none_or(|target| target.account.id() == kept.account))
+        .ok_or(t!("rune.arc.unknown"))?;
+    let now = u64::try_from(crate::wall_ms() / 1000).unwrap_or_default();
+    let mut usage = kept.usage.clone();
+    // A limit starts over at its reset, even before the next reading says so.
+    for window in &mut usage.windows {
+        if window.reset.is_some_and(|at| at <= now) {
+            (window.used, window.reset) = (0.0, None);
+        }
+    }
+    usage.free_reset = usage.free_reset.filter(|reset| reset.expires.is_none_or(|at| at > now));
     let model = id.to_ascii_lowercase();
     let limit = usage
         .windows
         .iter()
         .filter(|w| w.scope.as_ref().is_none_or(|tag| model.contains(&tag.to_ascii_lowercase())))
         .max_by(|a, b| a.used.total_cmp(&b.used))
+        .cloned()
         .ok_or(t!("rune.arc.unknown"))?;
     Ok(Quota {
         provider: name,
         page,
         usage,
         limit,
+        old: (now.saturating_sub(kept.at) > OLD.as_secs()).then_some(kept.at),
     })
 }
 
@@ -385,7 +421,7 @@ fn offer(p: &Pal, reset: &FreeReset, page: &'static str) -> El {
         )
 }
 
-fn details(s: &App, p: &Pal, quota: Result<Quota<'_>, &'static str>) -> El {
+fn details(s: &App, p: &Pal, quota: Result<Quota, &'static str>) -> El {
     let title = match &quota {
         Ok(info) => format!("{} · {}", t!("rune.arc.limits"), info.usage.plan.as_deref().unwrap_or(info.provider)),
         Err(_) => t!("rune.arc.limits").to_owned(),
@@ -414,7 +450,16 @@ fn details(s: &App, p: &Pal, quota: Result<Quota<'_>, &'static str>) -> El {
             let scoped = info.usage.windows.iter().any(|w| w.scope.is_some());
             panel = panel
                 .children(info.usage.free_reset.as_ref().map(|reset| offer(p, reset, info.page)))
-                .children(info.usage.windows.iter().map(|window| limit_row(p, window, scoped)));
+                .children(info.usage.windows.iter().map(|window| limit_row(p, window, scoped)))
+                .children(info.old.map(|at| {
+                    use opencode_i18n::date;
+                    let time = date::format(date::Style::MonthDayTime, moment(at));
+                    let words = match opencode_i18n::locale().id() {
+                        "fr" => format!("Dernière lecture : {time}"),
+                        _ => format!("Last read: {time}"),
+                    };
+                    text(words).font(UI_SMALL).color(p.muted)
+                }));
         }
         Err(reason) => panel = panel.child(text(reason).font(UI_SMALL).color(p.muted)),
     }
@@ -439,17 +484,8 @@ pub(in crate::shell::view) fn footer(s: &App, p: &Pal) -> El {
     let cache = s.kernel.slots.get(&CACHE);
     let selected = s.selection().model;
     let name = s.composer_ext.pickers.model_name(&selected);
-    let (profile, quota) = match cache.snapshot() {
-        Some(snapshot) => (
-            snapshot.profile.as_str(),
-            // A new selection keeps the profile and waits for its own reading.
-            matched(s, &selected.provider, &selected.id, snapshot).map_err(|reason| match cache {
-                Cache::Fetching { .. } => t!("rune.arc.loading"),
-                _ => reason,
-            }),
-        ),
-        None => ("", Err(t!("rune.arc.loading"))),
-    };
+    let profile = cache.snapshot().map_or("", |snapshot| snapshot.profile.as_str());
+    let quota = matched(s, &selected.provider, &selected.id);
     let profile_label = match opencode_i18n::locale().id() {
         "en" | "fr" => t!("rune.arc.profile"),
         _ => t!("settings.providers.tag.account"),
@@ -467,19 +503,20 @@ pub(in crate::shell::view) fn footer(s: &App, p: &Pal) -> El {
             format!(
                 "{} · {name} · {title} · {} · {}",
                 info.provider,
-                period(info.limit),
+                period(&info.limit),
                 percent(info.limit.used)
             )
         }
         Err(reason) => format!("{name} · {reason}"),
     };
     let quota_status = |reason: &'static str| {
-        if matches!(cache, Cache::Ready(_)) {
+        if reason == t!("rune.arc.missing") {
             return icon(&ic::CIRCLE_BAN_SIGN, 21.0)
                 .color(p.icon_muted)
                 .label(reason);
         }
-        text(reason).truncate_fade().font(UI_SMALL).color(p.muted)
+        // The very first reading fills the same ring in.
+        ring(p, 0.0)
     };
     let mut trigger = button(p, "arc-quota", &summary)
         .h(32.0)

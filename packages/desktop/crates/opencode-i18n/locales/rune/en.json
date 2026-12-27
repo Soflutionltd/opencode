@@ -38,7 +38,6 @@
   "rune.arc.quota": "Quota used",
   "rune.arc.current": "Current session",
   "rune.arc.week": "Weekly",
-  "rune.arc.loading": "Checking usage",
   "rune.arc.unknown": "Quota unavailable",
   "rune.arc.missing": "No matching subscription",
   "rune.arc.limits": "Plan usage limits",

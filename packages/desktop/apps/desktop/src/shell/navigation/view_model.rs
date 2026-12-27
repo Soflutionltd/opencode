@@ -408,7 +408,7 @@ pub fn project(input: &ViewInput, settings: &NavigationSettings, prev: Option<&L
                 }
             }
             // ArcCode keeps unfiled chats independent of project order, drag and collapse.
-            let recent = if crate::view::arc::enabled() { buckets.remove(&None) } else { None };
+            let recent = crate::view::arc::enabled().then(|| buckets.remove(&None).map_or_else(Vec::new, |bucket| bucket.list));
             let mut ordered: Vec<(String, ProjectBucket)> = buckets
                 .into_iter()
                 .map(|(key, bucket)| {
@@ -438,12 +438,12 @@ pub fn project(input: &ViewInput, settings: &NavigationSettings, prev: Option<&L
                 let heading = SectionHeading::Project { server: b.server, project_id: b.project_id, name: b.name, shelf: b.shelf };
                 specs.push(Spec::sessions(id, SectionKind::Group, Some(heading), build_entries(b.list, &cmp_recent)));
             }
-            if let Some(bucket) = recent {
+            if let Some(list) = recent {
                 specs.push(Spec::sessions(
                     "arc-recent",
                     SectionKind::Main,
                     Some(SectionHeading::Recent),
-                    build_entries(bucket.list, &cmp_recent),
+                    build_entries(list, &cmp_recent),
                 ));
             }
         }
@@ -507,7 +507,9 @@ pub fn project(input: &ViewInput, settings: &NavigationSettings, prev: Option<&L
             let empty = item.entries.is_empty();
             let named = matches!(&item.heading, Some(SectionHeading::Project { project_id: Some(id), .. })
                 if input.groups.iter().any(|group| &group.id == id));
-            if empty && !named && !matches!(item.heading, Some(SectionHeading::Project { shelf: Some(_), .. })) {
+            // Recent keeps its place, and its divider, with nothing in it.
+            let stays = matches!(item.heading, Some(SectionHeading::Recent | SectionHeading::Project { shelf: Some(_), .. }));
+            if empty && !named && !stays {
                 return None;
             }
             let mut sec = finish(item, input, &requests, &status_of, &make_session_row);

@@ -1,5 +1,6 @@
 //! Only the local CLI's usage output crosses this boundary. Never ask for paid credits or credentials.
 use opencode_kit::model;
+use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::time::{Duration, Instant};
 
@@ -21,20 +22,65 @@ pub(super) struct Snapshot {
     pub target: Option<Target>,
     pub usage: Option<Usage>,
 }
+#[derive(Clone, Serialize, Deserialize)]
 pub(super) struct Usage {
     pub plan: Option<String>,
     pub windows: Vec<Window>,
     pub free_reset: Option<FreeReset>,
 }
 /// A limit reset the provider granted and the account has not used yet.
+#[derive(Clone, Serialize, Deserialize)]
 pub(super) struct FreeReset {
     pub expires: Option<u64>,
 }
+#[derive(Clone, Serialize, Deserialize)]
 pub(super) struct Window {
     pub weekly: bool,
     pub used: f32,
     pub reset: Option<u64>,
     pub scope: Option<String>,
+}
+/// An account's last limits. They stay on screen until the next reading, across restarts too.
+#[derive(Clone, Serialize, Deserialize)]
+pub(super) struct Kept {
+    pub account: String,
+    /// When they were read, in seconds.
+    pub at: u64,
+    pub usage: Usage,
+}
+impl Snapshot {
+    pub(super) fn kept(&self) -> Option<(&'static str, Kept)> {
+        let account = &self.target.as_ref()?.account;
+        let kept = Kept {
+            account: account.id().to_owned(),
+            at: u64::try_from(crate::wall_ms() / 1000).ok()?,
+            usage: self.usage.clone()?,
+        };
+        Some((account.family(), kept))
+    }
+}
+impl Account {
+    pub(super) fn id(&self) -> &str {
+        match self {
+            Account::ChatGpt(id) | Account::Claude { id, .. } => id,
+        }
+    }
+    pub(super) fn family(&self) -> &'static str {
+        match self {
+            Account::ChatGpt(_) => "chatgpt",
+            Account::Claude { .. } => "claude",
+        }
+    }
+}
+fn file(family: &str) -> Option<std::path::PathBuf> {
+    Some(super::super::access::folder().ok()?.join(format!("usage-{family}.json")))
+}
+pub(super) fn kept(family: &str) -> Option<Kept> {
+    serde_json::from_slice(&std::fs::read(file(family)?).ok()?).ok()
+}
+pub(super) fn keep(family: &str, kept: &Kept) -> std::io::Result<()> {
+    let path = file(family).ok_or(std::io::ErrorKind::NotFound)?;
+    super::super::access::store(&path, &serde_json::to_vec(kept)?)
 }
 const MAX_AGE: Duration = Duration::from_secs(360);
 

@@ -134,9 +134,15 @@ fn trigger_label<'a>(pk: &'a Pickers, sel: &'a ModelRef) -> TriggerLabel<'a> {
         Some((speed, bolts_of(speed, &pk.speeds_for(&model.key))))
     });
     let full = full_provider(pk, sel);
+    let provider = full.and_then(|name| visible_provider(pk, sel, name));
+    // Claude's maker comes first, so the model goes without repeating it: Anthropic / Opus 5.6.
+    let claude = matches!(sel.provider.as_str(), "claude-agent" | "anthropic");
+    if claude && let Some(short) = name.strip_prefix("Claude ") {
+        name = short.to_owned();
+    }
     TriggerLabel {
         name,
-        provider: full.and_then(|name| visible_provider(pk, sel, name)),
+        provider: provider.map(|name| if claude { "Anthropic" } else { name }),
         full,
         go: crate::go_badge::is_go(&sel.provider),
         effort: (item.is_some() && !variant.is_empty()).then(|| effort_label(variant)),
@@ -184,7 +190,7 @@ fn trigger_inner(p: &Pal, label: TriggerLabel<'_>, chevron: bool, open: bool, dr
     words = words.child(name_el);
     if let Some(label) = effort {
         crate::view::push_label_part(&mut current, &label);
-        words = words.child(
+        words = words.child(crate::chrome::slash(p, 0.0)).child(
             text(label).key("preset-variant").font(BUTTON).color(effort_ink(p)).shrink_by(1000.0).truncate_fade(),
         );
     }
@@ -222,7 +228,7 @@ pub fn trigger_label_w<S: PickerHost>(s: &S, measure: impl Fn(&str) -> f32) -> [
 fn trigger_width(label: TriggerLabel<'_>, measure: &dyn Fn(&str) -> f32) -> [f32; 2] {
     let mut w = crate::view::model_words_w(label.provider, &label.name, measure);
     if let Some(effort) = &label.effort {
-        w += 6.0 + measure(effort);
+        w += 12.0 + measure("/") + measure(effort);
     }
     if let Some((_, bolts)) = label.speed {
         w += 6.0 + SPEED_SIZE;

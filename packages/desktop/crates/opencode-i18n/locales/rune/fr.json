@@ -38,7 +38,6 @@
   "rune.arc.quota": "Quota utilisé",
   "rune.arc.current": "Session en cours",
   "rune.arc.week": "Hebdomadaire",
-  "rune.arc.loading": "Lecture du quota",
   "rune.arc.unknown": "Quota indisponible",
   "rune.arc.missing": "Abonnement non reconnu",
   "rune.arc.limits": "Limites d’utilisation du forfait",
