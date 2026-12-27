@@ -2,6 +2,10 @@
 
 Release notes for OpenCode V2, newest first.
 
+## Soflution Desktop 0.0.122 (2026-12-27)
+
+- Show your own answer as the last numbered choice of a question card, so it reads apart from the chat field
+
 ## Soflution Desktop 0.0.121 (2026-12-27)
 
 - Keep Recent and its divider in the sidebar, name the model in three parts, and always show the last plan limits, across restarts too

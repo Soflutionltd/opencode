@@ -1,6 +1,7 @@
 //! Composer-integrated question dock (`session-question-dock-classic.tsx` with `composer=true`,
 //! `question-answer-composer.css`, `opencode#66825`): preset answers in a raised card above,
-//! and a composer-styled custom answer field with the single Next/Send button 8 pt below.
+//! and the custom answer as the last numbered row of the same card. Desktop draws it as a second
+//! composer below, which reads as the chat's own field.
 
 mod inner;
 
@@ -16,16 +17,26 @@ use crate::palette::Pal;
 use crate::style::readable;
 use inner::{
     OptionKeyAction, OptionsListParams, advance_button_face, body_card_layout, build_details,
-    build_options_list, classify_option_key, composer_footer_frame, custom_mark_face,
-    input_wrap_el, prompt_has_markdown,
+    advance_footer, build_options_list, classify_option_key, custom_mark_face, custom_row,
+    prompt_has_markdown,
 };
 
 /// Composer custom-answer input (`question-answer-composer.css:164`).
 const COMPOSER_INPUT: TextStyle = TextStyle::new(13.0, 440.0).lh(20.0);
 const FOOTER_H: f32 = 52.0;
 
-fn answer_label() -> &'static str {
-    opencode_i18n::t!("ui.question.custom.placeholder")
+/// Whether the custom answer's row shows its button: before a pick or a text, a click or Enter
+/// on an option already goes on, and the row shows its number.
+fn shows_advance(options: usize, multi: bool, editing: bool, answered: bool) -> bool {
+    options == 0 || multi || editing || answered
+}
+
+fn answer_label(options: usize) -> &'static str {
+    if options == 0 {
+        opencode_i18n::t!("ui.question.custom.placeholder")
+    } else {
+        opencode_i18n::t!("ui.question.custom.answerPlaceholder")
+    }
 }
 
 #[inline(never)]
@@ -51,7 +62,7 @@ struct HeaderArgs<'a> {
 }
 
 struct BodyCardArgs {
-    header: El, options: Option<El>, pad: [f32; 4], gap: f32, max_h: Option<f32>,
+    header: El, options: Option<El>, custom: Option<El>, pad: [f32; 4], gap: f32, max_h: Option<f32>,
 }
 
 struct CustomInputArgs<'a> {
@@ -123,7 +134,7 @@ mod face_ops {
         asking_for, build_custom_input, busy, composer_fold, custom_mark_key_ops,
         custom_mark_press_ops, custom_on_change_ops, dock_fade, editing, footer_press_ops,
         hover_option, key_for_ops, max_dock_h, next, options_scroll, place, press_option, problem,
-        typed_key_with, wrap_body_card,
+        row_count, typed_key_with, wrap_body_card,
     };
     use crate::palette::Pal;
 
@@ -194,14 +205,14 @@ mod face_ops {
             options_scroll(self, form_id, tab, outer, answers)
         }
         fn wrap_body_card(&self, p: &Pal, a: BodyCardArgs) -> El {
-            wrap_body_card(self, p, a.header, a.options, None, a.pad, a.gap, a.max_h)
+            wrap_body_card(self, p, a.header, a.options, a.custom, a.pad, a.gap, a.max_h)
         }
         fn build_custom_input(&self, p: &Pal, a: CustomInputArgs<'_>) -> El {
             build_custom_input::<S>(
                 self, p, a.f, a.bound, a.tab, a.live,
                 CustomInputSpec {
                     font: COMPOSER_INPUT,
-                    label: answer_label(),
+                    label: answer_label(row_count(&a.f.fields[a.tab])),
                     ink: if a.unchosen { p.faint } else { p.text },
                     placeholder_ink: p.faint,
                     on_focus: activate_kept_draft::<S>,
@@ -277,36 +288,44 @@ fn face_inner(s: &dyn face_ops::FaceOps, p: &Pal, f: &Form, bound: std::rc::Rc<B
 
     let allow_custom = has_custom(field);
     let (body_pad, body_gap, body_max) = body_card_layout(minimized, allow_custom, first_has_desc, max);
-    let body = s.wrap_body_card(p, BodyCardArgs { header, options, pad: body_pad, gap: body_gap, max_h: body_max });
+    let card = |header, options, custom| {
+        s.wrap_body_card(p, BodyCardArgs { header, options, custom, pad: body_pad, gap: body_gap, max_h: body_max })
+    };
     if minimized {
-        return vec![body];
+        return vec![card(header, options, None)];
     }
 
     let on = s.dock().custom_on(&k);
     let empty_edit = TextEdit::new("");
     let shown_edit = s.dock().typed.get(&k).unwrap_or(&empty_edit);
     let has_text = !shown_edit.text.trim().is_empty();
-    let (unchosen, custom_chosen, mark_shown) = (!on && has_text, on && has_text, shown_edit.focused || has_text);
+    let (unchosen, custom_chosen) = (!on && has_text, on && has_text);
     let input = s.build_custom_input(p, CustomInputArgs { f, bound: &bound, tab, live, unchosen });
     let show_custom_mark = multi && n > 0;
     let custom_mark = show_custom_mark.then(|| {
-        let btn = custom_mark_face(p, custom_chosen, mark_shown, reduced);
-        if live && mark_shown && has_text {
+        let btn = custom_mark_face(p, custom_chosen, reduced);
+        if live && has_text {
             s.attach_custom_mark(btn, &bound)
         } else {
             btn.disabled(true).focusable(false)
         }
     });
-    let input_wrap = input_wrap_el(input, show_custom_mark, mark_shown, reduced);
     let advance_btn = advance_button_face(p, f.last(tab), live);
     let advance_btn = if live { s.attach_advance(advance_btn, &bound) } else { advance_btn };
-    let mut footer = composer_footer_frame(p, s.dock_fade(), allow_custom, custom_mark, input_wrap, advance_btn);
-    if live && allow_custom {
+    if !allow_custom {
+        return vec![card(header, options, None), advance_footer(s.dock_fade(), advance_btn)];
+    }
+    let picked = s.dock().picks.get(&k).is_some_and(|picks| !picks.is_empty());
+    let number = (n > 0 && n < 9 && !shown_edit.focused && !has_text)
+        .then(|| super::shared::shortcut(p, n + 1, false, reduced));
+    let advance_btn = shows_advance(n, multi, shown_edit.focused, has_text || picked).then_some(advance_btn);
+    let mut footer = custom_row(p, s.dock_fade(), shown_edit.focused, custom_mark, input, number, advance_btn);
+    if live {
         // Keep the clickable padding wrapper a non-focusable group so it does not become an
         // opaque unnamed button swallowing `q-input` and `q-next` in screen-reader browse mode.
         footer = s.attach_footer_press(footer, &bound).role("group").focusable(false);
     }
-    vec![body, footer]
+    vec![card(header, options, Some(footer))]
 }
 
 /// Composer question dock keys (`listKeys` + `nav`, `packages/app/src/session/requests/session-question-dock-classic.tsx:346-465,524-530`, `opencode#67989`, `opencode#68047`).

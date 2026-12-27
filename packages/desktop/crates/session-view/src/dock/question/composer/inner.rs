@@ -1,7 +1,7 @@
 //! Non-generic chrome, option-list layout, and keyboard classification helpers outlined from
 //! [`super`].
 
-use rune::{Anim, Color, Curve, Easing, El, Key, KeyEvent, Spring, col, row, text};
+use rune::{Color, El, Key, KeyEvent, Spring, col, row, text};
 
 use super::super::shared::{
     OptionContent, QUESTION, attach_option_content, details_scroll, prompt_text,
@@ -10,7 +10,7 @@ use super::super::{Enter, Problem, digit_option, enter, focus_in_options, submit
 use super::FOOTER_H;
 use crate::dock::{Variant, button, flat};
 use crate::focus::FocusExt;
-use crate::palette::{Elevate as _, Pal};
+use crate::palette::Pal;
 
 #[inline(never)]
 pub(super) fn prompt_has_markdown(minimized: bool, text_of: &str) -> bool {
@@ -123,12 +123,8 @@ pub(super) fn body_card_layout(
     first_has_desc: bool,
     max: Option<f32>,
 ) -> ([f32; 4], f32, Option<f32>) {
-    let footer_h = if !minimized && allow_custom {
-        rune::memo::layout_with("question-footer", |r| (r[3].round() + 8.0).max(FOOTER_H))
-            .unwrap_or(FOOTER_H)
-    } else {
-        FOOTER_H
-    };
+    // The custom answer is part of the card; the button alone sits below it.
+    let footer_h = if allow_custom { 0.0 } else { FOOTER_H };
     let pad = [
         if minimized { 12.0 } else { 10.0 },
         12.0,
@@ -167,34 +163,16 @@ pub(super) fn problem_alert(p: &Pal, err: Problem) -> El {
         .wrap()
 }
 
-fn mark_ease(reduced: bool) -> Anim {
-    if reduced {
-        crate::style::INSTANT
-    } else {
-        Anim::new(Curve::tween(0.18, Easing::cubic(0.2, 0.0, 0.0, 1.0)))
-    }
-}
-
 #[inline(never)]
-pub(super) fn custom_mark_face(
-    p: &Pal,
-    custom_chosen: bool,
-    mark_shown: bool,
-    reduced: bool,
-) -> El {
-    let ease = mark_ease(reduced);
-    let btn = row()
+pub(super) fn custom_mark_face(p: &Pal, custom_chosen: bool, reduced: bool) -> El {
+    row()
         .key("question-custom-mark")
         .role("checkbox")
         .checked(custom_chosen)
         .label_static(opencode_i18n::t!("rune.browser.prompt.value"))
-        .ml(if mark_shown { 8.0 } else { 0.0 })
-        .size(if mark_shown { 16.0 } else { 0.0 }, 28.0)
-        .opacity(if mark_shown { 1.0 } else { 0.0 })
+        .size(16.0, 28.0)
         .center()
         .self_start()
-        .frame_motion(ease)
-        .opacity_motion(ease)
         .focus_default(p)
         .preserve_focus_on_press(true)
         .child(super::super::shared::mark(
@@ -202,29 +180,7 @@ pub(super) fn custom_mark_face(
             custom_chosen,
             reduced,
             Some(p.layer1),
-        ));
-    if mark_shown { btn } else { btn.clip_soft(0.0) }
-}
-
-#[inline(never)]
-pub(super) fn input_wrap_el(input: El, has_custom_mark: bool, mark_shown: bool, reduced: bool) -> El {
-    let input_pl = if !has_custom_mark {
-        8.0
-    } else if mark_shown {
-        6.0
-    } else {
-        4.0
-    };
-    col()
-        .key("q-field")
-        .grow(1.0)
-        .shrink()
-        .min_w(0.0)
-        .min_h(28.0)
-        .pl(input_pl)
-        .py(4.0)
-        .frame_motion(mark_ease(reduced))
-        .child(input)
+        ))
 }
 
 #[inline(never)]
@@ -255,35 +211,54 @@ pub(super) fn advance_button_face(p: &Pal, last: bool, live: bool) -> El {
     }
 }
 
-#[inline(never)]
-pub(super) fn composer_footer_frame(
-    p: &Pal,
-    fade: rune::Transition,
-    allow_custom: bool,
-    custom_mark: Option<El>,
-    input_wrap: El,
-    advance_btn: El,
-) -> El {
-    let actions_el = row().key("q-actions").child(advance_btn);
-    let base_footer = row()
+/// The button alone, for a question that takes only its options.
+pub(super) fn advance_footer(fade: rune::Transition, advance_btn: El) -> El {
+    row()
         .key("question-footer")
         .w_full()
         .mt(8.0)
-        .transition(fade);
-    if allow_custom {
-        base_footer
-            .padding(8.0)
-            .gap(4.0)
-            .items_end()
-            .radius(crate::composer::RADIUS)
-            .fill(if p.dark { p.layer1 } else { p.bg_base })
-            .elevate(p.raised)
-            .children(custom_mark)
-            .child(input_wrap)
-            .child(actions_el)
-    } else {
-        base_footer.justify_end().child(actions_el)
-    }
+        .transition(fade)
+        .justify_end()
+        .child(row().key("q-actions").child(advance_btn))
+}
+
+/// The custom answer, laid out as one more option.
+#[inline(never)]
+pub(super) fn custom_row(
+    p: &Pal,
+    fade: rune::Transition,
+    editing: bool,
+    custom_mark: Option<El>,
+    input: El,
+    number: Option<El>,
+    advance_btn: Option<El>,
+) -> El {
+    let field = col()
+        .key("q-field")
+        .grow(1.0)
+        .shrink()
+        .min_w(0.0)
+        .min_h(28.0)
+        .py(4.0)
+        .child(input);
+    row()
+        .key("question-footer")
+        .ml(-10.0)
+        .mr(-6.0)
+        .min_h(34.0)
+        .px(10.0)
+        .py(3.0)
+        .gap(10.0)
+        .items_end()
+        .radius(6.0)
+        .fill(if editing { p.layer1 } else { Color::TRANSPARENT })
+        .hover(p.layer1)
+        .motion(Spring::NONE)
+        .transition(fade)
+        .children(custom_mark)
+        .child(field)
+        .children(number)
+        .children(advance_btn.map(|btn| row().key("q-actions").child(btn)))
 }
 
 #[inline(never)]
