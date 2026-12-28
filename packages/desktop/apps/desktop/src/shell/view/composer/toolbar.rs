@@ -276,12 +276,13 @@ fn items_inner(
 ) -> Vec<El> {
     let m = meta.measured(s);
     let model = &meta.selected.model;
-    let has_mic = crate::dictation::toolbar(s, p).is_some() || (arc::enabled() && !s.narrow());
+    let calling = arc::calling(s);
+    let has_mic = calling != arc::Calling::On && (crate::dictation::toolbar(s, p).is_some() || (arc::enabled() && !s.narrow()));
     let dictating = crate::dictation::is_active(s) || crate::dictation::has_error(s);
     let shell_w = shell_exit_w(s);
     let access = approval_layout(s, scope);
     let fold_with = |effort_w: Option<f32>| {
-        folds(scope, access, shell_w, m.agent_w, m.model_w, m.badge_w, effort_w, has_mic, dictating)
+        folds(scope, access, shell_w, m.agent_w, m.model_w, m.badge_w + call_w(calling), effort_w, has_mic, dictating)
     };
     let fold = fold_with(m.effort_w.filter(|_| !m.default_effort));
     let effort_shows =
@@ -358,20 +359,29 @@ fn trailing_inner(s: &App, p: &Pal, scope: &str, meta: &ToolbarModelMeta) -> Vec
     if shell {
         out.push(crate::add_menu::exit_shell_button(p, s.layout.narrow.sm()).mr(12.0));
     }
-    if let Some(m) = mic {
+    let calling = arc::calling(s);
+    if let Some(m) = mic.filter(|_| calling != arc::Calling::On) {
         let show_mic = dictating || (!shell && fold_for_mic(s, scope, dictating, meta).mic);
         if show_mic {
-            out.push(m.mr(MIC_GAP));
+            // The two ways to speak sit together.
+            let call = (calling == arc::Calling::Offered && !dictating).then(|| arc::call::button(p));
+            out.push(m.mr(if call.is_some() { 2.0 } else { MIC_GAP }));
+            out.extend(call.map(|own| own.mr(MIC_GAP)));
         }
     }
     out
+}
+
+/// The room a call's button takes beside the microphone.
+fn call_w(calling: arc::Calling) -> f32 {
+    if calling == arc::Calling::Offered { 30.0 } else { 0.0 }
 }
 
 fn fold_for_mic(s: &App, scope: &str, dictating: bool, meta: &ToolbarModelMeta) -> narrow::Toolbar {
     let m = meta.measured(s);
     let shell_w = shell_exit_w(s);
     let eff = m.effort_w.filter(|_| !m.default_effort);
-    folds(scope, approval_layout(s, scope), shell_w, m.agent_w, m.model_w, m.badge_w, eff, true, dictating)
+    folds(scope, approval_layout(s, scope), shell_w, m.agent_w, m.model_w, m.badge_w + call_w(arc::calling(s)), eff, true, dictating)
 }
 
 // The review pane can narrow the composer without changing the window or dock width.

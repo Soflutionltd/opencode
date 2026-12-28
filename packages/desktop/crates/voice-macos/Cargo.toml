@@ -1,0 +1,21 @@
+[package]
+name = "voice-macos"
+version = "0.0.1"
+description = "A spoken conversation on a Mac: hears the user and speaks, without leaving the computer"
+edition.workspace = true
+license.workspace = true
+publish = false
+
+[target.'cfg(target_os = "macos")'.dependencies]
+block2 = "0.6.2"
+objc2 = { version = "0.6.3", features = ["exception"] }
+objc2-avf-audio = "0.3.2"
+objc2-foundation = "0.3.2"
+sonora = "0.3.0"
+
+[build-dependencies]
+serde_json.workspace = true
+
+[lints.rust]
+unsafe_op_in_unsafe_fn = "deny"
+unused_must_use = "deny"

@@ -15,6 +15,8 @@ mod repo;
 mod scan;
 mod serve;
 mod symbols;
+#[cfg(all(test, target_os = "macos"))]
+mod voice_words;
 mod web;
 
 use std::{path::PathBuf, process::ExitCode};

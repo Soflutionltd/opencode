@@ -184,6 +184,10 @@ pub(crate) fn draft_page(s: &App, p: &Pal, panel_sz: (f32, f32)) -> El {
         {
             let composer = crate::egg::view::composer_part(s, primary);
             let composer = if egg { composer.paint_order(1) } else { composer };
+            let composer = match super::arc::call_tray(s, p) {
+                Some(call) => col().key("draft-call").w_full().items_center().child(call).child(composer),
+                None => composer,
+            };
             let tray = crate::egg::view::composer_part(s, location);
             let wrap = col()
                 .key("draft-composer")

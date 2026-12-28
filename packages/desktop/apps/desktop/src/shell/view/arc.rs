@@ -13,6 +13,8 @@ pub(crate) mod chat;
 pub(crate) mod access;
 pub(crate) mod resume;
 pub(crate) mod compare;
+#[cfg_attr(not(target_os = "macos"), path = "arc/no_call.rs")]
+pub(crate) mod call;
 pub(crate) mod guide;
 pub(crate) mod todo;
 #[cfg(target_os = "macos")]
@@ -26,6 +28,32 @@ pub(crate) mod system;
 /// The composer's hint under a question.
 pub(super) fn instead() -> &'static str {
     tr("Or write something else…", "Ou écrivez autre chose…")
+}
+
+/// The composer's hint during a voice call.
+pub(super) fn spoken(s: &App) -> Option<&'static str> {
+    call::on(s).then(call::placeholder)
+}
+
+/// What the composer's toolbar shows for a voice call, in place of the microphone while one lasts.
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
+pub(super) enum Calling {
+    No,
+    Offered,
+    On,
+}
+
+pub(super) fn calling(s: &App) -> Calling {
+    match () {
+        _ if call::on(s) => Calling::On,
+        _ if call::offered(s) => Calling::Offered,
+        _ => Calling::No,
+    }
+}
+
+/// Over the composer during a voice call.
+pub(super) fn call_tray(s: &App, p: &Pal) -> Option<El> {
+    call::on(s).then(|| call::tray(s, p)).flatten()
 }
 
 fn tr(en: &'static str, fr: &'static str) -> &'static str {
@@ -86,6 +114,8 @@ pub(crate) fn initialize(s: &mut App) {
     if !enabled() {
         return;
     }
+    #[cfg(target_os = "macos")]
+    call::recover(s);
     *s.sidebar_w = (*s.sidebar_w).max(MIN_WIDTH);
     // Once: a message sent while the agent works waits in the queue tray, and the sidebar lists
     // conversations by project. A later choice stays. `follow-up.v1` and `navigation.v4` were set

@@ -79,6 +79,7 @@ members = [
     "crates/update-delta",
     "crates/ureq-web",
     "crates/win-install",
+    "crates/voice-macos",
     "crates/window-capture-macos",
     "tools/dev",
 ]

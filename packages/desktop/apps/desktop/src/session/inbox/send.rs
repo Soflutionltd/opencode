@@ -651,9 +651,15 @@ impl App {
     /// `SubmitMode::Default` when false (browser, file, review comments — Enter's delivery).
     pub(crate) fn send_comment(&mut self, key: u64, alternate: bool, launch_from: Option<&str>, tx: &mut Tx) -> Option<Option<String>> {
         let quote = self.kernel.slots.get(&crate::quote::QUOTE).items.iter().find(|q| q.key == key)?.clone();
+        let mode = if alternate { SubmitMode::Alternate } else { SubmitMode::Default };
+        self.send_apart(Some(quote), "", mode, launch_from, tx)
+    }
+
+    /// Sends one quote, or words that were not typed, while what the composer holds steps aside.
+    pub(crate) fn send_apart(&mut self, quote: Option<opencode_feature_annotations::Pending>, words: &str, mode: SubmitMode, launch_from: Option<&str>, tx: &mut Tx) -> Option<Option<String>> {
+        let key = quote.as_ref().map(|q| q.key);
         let before = self.newest_send(None);
-        // What the composer holds steps aside while the comment goes on its own.
-        let composer = std::mem::replace(&mut *self.composer, TextEdit::new(""));
+        let composer = std::mem::replace(&mut *self.composer, TextEdit::new(words));
         let saved_lc = self.active_session_id().map(str::to_owned).and_then(|sid| {
             let server = self.comment_server_for_session(&sid);
             let list = self
@@ -666,13 +672,12 @@ impl App {
             Some((server, sid, list))
         });
         let q = self.kernel.slots.get_mut(&crate::quote::QUOTE);
-        let others: Vec<_> = q.items.iter().filter(|q| q.key != key).cloned().collect();
-        q.items = vec![quote.clone()];
+        let others: Vec<_> = q.items.iter().filter(|q| Some(q.key) != key).cloned().collect();
+        q.items = quote.iter().cloned().collect();
         let comment = std::mem::take(&mut q.comment);
         let files = std::mem::take(&mut self.composer_ext.attach.files);
         let paths = std::mem::take(&mut self.composer_ext.attach.paths);
         let context = std::mem::take(&mut self.composer_ext.attach.context);
-        let mode = if alternate { SubmitMode::Alternate } else { SubmitMode::Default };
         self.send_prompt(mode, PromptOrigin::Comment(launch_from), tx);
         if let Some((server, sid, list)) = saved_lc
             && let Some(session) = self
@@ -684,12 +689,14 @@ impl App {
             session.replace_list(list);
         }
         let q = self.kernel.slots.get_mut(&crate::quote::QUOTE);
-        let went = q.items.is_empty();
+        let went = q.items.is_empty() && self.composer.text.is_empty();
         q.comment = comment;
         q.items = others;
-        // In its place, until its send settles.
-        let at = q.items.iter().position(|q| q.key > key).unwrap_or(q.items.len());
-        q.items.insert(at, quote);
+        if let Some(quote) = quote {
+            // In its place, until its send settles.
+            let at = q.items.iter().position(|q| q.key > quote.key).unwrap_or(q.items.len());
+            q.items.insert(at, quote);
+        }
         *self.composer = composer;
         self.composer_ext.attach.files = files;
         self.composer_ext.attach.paths = paths;

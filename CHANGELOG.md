@@ -2,6 +2,10 @@
 
 Release notes for OpenCode V2, newest first.
 
+## Soflution Desktop 0.0.155 (2026-12-28)
+
+- - Voice calls: a button beside the microphone starts a spoken conversation on a Mac with macOS 26 or later. What you say is written in the conversation, and the answer is read aloud by the voice of the Mac. Talking over the answer stops it. Code, tables and addresses are not read, and nothing is approved by voice. Speech is recognised on the Mac.
+
 ## Soflution Desktop 0.0.154 (2026-12-28)
 
 - To do: a new page in the sidebar gathers, for every project, what waits for you. First the agents that need an answer, where a short command can be allowed once or denied on the spot, then the finished replies you have not read, with how each starts. Click one to open it, or mark it as read. The count shows beside the entry.
