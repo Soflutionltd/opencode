@@ -70,6 +70,23 @@ pub fn pending_trigger_label(trigger: &AutomationTrigger) -> String {
     label
 }
 
+/// An interval written by the agent, as "Chaque minute" or "Tous les 2 jours".
+fn french(every: &str) -> Option<String> {
+    let (count, unit) = every.trim().split_once(' ')?;
+    let (unit, all) = match unit.trim_end_matches('s') {
+        "second" => ("seconde", "Toutes"),
+        "minute" => ("minute", "Toutes"),
+        "hour" => ("heure", "Toutes"),
+        "day" => ("jour", "Tous"),
+        "week" => ("semaine", "Toutes"),
+        _ => return None,
+    };
+    match count.parse::<u32>().ok()? {
+        1 => Some(format!("Chaque {unit}")),
+        count => Some(format!("{all} les {count} {unit}s")),
+    }
+}
+
 fn format_trigger(trigger: &AutomationTrigger, row: Option<&AutomationInfo>) -> String {
     match trigger {
         AutomationTrigger::At { at, tz } => {
@@ -83,6 +100,11 @@ fn format_trigger(trigger: &AutomationTrigger, row: Option<&AutomationInfo>) -> 
             t!("automations.trigger.at", date = date)
         }
         AutomationTrigger::Every { every, .. } => {
+            if opencode_i18n::locale().id() == "fr"
+                && let Some(label) = french(every)
+            {
+                return label;
+            }
             let interval = every.strip_prefix("1 ").unwrap_or(every.as_str());
             t!("automations.trigger.every", interval = interval)
         }
