@@ -11,6 +11,7 @@ use super::{
     invalid,
     loopback::{self, Outcome},
     mcp::oauth::{self, Target},
+    openrouter,
     policies::{Action, BLOCKED},
     remote::{Remote, Traits},
     studio::Maker,
@@ -60,6 +61,9 @@ pub struct Accounts {
     /// The same for the ones of Azure and of Copilot.
     pub azure: tokio::sync::Notify,
     pub copilot: tokio::sync::Notify,
+    pub openrouter: tokio::sync::Notify,
+    /// Whether each account of OpenRouter only has the free models.
+    tiers: Mutex<BTreeMap<String, bool>>,
 }
 
 type Offers = BTreeMap<String, Vec<String>>;
@@ -127,6 +131,11 @@ impl Accounts {
 
     pub fn issuer(&self) -> Issuer {
         self.issuer.clone()
+    }
+
+    /// Keeps whether an account of OpenRouter only has the free models, and gives what was known.
+    pub fn tier(&self, account: &str, free: bool) -> Option<bool> {
+        lock(&self.tiers).insert(account.into(), free)
     }
 
     pub fn spawn(&self, task: impl Future<Output = ()> + Send + 'static) -> AbortHandle {
@@ -366,6 +375,7 @@ fn describe(host: &Host, integration: &str, kind: &Kind, saved: &[Credential]) -
         }
         Some(server) => vec![json!({"type":"oauth","id":integration,"label":server.name})],
         None if integration == copilot::ID => vec![copilot::method()],
+        None if integration == openrouter::ID => vec![openrouter::method(), json!({"type":"key"})],
         None => match cloud::find(integration) {
             Some(own) => own.methods(&host.settings(integration)),
             None => vec![json!({"type":"key"})],
@@ -466,6 +476,9 @@ impl Host {
         }
         if integration == copilot::ID {
             self.accounts.copilot.notify_one();
+        }
+        if integration == openrouter::ID {
+            self.accounts.openrouter.notify_one();
         }
         let body = json!({"integrationID":integration,"credentialID":next});
         self.feed.send("credential.switched", &body);
@@ -661,6 +674,13 @@ pub async fn sign_in(
             let started = copilot::SignIn::start(host.accounts.issuer(), &input.answer).await;
             (started.map(Started::Copilot), None)
         }
+        Kind::Provider { .. } if integration == openrouter::ID => {
+            if input.method != openrouter::METHOD {
+                return Err(unknown());
+            }
+            let started = openrouter::SignIn::start(host.accounts.issuer()).await;
+            (started.map(Started::OpenRouter), None)
+        }
         Kind::Provider { chatgpt } => {
             let method = Method::find(&input.method).filter(|_| chatgpt);
             let started = openai(&host, &integration, method.ok_or_else(unknown)?).await?;
@@ -706,6 +726,7 @@ enum Started {
     ChatGpt(SignIn),
     Copilot(copilot::SignIn),
     Mcp(Box<oauth::SignIn>),
+    OpenRouter(openrouter::SignIn),
 }
 
 impl Started {
@@ -718,6 +739,11 @@ impl Started {
                 own.callback.clone(),
             ),
             Self::Copilot(own) => (own.url.clone(), own.instructions.clone(), None),
+            Self::OpenRouter(own) => (
+                own.url.clone(),
+                own.instructions.clone(),
+                Some(own.callback()),
+            ),
             Self::Mcp(own) => (
                 own.url.clone(),
                 own.instructions.clone(),
@@ -731,6 +757,7 @@ impl Started {
             Self::ChatGpt(own) => own.run(limit, save).await,
             Self::Copilot(own) => own.run(limit, save).await,
             Self::Mcp(own) => own.run(limit, save).await,
+            Self::OpenRouter(own) => own.run(limit, save).await,
         }
     }
 }
@@ -1327,6 +1354,8 @@ struct Opened {
     connected: BTreeSet<String>,
     /// The kind of ChatGPT account, and what it says it opens when that is known.
     plan: Option<(Method, Option<Arc<Offers>>)>,
+    /// Whether the account of OpenRouter only has the free models.
+    limited: bool,
     /// The accounts that say where models are.
     clouds: BTreeMap<String, Value>,
 }
@@ -1366,8 +1395,13 @@ impl Opened {
             let offers = lock(&host.accounts.offers).get(&item.id).cloned();
             Some((Method::of(&item.value)?, offers))
         });
+        let limited = active(openrouter::ID).is_some_and(|item| {
+            let known = lock(&host.accounts.tiers).get(&item.id).copied();
+            known.unwrap_or_else(|| openrouter::told(&item.value))
+        });
         Ok(Self {
             connected,
+            limited,
             plan,
             clouds,
         })
@@ -1420,6 +1454,12 @@ pub async fn ready(host: &Host) -> Result<Vec<Arc<Endpoint>>, Failure> {
             || account != Some("openai")
             || remote.is_none_or(|own| opened.covers(&listed, &entry.id, own.name(entry)));
         let open = remote.is_some_and(|remote| remote.open);
+        // Without credit the others are refused.
+        let given = !(opened.limited && account == Some(openrouter::ID))
+            || entry
+                .catalog
+                .as_ref()
+                .is_some_and(|own| own.free && own.tools);
         // A model is only shown when its whole address is known.
         let reached = remote.is_none_or(|own| {
             let (api, base) = own.reach();
@@ -1429,7 +1469,7 @@ pub async fn ready(host: &Host) -> Result<Vec<Arc<Endpoint>>, Failure> {
                     || cloud::address(api, base, account, &own.traits.settings).is_ok()
             })
         });
-        allowed && reached && (open || account.is_none_or(|id| opened.has(id)))
+        allowed && given && reached && (open || account.is_none_or(|id| opened.has(id)))
     });
     Ok(entries)
 }
@@ -1450,7 +1490,9 @@ pub async fn makers(host: &Host) -> Result<Vec<Arc<Maker>>, Failure> {
             },
             _ => true,
         };
-        plan && opened.has(&own.provider)
+        let given = !opened.limited || own.provider != openrouter::ID || own.free;
+        plan && given
+            && opened.has(&own.provider)
             && !host.setup.policies.denies(Action::Provider, &own.provider)
     };
     Ok(listed.makers.iter().filter(usable).cloned().collect())

@@ -2,6 +2,10 @@
 
 Release notes for OpenCode V2, newest first.
 
+## Soflution Desktop 0.0.142 (2026-12-28)
+
+- Start for free: without any account connected, ArcCode offers to sign in to OpenRouter in the browser, with no card. A free account only shows the models it can use.
+
 ## Soflution Desktop 0.0.141 (2026-12-28)
 
 - Claude models are listed under Anthropic, as other makers are. The free models of OpenCode, which its servers refuse to other apps, are no longer offered without an OpenCode account.

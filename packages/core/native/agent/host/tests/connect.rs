@@ -184,6 +184,17 @@ impl Server {
             "localModels":[{"providerID":"openai","id":"gpt-test","remote":{"api":"openai","baseURL":base,"integration":"openai"},
                 "catalog":{"context":8192,"output":2048,"released":1700000000000u64}}],
             "interactive":{"directory":home}});
+        Self::start(home, &config)
+    }
+
+    /// With the models of a catalog, as the app does.
+    fn listed(home: &Path, port: u16) -> Self {
+        let config = json!({"database":home.join("interactive.sqlite"),"dataDir":home,"password":PASSWORD,
+            "catalog":{"port":port},"signInPort":port,"interactive":{"directory":home,"config":{}}});
+        Self::start(home, &config)
+    }
+
+    fn start(home: &Path, config: &Value) -> Self {
         let mut process = Command::new(env!("CARGO_BIN_EXE_arccode-server"))
             .env_clear()
             .env("HOME", home)
@@ -508,6 +519,92 @@ async fn accounts_connect_renew_expire_and_leave() {
 
     // Stopping does not wait for a browser that never comes back.
     server.sign_in(&openai, SHARING).await;
+    drop(server);
+    task.abort();
+}
+
+#[tokio::test]
+async fn a_free_account_of_openrouter_only_shows_what_it_can_use() {
+    let credit = Arc::new(Mutex::new(false));
+    let (paid, asked) = (credit.clone(), Arc::new(Mutex::new(Value::Null)));
+    let seen = asked.clone();
+    let model = |id: &str, price: u32, tools: bool| {
+        json!({"id":id,"type":"chat","name":id,"release_date":"2026-09-15","modalities":{"input":["text"],"output":["text"]},
+            "capabilities":{"tools":{"supported":tools}},"limit":{"context":9000,"output":900},
+            "cost":{"text":{"input":{"price":price},"output":{"price":price}}},
+            "api":{"main":{"base_url":"https://openrouter.ai/api/v1","sdk":{"opencodeai":"@opencode/ai/providers/openrouter"}}}})
+    };
+    let catalog = json!({"openrouter":{"id":"openrouter","name":"OpenRouter","env":["OPENROUTER_API_KEY"],"models":{
+        "a/free":model("a/free",0,true),"a/song":model("a/song",0,false),"a/paid":model("a/paid",3,true)}}});
+    let app = Router::new()
+        .route(
+            "/openrouter/api/v1/auth/keys",
+            post(async move |Json(body): Json<Value>| {
+                *seen.lock().unwrap() = body;
+                Json(json!({"key":"sk-or-one","user_id":"user"}))
+            }),
+        )
+        .route(
+            "/openrouter/api/v1/key",
+            get(async move |headers: HeaderMap| {
+                assert_eq!(headers["authorization"], "Bearer sk-or-one");
+                Json(json!({"data":{"is_free_tier":!*paid.lock().unwrap()}}))
+            }),
+        )
+        .fallback(get(async move || Json(catalog)));
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let task = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+    let home = tempfile::tempdir().unwrap();
+    let home = home.path().canonicalize().unwrap();
+    let server = Server::listed(&home, port);
+    let path = "integration/openrouter/connect/oauth";
+    let input = json!({"methodID":"openrouter-browser"});
+    let mut reply = Value::Null;
+    for _ in 0..500 {
+        let (status, body) = server.send("POST", path, input.clone()).await;
+        if status == StatusCode::OK {
+            reply = body;
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    let url = url::Url::parse(reply["data"]["url"].as_str().unwrap()).unwrap();
+    let query: HashMap<_, _> = url.query_pairs().into_owned().collect();
+    assert_eq!(url.path(), "/openrouter/auth");
+    assert_eq!(query["code_challenge_method"], "S256");
+    let back = format!("{}?state={}&code=c", query["callback_url"], query["state"]);
+    let page = server.http.get(back).send().await.unwrap();
+    assert_eq!(page.status(), StatusCode::OK);
+    let sent = asked.lock().unwrap().clone();
+    let digest = ring::digest::digest(
+        &ring::digest::SHA256,
+        sent["code_verifier"].as_str().unwrap().as_bytes(),
+    );
+    assert_eq!(URL_SAFE_NO_PAD.encode(digest), query["code_challenge"]);
+    assert_eq!(sent["code"], "c");
+    let models = async |server: &Server| {
+        let found = server.get("model").await;
+        let found = found.as_array().unwrap().iter();
+        let mut found = found
+            .map(|own| own["id"].as_str().unwrap().to_owned())
+            .collect::<Vec<_>>();
+        found.sort();
+        found
+    };
+    assert_eq!(models(&server).await, ["a/free"]);
+
+    // Everything shows once the account has credit.
+    *credit.lock().unwrap() = true;
+    drop(server);
+    let server = Server::listed(&home, port);
+    for _ in 0..500 {
+        if models(&server).await.len() == 3 {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    assert_eq!(models(&server).await, ["a/free", "a/paid", "a/song"]);
     drop(server);
     task.abort();
 }

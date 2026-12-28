@@ -145,8 +145,16 @@ pub(crate) fn new_session(s: &App, p: &Pal, width: f32) -> Option<El> {
             })
             .build(kit)
             .key("arc-manage-models");
+        // OpenRouter gives a few models to accounts without a card.
+        let free = (any_connection(s, Some(s.draft_dir()).filter(|d| !d.is_empty())) == Some(false)).then(|| {
+            crate::widgets::button(t!("rune.arc.startFree"), ButtonVariant::GhostMuted)
+                .icon(&ic::ARROW_UP)
+                .on_press(|s: &mut App, tx: &mut Tx| s.open_connect(Some("openrouter"), false, tx))
+                .build(kit)
+                .key("arc-start-free")
+        });
         let actions = if width < 460.0 { col() } else { row() };
-        return Some(actions.key("arc-provider-actions").w_full().center().gap(6.0).pb(12.0).child(connect).child(manage));
+        return Some(actions.key("arc-provider-actions").w_full().center().gap(6.0).pb(12.0).children(free).child(connect).child(manage));
     }
     let dir = Some(s.draft_dir()).filter(|d| !d.is_empty());
     render(s, p, false, dir).pop()

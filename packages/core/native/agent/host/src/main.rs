@@ -45,6 +45,7 @@ mod media;
 mod message;
 mod moves;
 mod nearby;
+mod openrouter;
 mod operations;
 mod own;
 mod peers;
@@ -1157,6 +1158,7 @@ async fn run() -> Result<(), &'static str> {
         following.push(tokio::spawn(connect::follow(host.clone())));
         following.push(tokio::spawn(cloud::follow(host.clone())));
         following.push(tokio::spawn(copilot::follow(host.clone())));
+        following.push(tokio::spawn(openrouter::follow(host.clone())));
     }
     let app = router(host.clone());
     let mut registered = None;

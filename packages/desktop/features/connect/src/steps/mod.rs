@@ -205,7 +205,12 @@ fn methods<H: ConnectHost + 'static>(s: &H, p: &Pal) -> El {
     let list = conn::catalog(current(s)).map(|c| c.methods.clone()).unwrap_or_default();
     let description = opencode_i18n::t!("provider.connect.methods.description", provider = crate::provider_name(s, &provider_id(s)));
     let rows = list.into_iter().enumerate().map(|(at, m)| {
-        method_row_face(p, at, m.title(), m.kind).on_press(move |s: &mut H, tx: &mut Tx| input(s, Input::MethodSelected(at), tx))
+        let title = match m.id.as_deref() {
+            Some("openrouter-browser") => opencode_i18n::t!("rune.arc.freeAccount").to_owned(),
+            _ if m.kind == MethodKind::Key && m.label.is_none() => opencode_i18n::t!("provider.connect.method.apiKey").to_owned(),
+            _ => m.title(),
+        };
+        method_row_face(p, at, title, m.kind).on_press(move |s: &mut H, tx: &mut Tx| input(s, Input::MethodSelected(at), tx))
     }).collect();
     methods_frame(p, description, rows)
 }

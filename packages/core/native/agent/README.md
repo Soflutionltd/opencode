@@ -1085,6 +1085,10 @@ Long prompts of GPT models that cost more, or use up a ChatGPT plan faster, are 
 Claude models work in 432,000 tokens, as on the main server. Requests of a conversation carry its name, or that of the
 conversation it was copied from or works for, so that providers find the prompts they already read.
 
+OpenRouter has a browser sign-in (`openrouter-browser`), which makes a key for ArcCode. An account that never had credit
+only shows the free models that can use tools: the others would be refused. The account is asked again every 10 minutes
+and when it changes. OpenRouter allows it 50 free requests a day, and each step of a reply is one.
+
 The free models of OpenCode are reserved for its own app, which its gateway checks: they are only listed with an
 OpenCode account. A new conversation prefers another model of an account to a free one.
 
