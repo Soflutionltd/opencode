@@ -150,6 +150,7 @@ pub(super) fn busy(host: &dyn PluginDormancyHost, i: usize, id: &str) -> bool {
             source_active(host, id)
         };
     host.query(HostQuery::WindowHalfIoBusy(i))
+        || host.query(HostQuery::IsBackground(id))
         || host.query(HostQuery::AudioBusy(id))
         || (id == "debug" && host.query(HostQuery::MemoryLogActive))
         || host.query(HostQuery::HasNativeBrowserTabs(id))

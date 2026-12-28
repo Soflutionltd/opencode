@@ -5,10 +5,13 @@ use axum::{
     extract::{Path, State},
 };
 use serde_json::json;
+use std::time::Duration;
 
 /// What the end of the conversation can take of the question.
 const RECENT: usize = 8_000;
 const LONGEST: usize = 160;
+/// The event that ends a reply comes a little before its run is over.
+const ENDING: Duration = Duration::from_secs(2);
 
 /// The words to offer, if the reply holds any.
 fn offered(reply: &str) -> Option<&str> {
@@ -24,8 +27,12 @@ fn offered(reply: &str) -> Option<&str> {
 pub async fn next(State(host): State<Shared>, Path(sid): Path<String>) -> Reply {
     let nothing = || Ok(Json(json!({"data":null})));
     let host = host.owner(&sid).await?;
-    if host.live()?.lock().await.runs(&sid) {
-        return nothing();
+    let ending = host.live()?.lock().await.ending(&sid);
+    if let Some(mut run) = ending {
+        let over = async { while run.changed().await.is_ok() {} };
+        if tokio::time::timeout(ENDING, over).await.is_err() {
+            return nothing();
+        }
     }
     let owner = sid.clone();
     let subject = host.read(move |db| db.naming(&owner).map_err(|_| unavailable()));

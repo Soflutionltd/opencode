@@ -99,6 +99,11 @@ impl StateMap {
         self.running.contains_key(sid)
     }
 
+    /// Closes when the run of a session is over.
+    pub fn ending(&self, sid: &str) -> Option<watch::Receiver<bool>> {
+        self.running.get(sid).map(watch::Sender::subscribe)
+    }
+
     pub fn working(&self) -> Vec<String> {
         self.running.keys().cloned().collect()
     }
@@ -1891,13 +1896,7 @@ pub async fn wait(
     let owner = sid.clone();
     host.read(move |db| read::require_session(db, &owner))
         .await?;
-    let receiver = host
-        .live()?
-        .lock()
-        .await
-        .running
-        .get(&sid)
-        .map(watch::Sender::subscribe);
+    let receiver = host.live()?.lock().await.ending(&sid);
     if let Some(mut pending) = receiver {
         while pending.changed().await.is_ok() {}
     }

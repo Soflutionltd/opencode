@@ -730,6 +730,10 @@ pub(crate) fn on_server_event(app: &mut App, srv: &str, ty: &str, data: &serde_j
             {
                 super::dormant::want_now(app, "usage");
             }
+            // Turned on in another window, or not started yet: it takes the events kept for it.
+            if super::boot::background("suggestion") {
+                super::dormant::want_now(app, "suggestion");
+            }
         }
         "credential.switched" | "credential.updated" | "integration.updated"
             if is_desired_server(app, srv) =>

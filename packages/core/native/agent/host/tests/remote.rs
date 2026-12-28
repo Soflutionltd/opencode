@@ -6337,6 +6337,24 @@ async fn the_next_message_is_offered_only_when_asked() {
 }
 
 #[tokio::test]
+async fn the_next_message_is_offered_as_soon_as_a_reply_ends() {
+    let fixture = scripted_project().await;
+    let server = Server::open(&fixture.home, &fixture.config);
+    fixture.run(vec![
+        ("say", json!("Shall I run the tests?")),
+        ("say", json!("Yes, run them")),
+    ]);
+    server.prompt("ses_next", "fix the parser").await;
+    // Clients ask at the event that ends the reply, a little before the run is over.
+    let path = "experimental/session/ses_next/suggestion";
+    let (status, said) = server.send("POST", path, json!({})).await;
+    assert_eq!(
+        (status, &said["data"]),
+        (StatusCode::OK, &json!("Yes, run them"))
+    );
+}
+
+#[tokio::test]
 async fn what_waits_stays_when_a_reply_fails_or_the_service_restarts() {
     let fixture = scripted_project().await;
     let server = Server::open(&fixture.home, &fixture.config);

@@ -2,6 +2,10 @@
 
 Release notes for OpenCode V2, newest first.
 
+## Soflution Desktop 0.0.158 (2026-12-28)
+
+- The suggested next message now shows after every reply once it is turned on. The app no longer lets it sleep, reads its switch at launch, and the service offers it even when it is asked for just as the reply ends.
+
 ## Soflution Desktop 0.0.157 (2026-12-28)
 
 - iPhone: a new app follows your agents from the phone. It shows the conversations of the Mac as they are written, answers questions, allows or refuses a command with Face ID, starts a conversation, and takes dictation and pictures. Link it in Settings › iPhone by scanning a code that works once. The link is encrypted, works on the same Wi-Fi network, and a phone can be removed at any time. This page replaces Pairing, whose remote access never worked in ArcCode.

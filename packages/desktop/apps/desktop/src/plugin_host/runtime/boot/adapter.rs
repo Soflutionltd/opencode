@@ -125,10 +125,11 @@ pub(in crate::plugin_host::runtime) fn save_record(
 }
 
 /// Whether built-in `id` has window-half work of its own to do from launch without a use (the
-/// updater's What's New check on a new version). Pairing's `Power.KeepAwake` lives in `app.js`
-/// and boots `app_half`-only via `first_screen`.
+/// updater's What's New check, the message suggested once a reply ends). Pairing's
+/// `Power.KeepAwake` lives in `app.js` and boots `app_half`-only via `first_screen`.
 pub(in crate::plugin_host::runtime) fn background(id: &str) -> bool {
-    id == "updater" && crate::updater::needs_whats_new()
+    (id == "updater" && crate::updater::needs_whats_new())
+        || (id == "suggestion" && crate::storage::text("plugin.suggestion", "on").as_deref() == Some("true"))
 }
 
 fn plugins(app: &App, mode: ReadMode) -> &PluginHost {
@@ -349,7 +350,7 @@ fn commit_adopted(app: &mut App, adopted: AdoptedPlugin) {
     }
     match (first, record) {
         (LifeEvent::Load, Some(record)) => {
-            let bg = id == "updater" && crate::updater::settle_whats_new();
+            let bg = if id == "updater" { crate::updater::settle_whats_new() } else { background(&id) };
             dormant::doze(app, i, record, bg);
         }
         (first, _) => drive(app, i, first),
