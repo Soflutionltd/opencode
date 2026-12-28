@@ -1,6 +1,4 @@
 {
   "command.category.server": "Server",
-  "common.requestFailed": "Požadavek se nezdařil",
-  "common.copied": "Zkopírováno",
   "common.close": "Zavřít"
 }

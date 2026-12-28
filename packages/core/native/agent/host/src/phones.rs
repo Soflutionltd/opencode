@@ -1,0 +1,530 @@
+//! The phones the user paired. They have an address of their own, open to the local network once a
+//! phone is paired or about to be. Everything on it is TLS 1.3: the code a phone scans holds the
+//! fingerprint of the certificate, so it knows this computer without any authority. A phone only
+//! reaches what the app on it needs.
+use super::{
+    Failure, Reply, Shared, denied, failure, invalid, legible, previews, reach, read, unavailable,
+};
+use arccode_server::catalog::Filter;
+use axum::{
+    Json, Router,
+    body::Body,
+    extract::{Path, Request, State},
+    http::{Method, StatusCode, header},
+    middleware::{self, Next},
+    response::{IntoResponse, Response},
+};
+use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD as BASE64};
+use hyper_util::{rt::TokioIo, service::TowerToHyperService};
+use serde::{Deserialize, Serialize};
+use serde_json::{Value, json};
+use sha2::{Digest, Sha256};
+use std::{
+    collections::{HashMap, HashSet},
+    io,
+    path::PathBuf,
+    sync::{Arc, Mutex},
+    time::{Duration, Instant, SystemTime, UNIX_EPOCH},
+};
+use subtle::ConstantTimeEq;
+use tokio::{
+    net::{TcpListener, TcpStream},
+    sync::{Semaphore, watch},
+};
+use tokio_rustls::{TlsAcceptor, rustls};
+
+const LIFETIME: Duration = Duration::from_secs(300);
+/// For a connection to say who it is.
+const PATIENCE: Duration = Duration::from_secs(10);
+const CONNECTIONS: usize = 64;
+const BODY: usize = 64 * 1024 * 1024;
+/// How many the app lists, and how many with the start of their last reply.
+const CONVERSATIONS: i64 = 200;
+const PREVIEWS: usize = 40;
+const HOUR: u64 = 3_600_000;
+
+#[derive(Clone, Default, Serialize, Deserialize)]
+struct Kept {
+    /// As the certificate and its key are on the wire, in base64.
+    certificate: String,
+    key: String,
+    port: u16,
+    #[serde(default)]
+    phones: Vec<Phone>,
+}
+
+#[derive(Clone, Serialize, Deserialize)]
+struct Phone {
+    id: String,
+    name: String,
+    /// The digest of what the phone signs in with.
+    proof: String,
+    created: u64,
+    seen: u64,
+}
+
+pub struct Phones {
+    file: PathBuf,
+    kept: Mutex<Option<Kept>>,
+    /// The code on the screen, for one phone.
+    code: Mutex<Option<(Instant, String)>>,
+    listening: Mutex<Option<tokio::task::AbortHandle>>,
+    /// Changes when a phone is removed, which ends every connection. The others come back.
+    cut: watch::Sender<u64>,
+}
+
+fn now() -> u64 {
+    let since = SystemTime::now().duration_since(UNIX_EPOCH);
+    since.unwrap_or_default().as_millis() as u64
+}
+
+fn random<const N: usize>() -> Result<String, Failure> {
+    let mut bytes = [0; N];
+    getrandom::fill(&mut bytes).map_err(|_| unavailable())?;
+    Ok(BASE64.encode(bytes))
+}
+
+fn digest(bytes: &[u8]) -> String {
+    BASE64.encode(Sha256::digest(bytes))
+}
+
+fn same(left: &str, right: &str) -> bool {
+    left.as_bytes().ct_eq(right.as_bytes()).into()
+}
+
+/// What this computer is called by its user, and on its network.
+fn names() -> (String, Option<String>) {
+    let asked = |what: &str| {
+        let out = std::process::Command::new("/usr/sbin/scutil")
+            .args(["--get", what])
+            .output()
+            .ok()?;
+        let text = String::from_utf8(out.stdout).ok()?.trim().to_owned();
+        (!text.is_empty()).then_some(text)
+    };
+    let own = rustix::system::uname();
+    let own = own.nodename().to_string_lossy().into_owned();
+    let network = asked("LocalHostName").map(|name| format!("{name}.local"));
+    (asked("ComputerName").unwrap_or(own), network)
+}
+
+impl Kept {
+    fn new() -> Result<Self, Failure> {
+        let made = rcgen::generate_simple_self_signed(["arccode.local".to_owned()]);
+        let made = made.map_err(|_| unavailable())?;
+        let mut port = [0; 2];
+        getrandom::fill(&mut port).map_err(|_| unavailable())?;
+        Ok(Self {
+            certificate: BASE64.encode(made.cert.der()),
+            key: BASE64.encode(made.signing_key.serialize_der()),
+            // Below those the system gives to outgoing connections.
+            port: 20_000 + u16::from_le_bytes(port) % 25_000,
+            phones: vec![],
+        })
+    }
+
+    fn acceptor(&self) -> Option<TlsAcceptor> {
+        let certificate = BASE64.decode(&self.certificate).ok()?;
+        let key = BASE64.decode(&self.key).ok()?;
+        let key = rustls::pki_types::PrivatePkcs8KeyDer::from(key);
+        let provider = Arc::new(rustls::crypto::aws_lc_rs::default_provider());
+        let mut config = rustls::ServerConfig::builder_with_provider(provider)
+            .with_protocol_versions(&[&rustls::version::TLS13])
+            .ok()?
+            .with_no_client_auth()
+            .with_single_cert(vec![certificate.into()], key.into())
+            .ok()?;
+        config.alpn_protocols = vec![b"http/1.1".to_vec()];
+        Some(TlsAcceptor::from(Arc::new(config)))
+    }
+}
+
+impl Phones {
+    pub fn new(folder: &std::path::Path) -> Self {
+        Self {
+            file: folder.join("phones.json"),
+            kept: Mutex::default(),
+            code: Mutex::default(),
+            listening: Mutex::default(),
+            cut: watch::channel(0).0,
+        }
+    }
+
+    /// Reads, and saves what `change` answers yes to.
+    fn change<T>(&self, change: impl FnOnce(&mut Kept) -> (T, bool)) -> Result<T, Failure> {
+        let mut own = super::locked(&self.kept);
+        let mut kept = match own.clone() {
+            Some(kept) => kept,
+            None => match std::fs::read(&self.file) {
+                Ok(text) => serde_json::from_slice(&text).map_err(|_| unreadable())?,
+                Err(error) if error.kind() == io::ErrorKind::NotFound => Kept::default(),
+                Err(_) => return Err(unreadable()),
+            },
+        };
+        let (answer, save) = change(&mut kept);
+        if save {
+            let text = serde_json::to_string(&kept).map_err(|_| unavailable())?;
+            super::service::replace(&self.file, &text).map_err(|_| unavailable())?;
+        }
+        *own = Some(kept);
+        Ok(answer)
+    }
+
+    fn redeem(&self, code: &str) -> bool {
+        let mut own = super::locked(&self.code);
+        let good = own
+            .as_ref()
+            .is_some_and(|(until, own)| *until > Instant::now() && same(own, code));
+        if good {
+            *own = None;
+        }
+        good
+    }
+
+    /// The phone that signs in this way.
+    fn known(&self, token: &str) -> Option<String> {
+        let proof = digest(token.as_bytes());
+        let found = self.change(|kept| {
+            let found = kept.phones.iter_mut().find(|own| same(&own.proof, &proof));
+            let Some(found) = found else {
+                return (None, false);
+            };
+            let old = now().saturating_sub(found.seen) > HOUR;
+            if old {
+                found.seen = now();
+            }
+            (Some(found.id.clone()), old)
+        });
+        found.ok().flatten()
+    }
+
+    pub fn stop(&self) {
+        if let Some(listening) = super::locked(&self.listening).take() {
+            listening.abort();
+        }
+        self.cut.send_modify(|times| *times += 1);
+    }
+}
+
+fn unreadable() -> Failure {
+    let text = "The list of paired phones cannot be read";
+    failure(
+        StatusCode::SERVICE_UNAVAILABLE,
+        "ServiceUnavailableError",
+        text,
+    )
+}
+
+/// Opens the address if a phone is paired.
+pub fn begin(host: &Shared) {
+    match host.phones.change(|kept| (!kept.phones.is_empty(), false)) {
+        Ok(true) => listen(host),
+        Ok(false) => {}
+        Err(Failure(_, why)) => {
+            let why = why["message"].as_str().unwrap_or_default();
+            eprintln!("ArcCode does not answer phones: {why}");
+        }
+    }
+}
+
+fn listen(host: &Shared) {
+    let mut listening = super::locked(&host.phones.listening);
+    if listening.as_ref().is_some_and(|own| !own.is_finished()) || reach::denied(host).is_some() {
+        return;
+    }
+    let Ok(kept) = host.phones.change(|kept| (kept.clone(), false)) else {
+        return;
+    };
+    let Some(acceptor) = kept.acceptor() else {
+        eprintln!("ArcCode does not answer phones: their certificate cannot be used");
+        return;
+    };
+    // It must not keep the service from ending.
+    let host = Arc::downgrade(host);
+    *listening = Some(
+        tokio::spawn(async move {
+            let listener = loop {
+                match TcpListener::bind((std::net::Ipv4Addr::UNSPECIFIED, kept.port)).await {
+                    Ok(listener) => break listener,
+                    // The service before this one may still have it.
+                    Err(_) => tokio::time::sleep(Duration::from_secs(1)).await,
+                }
+            };
+            let room = Arc::new(Semaphore::new(CONNECTIONS));
+            loop {
+                let Ok(place) = room.clone().acquire_owned().await else {
+                    return;
+                };
+                let Ok((stream, _)) = listener.accept().await else {
+                    tokio::time::sleep(Duration::from_millis(100)).await;
+                    continue;
+                };
+                let Some(host) = host.upgrade() else { return };
+                let acceptor = acceptor.clone();
+                tokio::spawn(async move {
+                    serve(host, acceptor, stream).await;
+                    drop(place);
+                });
+            }
+        })
+        .abort_handle(),
+    );
+}
+
+async fn serve(host: Shared, acceptor: TlsAcceptor, stream: TcpStream) {
+    let mut cut = host.phones.cut.subscribe();
+    let _ = stream.set_nodelay(true);
+    let Ok(Ok(stream)) = tokio::time::timeout(PATIENCE, acceptor.accept(stream)).await else {
+        return;
+    };
+    let app = router(host);
+    let serving = hyper::server::conn::http1::Builder::new()
+        .timer(hyper_util::rt::TokioTimer::new())
+        .header_read_timeout(PATIENCE * 6)
+        .serve_connection(TokioIo::new(stream), TowerToHyperService::new(app));
+    tokio::select! { _ = serving => {}, _ = cut.changed() => {} }
+}
+
+fn router(host: Shared) -> Router {
+    super::routes(&host)
+        .layer(axum::extract::DefaultBodyLimit::max(BODY))
+        .layer(middleware::from_fn_with_state(host.clone(), admit))
+        .with_state(host)
+}
+
+/// What the app on a phone uses, and nothing else of this computer.
+fn offered(method: &Method, path: &str) -> bool {
+    let Some(path) = path.strip_prefix("/api/") else {
+        return false;
+    };
+    let parts = path.split('/').collect::<Vec<_>>();
+    match *method {
+        Method::GET => matches!(
+            parts[..],
+            ["info" | "project" | "session" | "event" | "model" | "agent" | "form"]
+                | ["model", "default"]
+                | ["permission", "request"]
+                | ["session", _]
+                | ["session", _, "message" | "inbox" | "permission" | "form"]
+                | ["experimental", "phone", "home"]
+        ),
+        Method::POST => matches!(
+            parts[..],
+            ["session"]
+                | ["session", _, "prompt" | "interrupt" | "view" | "model"]
+                | ["session", _, "permission" | "form", _, "reply"]
+        ),
+        Method::DELETE => matches!(parts[..], ["session", _, "form", _]),
+        _ => false,
+    }
+}
+
+async fn admit(State(host): State<Shared>, mut req: Request, next: Next) -> Response {
+    let mut response = match enter(&host, &mut req) {
+        Ok(Entry::Use) => legible(next.run(req).await).await,
+        Ok(Entry::Join) => join(&host, req).await.into_response(),
+        Ok(Entry::Leave(id)) => remove(State(host), Path(id)).await.into_response(),
+        Err(refused) => refused.into_response(),
+    };
+    let headers = response.headers_mut();
+    let value = axum::http::HeaderValue::from_static("no-store");
+    headers.insert(header::CACHE_CONTROL, value);
+    response
+}
+
+enum Entry {
+    Use,
+    /// A new phone asks to be paired.
+    Join,
+    /// This one asks to be forgotten.
+    Leave(String),
+}
+
+fn enter(host: &Shared, req: &mut Request) -> Result<Entry, Failure> {
+    if let Some(refused) = reach::denied(host) {
+        return Err(refused);
+    }
+    if req.method() == Method::POST && req.uri().path() == "/pair" {
+        return Ok(Entry::Join);
+    }
+    let token = req.headers_mut().remove(header::AUTHORIZATION);
+    let token = token.as_ref().and_then(|own| own.to_str().ok());
+    let token = token.and_then(|own| own.strip_prefix("Bearer "));
+    let id = token.and_then(|own| host.phones.known(own));
+    let id = id.ok_or_else(denied)?;
+    if req.method() == Method::POST && req.uri().path() == "/leave" {
+        return Ok(Entry::Leave(id));
+    }
+    if offered(req.method(), req.uri().path()) {
+        return Ok(Entry::Use);
+    }
+    let text = "Phones cannot do this";
+    Err(failure(StatusCode::FORBIDDEN, "ForbiddenError", text))
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Joining {
+    code: String,
+    name: String,
+}
+
+async fn join(host: &Shared, req: Request<Body>) -> Reply {
+    let body = axum::body::to_bytes(req.into_body(), 4096).await;
+    let body = body.map_err(|_| invalid())?;
+    let asked = serde_json::from_slice::<Joining>(&body).map_err(|_| invalid())?;
+    let name = asked.name.chars().filter(|own| !own.is_control());
+    let name = name.take(60).collect::<String>().trim().to_owned();
+    if name.is_empty() {
+        return Err(invalid());
+    }
+    if !host.phones.redeem(&asked.code) {
+        return Err(denied());
+    }
+    let (id, token) = (random::<12>()?, random::<32>()?);
+    let phone = Phone {
+        id: id.clone(),
+        name,
+        proof: digest(token.as_bytes()),
+        created: now(),
+        seen: now(),
+    };
+    host.phones.change(|kept| (kept.phones.push(phone), true))?;
+    Ok(Json(json!({"id":id,"token":token,"computer":names().0})))
+}
+
+/// Everything the first screen of the app shows, in one answer.
+pub async fn home(State(host): State<Shared>) -> Reply {
+    let (running, mut waiting) = {
+        let live = host.live()?.lock().await;
+        let running = live.working().into_iter().collect::<HashSet<_>>();
+        let requests = live.permissions.all();
+        let requests = requests.map(|own| {
+            let text = &own["metadata"]["command"];
+            let text = if text.is_string() { text } else { &own["resources"][0] };
+            json!({"kind":"permission","sessionID":own["sessionID"],"action":own["action"],"text":text})
+        });
+        (running, requests.collect::<Vec<_>>())
+    };
+    let forms = host.forms.all();
+    waiting.extend(forms.iter().map(|own| {
+        let first = &own["fields"][0];
+        let text = if first["description"].is_string() {
+            &first["description"]
+        } else {
+            &first["title"]
+        };
+        json!({"kind":"form","sessionID":own["sessionID"],"text":text})
+    }));
+    let data = host.read(move |db| {
+        let filter = Filter {
+            limit: Some(CONVERSATIONS),
+            roots: true,
+            archived: Some(false),
+            ..Default::default()
+        };
+        // What a subagent asks waits in the conversation it works for.
+        let mut asked = HashMap::<String, Vec<Value>>::new();
+        for item in waiting {
+            let mut sid = item["sessionID"].as_str().unwrap_or_default().to_owned();
+            while let (Some(parent), _) = db.origin(&sid).map_err(|_| unavailable())? {
+                sid = parent;
+            }
+            asked.entry(sid).or_default().push(item);
+        }
+        let rows = db.sessions(&filter).map_err(|_| unavailable())?;
+        let mut sessions = Vec::with_capacity(rows.len());
+        for (at, row) in rows.into_iter().enumerate() {
+            let own = read::session_info(row);
+            let sid = own["id"].as_str().unwrap_or_default();
+            let time = &own["time"];
+            let unread = time["idle"].as_i64() > time["viewed"].as_i64();
+            let preview = (at < PREVIEWS).then(|| previews::one(db, sid)).transpose()?;
+            sessions.push(json!({"id":sid,"title":own["title"],"projectID":own["projectID"],
+                "directory":own["location"]["directory"],"updated":time["updated"],"idle":time["idle"],
+                "running":running.contains(sid),"unread":unread && !running.contains(sid),
+                "waiting":asked.remove(sid).unwrap_or_default(),"preview":preview.flatten()}));
+        }
+        let projects = db.projects(false).map_err(|_| unavailable())?;
+        let projects = projects.into_iter().map(read::project).collect::<Vec<_>>();
+        Ok(json!({"sessions":sessions,"projects":projects}))
+    });
+    Ok(Json(json!({"data":data.await?})))
+}
+
+pub async fn list(State(host): State<Shared>) -> Reply {
+    let phones = host.phones.change(|kept| (kept.phones.clone(), false))?;
+    let phones = phones
+        .iter()
+        .map(|own| json!({"id":own.id,"name":own.name,"created":own.created,"seen":own.seen}));
+    Ok(Json(json!({"data":phones.collect::<Vec<Value>>()})))
+}
+
+/// What a phone scans to know this computer and be known by it. It works once.
+pub async fn code(State(host): State<Shared>) -> Reply {
+    if let Some(refused) = reach::denied(&host) {
+        return Err(refused);
+    }
+    let kept = host.phones.change(|kept| {
+        if !kept.key.is_empty() {
+            return (Ok(kept.clone()), false);
+        }
+        match Kept::new() {
+            Ok(new) => {
+                *kept = new.clone();
+                (Ok(new), true)
+            }
+            Err(refused) => (Err(refused), false),
+        }
+    })??;
+    let certificate = BASE64.decode(&kept.certificate);
+    let certificate = certificate.map_err(|_| unreadable())?;
+    let code = random::<16>()?;
+    *super::locked(&host.phones.code) = Some((Instant::now() + LIFETIME, code.clone()));
+    listen(&host);
+    close(&host);
+    let (name, network) = names();
+    let numbers = reach::networks().filter(|own| own.is_ipv4());
+    // The name still leads here when the network gives this computer another number.
+    let hosts = network
+        .into_iter()
+        .chain(numbers.map(|own| own.to_string()));
+    let text = json!({"arccode":1,"name":name,"hosts":hosts.collect::<Vec<_>>(),"port":kept.port,
+        "key":digest(&certificate),"code":code});
+    Ok(Json(
+        json!({"text":text.to_string(),"expires_in":LIFETIME.as_secs()}),
+    ))
+}
+
+pub async fn remove(State(host): State<Shared>, Path(id): Path<String>) -> Reply {
+    let gone = host.phones.change(|kept| {
+        let before = kept.phones.len();
+        kept.phones.retain(|own| own.id != id);
+        let gone = kept.phones.len() < before;
+        (gone, gone)
+    })?;
+    if !gone {
+        let text = "This phone is not paired";
+        return Err(failure(StatusCode::NOT_FOUND, "NotFoundError", text));
+    }
+    host.phones.cut.send_modify(|times| *times += 1);
+    close(&host);
+    Ok(Json(json!({})))
+}
+
+/// Closes the address later when nobody is left to answer. A phone that was just removed comes
+/// back before that, and is told.
+fn close(host: &Shared) {
+    let host = Arc::downgrade(host);
+    tokio::spawn(async move {
+        tokio::time::sleep(LIFETIME + Duration::from_secs(1)).await;
+        let Some(host) = host.upgrade() else { return };
+        let shown = super::locked(&host.phones.code)
+            .as_ref()
+            .is_some_and(|(until, _)| *until > Instant::now());
+        let none = host.phones.change(|kept| (kept.phones.is_empty(), false));
+        if !shown && none.unwrap_or_default() {
+            host.phones.stop();
+        }
+    });
+}

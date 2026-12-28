@@ -501,6 +501,11 @@ impl Forms {
         }
     }
 
+    /// What waits for an answer, in every folder.
+    pub fn all(&self) -> Vec<Value> {
+        self.pending(|_| true)
+    }
+
     fn pending(&self, wanted: impl Fn(&Entry) -> bool) -> Vec<Value> {
         let entries = self.lock();
         let entries = entries.values().filter(|entry| entry.pending());

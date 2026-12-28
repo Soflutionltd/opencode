@@ -1,6 +1,6 @@
 //! The start of the last reply of several conversations, as plain text, for a list of what to read.
-use super::{Reply, Shared, compare, message, unavailable};
-use arccode_server::messages::Selection;
+use super::{Failure, Reply, Shared, compare, message, unavailable};
+use arccode_server::{Store, messages::Selection};
 use axum::{
     Json,
     extract::{Query, State},
@@ -44,25 +44,33 @@ fn plain(text: &str) -> String {
     words
 }
 
+/// Of the last reply of a conversation, if it has one.
+pub fn one(db: &mut Store, sid: &str) -> Result<Option<Value>, Failure> {
+    let Some(id) = db.last_reply(sid).map_err(|_| unavailable())? else {
+        return Ok(None);
+    };
+    let Some(row) = message::rows(db, Selection::One { id })?.pop() else {
+        return Ok(None);
+    };
+    let reply = message::render(db, row)?;
+    let error = &reply["error"];
+    // Stopping it is no error.
+    let error = match error["type"] == "aborted" {
+        true => Value::Null,
+        false => error["message"].clone(),
+    };
+    let text = plain(&compare::words(&reply));
+    Ok(Some(json!({"text":text,"error":error})))
+}
+
 pub async fn list(State(host): State<Shared>, Query(asked): Query<Asked>) -> Reply {
     let found = host.persist(move |db| {
         let mut found = Map::new();
         let ids = asked.sessions.split(',').filter(|id| !id.is_empty());
         for sid in ids.take(MOST) {
-            let id = db.last_reply(sid).map_err(|_| unavailable())?;
-            let Some(id) = id else { continue };
-            let Some(row) = message::rows(db, Selection::One { id })?.pop() else {
-                continue;
-            };
-            let reply = message::render(db, row)?;
-            let error = &reply["error"];
-            // Stopping it is no error.
-            let error = match error["type"] == "aborted" {
-                true => Value::Null,
-                false => error["message"].clone(),
-            };
-            let text = plain(&compare::words(&reply));
-            found.insert(sid.to_owned(), json!({"text":text,"error":error}));
+            if let Some(preview) = one(db, sid)? {
+                found.insert(sid.to_owned(), preview);
+            }
         }
         Ok(found)
     });

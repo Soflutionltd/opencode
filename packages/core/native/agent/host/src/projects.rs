@@ -265,6 +265,7 @@ impl Host {
             places: Default::default(),
             checkout,
             auth: self.auth.clone(),
+            phones: self.phones.clone(),
             accounts: self.accounts.clone(),
             feed,
             forms,

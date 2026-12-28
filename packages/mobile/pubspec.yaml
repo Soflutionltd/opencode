@@ -1,0 +1,31 @@
+name: arccode_mobile
+description: "ArcCode on the phone: follow the agents that work on your Mac."
+publish_to: 'none'
+version: 0.0.157+157
+
+environment:
+  sdk: ^3.14.0
+
+dependencies:
+  crypto: ^3.0.8
+  cupertino_icons: ^2.0.0
+  cupertino_ui: ^1.1.8
+  device_info_plus: ^13.3.0
+  flutter:
+    sdk: flutter
+  flutter_markdown_plus: ^2.0.2
+  flutter_secure_storage: ^11.2.0
+  image_picker: ^1.2.4
+  local_auth: ^3.0.4
+  material_ui: ^1.14.0
+  mobile_scanner: ^7.5.1
+  speech_to_text: ^7.5.0
+  url_launcher: ^6.3.3
+
+dev_dependencies:
+  flutter_test:
+    sdk: flutter
+  flutter_lints: ^6.0.0
+
+flutter:
+  uses-material-design: true

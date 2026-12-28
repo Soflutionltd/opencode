@@ -298,10 +298,12 @@ pub async fn terminals(input: String) -> Result<()> {
     let reach = super::reach::Reach::new(listener.local_addr().map_err(|_| "address")?);
     let mut terminals = terminal::Terminals::default();
     terminals.enabled = true;
+    let phones = super::phones::Phones::new(&config.directory);
     let feed = events::Feed::new(config.directory);
     let host = Arc::new(Host {
         accounts: Default::default(),
         auth: Arc::new(Auth::new(&config.password)),
+        phones: Arc::new(phones),
         project: "global".into(),
         places: Default::default(),
         checkout: None,

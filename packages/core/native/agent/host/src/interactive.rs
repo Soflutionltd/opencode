@@ -1953,6 +1953,7 @@ mod tests {
         let (jobs, mut queue) = tokio::sync::mpsc::channel::<Task>(1);
         let host = Host {
             auth: Arc::new(Auth::new(&"a".repeat(32))),
+            phones: Arc::new(crate::phones::Phones::new(std::path::Path::new("none"))),
             accounts: Default::default(),
             project: "global".into(),
             places: Default::default(),

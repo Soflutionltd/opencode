@@ -68,7 +68,7 @@ fn private(folder: &Path) -> io::Result<()> {
 }
 
 /// Replaces a file that holds a password in one go.
-fn replace(file: &Path, text: &str) -> io::Result<()> {
+pub fn replace(file: &Path, text: &str) -> io::Result<()> {
     if let Some(folder) = file.parent() {
         fs::create_dir_all(folder)?;
     }

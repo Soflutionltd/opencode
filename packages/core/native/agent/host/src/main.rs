@@ -52,6 +52,7 @@ mod own;
 mod peers;
 mod permissions;
 mod persistent;
+mod phones;
 mod plans;
 mod policies;
 mod previews;
@@ -110,6 +111,7 @@ type Reply = Result<Json<Value>, Failure>;
 type Task = Box<dyn FnOnce(&mut Store) + Send>;
 struct Host {
     auth: Arc<Auth>,
+    phones: Arc<phones::Phones>,
     project: String,
     /// Where the folder is in its project, when any folder can be opened.
     checkout: Option<projects::Checkout>,
@@ -402,6 +404,13 @@ fn persistent_routes() -> Router<Shared> {
 }
 
 fn router(host: Shared) -> Router {
+    routes(&host)
+        .layer(middleware::from_fn_with_state(host.clone(), guard))
+        .with_state(host)
+}
+
+/// Everything the service does, for who already signed in.
+fn routes(host: &Shared) -> Router<Shared> {
     let router =
         if host.terminals.enabled || host.others().iter().any(|item| item.terminals.enabled) {
             terminal_routes()
@@ -419,6 +428,13 @@ fn router(host: Shared) -> Router {
             .route("/api/shell/{id}", get(shell::get).delete(shell::remove))
             .route("/api/shell/{id}/output", get(shell::output))
             .route("/api/event", get(events::subscribe))
+            .route("/api/experimental/phone", get(phones::list))
+            .route("/api/experimental/phone/home", get(phones::home))
+            .route("/api/experimental/phone/code", post(phones::code))
+            .route(
+                "/api/experimental/phone/{id}",
+                axum::routing::delete(phones::remove),
+            )
             .route("/api/plugin", get(extensions::list))
             .route("/api/plugin/gui", get(extensions::gui))
             .route("/api/plugin/check", post(extensions::check))
@@ -753,8 +769,6 @@ fn router(host: Shared) -> Router {
             get(message::one),
         )
         .fallback(unsupported)
-        .layer(middleware::from_fn_with_state(host.clone(), guard))
-        .with_state(host)
 }
 
 #[derive(Deserialize)]
@@ -1106,6 +1120,7 @@ async fn run() -> Result<(), &'static str> {
         plugins: Default::default(),
         surroundings: Default::default(),
         auth: Arc::new(auth),
+        phones: Arc::new(phones::Phones::new(&start.data_dir)),
         accounts: Arc::new(connect::Accounts::new(chatgpt::Issuer(start.sign_in_port))),
         models: Arc::new(models),
         epoch: format!("{:032x}", u128::from_be_bytes(epoch)),
@@ -1174,6 +1189,9 @@ async fn run() -> Result<(), &'static str> {
         following.push(tokio::spawn(copilot::follow(host.clone())));
         following.push(tokio::spawn(openrouter::follow(host.clone())));
     }
+    if live && !inspect {
+        phones::begin(&host);
+    }
     let app = router(host.clone());
     let mut registered = None;
     let shutdown = match service {
@@ -1200,6 +1218,7 @@ async fn run() -> Result<(), &'static str> {
             .with_graceful_shutdown(async move {
                 let _ = shutdown.await;
                 stopping.feed.stop.send_replace(true);
+                stopping.phones.stop();
                 stopping.terminals.stop();
                 let others = stopping.others();
                 for child in &others {

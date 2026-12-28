@@ -81,6 +81,11 @@ pub struct Approvals {
     entries: BTreeMap<String, Pending>,
 }
 impl Approvals {
+    /// What waits for an answer, in every folder.
+    pub fn all(&self) -> impl Iterator<Item = &Value> {
+        self.entries.values().map(|own| &own.request)
+    }
+
     pub fn pending(&self, sid: &str) -> bool {
         self.entries
             .values()

@@ -2,13 +2,17 @@
 
 Release notes for OpenCode V2, newest first.
 
+## Soflution Desktop 0.0.157 (2026-12-28)
+
+- iPhone: a new app follows your agents from the phone. It shows the conversations of the Mac as they are written, answers questions, allows or refuses a command with Face ID, starts a conversation, and takes dictation and pictures. Link it in Settings › iPhone by scanning a code that works once. The link is encrypted, works on the same Wi-Fi network, and a phone can be removed at any time. This page replaces Pairing, whose remote access never worked in ArcCode.
+
 ## Soflution Desktop 0.0.156 (2026-12-28)
 
-- - Updates: ArcCode now looks for its own new versions on GitHub, at launch and every ten minutes. It downloads only what changed, checks that the app comes from Soflution and that Apple notarized it, then offers to restart into it. Nothing is installed without you, nor while an agent works. The switches in Settings › Preferences › Updates are active, and what is new shows after an update. The browser engine now comes inside the app.
+- Updates: ArcCode now looks for its own new versions on GitHub, at launch and every ten minutes. It downloads only what changed, checks that the app comes from Soflution and that Apple notarized it, then offers to restart into it. Nothing is installed without you, nor while an agent works. The switches in Settings › Preferences › Updates are active, and what is new shows after an update. The browser engine now comes inside the app.
 
 ## Soflution Desktop 0.0.155 (2026-12-28)
 
-- - Voice calls: a button beside the microphone starts a spoken conversation on a Mac with macOS 26 or later. What you say is written in the conversation, and the answer is read aloud by the voice of the Mac. Talking over the answer stops it. Code, tables and addresses are not read, and nothing is approved by voice. Speech is recognised on the Mac.
+- Voice calls: a button beside the microphone starts a spoken conversation on a Mac with macOS 26 or later. What you say is written in the conversation, and the answer is read aloud by the voice of the Mac. Talking over the answer stops it. Code, tables and addresses are not read, and nothing is approved by voice. Speech is recognised on the Mac.
 
 ## Soflution Desktop 0.0.154 (2026-12-28)
 

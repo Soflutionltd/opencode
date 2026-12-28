@@ -1,15 +1,19 @@
-// Desktop's built-in Pairing plugin (`packages/gui-plugins/src/pairing`), the window half
-// (`renderer.tsx`, `page.tsx`): Settings > Pairing (Pair a device, Remote access, Keep screen
-// active) and the Pair device command. Pair a device turns remote access on, waits for this
-// machine's server to advertise its tunnel, then shows a code from it (`POST /api/pair`) as a QR
-// code and a link, replaced as it expires. Remote access and the display setting go through the
-// app half (`app.js`) and its `pairing` contract; codes come from the local server itself.
+// Settings > iPhone: the linked phones, the dialog whose QR code links one, and the display
+// setting. The service of this computer owns the links (`/api/experimental/phone`); this half only
+// asks it. While the dialog shows a code the list is read again, so the dialog closes by itself
+// once a phone has used it.
 
 const plugin = require("@opencode/plugin");
 
-let _controller = null;
-function getControllerModule() {
-    return _controller || (_controller = require("./controller.js"));
+const PHONES = "local:/api/experimental/phone";
+// Seconds between two reads of the list while a code is shown.
+const EVERY = 2;
+// How long, in milliseconds, a list read earlier is good enough when the page is drawn.
+const FRESH = 5000;
+
+let _view = null;
+function getView() {
+    return _view || (_view = require("./view.js"));
 }
 
 module.exports = plugin.defineWindow((ctx) => {
@@ -17,53 +21,145 @@ module.exports = plugin.defineWindow((ctx) => {
     const Dialog = ctx.GetService("Dialog");
     const Layout = ctx.GetService("Layout");
     const Server = ctx.GetService("Server");
-    const Servers = ctx.GetService("Servers");
     const System = ctx.GetService("System");
-    const Store = ctx.GetService("Store");
+    const Toast = ctx.GetService("Toast");
     const Qr = ctx.GetService("Qr");
     const Contracts = ctx.GetService("Contracts");
     const live = Contracts.Use("pairing");
     const rev = ctx.CreateSignal();
-    // Persists the custom HTTPS pairing address across sessions (`index.ts:8-9`, `opencode#67733`).
-    const addressStore = Store.Value("address", { url: null });
-    // Allocated in fixed setup order so editor handles stay stable across hot reloads.
-    const addressEditor = ctx.CreateEditor("");
-    let controller = null;
 
-    function getController() {
-        if (controller === null) {
-            controller = getControllerModule().create({
-                I18n,
-                Dialog,
-                Server,
-                Servers,
-                System,
-                Qr,
-                live,
-                rev,
-                addressStore,
-                addressEditor,
-            });
-        }
-        return controller;
+    // `phones` is null until the first answer. `code` is null when none is shown, else
+    // `{status: "loading" | "ready" | "failed", text, until, known}`.
+    const state = { phones: null, failed: false, read: 0, code: null, removing: {}, screenFailed: false };
+    let ticker = null;
+    let turn = 0;
+
+    async function ask(method, path) {
+        const answer = await Server.RequestAsync(method, path);
+        return answer && answer.ok && answer.json ? answer.json : null;
     }
 
-    addressEditor.Changed.Connect(() => {
-        if (controller !== null) {
-            controller.onEditorChanged();
+    async function load() {
+        turn += 1;
+        const mine = turn;
+        const said = await ask("GET", PHONES);
+        if (mine !== turn) {
+            return;
+        }
+        state.failed = said === null;
+        state.read = System.Now();
+        if (said !== null) {
+            state.phones = said.data;
         }
         rev.Fire();
-    });
+    }
 
-    live.Changed.Connect(() => {
-        if (controller !== null) {
-            controller.onLiveChanged();
+    function stop() {
+        if (ticker !== null) {
+            task.cancel(ticker);
+            ticker = null;
         }
+        state.code = null;
+    }
+
+    function tick(left) {
+        ticker = task.delay(1, () => {
+            ticker = null;
+            const code = state.code;
+            if (code === null || !Dialog.IsOpen("pair")) {
+                stop();
+                rev.Fire();
+                return;
+            }
+            if (code.status === "ready" && System.Now() >= code.until) {
+                show();
+                return;
+            }
+            rev.Fire();
+            tick(left <= 1 ? EVERY : left - 1);
+            if (left <= 1 && code.status === "ready") {
+                task.spawn(watch);
+            }
+        });
+    }
+
+    async function watch() {
+        const code = state.code;
+        await load();
+        if (code === null || state.code !== code || state.phones === null) {
+            return;
+        }
+        const fresh = state.phones.find((phone) => !code.known.includes(phone.id));
+        if (fresh) {
+            stop();
+            Dialog.Close();
+            Toast.Success(I18n.T("linked", { name: fresh.name }));
+            rev.Fire();
+        }
+    }
+
+    function show() {
+        stop();
+        const code = { status: "loading", known: (state.phones || []).map((phone) => phone.id) };
+        state.code = code;
         rev.Fire();
-    });
+        task.spawn(async () => {
+            const said = await ask("POST", `${PHONES}/code`);
+            if (state.code !== code) {
+                return;
+            }
+            if (said === null) {
+                code.status = "failed";
+            } else {
+                code.status = "ready";
+                code.text = said.text;
+                code.until = System.Now() + said.expires_in * 1000;
+            }
+            rev.Fire();
+        });
+        tick(EVERY);
+    }
+
+    function remove(id) {
+        state.removing[id] = true;
+        rev.Fire();
+        task.spawn(async () => {
+            const said = await ask("DELETE", `${PHONES}/${id}`);
+            delete state.removing[id];
+            if (said === null) {
+                Toast.Error(I18n.T("remove.error"));
+            }
+            await load();
+        });
+    }
+
+    const page = {
+        I18n,
+        System,
+        Qr,
+        state,
+        load: () => task.spawn(load),
+        open: () => {
+            show();
+            Dialog.Open("pair");
+        },
+        close: () => {
+            stop();
+            Dialog.Close();
+        },
+        show,
+        remove,
+        screen: () => (live.State() === "active" ? live.Get().screenActive === true : null),
+        setScreen: (enabled) => {
+            state.screenFailed = !live.Get().setScreen(enabled);
+            rev.Fire();
+        },
+    };
+
+    live.Changed.Connect(() => rev.Fire());
 
     function version() {
-        return `${live.Generation()}|${rev.Version()}|${addressEditor.Version()}`;
+        return `${live.Generation()}|${rev.Version()}`;
     }
 
     ctx.AddSettingsPage({
@@ -72,13 +168,7 @@ module.exports = plugin.defineWindow((ctx) => {
         title: I18n.T("title"),
         description: I18n.T("description"),
         entries: [
-            { id: "pairing", title: I18n.T("title"), keywords: "pair device qr phone remote" },
-            {
-                id: "settings-remote-access",
-                title: I18n.T("remote.title"),
-                description: I18n.T("remote.description"),
-                keywords: "internet tunnel opentunnel",
-            },
+            { id: "pairing", title: I18n.T("pair.title"), keywords: "pair device qr phone iphone mobile link" },
             {
                 id: "settings-keep-screen-active",
                 title: I18n.T("screenActive.title"),
@@ -86,35 +176,33 @@ module.exports = plugin.defineWindow((ctx) => {
                 keywords: "display sleep awake local",
             },
         ],
-        render: (v) => v.Memo("page", version(), () => getController().renderPage(v)),
+        render: (v) => {
+            if (System.Now() - state.read > FRESH) {
+                state.read = System.Now();
+                page.load();
+            }
+            return v.Memo("page", version(), () => getView().page(page));
+        },
     });
 
     ctx.AddDialog({
         id: "pair",
         title: I18n.T("pair.title"),
         size: "normal",
-        render: (v) => v.Memo("dialog", version(), () => (controller !== null ? controller.renderDialog(v) : null)),
+        render: (v) => v.Memo("dialog", version(), () => getView().dialog(page)),
         onDismiss: () => {
-            getController().onDismiss();
+            stop();
+            rev.Fire();
         },
     });
 
     ctx.AddCommand({
         id: "open",
-        title: I18n.T("command.title"),
+        title: I18n.T("pair.title"),
         group: I18n.T("command.category.server"),
         slash: { name: "pair" },
-        run: () => {
-            if (controller !== null) {
-                controller.closeIfOpen();
-            }
-            Layout.OpenSettings("pairing");
-        },
+        run: () => Layout.OpenSettings("pairing"),
     });
 
-    ctx.Disposing.Connect(() => {
-        if (controller !== null) {
-            controller.dispose();
-        }
-    });
+    ctx.Disposing.Connect(stop);
 });

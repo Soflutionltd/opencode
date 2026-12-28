@@ -1,0 +1,201 @@
+import 'package:cupertino_ui/cupertino_ui.dart';
+import 'package:material_ui/material_ui.dart';
+import 'package:flutter/services.dart';
+import 'package:local_auth/local_auth.dart';
+
+import 'desk.dart';
+import 'look.dart';
+import 'mac.dart';
+import 'words.dart';
+
+/// Makes sure the owner of the phone approves, not someone who found it unlocked.
+Future<bool> confirmed(String why) async {
+  final lock = LocalAuthentication();
+  try {
+    // A phone without any code has nothing to ask.
+    if (!await lock.isDeviceSupported()) return true;
+    return await lock.authenticate(localizedReason: why);
+  } on LocalAuthException {
+    return false;
+  }
+}
+
+/// The bottom of a conversation whose agent asks to do something.
+class Approve extends StatefulWidget {
+  const Approve({super.key, required this.desk, required this.request, this.why});
+  final Desk desk;
+  final Json request;
+  final String? why;
+  @override
+  State<Approve> createState() => _ApproveState();
+}
+
+class _ApproveState extends State<Approve> {
+  bool _busy = false;
+
+  String get _what {
+    final command = (widget.request['metadata'] as Json?)?['command'];
+    if (command is String) return command;
+    return (widget.request['resources'] as List? ?? const <dynamic>[]).join('\n');
+  }
+
+  String get _title => switch (widget.request['action']) {
+    'shell' => tr('Allow this command?', 'Autoriser cette commande ?'),
+    'edit' => tr('Allow this change?', 'Autoriser cette modification ?'),
+    'external_directory' => tr('Allow access to this folder?', 'Autoriser l’accès à ce dossier ?'),
+    'webfetch' => tr('Allow reading this page?', 'Autoriser la lecture de cette page ?'),
+    final own => tr('Allow “$own”?', 'Autoriser « $own » ?'),
+  };
+
+  Future<void> _decide(String decision, [String? why]) async {
+    if (_busy) return;
+    setState(() => _busy = true);
+    try {
+      if (decision == 'once' && !widget.desk.mac.demo && !await confirmed(_title)) return;
+      HapticFeedback.mediumImpact();
+      await widget.desk.decide(widget.request, decision, why);
+      await widget.desk.refresh();
+    } on Refused catch (error) {
+      // Answered on the Mac meanwhile.
+      if (error.status == 404) {
+        await widget.desk.refresh();
+      } else if (mounted) {
+        tell(context, error.message);
+      }
+    } on Unreachable {
+      if (mounted) {
+        tell(context, tr('Your Mac did not answer. Try again.', 'Votre Mac n’a pas répondu. Réessayez.'));
+      }
+    } finally {
+      if (mounted) setState(() => _busy = false);
+    }
+  }
+
+  Future<void> _explain() async {
+    final text = TextEditingController();
+    final why = await sheet<String>(
+      context,
+      (context) => Padding(
+        padding: const EdgeInsets.fromLTRB(20, 26, 20, 6),
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            Text(
+              tr('What should it do instead?', 'Que doit-il faire à la place ?'),
+              style: const TextStyle(fontSize: 22, height: 1.25, fontWeight: FontWeight.w700),
+            ),
+            const SizedBox(height: 14),
+            CupertinoTextField(
+              controller: text,
+              autofocus: true,
+              minLines: 3,
+              maxLines: 6,
+              padding: const EdgeInsets.all(14),
+              textCapitalization: TextCapitalization.sentences,
+              style: TextStyle(fontSize: 17, color: Look.of(context).ink),
+              decoration: BoxDecoration(
+                color: Look.of(context).fill,
+                borderRadius: BorderRadius.circular(18),
+              ),
+            ),
+            const SizedBox(height: 14),
+            Wide(tr('Refuse', 'Refuser'), () => Navigator.of(context).pop(text.text.trim()), dark: true),
+          ],
+        ),
+      ),
+    );
+    if (why != null) await _decide('reject', why);
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final look = Look.of(context);
+    final why = widget.why;
+    return Panel(
+      children: [
+        Text(
+          _title,
+          style: const TextStyle(fontSize: 22, height: 1.25, letterSpacing: -.4, fontWeight: FontWeight.w700),
+        ),
+        if (why != null) Text(why, style: TextStyle(color: look.soft)),
+        const SizedBox(height: 14),
+        // All of it can be read, however long it is.
+        Container(
+          constraints: BoxConstraints(maxHeight: MediaQuery.sizeOf(context).height * .3),
+          decoration: BoxDecoration(color: look.fill, borderRadius: BorderRadius.circular(14)),
+          child: Scrollbar(
+            child: SingleChildScrollView(
+              primary: true,
+              padding: const EdgeInsets.all(14),
+              child: SizedBox(
+                width: double.infinity,
+                child: Text(_what, style: const TextStyle(fontFamily: 'Menlo', fontSize: 15, height: 1.45)),
+              ),
+            ),
+          ),
+        ),
+        const SizedBox(height: 10),
+        Text(
+          tr('On ${widget.desk.mac.name}', 'Sur ${widget.desk.mac.name}'),
+          style: TextStyle(fontSize: 15, color: look.soft),
+        ),
+        const SizedBox(height: 14),
+        Wide(
+          tr('Allow once', 'Autoriser une fois'),
+          _busy ? null : () => _decide('once'),
+          dark: true,
+          icon: CupertinoIcons.lock_shield,
+        ),
+        const SizedBox(height: 10),
+        Wide(tr('Refuse', 'Refuser'), _busy ? null : () => _decide('reject')),
+        Press(
+          onTap: _busy ? null : _explain,
+          child: Padding(
+            padding: const EdgeInsets.symmetric(vertical: 13),
+            child: Text(
+              tr('Refuse and say why', 'Refuser et expliquer pourquoi'),
+              textAlign: TextAlign.center,
+              style: TextStyle(fontSize: 15, color: look.soft),
+            ),
+          ),
+        ),
+      ],
+    );
+  }
+}
+
+/// The card that takes the place of the text field while the agent waits.
+class Panel extends StatelessWidget {
+  const Panel({super.key, required this.children});
+  final List<Widget> children;
+
+  @override
+  Widget build(BuildContext context) {
+    final look = Look.of(context);
+    return Container(
+      margin: const EdgeInsets.fromLTRB(8, 0, 8, 8),
+      decoration: BoxDecoration(
+        color: look.paper,
+        borderRadius: BorderRadius.circular(40),
+        border: Border.all(color: look.line),
+        boxShadow: const [BoxShadow(color: Color(0x1F000000), blurRadius: 36, offset: Offset(0, -4))],
+      ),
+      child: PrimaryScrollController(
+        controller: ScrollController(),
+        child: SafeArea(
+          top: false,
+          minimum: const EdgeInsets.only(bottom: 14),
+          child: Padding(
+            padding: const EdgeInsets.fromLTRB(20, 24, 20, 0),
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: children,
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+}

@@ -1,4 +1,4 @@
-- ArcCode is written in Rust. Its parts: `packages/desktop` (the app), `packages/core/native/agent` (the service), `packages/cli-rs` (the `arccode` command), `packages/ai-rs` (connections to model providers) and `packages/process-daemon` (terminals).
+- ArcCode is written in Rust. Its parts: `packages/desktop` (the app), `packages/core/native/agent` (the service), `packages/cli-rs` (the `arccode` command), `packages/ai-rs` (connections to model providers) and `packages/process-daemon` (terminals). The iPhone app, `packages/mobile`, is written in Flutter.
 - The original TypeScript code, run by Bun, left the repository. The tag `old-bun-code` holds its last version: read it with `git show old-bun-code:<path>` when a behavior has to be compared. Do not bring Bun, Node.js or a similar runtime back.
 - `packages/protocol/openapi.json` describes the HTTP API as the original service had it. The schemas of plugins point to it.
 - This repository does not use Changesets. Each delivered change has its version in `CHANGELOG.md`.

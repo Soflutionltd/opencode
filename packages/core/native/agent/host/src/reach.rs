@@ -55,20 +55,7 @@ impl Reach {
         if !self.at.ip().is_unspecified() {
             return urls;
         }
-        // Without them, the service is still found at its own address.
-        let found = nix::ifaddrs::getifaddrs().into_iter().flatten();
-        for own in found.filter_map(|own| own.address) {
-            let ip: IpAddr = if let Some(ip) = own.as_sockaddr_in() {
-                ip.ip().into()
-            } else if let Some(ip) = own.as_sockaddr_in6() {
-                ip.ip().into()
-            } else {
-                continue;
-            };
-            let linked = matches!(ip, IpAddr::V6(ip) if ip.is_unicast_link_local());
-            if ip.is_ipv4() != self.at.is_ipv4() || ip.is_loopback() || linked {
-                continue;
-            }
+        for ip in networks().filter(|ip| ip.is_ipv4() == self.at.is_ipv4()) {
             let url = format!("http://{}", SocketAddr::new(ip, self.at.port()));
             if !urls.contains(&url) {
                 urls.push(url);
@@ -103,6 +90,19 @@ impl Reach {
                 .get("sec-fetch-site")
                 .is_none_or(|own| own == "none" || own == "same-origin")
     }
+}
+
+/// The addresses this computer has on its networks. Without them, it is still found at its own.
+pub fn networks() -> impl Iterator<Item = IpAddr> {
+    let found = nix::ifaddrs::getifaddrs().into_iter().flatten();
+    let found = found.filter_map(|own| own.address).filter_map(|own| {
+        let four = own.as_sockaddr_in().map(|own| IpAddr::from(own.ip()));
+        four.or_else(|| own.as_sockaddr_in6().map(|own| own.ip().into()))
+    });
+    found.filter(|ip| {
+        let linked = matches!(ip, IpAddr::V6(ip) if ip.is_unicast_link_local());
+        !ip.is_loopback() && !linked
+    })
 }
 
 /// Refuses other devices when a policy turns remote access off.
