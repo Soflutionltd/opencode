@@ -11,6 +11,8 @@ mod mac_apps;
 mod measure;
 mod plugin;
 mod rekey;
+#[cfg(target_os = "macos")]
+mod release;
 mod repo;
 mod scan;
 mod serve;
@@ -43,6 +45,7 @@ const USAGE: &str = "usage: dev-tools <command>
   new-plugin <name>               starts a plugin
   pgo-rekey <options>             moves a profile to other names
   web <step>                      a step of the browser build
+  release <app> <changelog> <out> [earlier releases]  prepares an update of ArcCode
   serve <folder> <port>           serves the packages of an engine on 127.0.0.1
   cargo-config <file> [--lines]   what a Cargo configuration says of sccache
   measure launch|size <build> [other build]  times launches, or weighs the files
@@ -62,6 +65,16 @@ fn main() -> ExitCode {
         Some((name, rest)) if name == "web" => web::run(rest),
         Some((name, rest)) if name == "measure" => done(measure::run(rest)),
         Some((name, [root, port])) if name == "serve" => done(serve::packages(root.as_ref(), port)),
+        #[cfg(target_os = "macos")]
+        Some((name, [app, log, out, rest @ ..])) if name == "release" && rest.len() < 2 => {
+            let earlier = rest.first().map(AsRef::as_ref);
+            done(release::run(
+                app.as_ref(),
+                log.as_ref(),
+                earlier,
+                out.as_ref(),
+            ))
+        }
         Some((name, [config])) if name == "cargo-config" => {
             done(cargo_config::run(config.as_ref(), false))
         }

@@ -1,7 +1,7 @@
 // What's New after an update (`whats-new-machine.ts`, `whats-new.tsx`): at startup an unchanged
 // version shows nothing; the first run, disabled release notes, and dev builds only remember the
 // version (preserving any prior changelog tag); otherwise the changelog's desktop highlights since
-// the version (or changelog tag) seen last load from `opencode.ai/changelog.json`. It only moves
+// the version (or changelog tag) seen last load from the file of ArcCode's newest release. It only moves
 // forward, so results match on the phase.
 
 const whatsnew = {};
@@ -9,7 +9,7 @@ const whatsnew = {};
 // Bounds the changelog request, so a stalled connection never opens a dialog mid-session.
 whatsnew.TIMEOUT = 15;
 
-whatsnew.CHANGELOG_URL = "https://opencode.ai/changelog.json";
+whatsnew.CHANGELOG_URL = "https://github.com/Soflutionltd/opencode/releases/latest/download/changelog.json";
 
 const DONE = Object.freeze({ status: "done" });
 

@@ -600,6 +600,7 @@ impl BrowserHost {
         {
             let set = |k| crate::installer::dev_override(k).is_some();
             crate::source::configured()
+                || crate::installer::bundled().is_some()
                 || crate::source::has_trust()
                 || set("OPENCODE_BROWSER_ENGINE_BIN")
                 || set("OPENCODE_BROWSER_ENGINE_APP")

@@ -21,6 +21,9 @@ syn = { version = "2", features = ["full"] }
 tiny_http = "0.12"
 toml = "1"
 
+[target.'cfg(target_os = "macos")'.dependencies]
+rune-update = { workspace = true, features = ["packaging", "fast-diff"] }
+
 [target.'cfg(target_os = "macos")'.dev-dependencies]
 voice-macos = { path = "../../crates/voice-macos" }
 window-capture-macos = { path = "../../crates/window-capture-macos" }

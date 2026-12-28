@@ -1228,7 +1228,7 @@ dependencies = [
 
 [[package]]
 name = "opencode-desktop"
-version = "0.0.155"
+version = "0.0.156"
 dependencies = [
  "arc-settings-macos",
  "base64",
@@ -1356,6 +1356,7 @@ dependencies = [
  "md-5",
  "miniz_oxide",
  "regex",
+ "rune-update",
  "serde_json",
  "sha2",
  "syn 2.0.119",
@@ -2833,6 +2834,11 @@ version = "0.1.0"
 source = "git+https://github.com/anomalyco/rune?rev=4488c231aa12ce59441970d5724855558703fa3b#4488c231aa12ce59441970d5724855558703fa3b"
 
 [[package]]
+name = "rune-base64"
+version = "0.1.0"
+source = "git+https://github.com/anomalyco/rune?rev=4488c231aa12ce59441970d5724855558703fa3b#4488c231aa12ce59441970d5724855558703fa3b"
+
+[[package]]
 name = "rune-brotli"
 version = "0.1.0"
 source = "git+https://github.com/anomalyco/rune?rev=4488c231aa12ce59441970d5724855558703fa3b#4488c231aa12ce59441970d5724855558703fa3b"
@@ -3328,6 +3334,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "rune-rand"
+version = "0.1.0"
+source = "git+https://github.com/anomalyco/rune?rev=4488c231aa12ce59441970d5724855558703fa3b#4488c231aa12ce59441970d5724855558703fa3b"
+dependencies = [
+ "libc",
+]
+
+[[package]]
 name = "rune-register"
 version = "0.1.0"
 source = "git+https://github.com/anomalyco/rune?rev=4488c231aa12ce59441970d5724855558703fa3b#4488c231aa12ce59441970d5724855558703fa3b"
@@ -3650,11 +3664,13 @@ source = "git+https://github.com/anomalyco/rune?rev=4488c231aa12ce59441970d57248
 dependencies = [
  "bidiff",
  "libc",
+ "rune-base64",
  "rune-core",
  "rune-deflate",
  "rune-json",
  "rune-objc",
  "rune-patch",
+ "rune-rand",
  "rune-sha",
  "rune-win32",
  "rune-zstd",

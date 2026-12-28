@@ -8,6 +8,19 @@ In `anomalyco/opencode`:
 
 Desktop and sidecar engine feeds are served per channel from `https://opencode.ai/update` (`channel=dev` for `OpenCode Dev` and `channel=latest` for `OpenCode`).
 
+
+## ArcCode
+
+ArcCode (`com.soflution.opencode.live`) has its own releases. A push gives nobody an update: only `apps/desktop/scripts/arc/publish.sh` does, run by hand on the Mac that holds the Developer ID. Everything below this section is about OpenCode's releases.
+
+1. `apps/desktop/scripts/build-app.sh OUT` builds the app.
+2. `apps/desktop/scripts/arc/sign.sh OUT/ArcCode.app <browser engine .app>` puts the browser engine in it and signs everything for Apple.
+3. `apps/desktop/scripts/arc/publish.sh OUT/ArcCode.app WORK EARLIER` has Apple notarize it, prepares the files with `dev-tools release`, and makes it the newest release on GitHub. `--dry-run` first stops before GitHub.
+
+Installed copies read `latest.json` of the newest release at launch and every ten minutes. They download the difference from their version when `EARLIER` has it, or the whole app. They accept only an app that Apple notarized, signed by Soflution (`TB8CC687M3`), with the version the manifest says. The user then chooses when to restart into it, and not while an agent works. `changelog.json` gives the notes shown after the update.
+
+To stop offering a bad release, make the one before it the newest again: `gh release edit v<version> -R Soflutionltd/opencode --latest`. Copies that already have the bad one keep it until a newer version is published.
+
 ## Channels
 
 - **latest**: production `OpenCode` (`ai.opencode.desktop`), triggered by a manual `workflow_dispatch` on `dev` with `bump` (`major`/`minor`/`patch`) or `version` plus `release_notes` (and optional `staging_percentage` `0..100`). Publishes all 20 desktop targets, `ocpatch-v1` deltas, `electron-updater` `latest*.yml` compatibility feeds, WinGet manifests, and GitHub Release assets. To adjust staged rollout on the active `latest` release without rebuilding, dispatch with `bump=none` (default), `version`, `staging_percentage`, and empty `release_notes`:

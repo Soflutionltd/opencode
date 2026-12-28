@@ -720,6 +720,8 @@ static UPDATER_NOTICE: opencode_kernel::Slot<InstalledNoticeState> = opencode_ke
 
 #[cfg(not(target_arch = "wasm32"))]
 impl UpdaterHost for App {
+    fn update_waits(&self) -> Option<String> { progress::waits(self) }
+
     fn updater(&self) -> &Updater {
         self.kernel.slots.get(&UPDATER)
     }

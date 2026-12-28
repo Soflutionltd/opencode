@@ -400,3 +400,15 @@ pub(crate) fn menu_item() -> MenuItem {
     })
     .unwrap_or(MenuItem::Check)
 }
+
+/// Why an update cannot be installed now. The service restarts with the app, which would cut the
+/// agents short.
+pub(super) fn waits(s: &App) -> Option<String> {
+    let working = opencode_i18n::ARCCODE && !s.busy_roots_untracked().is_empty();
+    let why = if opencode_i18n::locale().id() == "fr" {
+        "Un agent travaille. Installez la mise à jour quand il aura fini."
+    } else {
+        "An agent is working. Install the update once it is done."
+    };
+    working.then(|| why.to_owned())
+}

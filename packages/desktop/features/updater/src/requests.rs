@@ -130,6 +130,10 @@ pub fn install_with(s: &dyn UpdaterHost, done: impl FnOnce(Option<String>) + 'st
         done(Some(NO_UPDATER.into()));
         return;
     };
+    if let Some(why) = s.update_waits() {
+        done(Some(why));
+        return;
+    }
     let ticket = service.borrow_mut().install();
     WAITING.with_borrow_mut(|w| w.push(Waiting::Install(ticket, Box::new(done))));
     answer_waiting(service);

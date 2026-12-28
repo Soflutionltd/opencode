@@ -110,6 +110,10 @@ pub trait UpdaterHost: opencode_kernel::AppEnv + opencode_kernel::AppFeedback {
     fn app_focused(&self) -> bool {
         true
     }
+    /// Why the update cannot be installed now, for the user.
+    fn update_waits(&self) -> Option<String> {
+        None
+    }
 }
 
 static CONFIG: OnceLock<UpdaterConfig> = OnceLock::new();

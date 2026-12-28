@@ -383,6 +383,9 @@ pub fn installed() -> Option<Installed> {
     if let Some(bin) = dev_override("OPENCODE_BROWSER_ENGINE_APP").map(|app| PathBuf::from(app).join(ENGINE_BIN_REL)).filter(|p| p.is_file()) {
         return Some(Installed { version: None, bin });
     }
+    if let Some(bin) = bundled() {
+        return Some(Installed { version: None, bin });
+    }
     let root = try_engines_root()?;
     installed_versions(&root)
         .into_iter()
@@ -392,6 +395,17 @@ pub fn installed() -> Option<Installed> {
         })
         .max()
         .map(|version| Installed { version: Some(version), bin: bin_in(&root.join(version.to_string())) })
+}
+
+/// The engine that comes inside ArcCode.app, under the signature of the app.
+#[cfg(feature = "engine")]
+pub(crate) fn bundled() -> Option<PathBuf> {
+    if !cfg!(target_os = "macos") {
+        return None;
+    }
+    let exe = std::env::current_exe().ok()?;
+    let app = exe.parent()?.parent()?.join("Helpers/ArcCode Browser.app");
+    Some(app.join(ENGINE_BIN_REL)).filter(|bin| bin.is_file())
 }
 
 /// True when `version_dir` is a non-link directory holding every platform entry binary and
