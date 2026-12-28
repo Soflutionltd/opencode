@@ -36,7 +36,7 @@ use tokio::{
 use tokio_rustls::{TlsAcceptor, rustls};
 
 /// The relay of ArcCode. Another can be written in the file of the phones.
-const RELAY: &str = "";
+const RELAY: &str = "wss://arccode-relay.soflution.com";
 const LIFETIME: Duration = Duration::from_secs(300);
 /// For a connection to say who it is.
 const PATIENCE: Duration = Duration::from_secs(10);
@@ -58,7 +58,8 @@ struct Kept {
     /// Lets the phones in from anywhere, unless the user turned it off.
     #[serde(default = "yes")]
     away: bool,
-    #[serde(default = "usual")]
+    /// The usual one is not written: it can move with a new version.
+    #[serde(default = "usual", skip_serializing_if = "is_usual")]
     relay: String,
     /// What this computer proves to the relay who it is with.
     #[serde(default)]
@@ -71,6 +72,10 @@ fn yes() -> bool {
 
 fn usual() -> String {
     RELAY.to_owned()
+}
+
+fn is_usual(relay: &String) -> bool {
+    relay == RELAY
 }
 
 #[derive(Clone, Serialize, Deserialize)]

@@ -44,6 +44,12 @@ impl Drop for Service {
 
 impl Service {
     fn open(home: &Path) -> Self {
+        let file = home.join("phones.json");
+        if !file.exists() {
+            // Never the real relay.
+            let start = json!({"certificate":"","key":"","port":0,"relay":""});
+            std::fs::write(file, start.to_string()).unwrap();
+        }
         let mut process = Command::new(env!("CARGO_BIN_EXE_arccode-server"))
             .env_clear()
             .env("HOME", home)

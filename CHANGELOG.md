@@ -2,6 +2,10 @@
 
 Release notes for OpenCode V2, newest first.
 
+## Soflution Desktop 0.0.161 (2026-12-29)
+
+- iPhone: the phone now reaches its Mac from any network, and is notified when an agent needs you or has finished. The connection stays encrypted between the two: the relay in the middle copies it and cannot read it, and a notification never carries a title, a command or a reply. It can be turned off in Settings › iPhone.
+
 ## Soflution Desktop 0.0.160 (2026-12-28)
 
 - Extensions is now a store. Each tab shows what you already have on top, MCP and skills sorted in folders you can rearrange, and what you can add below, with a search. Statistics tell which ones the agents use, which fail and why, and hand a failure over to the agent; they stay on this Mac. The microphone button dictates with the recogniser of the Mac, with no other app: words appear as you speak, and you send. In a voice call the answer comes sooner, your first words are no longer lost, and the call shows where macOS has a better voice. The iPhone app can also reach its Mac through a relay and be notified, once that relay is opened.
