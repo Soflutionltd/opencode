@@ -384,6 +384,7 @@ impl ComposerHost for App {
         let files = &mut self.composer_ext.attach.files;
         if let Some(index) = files.iter().position(|f| crate::attachments::identity(f) == id) {
             let file = files.remove(index);
+            #[cfg(target_os = "macos")]
             super::arc::capture::on_removed(files, &file);
             crate::attachments::undo::remove(self, index, crate::attachments::undo::File::Inline(file));
         }
@@ -539,6 +540,7 @@ impl ComposerHost for App {
         }
         chips
     }
+    #[cfg(target_os = "macos")]
     fn composer_own_chip(&self, p: &Pal, file: &Attachment) -> Option<Option<El>> {
         super::arc::capture::chip(self, p, &attach_queue(self).files, file)
     }

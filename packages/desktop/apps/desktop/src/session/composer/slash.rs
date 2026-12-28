@@ -4,8 +4,10 @@
 #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
 pub use opencode_feature_composer_input::slash::parse_slash;
 pub use opencode_feature_composer_input::slash::{
-    BuiltinSlashCommand, CommandRead, Item, Slash, SlashHost, commands,
+    BuiltinSlashCommand, CommandRead, Item, Slash, SlashHost,
 };
+#[cfg(not(target_arch = "wasm32"))]
+pub use opencode_feature_composer_input::slash::commands;
 
 use opencode_kit::client::Server;
 use opencode_kit::model::{SessionInfo, Transcript};

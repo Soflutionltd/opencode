@@ -230,6 +230,7 @@ impl App {
     }
 
     /// Both live menus and parked tab snapshots use this decision.
+    #[cfg(not(target_arch = "wasm32"))]
     pub(crate) fn session_unread(&self, server: &opencode_kit::servers::ServerKey, id: &str) -> bool {
         crate::session_menu::unread::manual(self, server, id) || self.session_untracked(id).is_some_and(|info| info.unread())
     }

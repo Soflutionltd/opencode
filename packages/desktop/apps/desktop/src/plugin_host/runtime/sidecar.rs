@@ -251,6 +251,7 @@ mod imp {
         (env.wake_all_windows)();
     }
 
+    #[cfg(not(target_arch = "wasm32"))]
     pub(super) fn commit_applied_version(host: &dyn PluginSourcesHost, id: &str, ver: u64) {
         if let Some(slot) = host.try_sidecar_sync_untracked() {
             let mut applied = slot.applied_versions.borrow_mut();
@@ -767,6 +768,7 @@ pub(crate) fn retry_if_failed(app: &mut crate::App, server: &opencode_kit::serve
     imp::retry_if_failed(app, server);
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 #[inline]
 pub(in crate::plugin_host::runtime) fn commit_applied_version(
     app: &crate::App,

@@ -180,6 +180,7 @@ impl ServerQueues {
             .map(|(k, _)| k.clone())
     }
 
+    #[cfg(not(target_arch = "wasm32"))]
     pub(super) fn unique_server_editing(&self, session: &str) -> Option<ServerKey> {
         let mut found: Option<&ServerKey> = None;
         for (k, m) in &self.by_server {

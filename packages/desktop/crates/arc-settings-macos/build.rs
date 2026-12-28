@@ -5,14 +5,14 @@ fn main() {
     println!("cargo:rerun-if-env-changed=OPENCODE_RUNE_BUNDLE_ID");
     let source = "src/assistant.swift";
     println!("cargo:rerun-if-changed={source}");
-    if env::var("CARGO_CFG_TARGET_OS").as_deref() != Ok("macos")
-        || env::var("OPENCODE_RUNE_BUNDLE_ID").as_deref() != Ok("com.soflution.opencode.live")
+    if env::var_os("CARGO_CFG_TARGET_OS").is_none_or(|own| own != "macos")
+        || env::var_os("OPENCODE_RUNE_BUNDLE_ID").is_none_or(|own| own != "com.soflution.opencode.live")
     {
         return;
     }
-    let arch = match env::var("CARGO_CFG_TARGET_ARCH").as_deref() {
-        Ok("aarch64") => "arm64",
-        Ok("x86_64") => "x86_64",
+    let arch = match env::var_os("CARGO_CFG_TARGET_ARCH").as_deref().and_then(|own| own.to_str()) {
+        Some("aarch64") => "arm64",
+        Some("x86_64") => "x86_64",
         _ => panic!("Unsupported ArcCode macOS architecture"),
     };
     let target = format!("{arch}-apple-macosx13.0");

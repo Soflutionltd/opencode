@@ -29,8 +29,10 @@ use opencode_feature_mentions::{
 };
 pub use opencode_feature_mentions::{
     Item, Kind, MentionsHost, active_mention_range, attachment_mention_labels, context_input,
-    insert_attachment_mention, remove_attachment_pills, search, shown_path, whole_file_input,
+    insert_attachment_mention, remove_attachment_pills, search, whole_file_input,
 };
+#[cfg(not(target_arch = "wasm32"))]
+pub use opencode_feature_mentions::shown_path;
 use opencode_kernel::{AppEnv, Feature, KernelBuilder, OverlayRegistration, Slot};
 use opencode_kit::client::{Request, Server};
 #[cfg(all(target_arch = "wasm32", rune_wasm_split))]

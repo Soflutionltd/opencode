@@ -6,11 +6,12 @@ use super::*;
 use opencode_kit::client::AutomationEndpoint;
 use opencode_kit::model::{AutomationAction, AutomationInfo, AutomationStatus};
 use rune::LocalTime;
+use rune::time::Instant;
 use serde_json::{Value, json};
 use session_view::turn_errors::{date_time, short_time};
 use std::collections::BTreeMap;
 use std::sync::{Mutex, MutexGuard, PoisonError};
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 /// Also identifies this module's automations in the server's list.
 const PROMPT: &str = "The usage limit that stopped this conversation has reset. Continue the interrupted work from where it stopped. If nothing is left to do, say so in one sentence.";

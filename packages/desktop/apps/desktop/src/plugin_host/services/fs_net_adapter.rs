@@ -485,6 +485,7 @@ pub fn reap_watchers(half: &Half, keep_vm: Option<u64>) {
 /// Active workspace directory for the current route: delegates to [`App::composer_directory`] so
 /// sessions never fall back to `draft_dir()`, while `Home`/`Automations` keep `draft_dir()`
 /// locally (non-live or local sidecar) and return empty on remote live servers.
+#[cfg(not(target_arch = "wasm32"))]
 pub(super) fn raw_workspace_dir(app: &App) -> String {
     super::workspace::raw_workspace_dir_host(app)
 }

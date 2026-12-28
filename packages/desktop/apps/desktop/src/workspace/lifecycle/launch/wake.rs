@@ -15,8 +15,8 @@ use rune::time::Instant;
 use rune::{Tracked, Tx, WakeKey};
 
 #[cfg(not(target_arch = "wasm32"))]
-use super::ENGINE_FETCH_LATEST;
-use super::{FIRST_PATIENCE, Launch, Phase};
+use super::{ENGINE_FETCH_LATEST, Launch};
+use super::{FIRST_PATIENCE, Phase};
 use crate::{App, Source};
 
 /// `b"lnc_eng0"` (LSB `0`): deferred browser-engine fetch latest-start deadline.

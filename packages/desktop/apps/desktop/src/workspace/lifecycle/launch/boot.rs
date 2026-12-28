@@ -6,9 +6,9 @@ use std::sync::mpsc::Receiver;
 use std::time::Duration;
 
 pub(crate) mod evict;
-#[cfg(target_os = "macos")]
 #[cfg(not(target_arch = "wasm32"))]
 mod head;
+#[cfg(target_os = "macos")]
 pub(super) mod prewarm;
 
 #[cfg(not(target_arch = "wasm32"))]

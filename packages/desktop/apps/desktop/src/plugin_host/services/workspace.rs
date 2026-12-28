@@ -15,6 +15,7 @@ use opencode_plugin_runtime::js::{HostCtx, JsError, JsFn, JsResult};
 use opencode_plugin_runtime::watcher::Watchers;
 use opencode_plugin_spec as spec;
 
+#[cfg(not(target_arch = "wasm32"))]
 pub(super) use super::fs_net_adapter::raw_workspace_dir;
 pub use super::fs_net_adapter::{
     build_workspace as build, drain_watchers as drain, reap_watchers as reap,

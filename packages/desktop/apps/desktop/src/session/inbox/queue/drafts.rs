@@ -77,6 +77,7 @@ fn shown_draft_server(app: &App, session: &str) -> Option<ServerKey> {
 
 /// Resolves the unique server whose queue edit for `session` should be left when no explicit
 /// `ServerKey` was supplied by the caller.
+#[cfg(not(target_arch = "wasm32"))]
 fn queue_edit_server(app: &App, session: &str) -> Option<ServerKey> {
     if let Some(sv) = shown_draft_server(app, session) {
         return Some(sv);
@@ -102,10 +103,7 @@ fn queue_edit_server(app: &App, session: &str) -> Option<ServerKey> {
     {
         return Some(server.clone());
     }
-    app.kernel
-        .slots
-        .try_untracked(&QUEUE_OPS)
-        .and_then(|ops| ops.unique_server_editing(session))
+    app.kernel.slots.try_untracked(&QUEUE_OPS)?.unique_server_editing(session)
 }
 
 pub(super) fn composer_holds_session(app: &App, session: &str) -> bool {
@@ -727,6 +725,7 @@ impl App {
         }
     }
 
+    #[cfg(not(target_arch = "wasm32"))]
     pub(crate) fn leave_session_queue_edit(&mut self, session: &str) {
         let target = queue_edit_server(self, session);
         self.run_session_queue_edit(target, session, leave_edit);

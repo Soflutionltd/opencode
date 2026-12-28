@@ -81,7 +81,6 @@ pub(crate) fn register(b: &mut KernelBuilder<App>) {
             .with_render(crate::overlays::layer::SURFACE_POPOVER, preview)
             .with_dismiss(close),
     );
-    #[cfg(target_os = "macos")]
     take::register(b);
 }
 
@@ -212,7 +211,6 @@ fn text_row(p: &Pal, shot: &Shot, on: bool) -> El {
         Text::Empty => line.child(note(tr("No readable text", "Aucun texte lisible"))),
         Text::NotAllowed => {
             let ask = tr("Allow text", "Autoriser le texte");
-            #[cfg(target_os = "macos")]
             let line = line.on_press(|_: &mut App, _: &mut Tx| {
                 window_capture_macos::request_text();
             });
@@ -317,7 +315,6 @@ fn preview(s: &App, cx: &mut Cx<App>) -> Vec<El> {
 }
 
 /// Takes the capture. macOS only for now.
-#[cfg(target_os = "macos")]
 mod take {
     use super::*;
     use crate::keymap;
@@ -460,7 +457,6 @@ mod take {
     }
 }
 
-#[cfg(target_os = "macos")]
 fn attach(s: &mut App, app: String, title: String, png: Vec<u8>, read: Option<String>) {
     let shot = Shot {
         title,
@@ -486,7 +482,6 @@ fn attach(s: &mut App, app: String, title: String, png: Vec<u8>, read: Option<St
     files.extend(text);
 }
 
-#[cfg(target_os = "macos")]
 rune_register::register!(crate::scenes::SCENE_LIST: crate::scenes::Scene = [
     ("arc-capture", |s| {
         crate::scenes::open_settled(s);

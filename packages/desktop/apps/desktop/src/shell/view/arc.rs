@@ -13,6 +13,7 @@ pub(crate) mod chat;
 pub(crate) mod access;
 pub(crate) mod resume;
 pub(crate) mod guide;
+#[cfg(target_os = "macos")]
 pub(crate) mod capture;
 pub(crate) mod system;
 
@@ -45,6 +46,7 @@ pub(super) use usage::{footer, stamp};
 const BRAND: &str = "ArcCode";
 const BRAND_WEIGHT: f32 = 640.0;
 
+#[cfg(not(target_arch = "wasm32"))]
 pub(crate) fn draft_wordmark(width: f32, height: f32, dark: bool) -> Option<El> {
     if !enabled() {
         return None;
@@ -267,7 +269,7 @@ fn shortcuts(s: &App, p: &Pal) -> El {
         _ => (t!("command.session.new"), t!("automations.title"), t!("plugin.review.tab.title")),
     };
     let scheduled = matches!(rune::Tracked::untracked(&s.route), Route::Automations) && !s.settings_open();
-    let library = Page::Plugin(opencode_feature_settings::arc::LIBRARY.to_owned());
+    let library = Page::Plugin(opencode_feature_settings::LIBRARY.to_owned());
     let extensions = s.settings_open() && s.kernel.slots.get(&crate::settings::SETTINGS_PAGES).page == library;
     col()
         .key("arc-shortcuts")

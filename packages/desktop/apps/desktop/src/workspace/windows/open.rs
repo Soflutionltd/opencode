@@ -2,9 +2,9 @@
 //! new one in the running app (`window.new`, a torn-out tab).
 
 #[cfg(not(target_arch = "wasm32"))]
-#[cfg(not(target_arch = "wasm32"))]
 mod prewarm;
 
+#[cfg(not(target_arch = "wasm32"))]
 use std::collections::HashMap;
 
 #[cfg(not(target_arch = "wasm32"))]
@@ -217,6 +217,7 @@ impl App {
     }
 
     /// The composer words kept for tab `id`, the open one's from the composer (or its stashed queue-edit draft).
+    #[cfg(not(target_arch = "wasm32"))]
     pub(crate) fn draft_text(&self, id: &str) -> Option<String> {
         if let Some((stash, _, _)) = self.active_queue_edit_stash(id) {
             return Some(stash.entry.text).filter(|t| !t.trim().is_empty());

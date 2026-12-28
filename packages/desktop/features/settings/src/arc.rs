@@ -1,13 +1,11 @@
 //! Mac-only local settings. Remote servers keep their own native settings.
+use crate::LIBRARY;
 use crate::host::SettingsHost;
 use crate::pages::{self, Page};
 use opencode_kit::servers::ServerKey;
 use opencode_ui::palette::Pal;
 use rune::{El, Tx, icon, row, text};
 use rune_theme_opencode::icons as ic;
-
-/// The page of skills and MCP servers, which a plugin draws.
-pub const LIBRARY: &str = "library.library";
 
 pub fn available(host: &dyn SettingsHost) -> bool {
     option_env!("OPENCODE_RUNE_BUNDLE_ID") == Some("com.soflution.opencode.live")

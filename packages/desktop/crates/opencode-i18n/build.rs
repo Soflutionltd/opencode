@@ -98,7 +98,7 @@ fn main() -> io::Result<()> {
     println!("cargo:rerun-if-env-changed=OPENCODE_RUNE_BUNDLE_ID");
     println!("cargo:rustc-check-cfg=cfg(arccode)");
     let locales = if target_os.as_deref() == Some(std::ffi::OsStr::new("macos"))
-        && std::env::var("OPENCODE_RUNE_BUNDLE_ID").as_deref() == Ok("com.soflution.opencode.live")
+        && std::env::var_os("OPENCODE_RUNE_BUNDLE_ID").is_some_and(|v| v == "com.soflution.opencode.live")
     {
         println!("cargo:rustc-cfg=arccode");
         arc_catalog(&out)?

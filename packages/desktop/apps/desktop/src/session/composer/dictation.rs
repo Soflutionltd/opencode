@@ -70,11 +70,6 @@ pub fn preview(_: &App, _: &crate::palette::Pal) -> Option<rune::El> {
 }
 
 #[cfg(target_arch = "wasm32")]
-pub fn overlay(_: &App, _: &crate::palette::Pal) -> Vec<rune::El> {
-    Vec::new()
-}
-
-#[cfg(target_arch = "wasm32")]
 pub fn key(_: &mut App, _: &rune::KeyEvent, _: &mut rune::Tx) -> bool {
     false
 }

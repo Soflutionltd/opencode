@@ -121,6 +121,7 @@ pub(in crate::plugin_host) fn adopt_later_for_menu(app: &mut App, key: &str) {
     later::adopt_later_for_menu(app, key);
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 pub(in crate::plugin_host) fn adopt_later_id(app: &mut App, id: &str) -> bool {
     later::adopt_later_id(app, id)
 }

@@ -1,16 +1,11 @@
 //! `wasm32` `impl App` stubs for browser link-review and persistence methods.
 
-use browser_policy::AppSchemeSource;
 use rune::Tx;
 use serde_json::Value;
 
 use crate::App;
 
 impl App {
-    pub(crate) fn queue_browser_app_link_review(&mut self, _: &str, _: &str, _: AppSchemeSource) -> bool {
-        false
-    }
-
     pub(crate) fn observe_app_link_window_rect(&mut self, _: [f32; 4], _: &mut Tx) -> bool {
         false
     }
