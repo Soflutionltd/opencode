@@ -62,7 +62,9 @@ pub(crate) trait ValueDigest {
 impl ValueDigest for Digest {
     fn of(value: &Value) -> Self {
         let mut writer = DigestWriter::new();
-        serde_json::to_writer(&mut writer, value).expect("a JSON value is serializable");
+        if let Err(error) = serde_json::to_writer(&mut writer, value) {
+            writer.feed(error.to_string().as_bytes());
+        }
         writer.digest()
     }
 }

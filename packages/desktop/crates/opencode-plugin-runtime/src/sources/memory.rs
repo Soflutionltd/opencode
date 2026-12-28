@@ -34,7 +34,7 @@ pub fn secret_owner<'a>(id: &'a str, server: Option<&str>) -> Cow<'a, str> {
             out.push_str("srv_");
             for b in &h.finalize()[..16] {
                 use std::fmt::Write as _;
-                let _ = write!(out, "{b:02x}");
+                write!(out, "{b:02x}").ok();
             }
             out.push('_');
             out.push_str(id);

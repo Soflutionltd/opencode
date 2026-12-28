@@ -53,8 +53,7 @@ fn tidy(s: &App, now: f64) {
     }
     let server = crate::servers::runtime::active(s).clone();
     s.job_async(move |srv| async move {
-        let wall = rune::time::SystemTime::now().duration_since(rune::time::UNIX_EPOCH);
-        let before = wall.map_or(0, |wall| wall.as_millis() as i64) - days * 86_400_000;
+        let before = opencode_platform::wall_ms() - days * 86_400_000;
         let path = format!("/api/experimental/session/finished?before={before}");
         // A service that does not know them has none.
         let found = srv.write("GET", &path, None).await.unwrap_or_default();

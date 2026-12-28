@@ -82,10 +82,9 @@ pub(super) fn parse_cpu_frame_bytes(line: &[u8]) -> Option<WirePaintBytes<'_>> {
         (b64, false)
     } else if let Some(b64) = rest.strip_suffix(b"\",\"downscaled\":true}") {
         (b64, true)
-    } else if let Some(b64) = rest.strip_suffix(b"\",\"downscaled\":false}") {
-        (b64, false)
     } else {
-        return None;
+        let b64 = rest.strip_suffix(b"\",\"downscaled\":false}")?;
+        (b64, false)
     };
     let (width, height) = (u32::try_from(width).ok()?, u32::try_from(height).ok()?);
     let raw_len = (width as usize).checked_mul(height as usize)?.checked_mul(4)?;

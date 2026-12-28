@@ -309,13 +309,8 @@ fn handle_inbound_binary(mux: &ClientMux, raw: &[u8]) -> Option<(u16, String, bo
             }
         }
         Frame::Data { stream_id, data } => {
-            let Some((status, fin_rcvd, recv_win)) = g
-                .streams
-                .get(&stream_id)
-                .map(|s| (s.status, s.inbound_fin_received, s.recv_window))
-            else {
-                return None;
-            };
+            let (status, fin_rcvd, recv_win) =
+                g.streams.get(&stream_id).map(|s| (s.status, s.inbound_fin_received, s.recv_window))?;
             if status != StreamStatus::Open {
                 return None;
             }
@@ -351,9 +346,7 @@ fn handle_inbound_binary(mux: &ClientMux, raw: &[u8]) -> Option<(u16, String, bo
             }
         }
         Frame::WindowUpdate { stream_id, delta } => {
-            let Some((status, send_win)) = g.streams.get(&stream_id).map(|s| (s.status, s.send_window)) else {
-                return None;
-            };
+            let (status, send_win) = g.streams.get(&stream_id).map(|s| (s.status, s.send_window))?;
             if status != StreamStatus::Open {
                 return None;
             }

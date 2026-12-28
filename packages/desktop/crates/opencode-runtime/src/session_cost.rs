@@ -65,6 +65,12 @@ impl BumpCounter {
     }
 }
 
+impl Default for BumpCounter {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
 /// UI-thread-shared per-`Tracked::id(&sessions)` accumulators of narrow mutation kinds so consumers
 /// that ignore `.cost` (`structural_version`), ignore non-lineage metadata (`lineage_version`), or
 /// care only about lineage + `.cost` (`cost_version`) stay warm during streaming across all

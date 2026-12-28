@@ -172,7 +172,6 @@ fn run_inner(s: &mut dyn ops::MenuOps, d: &Dragged, id: &str, tx: &mut Tx) -> bo
 fn copy_image(store: &super::MediaStore, d: &Dragged, tx: &mut Tx) {
     if let Some(content) = clipboard_in(store, d) {
         tx.copy_rich(content);
-        return;
     }
     #[cfg(target_arch = "wasm32")]
     {

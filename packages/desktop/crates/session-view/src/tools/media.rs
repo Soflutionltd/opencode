@@ -63,7 +63,7 @@ pub fn saved_tool_paths(part: &ToolPart) -> Vec<String> {
     wire::media_meta(kind, &part.payload)
         .saved_paths
         .iter()
-        .map(|s| (&**s).to_owned())
+        .map(|s| (**s).to_owned())
         .collect()
 }
 
@@ -276,7 +276,7 @@ fn render_from_meta(meta: &wire::RenderMeta, input_duration: Option<f64>) -> Ren
         phase: meta.phase.as_deref().map(str::to_owned),
         refine_step: meta.refine_step,
         refine_total: meta.refine_total,
-        previews: meta.previews.iter().map(|s| (&**s).to_owned()).collect(),
+        previews: meta.previews.iter().map(|s| (**s).to_owned()).collect(),
     }
 }
 
@@ -338,7 +338,7 @@ fn filtered_paths(
                 .collect();
         }
     }
-    meta.saved_paths.iter().map(|s| (&**s).to_owned()).collect()
+    meta.saved_paths.iter().map(|s| (**s).to_owned()).collect()
 }
 
 #[inline(never)]

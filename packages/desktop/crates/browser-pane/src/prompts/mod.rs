@@ -48,14 +48,13 @@ pub trait QueuedPrompt {
 
 /// Shared FIFO queue gate behind [`PermissionGate`] and [`AuthGate`].
 #[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Default)]
 pub enum PromptQueueGate<T> {
+    #[default]
     Idle,
     Prompting { queue: VecDeque<T> },
 }
 
-impl<T> Default for PromptQueueGate<T> {
-    fn default() -> Self { Self::Idle }
-}
 
 impl<T> PromptQueueGate<T> {
     pub fn active(&self) -> Option<&T> {

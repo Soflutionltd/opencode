@@ -565,13 +565,13 @@ pub fn open_confirmed_app_url(tx: &mut Tx, url: &str, source: browser_policy::Ap
     }
     #[cfg(target_os = "macos")]
     {
-        return std::process::Command::new("/usr/bin/open")
+        std::process::Command::new("/usr/bin/open")
             .args(["--", trimmed])
             .stdin(std::process::Stdio::null())
             .stdout(std::process::Stdio::null())
             .stderr(std::process::Stdio::null())
             .spawn()
-            .is_ok();
+            .is_ok()
     }
     #[cfg(all(unix, not(target_os = "macos")))]
     {

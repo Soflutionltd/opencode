@@ -233,9 +233,8 @@ impl BrowserHost {
         if is_site {
             self.send(HostMsg::SetZoom { tab_id: snap.tab_id, factor: want_zoom });
         }
-        let mut prompts = TabPromptState::default();
-        prompts.document = snap.document;
-        prompts.agent_driven = snap.agent_driven;
+        let mut prompts =
+            TabPromptState { document: snap.document, agent_driven: snap.agent_driven, ..TabPromptState::default() };
         if snap.agent_driven {
             prompts.driver = Some(TabDriver::Agent);
         }

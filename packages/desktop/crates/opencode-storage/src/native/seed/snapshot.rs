@@ -313,7 +313,7 @@ impl Drop for Snapshot {
     fn drop(&mut self) {
         self.conn.take();
         if let Source::Copy { dir } = &self.source {
-            let _ = fs::remove_dir_all(dir);
+            fs::remove_dir_all(dir).ok();
         }
     }
 }
@@ -472,7 +472,7 @@ fn open_copy(src_db: &Path, scratch_parent: &Path) -> Result<Snapshot, SnapshotE
             Ok(())
         })();
         if let Err(e) = copied {
-            let _ = fs::remove_dir_all(&dir);
+            fs::remove_dir_all(&dir).ok();
             last_err = super::SeedFailure::Transient(e);
             continue;
         }
@@ -489,18 +489,18 @@ fn open_copy(src_db: &Path, scratch_parent: &Path) -> Result<Snapshot, SnapshotE
                     }
                     Ok(other) => {
                         drop(conn);
-                        let _ = fs::remove_dir_all(&dir);
+                        fs::remove_dir_all(&dir).ok();
                         last_err = super::SeedFailure::Invalid(format!("integrity_check failed: {other}"));
                     }
                     Err(e) => {
                         drop(conn);
-                        let _ = fs::remove_dir_all(&dir);
+                        fs::remove_dir_all(&dir).ok();
                         last_err = super::SeedFailure::sqlite(e);
                     }
                 }
             }
             Err(e) => {
-                let _ = fs::remove_dir_all(&dir);
+                fs::remove_dir_all(&dir).ok();
                 last_err = super::SeedFailure::sqlite(e);
             }
         }

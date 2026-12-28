@@ -381,7 +381,7 @@ fn render(s: &App, cx: &mut Cx<App>) -> Vec<El> {
             .wrap(),
         )
         .child(text(article[2]).font(UI).color(p.muted).w_full().wrap());
-    for pair in article[3..].chunks_exact(2) {
+    for pair in article[3..].as_chunks::<2>().0 {
         let heading = if reader.topic == 3 && pair[0] == access::label(s) {
             format!("{}  ·  {}", pair[0], tr("Current mode", "Mode actuel"))
         } else {

@@ -120,9 +120,7 @@ pub(super) fn call(s: &mut App, call: McpCall, tx: &mut Tx) -> Option<McpCall> {
         "app_edit_project" => edit_project,
         "app_edit_conversation" => edit_conversation,
         "app_create_conversation" => {
-            if let Err((call, error)) = create_conversation(s, call) {
-                call.respond(McpResult::error(error));
-            }
+            create_conversation(s, call);
             return None;
         }
         _ => return Some(call),
@@ -474,7 +472,7 @@ fn edit_conversation(s: &mut App, call: &McpCall, tx: &mut Tx) -> Reply {
     root(s, &chat.id).map(|chat| conversation_json(s, &chat))
 }
 
-fn create_conversation(s: &mut App, call: McpCall) -> Result<(), (McpCall, String)> {
+fn create_conversation(s: &mut App, call: McpCall) {
     let plan = (|| {
         if !projects::local(s) {
             return Err("These tools only work with this computer's own conversations.".to_owned());
@@ -495,7 +493,7 @@ fn create_conversation(s: &mut App, call: McpCall) -> Result<(), (McpCall, Strin
     })();
     let (dir, model) = match plan {
         Ok(plan) => plan,
-        Err(error) => return Err((call, error)),
+        Err(error) => return call.respond(McpResult::error(error)),
     };
     let here = crate::servers::runtime::active(s).clone();
     s.job_async(move |server| async move {
@@ -517,7 +515,6 @@ fn create_conversation(s: &mut App, call: McpCall) -> Result<(), (McpCall, Strin
             call_done(s, call, &here, info, renamed.err().map(|error| error.to_string()), tx);
         }) as crate::jobs::Apply
     });
-    Ok(())
 }
 
 fn call_done(s: &mut App, call: McpCall, here: &ServerKey, info: SessionInfo, untitled: Option<String>, tx: &mut Tx) {

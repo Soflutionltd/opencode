@@ -682,7 +682,7 @@ fn face_inner(s: &dyn face_ops::PermFaceOps, p: &Pal) -> Option<Vec<El>> {
     if shell && expanded && !allow_always {
         let reason = t!("rune.permission.oneTimeOnly");
         lines.insert(0, (reason.to_owned(), Detail::Summary));
-        said.push_str(" ");
+        said.push(' ');
         said.push_str(reason);
     }
     let limit = s.pane_h().map_or(PATTERNS_MAX_H, |h| (h * 0.4).min(PATTERNS_MAX_H));

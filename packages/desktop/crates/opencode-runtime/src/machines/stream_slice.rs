@@ -127,7 +127,9 @@ pub fn step_stream_slice(state: &mut StreamSliceState, event: StreamSliceEvent) 
 /// Explicit per-server stream-drain phase so bursts of replies and SSE events share one tight
 /// frame budget without starving either lane or mixing items across server/peer switches.
 #[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Default)]
 pub enum DrainPhase<H> {
+    #[default]
     Idle,
     /// Replies hit the slice budget before checking `peer::heard`; pull `heard` first next frame.
     HeardFirst,
@@ -138,11 +140,6 @@ pub enum DrainPhase<H> {
     },
 }
 
-impl<H> Default for DrainPhase<H> {
-    fn default() -> Self {
-        Self::Idle
-    }
-}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum DrainStop {

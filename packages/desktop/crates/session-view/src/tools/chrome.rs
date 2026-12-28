@@ -64,11 +64,9 @@ pub(super) fn shell_message_error_payload(c: &Call) -> Option<(String, ToolPaylo
     let error = match sum.meta_status() {
         Some("timeout") => opencode_i18n::t!("ui.tool.shell.timeout").to_string(),
         Some("killed") => opencode_i18n::t!("ui.tool.shell.cancelled").to_string(),
-        Some("exited") => match sum.exit().filter(|&e| e != 0) {
-            Some(code) => {
-                opencode_i18n::t!("ui.tool.shell.exit", code = code.to_string()).to_string()
-            }
-            None => return None,
+        Some("exited") => {
+            let code = sum.exit().filter(|&e| e != 0)?;
+            opencode_i18n::t!("ui.tool.shell.exit", code = code.to_string()).to_string()
         },
         _ => return None,
     };

@@ -107,7 +107,7 @@ impl HistoryStore {
         #[cfg(unix)]
         {
             use std::os::unix::fs::PermissionsExt;
-            let _ = fs::set_permissions(directory, fs::Permissions::from_mode(0o700));
+            fs::set_permissions(directory, fs::Permissions::from_mode(0o700)).ok();
         }
         let path = directory.join(FILE_NAME);
         let conn = Connection::open(&path).map_err(|e| format!("open history db: {e}"))?;

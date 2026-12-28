@@ -308,10 +308,10 @@ impl Backend {
     /// (never runs SQLite pragmas synchronously on the UI thread and never spawns a parked writer).
     pub(crate) fn shrink_memory(&self) {
         let w = self.lock();
-        if let Writer::Running { tx, .. } = &*w {
-            if self.enqueue(Cmd::ShrinkMemory) {
-                tx.send(writer::Msg::Wake).ok();
-            }
+        if let Writer::Running { tx, .. } = &*w
+            && self.enqueue(Cmd::ShrinkMemory)
+        {
+            tx.send(writer::Msg::Wake).ok();
         }
     }
 

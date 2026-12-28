@@ -166,7 +166,6 @@ pub(super) fn split_fence_band_ranges(
     }
     let (ch, run) = fence_open(open_line)?;
     let lang_token = open_line[run..]
-        .trim()
         .split_whitespace()
         .next()
         .unwrap_or("");

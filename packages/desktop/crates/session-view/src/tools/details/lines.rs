@@ -98,8 +98,8 @@ pub(super) fn wrap_line(line: &str, cols: usize) -> Vec<(usize, usize, u16)> {
     // A path or URL (a word with a `/`) never splits before its `.ext`; a member chain does.
     let mut slashed = false;
     let mut budget = cols;
-    let mut iter = line.char_indices().peekable();
-    while let Some((i, c)) = iter.next() {
+    let iter = line.char_indices().peekable();
+    for (i, c) in iter {
         let w = char_cols(c);
         if used + w > budget && i > start {
             let cut = last_break.filter(|b| *b > start && used >= budget * 2 / 5).unwrap_or(i);

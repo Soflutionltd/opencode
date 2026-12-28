@@ -647,7 +647,7 @@ pub(super) fn parse_saved_paths(
 ) -> Vec<String> {
     let meta = parse_metadata(kind, metadata_raw);
     if !meta.saved_paths.is_empty() {
-        return meta.saved_paths.iter().map(|s| (&**s).to_owned()).collect();
+        return meta.saved_paths.iter().map(|s| (**s).to_owned()).collect();
     }
     output_paths(output_text)
 }
