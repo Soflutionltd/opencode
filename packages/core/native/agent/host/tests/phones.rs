@@ -1,19 +1,31 @@
 //! What a paired phone can reach, and how it knows this computer.
 use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
+use futures_util::{SinkExt, StreamExt};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use std::{
+    collections::HashMap,
     io::{BufRead, BufReader, Write},
     path::Path,
     process::{Child, Command, Stdio},
-    sync::Arc,
+    sync::{
+        Arc, Mutex,
+        atomic::{AtomicUsize, Ordering},
+    },
     time::Duration,
 };
-use tokio::io::{AsyncReadExt, AsyncWriteExt};
+use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
 use tokio_rustls::rustls::{
     self,
     client::danger::{HandshakeSignatureValid, ServerCertVerified, ServerCertVerifier},
     pki_types::{CertificateDer, ServerName, UnixTime},
+};
+use tokio_tungstenite::{
+    accept_hdr_async,
+    tungstenite::{
+        Message,
+        handshake::server::{Request, Response},
+    },
 };
 
 const PASSWORD: &str = "fixture-launch-password-0123456789abcdef";
@@ -57,6 +69,28 @@ impl Service {
         let asked = http.request(method.parse().unwrap(), format!("{}/{path}", self.base));
         let answer = asked.basic_auth("opencode", Some(PASSWORD)).send().await;
         answer.unwrap().json().await.unwrap()
+    }
+
+    async fn send(&self, method: &str, path: &str, body: Value) {
+        let http = reqwest::Client::builder().no_proxy().build().unwrap();
+        let asked = http.request(method.parse().unwrap(), format!("{}/{path}", self.base));
+        let asked = asked.basic_auth("opencode", Some(PASSWORD));
+        let answer = asked.json(&body).send().await.unwrap();
+        let status = answer.status();
+        assert!(status.is_success(), "{status} {:?}", answer.text().await);
+    }
+
+    async fn away(&self, on: bool) {
+        self.send("PUT", "experimental/phone/away", json!({"on":on}))
+            .await;
+    }
+
+    /// As a tool of an agent asks one.
+    async fn question(&self, sid: &str) {
+        let field = json!({"key":"a","type":"string","title":"Which?"});
+        let form = json!({"title":"Question","fields":[field]});
+        self.send("POST", &format!("session/{sid}/form"), form)
+            .await;
     }
 
     /// What the screen shows to a phone.
@@ -281,4 +315,209 @@ async fn a_phone_is_known_until_it_is_removed() {
         service.ask("GET", "experimental/phone").await["data"],
         json!([])
     );
+}
+
+type Wire<S> = tokio_tungstenite::WebSocketStream<S>;
+
+/// Copies between a connection of the relay and another stream, until one ends.
+async fn copy<S, T>(wire: Wire<S>, stream: T)
+where
+    S: AsyncRead + AsyncWrite + Unpin,
+    T: AsyncRead + AsyncWrite + Unpin,
+{
+    let (mut send, mut receive) = wire.split();
+    let (mut from, mut to) = tokio::io::split(stream);
+    let out = async {
+        let mut piece = [0; 4096];
+        while let Ok(size @ 1..) = from.read(&mut piece).await {
+            let own = Message::binary(piece[..size].to_vec());
+            if send.send(own).await.is_err() {
+                return;
+            }
+        }
+    };
+    let back = async {
+        while let Some(Ok(own)) = receive.next().await {
+            if to.write_all(&own.into_data()).await.is_err() {
+                return;
+            }
+        }
+    };
+    tokio::select! { () = out => {}, () = back => {} }
+}
+
+/// Does what `packages/relay` does, for one computer. Counts the times it came.
+async fn relay(came: Arc<AtomicUsize>, told: Arc<Mutex<Vec<Value>>>) -> String {
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let url = format!("ws://{}", listener.local_addr().unwrap());
+    let (home, _) = tokio::sync::broadcast::channel::<String>(8);
+    let waiting: Arc<Mutex<HashMap<String, tokio::io::DuplexStream>>> = Arc::default();
+    let room: Arc<Mutex<String>> = Arc::default();
+    tokio::spawn(async move {
+        while let Ok((stream, _)) = listener.accept().await {
+            let (home, waiting, room) = (home.clone(), waiting.clone(), room.clone());
+            let (came, told) = (came.clone(), told.clone());
+            tokio::spawn(async move {
+                let mut stream = stream;
+                let mut start = [0; 10];
+                while stream.peek(&mut start).await.unwrap() < start.len() {}
+                if &start == b"POST /push" {
+                    let mut text = String::new();
+                    while !text.ends_with('}') {
+                        let mut piece = [0; 1024];
+                        let size = stream.read(&mut piece).await.unwrap();
+                        text.push_str(std::str::from_utf8(&piece[..size]).unwrap());
+                    }
+                    let (head, body) = text.split_once("\r\n\r\n").unwrap();
+                    assert!(head.contains("authorization: Bearer "));
+                    told.lock()
+                        .unwrap()
+                        .push(serde_json::from_str(body).unwrap());
+                    let answer =
+                        b"HTTP/1.1 410 Gone\r\nconnection: close\r\ncontent-length: 0\r\n\r\n";
+                    stream.write_all(answer).await.unwrap();
+                    return;
+                }
+                let (mut path, mut secret) = (String::new(), String::new());
+                let read = |asked: &Request, answer: Response| {
+                    path = asked.uri().path().to_owned();
+                    if let Some(own) = asked.headers().get("authorization") {
+                        own.to_str()
+                            .unwrap()
+                            .trim_start_matches("Bearer ")
+                            .clone_into(&mut secret);
+                    }
+                    Ok(answer)
+                };
+                let mut wire = accept_hdr_async(stream, read).await.unwrap();
+                let own = URL_SAFE_NO_PAD.encode(Sha256::digest(&secret));
+                if path == "/mac" {
+                    *room.lock().unwrap() = own;
+                    let mut calls = home.subscribe();
+                    came.fetch_add(1, Ordering::SeqCst);
+                    loop {
+                        tokio::select! {
+                            call = calls.recv() => {
+                                let text = json!({"open":call.unwrap()}).to_string();
+                                wire.send(Message::text(text)).await.unwrap();
+                            }
+                            said = wire.next() => if !matches!(said, Some(Ok(_))) { return },
+                        }
+                    }
+                } else if let Some(link) = path.strip_prefix("/mac/") {
+                    assert_eq!(*room.lock().unwrap(), own);
+                    let far = waiting.lock().unwrap().remove(link).unwrap();
+                    copy(wire, far).await;
+                } else {
+                    assert_eq!(path, format!("/phone/{}", room.lock().unwrap()));
+                    let (near, far) = tokio::io::duplex(4096);
+                    let link = format!("{:x}", next());
+                    waiting.lock().unwrap().insert(link.clone(), far);
+                    home.send(link).unwrap();
+                    wire.send(Message::text("ready")).await.unwrap();
+                    copy(wire, near).await;
+                }
+            });
+        }
+    });
+    url
+}
+
+fn next() -> usize {
+    static LAST: AtomicUsize = AtomicUsize::new(1);
+    LAST.fetch_add(1, Ordering::SeqCst)
+}
+
+/// An address on the phone itself that leads to the relay, as the app opens.
+async fn bridge(way: String) -> u64 {
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let port = listener.local_addr().unwrap().port();
+    tokio::spawn(async move {
+        while let Ok((stream, _)) = listener.accept().await {
+            let way = way.clone();
+            tokio::spawn(async move {
+                let (mut wire, _) = tokio_tungstenite::connect_async(way).await.unwrap();
+                assert_eq!(wire.next().await.unwrap().unwrap(), Message::text("ready"));
+                copy(wire, stream).await;
+            });
+        }
+    });
+    port.into()
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_phone_comes_from_another_network() {
+    let home = tempfile::tempdir().unwrap();
+    let came = Arc::new(AtomicUsize::new(0));
+    let told = Arc::new(Mutex::new(vec![]));
+    let url = relay(came.clone(), told.clone()).await;
+    let file = home.path().join("phones.json");
+    let start = json!({"certificate":"","key":"","port":0,"relay":url});
+    std::fs::write(&file, start.to_string()).unwrap();
+    let service = Service::open(home.path());
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    assert_eq!(came.load(Ordering::SeqCst), 0, "no phone is expected");
+
+    let shown = service.shown().await;
+    let way = shown["relay"].as_str().unwrap();
+    let kept = std::fs::read_to_string(&file).unwrap();
+    let secret = serde_json::from_str::<Value>(&kept).unwrap()["secret"].clone();
+    assert!(!shown.to_string().contains(secret.as_str().unwrap()));
+    for _ in 0..300 {
+        if came.load(Ordering::SeqCst) > 0 {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    let mut phone = Phone::new(&shown);
+    phone.port = bridge(way.to_owned()).await;
+    assert_eq!(phone.pair(&shown["code"]).await, 200);
+    let (status, first) = phone
+        .ask("GET", "/api/experimental/phone/home", json!({}))
+        .await;
+    assert_eq!((status, first["data"]["relay"].as_str()), (200, Some(way)));
+    assert_eq!(phone.ask("GET", "/api/config", json!({})).await.0, 403);
+    // An agent asks, and nobody answers on the computer.
+    let push = json!({"token":"ab".repeat(32),"sandbox":true,"language":"fr"});
+    assert_eq!(phone.ask("PUT", "/push", push).await.0, 200);
+    let bad = json!({"token":"../x","sandbox":true,"language":"fr"});
+    assert_eq!(phone.ask("PUT", "/push", bad).await.0, 400);
+    let made = json!({"id":"ses_far","location":{"directory":home.path().canonicalize().unwrap()}});
+    let made = phone.ask("POST", "/api/session", made).await.1;
+    let sid = made["data"]["id"].as_str().expect(&made.to_string());
+    service.question(sid).await;
+    tokio::time::sleep(Duration::from_secs(10)).await;
+    assert_eq!(told.lock().unwrap().len(), 0, "too early");
+    tokio::time::sleep(Duration::from_secs(8)).await;
+    let expected = json!([{"token":"ab".repeat(32),"sandbox":true,"language":"fr",
+        "sentence":"question","session":sid}]);
+    assert_eq!(json!(*told.lock().unwrap()), expected);
+    // Apple does not know this phone any more.
+    let kept = std::fs::read_to_string(&file).unwrap();
+    assert!(!kept.contains(&"ab".repeat(32)));
+    // The relay cannot pass for this computer.
+    let mut other = Phone::new(&shown);
+    (other.port, other.key) = (phone.port, "A".repeat(43));
+    assert!(other.line().await.is_err());
+
+    let listed = service.ask("GET", "experimental/phone").await;
+    assert_eq!(listed["away"], true);
+    let mut line = phone.line().await.unwrap();
+    phone.say(&mut line, "GET", "/api/event", "").await;
+    line.read_exact(&mut [0; 12]).await.unwrap();
+    service.away(false).await;
+    let mut rest = Vec::new();
+    let ended = line.read_to_end(&mut rest);
+    let ended = tokio::time::timeout(Duration::from_secs(5), ended).await;
+    assert!(ended.is_ok(), "what it followed goes on");
+    let shown = service.shown().await;
+    assert_eq!(shown["relay"], json!(null));
+    service.away(true).await;
+    for _ in 0..300 {
+        if came.load(Ordering::SeqCst) > 1 {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    assert_eq!(phone.ask("GET", "/api/project", json!({})).await.0, 200);
 }

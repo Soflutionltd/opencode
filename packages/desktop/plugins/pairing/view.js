@@ -44,6 +44,23 @@ function page(ctrl) {
             )
         ),
     ];
+    if (state.away !== null) {
+        rows.push(
+            ui.settingsRow(
+                {
+                    id: "settings-phone-away",
+                    title: I18n.T("away.title"),
+                    description: I18n.T("away.description"),
+                },
+                ui.switch({
+                    key: "phone-away-switch",
+                    label: I18n.T("away.title"),
+                    checked: state.away,
+                    onChange: (event) => ctrl.setAway(event.checked === true),
+                })
+            )
+        );
+    }
     const screen = ctrl.screen();
     if (screen !== null) {
         rows.push(

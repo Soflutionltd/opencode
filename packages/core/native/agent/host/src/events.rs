@@ -42,6 +42,10 @@ impl Feed {
         }
     }
 
+    pub fn events(&self) -> broadcast::Receiver<(&'static str, Arc<str>)> {
+        self.tx.subscribe()
+    }
+
     pub fn send(&self, kind: &'static str, body: &Value) {
         if self.tx.receiver_count() == 0 {
             return;

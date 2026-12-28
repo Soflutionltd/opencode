@@ -48,7 +48,7 @@ class _ArcCodeState extends State<ArcCode> {
       // What cannot be read is asked again with a new code.
     }
     final address = text == null ? null : Address.read(text, 'token');
-    if (address != null) _open(RealMac(address));
+    if (address != null) _open(RealMac(address, _keep));
     setState(() => _ready = true);
   }
 
@@ -65,9 +65,11 @@ class _ArcCodeState extends State<ArcCode> {
     }
   }
 
+  Future<void> _keep(Address address) => _safe.write(key: _slot, value: address.write());
+
   Future<void> _paired(Address address) async {
-    await _safe.write(key: _slot, value: address.write());
-    setState(() => _open(RealMac(address)));
+    await _keep(address);
+    setState(() => _open(RealMac(address, _keep)));
   }
 
   void _leave() {

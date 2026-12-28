@@ -3,7 +3,8 @@
 //! fingerprint of the certificate, so it knows this computer without any authority. A phone only
 //! reaches what the app on it needs.
 use super::{
-    Failure, Reply, Shared, denied, failure, invalid, legible, previews, reach, read, unavailable,
+    Failure, Reply, Shared, denied, failure, invalid, legible, notices, previews, reach, read,
+    relay, unavailable,
 };
 use arccode_server::catalog::Filter;
 use axum::{
@@ -28,11 +29,14 @@ use std::{
 };
 use subtle::ConstantTimeEq;
 use tokio::{
-    net::{TcpListener, TcpStream},
+    io::{AsyncRead, AsyncWrite},
+    net::TcpListener,
     sync::{Semaphore, watch},
 };
 use tokio_rustls::{TlsAcceptor, rustls};
 
+/// The relay of ArcCode. Another can be written in the file of the phones.
+const RELAY: &str = "";
 const LIFETIME: Duration = Duration::from_secs(300);
 /// For a connection to say who it is.
 const PATIENCE: Duration = Duration::from_secs(10);
@@ -43,7 +47,7 @@ const CONVERSATIONS: i64 = 200;
 const PREVIEWS: usize = 40;
 const HOUR: u64 = 3_600_000;
 
-#[derive(Clone, Default, Serialize, Deserialize)]
+#[derive(Clone, Serialize, Deserialize)]
 struct Kept {
     /// As the certificate and its key are on the wire, in base64.
     certificate: String,
@@ -51,6 +55,22 @@ struct Kept {
     port: u16,
     #[serde(default)]
     phones: Vec<Phone>,
+    /// Lets the phones in from anywhere, unless the user turned it off.
+    #[serde(default = "yes")]
+    away: bool,
+    #[serde(default = "usual")]
+    relay: String,
+    /// What this computer proves to the relay who it is with.
+    #[serde(default)]
+    secret: String,
+}
+
+fn yes() -> bool {
+    true
+}
+
+fn usual() -> String {
+    RELAY.to_owned()
 }
 
 #[derive(Clone, Serialize, Deserialize)]
@@ -61,7 +81,20 @@ struct Phone {
     proof: String,
     created: u64,
     seen: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    push: Option<Push>,
 }
+
+/// How Apple finds a phone to notify it.
+#[derive(Clone, PartialEq, Serialize, Deserialize)]
+pub struct Push {
+    pub token: String,
+    /// The app came from Xcode, not from the App Store.
+    pub sandbox: bool,
+    pub language: String,
+}
+
+pub type Events = tokio::sync::broadcast::Receiver<(&'static str, Arc<str>)>;
 
 pub struct Phones {
     file: PathBuf,
@@ -69,11 +102,12 @@ pub struct Phones {
     /// The code on the screen, for one phone.
     code: Mutex<Option<(Instant, String)>>,
     listening: Mutex<Option<tokio::task::AbortHandle>>,
+    relaying: Mutex<Vec<tokio::task::AbortHandle>>,
     /// Changes when a phone is removed, which ends every connection. The others come back.
     cut: watch::Sender<u64>,
 }
 
-fn now() -> u64 {
+pub fn now() -> u64 {
     let since = SystemTime::now().duration_since(UNIX_EPOCH);
     since.unwrap_or_default().as_millis() as u64
 }
@@ -109,18 +143,36 @@ fn names() -> (String, Option<String>) {
 }
 
 impl Kept {
-    fn new() -> Result<Self, Failure> {
+    /// Where a phone finds this computer when it is on another network.
+    fn meeting(&self) -> Option<String> {
+        let open = self.away && !self.relay.is_empty();
+        let room = digest(self.secret.as_bytes());
+        open.then(|| format!("{}/phone/{room}", self.relay))
+    }
+
+    fn empty() -> Self {
+        Self {
+            certificate: String::new(),
+            key: String::new(),
+            port: 0,
+            phones: vec![],
+            away: true,
+            relay: usual(),
+            secret: String::new(),
+        }
+    }
+
+    /// Gives this computer what it proves to the phones who it is with.
+    fn identify(&mut self) -> Result<(), Failure> {
         let made = rcgen::generate_simple_self_signed(["arccode.local".to_owned()]);
         let made = made.map_err(|_| unavailable())?;
         let mut port = [0; 2];
         getrandom::fill(&mut port).map_err(|_| unavailable())?;
-        Ok(Self {
-            certificate: BASE64.encode(made.cert.der()),
-            key: BASE64.encode(made.signing_key.serialize_der()),
-            // Below those the system gives to outgoing connections.
-            port: 20_000 + u16::from_le_bytes(port) % 25_000,
-            phones: vec![],
-        })
+        self.certificate = BASE64.encode(made.cert.der());
+        self.key = BASE64.encode(made.signing_key.serialize_der());
+        // Below those the system gives to outgoing connections.
+        self.port = 20_000 + u16::from_le_bytes(port) % 25_000;
+        Ok(())
     }
 
     fn acceptor(&self) -> Option<TlsAcceptor> {
@@ -146,6 +198,7 @@ impl Phones {
             kept: Mutex::default(),
             code: Mutex::default(),
             listening: Mutex::default(),
+            relaying: Mutex::default(),
             cut: watch::channel(0).0,
         }
     }
@@ -157,12 +210,17 @@ impl Phones {
             Some(kept) => kept,
             None => match std::fs::read(&self.file) {
                 Ok(text) => serde_json::from_slice(&text).map_err(|_| unreadable())?,
-                Err(error) if error.kind() == io::ErrorKind::NotFound => Kept::default(),
+                Err(error) if error.kind() == io::ErrorKind::NotFound => Kept::empty(),
                 Err(_) => return Err(unreadable()),
             },
         };
+        // An earlier version did not have it.
+        let older = kept.secret.is_empty();
+        if older {
+            kept.secret = random::<32>()?;
+        }
         let (answer, save) = change(&mut kept);
-        if save {
+        if save || older && !kept.key.is_empty() {
             let text = serde_json::to_string(&kept).map_err(|_| unavailable())?;
             super::service::replace(&self.file, &text).map_err(|_| unavailable())?;
         }
@@ -198,10 +256,17 @@ impl Phones {
         found.ok().flatten()
     }
 
+    /// Leaves the relay.
+    fn apart(&self) {
+        let relaying = std::mem::take(&mut *super::locked(&self.relaying));
+        relaying.iter().for_each(tokio::task::AbortHandle::abort);
+    }
+
     pub fn stop(&self) {
         if let Some(listening) = super::locked(&self.listening).take() {
             listening.abort();
         }
+        self.apart();
         self.cut.send_modify(|times| *times += 1);
     }
 }
@@ -228,6 +293,7 @@ pub fn begin(host: &Shared) {
 }
 
 fn listen(host: &Shared) {
+    follow(host);
     let mut listening = super::locked(&host.phones.listening);
     if listening.as_ref().is_some_and(|own| !own.is_finished()) || reach::denied(host).is_some() {
         return;
@@ -260,6 +326,7 @@ fn listen(host: &Shared) {
                     continue;
                 };
                 let Some(host) = host.upgrade() else { return };
+                let _ = stream.set_nodelay(true);
                 let acceptor = acceptor.clone();
                 tokio::spawn(async move {
                     serve(host, acceptor, stream).await;
@@ -271,9 +338,44 @@ fn listen(host: &Shared) {
     );
 }
 
-async fn serve(host: Shared, acceptor: TlsAcceptor, stream: TcpStream) {
+fn follow(host: &Shared) {
+    let mut relaying = super::locked(&host.phones.relaying);
+    if !relaying.is_empty() || reach::denied(host).is_some() {
+        return;
+    }
+    let way = host.phones.change(|kept| {
+        let way = relay::Way {
+            url: kept.relay.clone(),
+            secret: kept.secret.clone(),
+        };
+        (kept.meeting().map(|_| way), false)
+    });
+    if let Ok(Some(way)) = way {
+        let own = Arc::downgrade(host);
+        let notices = notices::follow(own.clone(), host.feed.events());
+        *relaying = vec![
+            tokio::spawn(relay::keep(own, way)).abort_handle(),
+            tokio::spawn(notices).abort_handle(),
+        ];
+    }
+}
+
+/// A phone that came by the relay.
+pub async fn welcome<S>(host: Shared, stream: S)
+where
+    S: AsyncRead + AsyncWrite + Unpin + Send + 'static,
+{
+    let kept = host.phones.change(|kept| (kept.acceptor(), false));
+    if let Ok(Some(acceptor)) = kept {
+        serve(host, acceptor, stream).await;
+    }
+}
+
+async fn serve<S>(host: Shared, acceptor: TlsAcceptor, stream: S)
+where
+    S: AsyncRead + AsyncWrite + Unpin + Send + 'static,
+{
     let mut cut = host.phones.cut.subscribe();
-    let _ = stream.set_nodelay(true);
     let Ok(Ok(stream)) = tokio::time::timeout(PATIENCE, acceptor.accept(stream)).await else {
         return;
     };
@@ -323,6 +425,7 @@ async fn admit(State(host): State<Shared>, mut req: Request, next: Next) -> Resp
     let mut response = match enter(&host, &mut req) {
         Ok(Entry::Use) => legible(next.run(req).await).await,
         Ok(Entry::Join) => join(&host, req).await.into_response(),
+        Ok(Entry::Push(id)) => reachable(&host, &id, req).await.into_response(),
         Ok(Entry::Leave(id)) => remove(State(host), Path(id)).await.into_response(),
         Err(refused) => refused.into_response(),
     };
@@ -338,6 +441,8 @@ enum Entry {
     Join,
     /// This one asks to be forgotten.
     Leave(String),
+    /// This one says how to notify it.
+    Push(String),
 }
 
 fn enter(host: &Shared, req: &mut Request) -> Result<Entry, Failure> {
@@ -354,6 +459,9 @@ fn enter(host: &Shared, req: &mut Request) -> Result<Entry, Failure> {
     let id = id.ok_or_else(denied)?;
     if req.method() == Method::POST && req.uri().path() == "/leave" {
         return Ok(Entry::Leave(id));
+    }
+    if req.method() == Method::PUT && req.uri().path() == "/push" {
+        return Ok(Entry::Push(id));
     }
     if offered(req.method(), req.uri().path()) {
         return Ok(Entry::Use);
@@ -388,6 +496,7 @@ async fn join(host: &Shared, req: Request<Body>) -> Reply {
         proof: digest(token.as_bytes()),
         created: now(),
         seen: now(),
+        push: None,
     };
     host.phones.change(|kept| (kept.phones.push(phone), true))?;
     Ok(Json(json!({"id":id,"token":token,"computer":names().0})))
@@ -395,6 +504,13 @@ async fn join(host: &Shared, req: Request<Body>) -> Reply {
 
 /// Everything the first screen of the app shows, in one answer.
 pub async fn home(State(host): State<Shared>) -> Reply {
+    let mut data = overview(&host, PREVIEWS).await?;
+    data["relay"] = json!(host.phones.change(|kept| (kept.meeting(), false))?);
+    Ok(Json(json!({"data":data})))
+}
+
+/// The conversations and what they wait for, the first ones with the start of their last reply.
+pub async fn overview(host: &Shared, previewed: usize) -> Result<Value, Failure> {
     let (running, mut waiting) = {
         let live = host.live()?.lock().await;
         let running = live.working().into_iter().collect::<HashSet<_>>();
@@ -402,7 +518,7 @@ pub async fn home(State(host): State<Shared>) -> Reply {
         let requests = requests.map(|own| {
             let text = &own["metadata"]["command"];
             let text = if text.is_string() { text } else { &own["resources"][0] };
-            json!({"kind":"permission","sessionID":own["sessionID"],"action":own["action"],"text":text})
+            json!({"kind":"permission","id":own["id"],"sessionID":own["sessionID"],"action":own["action"],"text":text})
         });
         (running, requests.collect::<Vec<_>>())
     };
@@ -414,7 +530,7 @@ pub async fn home(State(host): State<Shared>) -> Reply {
         } else {
             &first["title"]
         };
-        json!({"kind":"form","sessionID":own["sessionID"],"text":text})
+        json!({"kind":"form","id":own["id"],"sessionID":own["sessionID"],"text":text})
     }));
     let data = host.read(move |db| {
         let filter = Filter {
@@ -439,7 +555,7 @@ pub async fn home(State(host): State<Shared>) -> Reply {
             let sid = own["id"].as_str().unwrap_or_default();
             let time = &own["time"];
             let unread = time["idle"].as_i64() > time["viewed"].as_i64();
-            let preview = (at < PREVIEWS).then(|| previews::one(db, sid)).transpose()?;
+            let preview = (at < previewed).then(|| previews::one(db, sid)).transpose()?;
             sessions.push(json!({"id":sid,"title":own["title"],"projectID":own["projectID"],
                 "directory":own["location"]["directory"],"updated":time["updated"],"idle":time["idle"],
                 "running":running.contains(sid),"unread":unread && !running.contains(sid),
@@ -449,15 +565,79 @@ pub async fn home(State(host): State<Shared>) -> Reply {
         let projects = projects.into_iter().map(read::project).collect::<Vec<_>>();
         Ok(json!({"sessions":sessions,"projects":projects}))
     });
-    Ok(Json(json!({"data":data.await?})))
+    data.await
+}
+
+async fn reachable(host: &Shared, id: &str, req: Request) -> Reply {
+    let body = axum::body::to_bytes(req.into_body(), 4096).await;
+    let push = body.ok().and_then(|own| serde_json::from_slice(&own).ok());
+    let push: Push = push.ok_or_else(invalid)?;
+    let good = (32..=256).contains(&push.token.len())
+        && push.token.bytes().all(|own| own.is_ascii_hexdigit())
+        && push.language.len() == 2;
+    if !good {
+        return Err(invalid());
+    }
+    host.phones.change(|kept| {
+        let own = kept.phones.iter_mut().find(|own| own.id == id);
+        let old = own.map(|own| own.push.replace(push.clone()));
+        ((), old.is_some_and(|old| old != Some(push)))
+    })?;
+    Ok(Json(json!({})))
+}
+
+/// Has the relay tell the phones one of its sentences.
+pub async fn notify(host: &Shared, http: &reqwest::Client, sentence: &str, session: &str) {
+    let Ok(kept) = host.phones.change(|kept| (kept.clone(), false)) else {
+        return;
+    };
+    let url = format!("{}/push", kept.relay.replacen("ws", "http", 1));
+    for phone in &kept.phones {
+        let Some(push) = &phone.push else { continue };
+        let asked = http.post(&url).bearer_auth(&kept.secret);
+        let asked = asked.json(&notices::asked(push, sentence, session));
+        let gone = StatusCode::GONE;
+        // The app was removed from the phone, or never notifies again.
+        if asked.send().await.is_ok_and(|own| own.status() == gone) {
+            let _ = host.phones.change(|kept| {
+                let own = kept.phones.iter_mut().find(|own| own.id == phone.id);
+                (own.map(|own| own.push = None), true)
+            });
+        }
+    }
 }
 
 pub async fn list(State(host): State<Shared>) -> Reply {
-    let phones = host.phones.change(|kept| (kept.phones.clone(), false))?;
-    let phones = phones
+    let kept = host.phones.change(|kept| (kept.clone(), false))?;
+    let phones = kept
+        .phones
         .iter()
         .map(|own| json!({"id":own.id,"name":own.name,"created":own.created,"seen":own.seen}));
-    Ok(Json(json!({"data":phones.collect::<Vec<Value>>()})))
+    let mut said = json!({"data":phones.collect::<Vec<Value>>()});
+    if !kept.relay.is_empty() {
+        said["away"] = kept.away.into();
+    }
+    Ok(Json(said))
+}
+
+#[derive(Deserialize)]
+pub struct Away {
+    on: bool,
+}
+
+/// Whether the phones can come from another network.
+pub async fn away(State(host): State<Shared>, Json(asked): Json<Away>) -> Reply {
+    let listens = host.phones.change(|kept| {
+        kept.away = asked.on;
+        (!kept.phones.is_empty(), true)
+    })?;
+    if !asked.on {
+        host.phones.apart();
+        host.phones.cut.send_modify(|times| *times += 1);
+    } else if listens {
+        follow(&host);
+    }
+    Ok(Json(json!({})))
 }
 
 /// What a phone scans to know this computer and be known by it. It works once.
@@ -466,16 +646,10 @@ pub async fn code(State(host): State<Shared>) -> Reply {
         return Err(refused);
     }
     let kept = host.phones.change(|kept| {
-        if !kept.key.is_empty() {
-            return (Ok(kept.clone()), false);
-        }
-        match Kept::new() {
-            Ok(new) => {
-                *kept = new.clone();
-                (Ok(new), true)
-            }
-            Err(refused) => (Err(refused), false),
-        }
+        let new = kept.key.is_empty();
+        let done = if new { kept.identify() } else { Ok(()) };
+        let save = new && done.is_ok();
+        (done.map(|()| kept.clone()), save)
     })??;
     let certificate = BASE64.decode(&kept.certificate);
     let certificate = certificate.map_err(|_| unreadable())?;
@@ -490,7 +664,7 @@ pub async fn code(State(host): State<Shared>) -> Reply {
         .into_iter()
         .chain(numbers.map(|own| own.to_string()));
     let text = json!({"arccode":1,"name":name,"hosts":hosts.collect::<Vec<_>>(),"port":kept.port,
-        "key":digest(&certificate),"code":code});
+        "key":digest(&certificate),"code":code,"relay":kept.meeting()});
     Ok(Json(
         json!({"text":text.to_string(),"expires_in":LIFETIME.as_secs()}),
     ))

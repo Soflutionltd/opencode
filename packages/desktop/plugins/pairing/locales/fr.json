@@ -2,7 +2,7 @@
   "title": "iPhone",
   "description": "Suivez vos agents et répondez-leur depuis un iPhone.",
   "pair.title": "Relier un iPhone",
-  "pair.description": "L’app ArcCode joint cet ordinateur par le même réseau Wi-Fi, avec une liaison chiffrée.",
+  "pair.description": "L’app ArcCode joint cet ordinateur par une liaison chiffrée.",
   "pair.open": "Afficher le code",
   "dialog.description": "Ouvrez ArcCode sur l’iPhone et visez ce code. Il ne sert qu’une fois.",
   "linked": "{{name}} est relié",
@@ -25,5 +25,8 @@
   "expires": "Expire dans {{time}}",
   "refresh": "Nouveau code",
   "command.category.server": "Serveur",
-  "common.close": "Fermer"
+  "common.close": "Fermer",
+  "away.title": "Hors de ce réseau",
+  "away.description": "Permet à votre iPhone de joindre cet ordinateur de partout, par un relais qui ne peut pas lire ce qui y passe.",
+  "away.error": "Ce réglage n’a pas pu être changé. Réessayez."
 }

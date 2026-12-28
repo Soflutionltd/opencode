@@ -5,6 +5,7 @@ import 'chat.dart';
 import 'desk.dart';
 import 'look.dart';
 import 'new.dart';
+import 'notices.dart';
 import 'words.dart';
 
 class HomePage extends StatefulWidget {
@@ -21,9 +22,28 @@ class _HomePageState extends State<HomePage> {
   final _whole = <String>{};
 
   Desk get _desk => widget.desk;
+  late final Notices? _notices = _desk.mac.demo ? null : Notices(_desk.mac, _touched);
+
+  @override
+  void initState() {
+    super.initState();
+    _desk.addListener(_ready);
+    _ready();
+  }
+
+  void _ready() {
+    if (_desk.mac.notifies) _notices?.begin();
+  }
+
+  void _touched(String id) {
+    Navigator.of(context).popUntil((page) => page.isFirst);
+    _open(id);
+  }
 
   @override
   void dispose() {
+    _desk.removeListener(_ready);
+    _notices?.close();
     _search.dispose();
     super.dispose();
   }
@@ -219,8 +239,8 @@ class _HomePageState extends State<HomePage> {
           const SizedBox(height: 4),
           Text(
             tr(
-              'It must be awake, with ArcCode open, on the same Wi-Fi as this iPhone.',
-              'Il doit être réveillé, avec ArcCode ouvert, sur le même Wi-Fi que cet iPhone.',
+              'It must be awake, with ArcCode open, and connected to the internet or to the same Wi-Fi as this iPhone.',
+              'Il doit être réveillé, avec ArcCode ouvert, et connecté à Internet ou au même Wi-Fi que cet iPhone.',
             ),
             style: TextStyle(fontSize: 15, color: look.soft),
           ),

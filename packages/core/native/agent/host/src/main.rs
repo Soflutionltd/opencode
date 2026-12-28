@@ -46,6 +46,7 @@ mod media;
 mod message;
 mod moves;
 mod nearby;
+mod notices;
 mod openrouter;
 mod operations;
 mod own;
@@ -62,6 +63,7 @@ mod quota;
 mod reach;
 mod read;
 mod recall;
+mod relay;
 mod remarks;
 mod remote;
 mod revert;
@@ -431,6 +433,10 @@ fn routes(host: &Shared) -> Router<Shared> {
             .route("/api/experimental/phone", get(phones::list))
             .route("/api/experimental/phone/home", get(phones::home))
             .route("/api/experimental/phone/code", post(phones::code))
+            .route(
+                "/api/experimental/phone/away",
+                axum::routing::put(phones::away),
+            )
             .route(
                 "/api/experimental/phone/{id}",
                 axum::routing::delete(phones::remove),

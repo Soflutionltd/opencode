@@ -56,8 +56,8 @@ class _PairPageState extends State<PairPage> {
       // Showing the same code again must work once the network is right.
       _last = null;
       wrong = tr(
-        'Your Mac does not answer. Check that both are on the same Wi-Fi, and that ArcCode may use the local network in the iPhone settings.',
-        'Votre Mac ne répond pas. Vérifiez que les deux sont sur le même Wi-Fi, et qu’ArcCode a accès au réseau local dans les réglages de l’iPhone.',
+        'Your Mac does not answer. Check that both are connected, and that ArcCode may use the local network in the iPhone settings.',
+        'Votre Mac ne répond pas. Vérifiez que les deux sont connectés, et qu’ArcCode a accès au réseau local dans les réglages de l’iPhone.',
       );
     }
     if (mounted) {
@@ -137,8 +137,8 @@ class _PairPageState extends State<PairPage> {
                   Text(
                     _wrong ??
                         tr(
-                          'Same Wi-Fi network as the Mac. What the two say is encrypted between them.',
-                          'Même réseau Wi-Fi que le Mac. Vos échanges sont chiffrés entre les deux appareils.',
+                          'What the two say is encrypted between them. Nobody else can read it.',
+                          'Vos échanges sont chiffrés entre les deux appareils. Personne d’autre ne peut les lire.',
                         ),
                     style: const TextStyle(fontSize: 15),
                   ),

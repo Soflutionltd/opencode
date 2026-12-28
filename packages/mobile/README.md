@@ -2,7 +2,7 @@
 
 Follow the agents that work on your Mac, answer their questions, allow or refuse their commands and start a conversation. Written in Flutter.
 
-The phone talks to the ArcCode service of the Mac and to nothing else, over the same Wi-Fi network:
+The phone talks to the ArcCode service of the Mac and to nothing else, over the same Wi-Fi network, or through a relay that cannot read what it carries (`packages/relay`):
 
 - The Mac shows a QR code in Settings › iPhone. It holds the addresses of the Mac, the fingerprint of its certificate and a code that works once, for five minutes.
 - The link is TLS 1.3. The phone accepts only the certificate whose fingerprint it scanned.

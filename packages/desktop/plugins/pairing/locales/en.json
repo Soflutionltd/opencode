@@ -2,7 +2,7 @@
   "title": "iPhone",
   "description": "Follow your agents and answer them from an iPhone.",
   "pair.title": "Link an iPhone",
-  "pair.description": "The ArcCode app reaches this computer over the same Wi-Fi network, through an encrypted link.",
+  "pair.description": "The ArcCode app reaches this computer through an encrypted link.",
   "pair.open": "Show the code",
   "dialog.description": "Open ArcCode on the iPhone and point it at this code. It works once.",
   "linked": "{{name}} is linked",
@@ -25,5 +25,8 @@
   "expires": "Expires in {{time}}",
   "refresh": "New code",
   "command.category.server": "Server",
-  "common.close": "Close"
+  "common.close": "Close",
+  "away.title": "Away from this network",
+  "away.description": "Lets your iPhone reach this computer from anywhere, through a relay that cannot read what goes through it.",
+  "away.error": "Could not change this setting. Try again."
 }

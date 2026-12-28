@@ -28,14 +28,14 @@ module.exports = plugin.defineWindow((ctx) => {
     const live = Contracts.Use("pairing");
     const rev = ctx.CreateSignal();
 
-    // `phones` is null until the first answer. `code` is null when none is shown, else
+    // `phones` is null until the first answer, and `away` when there is no relay. `code` is null when none is shown, else
     // `{status: "loading" | "ready" | "failed", text, until, known}`.
-    const state = { phones: null, failed: false, read: 0, code: null, removing: {}, screenFailed: false };
+    const state = { phones: null, away: null, failed: false, read: 0, code: null, removing: {}, screenFailed: false };
     let ticker = null;
     let turn = 0;
 
-    async function ask(method, path) {
-        const answer = await Server.RequestAsync(method, path);
+    async function ask(method, path, body) {
+        const answer = await Server.RequestAsync(method, path, body);
         return answer && answer.ok && answer.json ? answer.json : null;
     }
 
@@ -50,6 +50,7 @@ module.exports = plugin.defineWindow((ctx) => {
         state.read = System.Now();
         if (said !== null) {
             state.phones = said.data;
+            state.away = said.away ?? null;
         }
         rev.Fire();
     }
@@ -133,6 +134,18 @@ module.exports = plugin.defineWindow((ctx) => {
         });
     }
 
+    function setAway(on) {
+        state.away = on;
+        rev.Fire();
+        task.spawn(async () => {
+            const said = await ask("PUT", `${PHONES}/away`, { on });
+            if (said === null) {
+                Toast.Error(I18n.T("away.error"));
+            }
+            await load();
+        });
+    }
+
     const page = {
         I18n,
         System,
@@ -149,6 +162,7 @@ module.exports = plugin.defineWindow((ctx) => {
         },
         show,
         remove,
+        setAway,
         screen: () => (live.State() === "active" ? live.Get().screenActive === true : null),
         setScreen: (enabled) => {
             state.screenFailed = !live.Get().setScreen(enabled);
@@ -169,6 +183,12 @@ module.exports = plugin.defineWindow((ctx) => {
         description: I18n.T("description"),
         entries: [
             { id: "pairing", title: I18n.T("pair.title"), keywords: "pair device qr phone iphone mobile link" },
+            {
+                id: "settings-phone-away",
+                title: I18n.T("away.title"),
+                description: I18n.T("away.description"),
+                keywords: "internet relay remote access cellular",
+            },
             {
                 id: "settings-keep-screen-active",
                 title: I18n.T("screenActive.title"),

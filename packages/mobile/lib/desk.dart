@@ -79,6 +79,7 @@ class Desk extends ChangeNotifier {
     if (_shown) return;
     _shown = true;
     _failed = 0;
+    mac.again();
     _connect();
   }
 
@@ -147,6 +148,7 @@ class Desk extends ChangeNotifier {
       conversations = [for (final item in own['sessions'] as List) Conversation(item as Json)];
       projects = [for (final item in own['projects'] as List) Project(item as Json)];
       loaded = true;
+      mac.learn(own['relay'] as String?);
       if (!_over) notifyListeners();
     } on Refused catch (error) {
       if (error.forgotten) onForgotten();
