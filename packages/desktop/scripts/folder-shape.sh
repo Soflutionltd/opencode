@@ -7,4 +7,4 @@
 set -euo pipefail
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd -P)"
 cd "$ROOT"
-exec bash "$ROOT/scripts/guardrails/run-js.sh" "$ROOT/scripts/guardrails/folder-shape.mjs" "$@"
+exec cargo run -q -p opencode-dev-tools -- check folder-shape "$@"

@@ -9,4 +9,4 @@
 set -euo pipefail
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd -P)"
 cd "$ROOT"
-exec bash "$ROOT/scripts/guardrails/run-js.sh" "$ROOT/scripts/guardrails/file-size.mjs" "$@"
+exec cargo run -q -p opencode-dev-tools -- check file-size "$@"

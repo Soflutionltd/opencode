@@ -18,3 +18,7 @@ if changed packages/cli-rs; then
   (cd packages/cli-rs && OPENTUI_LIB_DIR=$(sh script/opentui-native.sh) \
     cargo clippy --locked --workspace --all-targets -- -D warnings)
 fi
+if changed packages/desktop; then
+  (cd packages/desktop && cargo fmt -p opencode-dev-tools --check)
+  (cd packages/desktop && bash scripts/guardrails.sh)
+fi

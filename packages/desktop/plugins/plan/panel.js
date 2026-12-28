@@ -83,7 +83,7 @@ function none(env) {
     return ui.col({ key: "plan-none", w: "full", h: "full", center: true, gap: 10, px: 32, fill: "bg-base" }, [
         ui.icon("checklist", { size: 24, color: "text-muted" }),
         ui.text(T("none"), { size: 14, lineHeight: 20, weight: "semibold", color: "text-chrome" }),
-        ui.text(T(env.planning() ? "none.planning" : "about"), LINE, { wrap: true, align: "center", maxW: 340 }),
+        ui.text(T(env.planning() ? "none.planning" : "about"), LINE, { wrap: true, textAlign: "center", maxW: 340 }),
         ...(env.planning() ? [] : [ui.button({ key: "plan-begin", text: T("menu"), variant: "neutral", mt: 4, onPress: () => env.begin() })]),
     ]);
 }

@@ -106,7 +106,7 @@ Packing, sharing & collection rules:
 - **`browser-rpc` & `net-trust`:**
   - Keep `browser-rpc-attach` stacks at `1 MiB` in release (`2 MiB` in debug, `apps/desktop/src/surfaces/browser/rpc/workers.rs`) and initialize the OS trust store on `net-trust-init`.
   - Idle-prune only text-only offscreen attachments with `GrantOnDispose::PreserveServerHeld` (never clearing another desktop's `Held` grant) and preserve `CdpEventBarrier` ordering.
-  - Pair every `net_trust::agent_config*()` with `net_trust::build_agent()` / `connector_for()` so default native TLS clients share one `Arc<rustls::ClientConfig>` (enforced by `scripts/guardrails/net-trust.mjs`; explicit exceptions are browser requests using browser trust and the updater's compiled-in roots retry fallback in `features/updater/src/engine.rs`).
+  - Pair every `net_trust::agent_config*()` with `net_trust::build_agent()` / `connector_for()` so default native TLS clients share one `Arc<rustls::ClientConfig>` (enforced by `scripts/guardrails.sh net-trust`; explicit exceptions are browser requests using browser trust and the updater's compiled-in roots retry fallback in `features/updater/src/engine.rs`).
 - **`terminal-surface` (`features/terminal-surface`):**
   - Keep the active workspace plus 4 MRU background workspaces (`MAX_MOUNTED_BG_WORKSPACES`) mounted, idle-detach older hidden server-backed PTYs after `90 s` (`IDLE_DETACH_SECS`), and keep `persist::CACHE` hash-only (`BatchRow::Keep`).
 - **`ReviewPane` (`features/review`):**

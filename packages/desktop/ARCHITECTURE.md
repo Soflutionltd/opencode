@@ -287,7 +287,7 @@ flowchart TB
 
 ### Running guardrails
 
-Run the single cheap guardrail entry point before pushing (works on macOS, Linux, and Windows via Bun or Node.js 18+; no Python required; fails loudly if no working JS runtime is on `PATH`):
+Run the single cheap guardrail entry point before pushing (works on macOS, Linux, and Windows with nothing but Rust; the checks are in `tools/dev/src/checks`):
 
 ```sh
 scripts/guardrails.sh         # macOS / Linux / Git Bash
@@ -298,7 +298,7 @@ pwsh scripts/guardrails.ps1   # Windows PowerShell
 
 ### Rules enforced by `scripts/arch-check.sh`
 
-1. **Strict downward layers and zero cycles (Rules 1 & 1b):** computed transitively from the resolved dependency graph (`cargo metadata --format-version 1 --all-features`, normal and build dependencies; comments ignored, workspace-inherited dependencies resolved, `[dev-dependencies]` excluded). `crates/*` never depend on `features/*` or `apps/*`; `features/*` never depend on `apps/*`; full workspace DFS (excluding `apps/browser-engine`) confirms zero cycles.
+1. **Strict downward layers and zero cycles (Rules 1 & 1b):** computed transitively from the resolved dependency graph (`cargo metadata --no-deps` for the workspace, `Cargo.lock` for what comes from elsewhere; normal and build dependencies, `[dev-dependencies]` excluded). `crates/*` never depend on `features/*` or `apps/*`; `features/*` never depend on `apps/*`; full workspace DFS (excluding `apps/browser-engine`) confirms zero cycles.
 2. **Zero cross-feature dependencies and core-crate isolation (Rules 2 & 2b):** computed transitively from the resolved graph. `features/*` crates never depend on sibling `features/*` crates (communicate via `opencode-kernel` or plugin Contracts). Core crates enforce downward isolation (named temporary exceptions, if any, live in `scripts/arch-check-exceptions.txt`):
    - `opencode-kernel`: no `session-view`, `terminal`, `browser-pane`, `office-preview`, or `opencode-storage`.
    - `opencode-runtime`: headless; no `session-view`, `terminal`, `browser-pane`, `office-preview`, or `opencode-storage`.
@@ -316,7 +316,7 @@ pwsh scripts/guardrails.ps1   # Windows PowerShell
 8. **Hard `<= 800`-line cap (Rule 8):** every tracked `.rs` file in `apps/desktop/`, `features/`, and hand-written workspace `crates/` (excluding `crates/opencode-plugin-spec/src/generated/` and `crates/browser-pane/`) is hard-capped at `<= 800` lines.
 9. **Pure feature crate `#![forbid(unsafe_code)]` (Rule 9):** every `features/*/src/lib.rs` must declare `#![forbid(unsafe_code)]` (outside comments) outside the explicit FFI/GPU allowlist (`egg`, `office`, `open-in`, `updater`), and allowlist entries are validated against disk.
 10. **No `use crate::*;` wildcards (Rule 10):** zero `use crate::*;` (including `pub use crate::*;`) imports in `apps/desktop/src/` (outside comments/strings).
-11. **Structural workspace invariants (Rule 11):** `features/<id>` package names must equal `opencode-feature-<id>`; every tracked `{apps,crates,features}/*/Cargo.toml` outside `EXCLUDED_MANIFESTS` in `scripts/guardrails/arch-check.mjs` (`apps/browser-engine/Cargo.toml`, `apps/office-engine/Cargo.toml`, `crates/office-preview/Cargo.toml`) must be a workspace member; every `anomalyco/rune` dependency and patch in workspace root `Cargo.toml` (`packages/desktop/Cargo.toml`) must pin the same `rev`; and every `.js` source inside a built-in `plugins/<id>/` directory with `plugin.toml` must use CommonJS (`require` / `module.exports`), not ESM `import`/`export`.
+11. **Structural workspace invariants (Rule 11):** `features/<id>` package names must equal `opencode-feature-<id>`; every tracked `{apps,crates,features}/*/Cargo.toml` outside `APART` in `tools/dev/src/checks/arch.rs` (`apps/browser-engine/Cargo.toml`, `apps/office-engine/Cargo.toml`, `crates/office-preview/Cargo.toml`) must be a workspace member; every `anomalyco/rune` dependency and patch in workspace root `Cargo.toml` (`packages/desktop/Cargo.toml`) must pin the same `rev`; and every `.js` source inside a built-in `plugins/<id>/` directory with `plugin.toml` must use CommonJS (`require` / `module.exports`), not ESM `import`/`export`.
 
 ### Other cheap guardrail scripts (included in `scripts/guardrails.sh`)
 
@@ -327,7 +327,7 @@ pwsh scripts/guardrails.ps1   # Windows PowerShell
   - `apps/desktop/src/stories/order.rs` matches every story registered in `STORY_LIST` (no duplicates, stale entries, or unordered stories).
   - `apps/desktop/src/shell/commands/order.rs` assigns a unique order constant to every registered built-in `CommandEntry` (no raw literals, duplicate values, shared slots, unused constants, or duplicate command IDs).
   - `crates/opencode-i18n/locales/rune/*.json` reports translation coverage against `rune/en.json` and fails on invalid JSON or keys present in another locale that do not exist in `rune/en.json` (permitting valid CLDR plural sibling keys).
-  - `cargo run -q -p opencode-plugin-spec -- --check` confirms all generated contract files match `crates/opencode-plugin-spec/contract.json`. It is the one step that starts cargo (and a compiler when that crate changed); `OPENCODE_GUARDRAILS_NO_CARGO=1` skips it and says so, for a machine that must not compile. CI never sets it.
+  - `cargo run -q -p opencode-plugin-spec -- --check` confirms all generated contract files match `crates/opencode-plugin-spec/contract.json`.
 
 ### Slow / compile checks (run separately)
 

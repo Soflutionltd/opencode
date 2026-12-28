@@ -366,7 +366,7 @@ fn render(s: &App, cx: &mut Cx<App>) -> Vec<El> {
     let article = &topics[reader.topic];
     let mut body = col()
         .w_full()
-        .max_w(720.0)
+        .max_w(720.0) // dialog-size: ok
         .gap(10.0)
         .child(text(article[0]).font(UI_SMALL).color(p.muted))
         .child(

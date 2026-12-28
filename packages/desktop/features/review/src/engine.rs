@@ -1,8 +1,10 @@
 //! Non-generic changes engine entrypoints operating over `&mut dyn ReviewHost`: polling in-flight
 //! diff/file fetches, debounced event invalidation, mode/style/expand switches, and job execution.
 
+mod missing;
 mod reads;
 
+use missing::*;
 use opencode_code_view::data::review::{ChangeList, ReviewFetchScope, fetch_live_file_text};
 use opencode_code_view::ExpandMode;
 use opencode_kit::client::Server;
@@ -551,51 +553,6 @@ pub fn rehydrate_if_reclaimed(host: &mut dyn ReviewHost, sid: &str, tx: &mut Tx)
     ensure_session(host, sid);
     tx.instant();
     true
-}
-
-fn missing_file_range(sr: &SessionReview) -> std::ops::Range<usize> {
-    let len = sr.diffs.files().len();
-    sr.diffs.only().map_or(0..len, |f| f..f.saturating_add(1).min(len))
-}
-
-fn needs_file_text(sr: &SessionReview, f: usize) -> bool {
-    let fd = &sr.diffs.files()[f];
-    !sr.diffs.can_expand(f)
-        && fd.status != FileStatus::Deleted
-        && !fd.binary
-        && !fd.hunks.is_empty()
-        && (0..=fd.hunks.len()).any(|g| {
-            let hidden = sr.diffs.hidden(f, g);
-            hidden.is_some_and(|n| n > 0) || (hidden.is_none() && fd.status != FileStatus::Added)
-        })
-}
-
-fn count_missing_file_texts(sr: &SessionReview) -> usize {
-    missing_file_range(sr).filter(|&f| needs_file_text(sr, f)).count()
-}
-
-fn matches_server(sr: &SessionReview, server_base: &str) -> bool {
-    sr.server_base.is_empty() || sr.server_base == server_base
-}
-
-fn next_unblocked_file(sr: &SessionReview) -> Option<&str> {
-    if sr.file_text_failures.is_budget_exhausted() {
-        return None;
-    }
-    let files = sr.diffs.files();
-    missing_file_range(sr)
-        .find(|&f| needs_file_text(sr, f) && !sr.file_text_failures.is_blocked(f))
-        .map(|f| files[f].path())
-}
-
-fn first_missing_file_text<'a>(sr: &'a SessionReview, server_base: &str) -> Option<&'a str> {
-    (sr.diffs.expand_mode() == ExpandMode::Expand && matches_server(sr, server_base))
-        .then(|| next_unblocked_file(sr))
-        .flatten()
-}
-
-fn has_deferred_file_texts(review: &ReviewPane) -> bool {
-    review.sessions.values().any(|sr| sr.file_text_failures.is_deferred())
 }
 
 fn request_next_deferred_file_text(

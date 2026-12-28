@@ -544,7 +544,7 @@ fn sidebar(p: &Pal, space: &Space, width: f32) -> El {
 fn bubble(p: &Pal, question: &str) -> El {
     row().w_full().justify_end().child(
         col()
-            .max_w(530.0)
+            .max_w(530.0) // dialog-size: ok
             .shrink()
             .padding(13.0)
             .fill(p.layer2)
@@ -601,7 +601,7 @@ fn render(s: &App, cx: &mut Cx<App>) -> Vec<El> {
                 .stick_bottom()
                 .build::<App>(
                     p,
-                    col().grow(1.0).min_h(0.0).w_full().max_w(760.0),
+                    col().grow(1.0).min_h(0.0).w_full().max_w(760.0), // dialog-size: ok
                     messages,
                 ),
         );
@@ -629,7 +629,7 @@ fn render(s: &App, cx: &mut Cx<App>) -> Vec<El> {
             .is_some();
     let mut composer = col()
         .w_full()
-        .max_w(760.0)
+        .max_w(760.0) // dialog-size: ok
         .radius(17.0)
         .fill(p.layer1)
         .padding(13.0)

@@ -18,7 +18,7 @@ function none(env) {
     return ui.col({ key: "tasks-none", w: "full", h: "full", center: true, gap: 10, px: 32, fill: "bg-base" }, [
         ui.icon(env.icon, { size: 24, color: "text-muted" }),
         ui.text(T("none"), { size: 14, lineHeight: 20, weight: "semibold", color: "text-chrome" }),
-        ui.text(T(env.coordinating() ? "none.coordinating" : "about"), LINE, { wrap: true, align: "center", maxW: 340 }),
+        ui.text(T(env.coordinating() ? "none.coordinating" : "about"), LINE, { wrap: true, textAlign: "center", maxW: 340 }),
         ...(env.coordinating() ? [] : [ui.button({ key: "tasks-begin", text: T("menu"), variant: "neutral", mt: 4, onPress: () => env.begin() })]),
     ]);
 }

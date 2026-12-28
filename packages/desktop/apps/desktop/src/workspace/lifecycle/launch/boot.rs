@@ -7,8 +7,14 @@ use std::time::Duration;
 
 pub(crate) mod evict;
 #[cfg(target_os = "macos")]
+#[cfg(not(target_arch = "wasm32"))]
+mod head;
 pub(super) mod prewarm;
 
+#[cfg(not(target_arch = "wasm32"))]
+pub use head::head_start;
+#[cfg(not(target_arch = "wasm32"))]
+use head::HEAD;
 use opencode_kit::client::{Request, Server};
 use opencode_kit::project::{WireProject, commit_projects, parse_active_session_ids_bytes, parse_projects_wire_bytes};
 use rune::Tx;
@@ -399,56 +405,6 @@ pub(super) fn newest_page(id: &str) -> String { format!("/api/session/{id}/messa
 #[cfg(not(target_arch = "wasm32"))]
 fn ask_page(server: &Server, page: Option<String>) -> Option<session_pages::Early> {
     page.and_then(|path| session_pages::Early::ask(server, path))
-}
-
-/// What the head start finds, as it finds it.
-#[cfg(not(target_arch = "wasm32"))]
-struct Head {
-    /// The registered service (endpoint + credentials) once it took a connection: none when no
-    /// service is registered, it failed the bundled-version check, or nothing accepts there.
-    reach: Receiver<Option<Server>>,
-    /// Its first reads, when it took the connection.
-    first: Receiver<Result<First, String>>,
-}
-
-#[cfg(not(target_arch = "wasm32"))]
-static HEAD: std::sync::Mutex<Option<Head>> = std::sync::Mutex::new(None);
-
-/// From the top of `main`, for a window that will find its server through `service.json`: the
-/// registered service is asked for the first reads now, on a thread, while the app's state
-/// loads, its plugins start and its window is made (about 19 ms of a warm launch). The launch's
-/// first probe takes the answers up (`spawn_probe_waking`); nothing here needs the app's state.
-/// The service's answers to them are the proof that it is OpenCode's: `/api/info` isn't asked
-/// first, which was a round trip of its own.
-#[cfg(not(target_arch = "wasm32"))]
-pub fn head_start() {
-    // As `App::load` decides a live window, and `spawn_probe_waking` that it discovers its server.
-    if crate::view::arc::enabled()
-        || crate::servers::has_explicit_server()
-        || crate::servers::local_server_disabled()
-        || crate::arg("--fixture").is_some()
-        || crate::demo::requested()
-    {
-        return;
-    }
-    let (reached, reach) = std::sync::mpsc::channel();
-    let (read, first) = std::sync::mpsc::channel();
-    let work = move || {
-        procwatch::alloc::tag_thread("desktop.server_sse");
-        let default = Server::new(&opencode_kit::client::default_server());
-        let candidate = opencode_kit::local_service::registered(&default)
-            .filter(|c| !crate::servers::sidecar::managed() || crate::servers::sidecar::head_start_matches(c))
-            .filter(Server::reachable);
-        reached.send(candidate.clone()).ok();
-        let Some(candidate) = candidate else { return };
-        REACHED.store(true, Ordering::Relaxed);
-        rune::marks::mark("reads.head.asked");
-        read.send(opencode_kit::async_task::block_on_fast(First::fetch_with_tier1(&candidate, false))).ok();
-        rune::marks::mark("reads.head.in");
-    };
-    if std::thread::Builder::new().name("opencode-first-head".into()).spawn(work).is_ok() {
-        *HEAD.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = Some(Head { reach, first });
-    }
 }
 
 /// When the probe's thread found the server taking connections, set once from that thread.

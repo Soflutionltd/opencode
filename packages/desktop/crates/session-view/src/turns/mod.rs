@@ -19,6 +19,7 @@ mod blocks;
 pub(crate) mod heights;
 mod label_settle;
 mod labels;
+mod names;
 pub mod codemode;
 mod view;
 pub(crate) mod plan;
@@ -26,6 +27,8 @@ pub(crate) mod plan;
 pub use blocks::{block_row, calls, calls_row, events as events_row, file_run_head_is_card, subagent as subagent_row, thought_row, thoughts};
 pub(crate) use blocks::thought_row_with_stream;
 pub use codemode::{output_after_from_script, script_output_for_blocks, script_output_for_steps, script_placement_locs};
+pub use names::{elapsed, tool_title};
+pub(crate) use names::{HUB_TITLE, is_hub_tool};
 pub use heights::press_group;
 pub(crate) use label_settle::{group_settling, has_due_settle, next_settle_due, note_live_slice, settle_due};
 pub use labels::{Label, label};
@@ -712,61 +715,6 @@ fn run_commentary(entries: &[Entry], run: std::ops::Range<usize>, settled: bool,
             out.remove(start + i);
         }
     }
-}
-
-pub(crate) const HUB_TITLE: &str = "MCP Hub";
-
-/// Match the hub's own wire names, never a tool on a different MCP server.
-pub(crate) fn is_hub_tool(name: &str) -> bool {
-    let tail = ["mcp__mcphub__", "mcphub.", "mcphub__", "mcphub_"]
-        .into_iter()
-        .find_map(|prefix| {
-            let (head, tail) = name.split_at_checked(prefix.len())?;
-            head.eq_ignore_ascii_case(prefix).then_some(tail)
-        })
-        .unwrap_or(name);
-    let method = tail.get(..7).filter(|head| head.eq_ignore_ascii_case("mcphub_"))
-        .map_or(tail, |_| &tail[7..]);
-    tail.len() < name.len() && ["bootstrap", "call", "batch", "search", "status", "savings", "run", "plugin_read"]
-        .iter().any(|key| method.eq_ignore_ascii_case(key))
-}
-
-/// A tool's name in a group's label (`toolTitle`).
-pub fn tool_title(name: &str) -> &str {
-    use opencode_i18n::t;
-    match name {
-        name if is_hub_tool(name) => HUB_TITLE,
-        "read" => t!("ui.tool.read"),
-        "list" => t!("ui.tool.list"),
-        "glob" => t!("ui.tool.glob"),
-        "grep" => t!("ui.tool.grep"),
-        "browser" => t!("ui.tool.browser"),
-        "webfetch" => t!("ui.tool.webfetch"),
-        "websearch" => t!("ui.tool.websearch"),
-        "subagent" | "task" => t!("ui.tool.agent.default"),
-        "shell" | "bash" => t!("ui.tool.shell"),
-        "execute" => t!("ui.tool.execute"),
-        "edit" => t!("ui.messagePart.title.edit"),
-        "write" => t!("ui.messagePart.title.write"),
-        "patch" | "apply_patch" => t!("ui.tool.patch"),
-        "question" => t!("ui.tool.questions"),
-        "skill" => t!("ui.tool.skill"),
-        _ => name,
-    }
-}
-
-/// How long something took, as Desktop counts it (`ui.message.duration.*`): "3s",
-/// "1m 5s", "1h 2m".
-pub fn elapsed(ms: i64) -> String {
-    use opencode_i18n::{integer, t};
-    let total = (ms / 1000).max(0);
-    if total < 60 {
-        return t!("ui.message.duration.seconds", count = integer(total));
-    }
-    if total < 3600 {
-        return t!("ui.message.duration.minutesSeconds", minutes = integer(total / 60), seconds = integer(total % 60));
-    }
-    t!("ui.message.duration.hoursMinutes", hours = integer(total / 3600), minutes = integer(total / 60 % 60))
 }
 
 fn call<'a>(st: &'a Step<'a>) -> Option<crate::tools::Call<'a>> {

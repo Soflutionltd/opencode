@@ -1,0 +1,18 @@
+[package]
+name = "opencode-dev-tools"
+version = "0.1.0"
+description = "Repository checks and development tools of the desktop app"
+edition.workspace = true
+license.workspace = true
+publish = false
+
+[[bin]]
+name = "dev-tools"
+path = "src/main.rs"
+
+[dependencies]
+regex = "1"
+serde_json.workspace = true
+
+[lints]
+workspace = true

@@ -489,7 +489,7 @@ if [ "$MODE" = bump ]; then
     revision="$(sed -n 's/^pub const ENGINE_REVISION: u32 = \([0-9]*\);$/\1/p' "$INSTALLER")"
     [ -n "$revision" ] || die "could not read ENGINE_REVISION"
     step "guardrail record"
-    ( cd "$ROOT" && node scripts/guardrails/engine-revision.mjs --write --same-revision \
+    ( cd "$ROOT" && bash scripts/guardrails.sh engine-revision --write --same-revision \
       "CEF $new_build ($REPO $TAG) at the same engine protocol revision $revision; revision $revision is not published for $new_build and a newer CEF at the same revision is an update (installer.rs)" ) \
       || die "could not re-record scripts/guardrails/engine-inputs.txt"
   fi

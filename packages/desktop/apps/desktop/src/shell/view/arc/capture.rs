@@ -12,7 +12,7 @@ const PREVIEW: &str = "overlay.arc-capture";
 const KEPT: usize = 8;
 const THUMB: (f32, f32) = (100.0, 64.0);
 const CARD_W: f32 = 268.0;
-const PREVIEW_W: f32 = 720.0;
+const PREVIEW_W: f32 = 720.0; // dialog-size: ok
 const PREVIEW_H: f32 = 270.0;
 /// Enough to check what was read. The whole text is attached.
 const PREVIEW_CHARS: usize = 6_000;
@@ -202,7 +202,6 @@ fn text_row(p: &Pal, shot: &Shot, on: bool) -> El {
             line.role("switch")
                 .label_static(label)
                 .checked(on)
-                .cursor(rune::Cursor::Pointer)
                 .on_press(move |s: &mut App, tx: &mut Tx| {
                     set_text(s, &image, !on);
                     tx.animated();
@@ -217,7 +216,7 @@ fn text_row(p: &Pal, shot: &Shot, on: bool) -> El {
             let line = line.on_press(|_: &mut App, _: &mut Tx| {
                 window_capture_macos::request_text();
             });
-            line.role("button").label_static(ask).cursor(rune::Cursor::Pointer).child(text(ask).font(UI_SMALL).color(p.accent))
+            line.role("button").label_static(ask).child(text(ask).font(UI_SMALL).color(p.accent))
         }
     }
 }

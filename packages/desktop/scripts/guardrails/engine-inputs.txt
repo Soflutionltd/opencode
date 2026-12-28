@@ -1,12 +1,12 @@
-# Written by scripts/guardrails/engine-revision.mjs --write: the engine's inputs at this ENGINE_REVISION.
+# Written by `scripts/guardrails.sh engine-revision --write`: what the engine is built from.
 # Inputs: apps/browser-engine, crates/browser-policy, crates/browser-extensions/src/icon.rs, crates/browser-extensions/src/integrity.rs, crates/browser-extensions/src/manifest.rs, crates/browser-pane/src/device.rs
-# same-revision: Rust lint cleanup only: the Option guard still returns None for the same roots, and the home cache type alias preserves its exact type and layout. No engine protocol or runtime behavior changes.
+# same-revision: Only the lint table of a manifest and the script that updates Chromium changed: the bytes of the engine stay the same.
 revision 77
 8687a88fbeedbb2fae93fb890b478664013e66db apps/browser-engine/Cargo.lock
 6807d7f3da36e142150f684017743d59682c5682 apps/browser-engine/Cargo.toml
 528bfc2bc7bfcd5183505505f91f9750e57e325b apps/browser-engine/build.rs
 a3defc5f8cfad8908ac2e1962ed06586ca21e7ae apps/browser-engine/entitlements.plist
-e66825be2d63836b6663b78e09c3d7c26a94b9ce apps/browser-engine/scripts/bump-cef.sh
+5d54cb9c8344e8224e25fdad5dd1bf3c24b8013c apps/browser-engine/scripts/bump-cef.sh
 fc5316f797979a98a2eeeebe7bbade28b4231c51 apps/browser-engine/scripts/install-local.sh
 7f7a68ac6d9809f51f73b90b42997ca39b6ec2e3 apps/browser-engine/scripts/package-linux.sh
 03048d1e243548f5e818ccc4fed9663dd8086704 apps/browser-engine/scripts/package-release.sh
@@ -139,7 +139,7 @@ d1ab0cd5dd13349d293cd5277df1d9f2324f8348 crates/browser-extensions/src/icon.rs
 fd695c91463f02fc003e27b99e1561cccbbde8e1 crates/browser-extensions/src/integrity.rs
 90d12743e1d52e63171c38099c64e611508a97a0 crates/browser-extensions/src/manifest.rs
 9b0a94467948a9200609963e2e66a80ffba78482 crates/browser-pane/src/device.rs
-bfcc181fdc2007a6b051ec23052a118aab2d4fff crates/browser-policy/Cargo.toml
+d9bf1089f0d2de4c82f93ad3e7049555f89ec91f crates/browser-policy/Cargo.toml
 74744afa9faf7203f0b5b94f89b1cbf7c4d9255d crates/browser-policy/src/agent.rs
 4cb4cd306aa43a13e2fcd7b7eaa389b50671fff9 crates/browser-policy/src/app_links.rs
 93dfbd8cd79155a4703c98828f2de470a637f9fa crates/browser-policy/src/cdp.rs

@@ -2,6 +2,10 @@
 
 Release notes for OpenCode V2, newest first.
 
+## Soflution Desktop 0.0.145 (2026-12-28)
+
+- The checks that guard the source are written in Rust: contributing needs neither Bun nor Node.js for them. The empty panels of the plan and of the tasks are centered, and the plugins added lately start from prepared records in English.
+
 ## Soflution Desktop 0.0.144 (2026-12-28)
 
 - The service can ask several models the same question, read-only, and go on with the answer you keep. The screen for it comes next.
