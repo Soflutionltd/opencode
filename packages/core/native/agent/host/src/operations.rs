@@ -124,7 +124,9 @@ pub async fn redeliver(
         let (recorded, body) = changed.await?;
         host.feed.committed(&sid, recorded, body);
         if steer {
-            interactive::wake(&mut state, &host, sid);
+            interactive::wake(&mut state, &host, sid.clone());
+            drop(state);
+            interactive::attend(&host, sid).await?;
         }
         Ok(StatusCode::NO_CONTENT)
     };

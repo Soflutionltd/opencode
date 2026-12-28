@@ -2955,16 +2955,9 @@ async fn a_conversation_is_copied_and_the_user_acts_beside_the_model() {
     let waiting = json!({"id":"msg_wait","text":"never said","delivery":"queue"});
     server.post("session/ses_own/prompt", waiting).await;
     let path = "session/ses_own/inbox/msg_wait";
-    for (delivery, status) in [
-        ("queue", StatusCode::CONFLICT),
-        ("steer", StatusCode::NO_CONTENT),
-        ("queue", StatusCode::NO_CONTENT),
-    ] {
-        let (found, error) = server
-            .send("PATCH", path, json!({"delivery":delivery}))
-            .await;
-        assert_eq!(found, status, "{error}");
-    }
+    let same = json!({"delivery":"queue"});
+    let (status, _) = server.send("PATCH", path, same).await;
+    assert_eq!(status, StatusCode::CONFLICT);
     assert_eq!(server.reports_waiting("ses_own").await, 1);
     for _ in 0..2 {
         let (status, _) = server.send("DELETE", path, json!({})).await;
@@ -2991,6 +2984,38 @@ async fn a_conversation_is_copied_and_the_user_acts_beside_the_model() {
 
     // The answer to that may still be under way.
     server.settle("ses_own").await;
+
+    // A steered message is read at once: the command goes on in the background.
+    for (turn, again) in ["late1", "late2"].into_iter().enumerate() {
+        let command = format!("touch {again}; while [ ! -e {again}go ]; do sleep 0.05; done");
+        fixture.run(vec![("shell", json!({"command":command}))]);
+        server.prompt("ses_own", "again").await;
+        while !project.join(again).exists() {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        if turn == 0 {
+            let steered = json!({"text":"read me now","delivery":"steer"});
+            server.post("session/ses_own/prompt", steered).await;
+        } else {
+            let waiting = json!({"id":"msg_turn","text":"read me now","delivery":"queue"});
+            server.post("session/ses_own/prompt", waiting).await;
+            let path = "session/ses_own/inbox/msg_turn";
+            let steer = json!({"delivery":"steer"});
+            let (status, error) = server.send("PATCH", path, steer).await;
+            assert_eq!(status, StatusCode::NO_CONTENT, "{error}");
+        }
+        server.settle("ses_own").await;
+        let read = last().to_string();
+        assert!(read.contains("read me now"), "{read}");
+        assert!(read.contains("moved to the background"), "{read}");
+        assert_eq!(server.reports_waiting("ses_own").await, 0);
+        std::fs::write(project.join(format!("{again}go")), "").unwrap();
+        let ended = format!("command=\\\"touch {again}");
+        while !server.settle("ses_own").await.to_string().contains(&ended) {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        server.settle("ses_own").await;
+    }
 
     // A command of the user runs without the model, which reads it with the next prompt.
     let asked = fixture.log.lock().unwrap().len();
@@ -4381,6 +4406,9 @@ async fn a_goal_goes_on_until_a_reviewer_finds_it_met() {
     assert_eq!(found["reason"], "Stopped by the user", "{found}");
     fixture.run(vec![("say", json!("Hm")), ("late", json!({}))]);
     order(&server, "ses_goal", "resume").await;
+    while !fixture.script.lock().unwrap().is_empty() {
+        tokio::time::sleep(Duration::from_millis(5)).await;
+    }
     server.prompt("ses_goal", "please stop").await;
     fixture.run(vec![
         judged("continue", "d"),

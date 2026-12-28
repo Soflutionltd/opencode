@@ -504,7 +504,8 @@ pub(super) fn shortcut(p: &Pal, n: usize, picked: bool, keyboard: bool) -> El {
     use crate::keycap::{Size, Tone, fill as cap_fill, ink as cap_ink, optical_offset};
     let ease = feedback(keyboard);
     let (side, _, radius, _, font) = Size::Sm.metrics();
-    let label = n.to_string();
+    // Options go by a letter, which is easier to say than a number.
+    let label = char::from(b'A' + (n.clamp(1, 26) - 1) as u8).to_string();
     let (dx, dy) = optical_offset(&label, font);
     let layer = |key: &'static str, on: bool| el().key(key).absolute(0.0, 0.0).w_full().h_full().radius(radius).opacity(if on { 1.0 } else { 0.0 }).opacity_motion(ease);
     let fill = layer("fill", !picked).fill(cap_fill(p, Tone::Row));

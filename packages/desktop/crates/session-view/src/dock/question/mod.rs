@@ -592,9 +592,14 @@ pub(super) fn is_busy_key(ev: &KeyEvent, tx: &Tx) -> bool {
     ev.key == Key::Escape || back(ev, tx) || advance(ev)
 }
 
+/// The option a key stands for: its letter, or its number as before.
 pub(super) fn digit_option(ev: &KeyEvent) -> Option<usize> {
     match &ev.key {
-        Key::Text(t) if t.chars().count() == 1 => t.chars().next().and_then(|c| c.to_digit(10)).filter(|&d| d >= 1).map(|d| d as usize - 1),
+        Key::Text(t) if t.chars().count() == 1 => t.chars().next().and_then(|c| match c.to_ascii_lowercase() {
+            c @ 'a'..='i' => Some(c as usize - 'a' as usize),
+            c @ '1'..='9' => Some(c as usize - '1' as usize),
+            _ => None,
+        }),
         _ => None,
     }
 }

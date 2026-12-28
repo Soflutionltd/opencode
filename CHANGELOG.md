@@ -2,6 +2,10 @@
 
 Release notes for OpenCode V2, newest first.
 
+## Soflution Desktop 0.0.143 (2026-12-28)
+
+- A steered message is answered at once, while the commands under way go on in the background. Waiting messages fold into one line. Questions are answered with A, B, C. The conversation says when it is being compacted.
+
 ## Soflution Desktop 0.0.142 (2026-12-28)
 
 - Start for free: without any account connected, ArcCode offers to sign in to OpenRouter in the browser, with no card. A free account only shows the models it can use.

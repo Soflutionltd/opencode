@@ -877,6 +877,17 @@ pub async fn background(
     let owner = sid.clone();
     host.read(move |db| require_session(db, &owner)).await?;
     let host = host.owner(&sid).await?;
+    release(
+        &host,
+        sid,
+        "User requested that active blocking work be moved to the background.",
+    )
+    .await?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+/// Moves the commands a conversation waits for to the background, and tells the model why.
+pub async fn release(host: &Shared, sid: String, why: &str) -> Result<(), Failure> {
     let moved = {
         let runs = locked(&host.shells.runs);
         let waited = runs.values().filter(|run| {
@@ -894,14 +905,13 @@ pub async fn background(
             .collect::<Vec<_>>()
     };
     if moved.is_empty() {
-        return Ok(StatusCode::NO_CONTENT);
+        return Ok(());
     }
     let text = format!(
-        "User requested that active blocking work be moved to the background.\n\nBackgrounded work:\n{}\n\nThe backgrounded work is still unfinished. Move on to other work if you can. If there is nothing else useful to do, finish your response. Do not wait, sleep, poll, or report the backgrounded work as complete until a later completion notification is added to the conversation.",
+        "{why}\n\nBackgrounded work:\n{}\n\nThe backgrounded work is still unfinished. Move on to other work if you can. If there is nothing else useful to do, finish your response. Do not wait, sleep, poll, or report the backgrounded work as complete until a later completion notification is added to the conversation.",
         moved.join("\n")
     );
-    interactive::notify(&host, sid, json!({"text":text}), true).await?;
-    Ok(StatusCode::NO_CONTENT)
+    interactive::notify(host, sid, json!({"text":text}), true).await
 }
 
 fn reply(host: &Shared, data: Value) -> Reply {

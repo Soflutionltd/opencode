@@ -387,6 +387,8 @@ pub(super) fn classify_option_key(
                 t.as_str(),
                 "1" | "2" | "3" | "4" | "5" | "6" | "7" | "8" | "9"
             ))
+        // The letter of an option picks it, and any other one starts an answer.
+        && !(n > 0 && digit_option(ev).is_some_and(|i| i <= n))
     {
         return OptionKeyAction::TypeIntoCustom;
     }

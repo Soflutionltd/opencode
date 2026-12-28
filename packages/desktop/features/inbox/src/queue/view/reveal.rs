@@ -163,6 +163,8 @@ struct Dismissal {
 pub struct RowReveals {
     sessions: Rc<RefCell<HashMap<String, SessionRevealMap>>>,
     dismissal: Rc<RefCell<Option<Dismissal>>>,
+    /// The sessions whose waiting messages the user unfolded.
+    unfolded: Rc<RefCell<HashSet<String>>>,
 }
 
 impl std::fmt::Debug for RowReveals {
@@ -173,6 +175,15 @@ impl std::fmt::Debug for RowReveals {
 }
 
 impl RowReveals {
+    pub(super) fn unfolded(&self, session: &str) -> bool { self.unfolded.borrow().contains(session) }
+
+    pub(super) fn toggle_fold(&self, session: &str) {
+        let mut unfolded = self.unfolded.borrow_mut();
+        if !unfolded.remove(session) {
+            unfolded.insert(session.to_owned());
+        }
+    }
+
     // Paint can follow several layout/hover passes. Match without consuming
     // the exit. A later inbox revision (even another empty tray) can't reuse
     // it; the row IDs also catch optimistic changes before the next receipt.
@@ -223,6 +234,7 @@ impl RowReveals {
     /// Retains only sessions satisfying `keep`.
     pub fn retain_sessions(&self, mut keep: impl FnMut(&str) -> bool) {
         self.dismissal.borrow_mut().take_if(|d| !keep(&d.session));
+        self.unfolded.borrow_mut().retain(|session| keep(session));
         let mut map = self.sessions.borrow_mut();
         if map.is_empty() {
             return;

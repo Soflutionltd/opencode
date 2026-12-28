@@ -27,7 +27,6 @@ use super::machine::Queue;
 pub use reveal::RowReveals;
 use row::{RowState, queue_row, row_state};
 
-const LABEL: rune::TextStyle = rune::TextStyle::new(11.0, 530.0).lh(14.0).tracking(0.05);
 /// Four rows show; more scroll, with half a row peeking.
 const ROW_H: f32 = 33.0;
 const MAX_LIST_H: f32 = 148.0;
@@ -245,11 +244,21 @@ trait QueuePanelOps {
     fn host_type(&self) -> TypeId;
     fn virtual_list(&self, list: El, spec: VirtualQueueList) -> El;
     fn row(&self, p: &Pal, session: &str, r: &QueueRow, ids: &[String], st: RowState) -> El;
+    fn wire_fold(&self, header: El, session: &str) -> El;
 }
 
 const _: Option<&dyn QueuePanelOps> = None;
 
 impl<H: QueueHost + 'static> QueuePanelOps for H {
+    fn wire_fold(&self, header: El, session: &str) -> El {
+        let session = session.to_owned();
+        header.on_press(move |s: &mut H, _: &mut Tx| {
+            s.queue_reveals().toggle_fold(&session);
+            // The folds are not tracked. This borrow is, and draws the tray again.
+            let _ = s.queue_drag_mut();
+        })
+    }
+
     fn host_type(&self) -> TypeId {
         TypeId::of::<H>()
     }
@@ -297,6 +306,7 @@ struct PanelInputs<'a> {
     reduced_motion: bool,
     dismissed: bool,
     reveals_empty: bool,
+    unfolded: bool,
     metrics: (u64, u64),
     bypass_epoch: u64,
 }
@@ -344,6 +354,7 @@ fn panel_version(inputs: &PanelInputs<'_>, p: &Pal, inbox: Option<&Inbox>) -> u6
         inputs.reduced_motion,
         inputs.dismissed,
         inputs.reveals_empty,
+        inputs.unfolded,
         inputs.bypass_epoch,
         model::prompt_extras_generation(),
     )
@@ -415,6 +426,7 @@ fn panel_inner(host: &dyn QueueHost, p: &Pal, session: &str, busy: bool, ops: &d
             reduced_motion,
             dismissed,
             reveals_empty,
+            unfolded: reveals.unfolded(session),
             metrics,
             bypass_epoch,
         },
@@ -488,6 +500,9 @@ fn build_panel(
             }
         }
     };
+    // Several messages fit in one line until the user unfolds them.
+    let grouped = n > 1;
+    let open = !grouped || host.queue_reveals().unfolded(session) || host.queue_ops().get(session).is_some_and(|q| q.editing().is_some());
     let list_h = (n as f32 * ROW_H).min(MAX_LIST_H);
     // `Transition::none()` retires the last departing row's words immediately on takeoff while
     // `shell` closes smoothly on its height spring, preventing duplicate ink during upward exits.
@@ -498,16 +513,18 @@ fn build_panel(
         .w_full()
         .px(6.0)
         .pt(6.0)
-        .pb(if !fits(n) { TUCK } else { TUCK + 6.0 });
-    if n > 3 {
-        tray = tray.child(hrow().key("queue-count").px(6.0).pt(4.0).pb(1.0).child(odometer_reduced(
-            format!("queue-count-{session}"),
-            opencode_i18n::plural!("session.queue.count", n).to_uppercase(),
-            n as f64,
-            LABEL,
-            p.muted,
-            host.reduced_motion(),
-        )));
+        .pb(if open && !fits(n) { TUCK } else { TUCK + 6.0 });
+    if grouped {
+        let words = opencode_i18n::plural!("session.queue.count", n);
+        let count = odometer_reduced(format!("queue-count-{session}"), words.clone(), n as f64, UI_MED, p.muted, host.reduced_motion());
+        let turn = if open { 0.0 } else { -std::f32::consts::FRAC_PI_2 };
+        let arrow = opencode_ui::style::turn_icon(rune::icon(&rune_theme_opencode::icons::CHEVRON_DOWN, 14.0).color(p.icon_muted), turn).mirror_in_rtl();
+        let header = hrow().key("queue-count").role("button").label(words).expanded(open).w_full().h(24.0).px(6.0).gap(6.0).center_y()
+            .radius(4.0).hover(p.hover).press(p.pressed).child(arrow).child(count);
+        tray = tray.child(ops.wire_fold(header, session));
+    }
+    if !open {
+        return shell.role("list").label_static(opencode_i18n::t!("rune.queue.label")).mb(-TUCK).child(tray);
     }
     // Keep the viewport active even at zero overflow. On 5 → 4 the
     // scroll range must clamp to zero before a fifth row can appear again.

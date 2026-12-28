@@ -372,15 +372,22 @@ pub async fn prompt(
         let item = admit(&mut state, &host, sid.clone(), mid, payload, terms).await?;
         // Its question would keep the model from reading the message. The message is stored
         // first, so the next model call has it.
+        drop(state);
         if steers {
-            let question = super::question::NAME;
-            host.forms
-                .release(&sid, question, super::question::REPLACED);
+            attend(&host, sid).await?;
         }
         Ok(Json(json!({"data":item})))
     })
     .await
     .map_err(|_| unavailable())?
+}
+
+/// Lets the model read a message now: neither its question nor a command it waits for holds it.
+pub async fn attend(host: &Shared, sid: String) -> Result<(), Failure> {
+    host.forms
+        .release(&sid, super::question::NAME, super::question::REPLACED);
+    let why = "The user sent a message, so the work you were waiting for moved to the background.";
+    super::shell::release(host, sid, why).await
 }
 
 /// A prompt with what goes with it, as the message keeps them.

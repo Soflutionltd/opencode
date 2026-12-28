@@ -388,7 +388,7 @@ fn quiet_divider_face(p: &Pal, spec: QuietDividerSpec) -> El {
     let divider = divider_bar(left, words, right, space_pt(spec.run))
         // A server status is not an entrance. Only ongoing work inside this divider cycles.
         .key("divider")
-        .label(if spec.running { opencode_i18n::t!("ui.messagePart.compaction.running") } else { opencode_i18n::t!("ui.messagePart.compaction.done") })
+        .label(if spec.running { opencode_i18n::t!("rune.arc.compacting") } else { opencode_i18n::t!("ui.messagePart.compaction.done") })
         .transition(Transition::none());
     if spec.expandable {
         divider.role("button").expanded(spec.open).radius(4.0).focus_default(p).hover_group_focus().cursor(Cursor::Pointer)
@@ -551,12 +551,13 @@ fn quiet_label(p: &Pal, running: bool, open: bool, start: f64, [calm, software, 
     // between whole characters as read (`splitEnding`, opencode#65644), so a vowel sign stays with
     // its consonant (Bengali); a space where they part goes with the endings, so it is drawn
     // whatever the text does with a run's trailing space (Hindi).
-    let (running_w, done_w) = (opencode_i18n::t!("ui.messagePart.compaction.running"), opencode_i18n::t!("ui.messagePart.compaction.done"));
+    let (running_w, done_w) = (opencode_i18n::t!("rune.arc.compacting"), opencode_i18n::t!("ui.messagePart.compaction.done"));
     let shared = running_w.grapheme_indices(true).zip(done_w.graphemes(true)).take_while(|((_, a), b)| a == b).last().map_or(0, |((at, g), _)| at + g.len());
     let shared = running_w[..shared].trim_end().len();
     let (stem, ing, ed) = (&running_w[..shared], &running_w[shared..], &done_w[shared..]);
     let width = |w: &str| rune::text::measure(w, &[], UI, None).0;
-    let ending_w = width(ing).max(width(ed)).ceil();
+    // The running words are a whole sentence: its room leaves with it.
+    let ending_w = width(if running { ing } else { ed }).ceil();
     let quiet = calm || sw_quiet;
     let shift = if quiet { 0.0 } else { 3.0 };
     let blur = if quiet || software { 0.0 } else { 2.0 };
@@ -729,7 +730,7 @@ pub(crate) mod split_bridge {
     pub(super) fn compaction_view<S: TimelineHost>(s: &S, p: &Pal, c: &Compaction, piece: Piece, run: Run) -> El {
         if let Some(h) = HOOKS.get() { return (h.compaction_view)(s, p, c, piece, run); }
         let (prefix, label, pad, h) = match piece {
-            Piece::Quiet if c.status == CompactionStatus::Running => ("tn-cq-", t!("ui.messagePart.compaction.running"), space_pt(run), WORDS),
+            Piece::Quiet if c.status == CompactionStatus::Running => ("tn-cq-", t!("rune.arc.compacting"), space_pt(run), WORDS),
             Piece::Quiet => ("tn-cq-", t!("ui.messagePart.compaction.done"), space_pt(run), WORDS),
             Piece::Start => ("tn-cs-", t!("ui.messagePart.compaction.started"), space_pt(run), WORDS),
             Piece::End if c.status == CompactionStatus::Failed => ("tn-ce-", t!("ui.messagePart.compaction.failed"), space_pt(run), WORDS),

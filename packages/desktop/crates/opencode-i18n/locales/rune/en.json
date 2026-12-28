@@ -2,6 +2,7 @@
   "rune.arc.freeModelUpgrade": "The provider reserves this free model for its own app. Update ArcCode if a newer version is available.",
   "rune.arc.startFree": "Start for free",
   "rune.arc.freeAccount": "Free account, in the browser",
+  "rune.arc.compacting": "Compacting the conversation, work resumes right after",
   "rune.arc.fork": "Create a fork",
   "rune.arc.voice": "Set up dictation with Hex",
   "rune.performance.title": "OpenCode Performance",
