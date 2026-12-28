@@ -70,7 +70,6 @@
   "rune.command.file.tab.new": "ペインで新しいタブ",
   "rune.command.file.tab.next": "ペインの次のタブ",
   "rune.command.file.tab.previous": "ペインの前のタブ",
-  "rune.command.prompt.dictate": "Hex で音声入力",
   "rune.command.prompt.submitAlternate": "もう一方の方法で送信（方向を指示、またはキューに追加）",
   "rune.command.question.submit": "次の質問または送信",
   "rune.command.session.find": "セッション内を検索",

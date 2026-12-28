@@ -1505,6 +1505,7 @@ dependencies = [
  "opencode-kernel",
  "opencode-ui",
  "rune",
+ "voice-macos",
 ]
 
 [[package]]
@@ -1937,6 +1938,7 @@ dependencies = [
  "rune",
  "serde",
  "serde_json",
+ "voice-macos",
 ]
 
 [[package]]

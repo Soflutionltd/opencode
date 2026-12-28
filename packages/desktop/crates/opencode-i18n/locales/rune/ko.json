@@ -70,7 +70,6 @@
   "rune.command.file.tab.new": "창에서 새 탭",
   "rune.command.file.tab.next": "창의 다음 탭",
   "rune.command.file.tab.previous": "창의 이전 탭",
-  "rune.command.prompt.dictate": "Hex로 받아쓰기",
   "rune.command.prompt.submitAlternate": "다른 방식으로 보내기(방향 지시 또는 대기열)",
   "rune.command.question.submit": "다음 질문 또는 제출",
   "rune.command.session.find": "세션에서 찾기",

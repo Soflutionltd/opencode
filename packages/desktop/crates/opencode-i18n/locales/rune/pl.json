@@ -70,7 +70,6 @@
   "rune.command.file.tab.new": "Nowa karta w panelu",
   "rune.command.file.tab.next": "Następna karta w panelu",
   "rune.command.file.tab.previous": "Poprzednia karta w panelu",
-  "rune.command.prompt.dictate": "Dyktuj za pomocą Hex",
   "rune.command.prompt.submitAlternate": "Wyślij w inny sposób (steruj lub dodaj do kolejki)",
   "rune.command.question.submit": "Następne pytanie lub wyślij",
   "rune.command.session.find": "Znajdź w sesji",

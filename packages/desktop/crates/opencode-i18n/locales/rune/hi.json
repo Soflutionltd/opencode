@@ -70,7 +70,6 @@
   "rune.command.file.tab.new": "पैन में नया टैब",
   "rune.command.file.tab.next": "पैन का अगला टैब",
   "rune.command.file.tab.previous": "पैन का पिछला टैब",
-  "rune.command.prompt.dictate": "Hex से डिक्टेट करें",
   "rune.command.prompt.submitAlternate": "दूसरे तरीके से भेजें (दिशा दें या कतार में रखें)",
   "rune.command.question.submit": "अगला प्रश्न या सबमिट करें",
   "rune.command.session.find": "सेशन में खोजें",

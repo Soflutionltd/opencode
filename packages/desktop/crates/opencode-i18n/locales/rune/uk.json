@@ -70,7 +70,6 @@
   "rune.command.file.tab.new": "Нова вкладка в панелі",
   "rune.command.file.tab.next": "Наступна вкладка в панелі",
   "rune.command.file.tab.previous": "Попередня вкладка в панелі",
-  "rune.command.prompt.dictate": "Диктувати через Hex",
   "rune.command.prompt.submitAlternate": "Надіслати іншим способом (спрямувати або поставити в чергу)",
   "rune.command.question.submit": "Наступне запитання або надіслати",
   "rune.command.session.find": "Знайти в сесії",

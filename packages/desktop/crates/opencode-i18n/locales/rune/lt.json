@@ -70,7 +70,6 @@
   "rune.command.file.tab.new": "Naujas skirtukas srityje",
   "rune.command.file.tab.next": "Kitas skirtukas srityje",
   "rune.command.file.tab.previous": "Ankstesnis skirtukas srityje",
-  "rune.command.prompt.dictate": "Diktuoti su Hex",
   "rune.command.prompt.submitAlternate": "Siųsti kitu būdu (nukreipti arba įtraukti į eilę)",
   "rune.command.question.submit": "Kitas klausimas arba pateikti",
   "rune.command.session.find": "Rasti seanse",

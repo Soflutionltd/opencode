@@ -20,10 +20,13 @@ use voice_macos::{Call, Heard, Input, Trouble, words};
 const STORE: &str = "arc.live";
 /// The conversation in a call, so that one that ended with the app is not left told of it.
 const LAST: &str = "call.v1";
+/// Set once the user was shown where better voices are.
+const VOICES: &str = "call.voices.v1";
 /// The name of what the model is told during a call.
 const ENTRY: &str = "voice-call";
 const TOLD: &str = "The user is on a voice call with you. What they write was spoken and transcribed, so allow for misheard words. What you write is read aloud by the voice of their computer.\n\
 - Answer in the language they speak, in one to three short sentences meant for the ear. No lists, tables, code, addresses or file paths, unless they ask: those belong on the screen.\n\
+- Begin with the answer itself, in a short sentence: they wait for your first words.\n\
 - Before work that takes time, say in one short sentence what you are about to do. Then work without comments, and end with the outcome in a sentence or two.\n\
 - Nothing is approved by voice. When you need an approval, the user gives it on the screen.";
 /// What is read of one answer. The rest is on the screen.
@@ -69,6 +72,8 @@ struct Live {
     length: usize,
     words: String,
     speaking: bool,
+    /// macOS has a better voice to download, and the user was not told yet.
+    basic: bool,
     /// The request already told, and when it was first seen.
     asked: Option<(String, i64, bool)>,
     /// What shows, to draw it again only when it changes.
@@ -170,6 +175,7 @@ fn start(s: &mut App, tx: &mut Tx) {
         length: 0,
         words: String::new(),
         speaking: false,
+        basic: false,
         asked: None,
         shown: 1,
     });
@@ -184,6 +190,25 @@ fn end(s: &mut App, tx: &mut Tx) {
         tell(s, &session, false);
     }
     tx.instant();
+}
+
+/// The next call takes the best voice there is.
+fn voices(s: &mut App, tx: &mut Tx) {
+    storage::set_json(STORE, VOICES, &json!(true));
+    if let Some(own) = live(s) {
+        own.basic = false;
+    }
+    crate::status_toast::say(
+        s,
+        tr("Choose a better voice", "Choisir une meilleure voix"),
+        tr(
+            "Beside System voice, open Manage voices, then download a Premium or Enhanced one. The next call uses it.",
+            "À côté de Voix du système, ouvrez Gérer les voix, puis téléchargez une voix Premium ou améliorée. Le prochain appel l’utilisera.",
+        )
+        .to_owned(),
+    );
+    system::open_voices();
+    beat(s, tx);
 }
 
 fn fail(s: &mut App, why: &str, tx: &mut Tx) {
@@ -234,6 +259,7 @@ fn heard(s: &mut App, id: u64, own: Heard, tx: &mut Tx) {
         Heard::Ready => call.ears = Ears::Open,
         Heard::Words(words) => call.words = words,
         Heard::Quiet => call.speaking = false,
+        Heard::Basic => call.basic = storage::text(STORE, VOICES).is_none(),
         Heard::Interrupted => {
             call.speaking = false;
             // The rest of the answer is not read once the user stops.
@@ -338,7 +364,7 @@ fn beat(s: &mut App, tx: &mut Tx) {
     }
     let Some(call) = s.kernel.slots.untracked(&CALL) else { return };
     let mut now = std::hash::DefaultHasher::new();
-    (doing(s, call), call.muted, away).hash(&mut now);
+    (doing(s, call), call.muted, call.basic, away).hash(&mut now);
     let now = now.finish() | 1;
     if now != call.shown {
         if let Some(call) = live(s) {
@@ -373,7 +399,13 @@ fn read(s: &mut App) {
             let text = text.to_string();
             let whole = own.completed.is_some() || index + 1 < own.parts.len();
             let Some(rest) = text.get(from..) else { continue };
-            let (found, taken) = words::sentences(rest, whole);
+            let (mut found, mut taken) = words::sentences(rest, whole);
+            // The first words of an answer are awaited: a part of the sentence is enough.
+            if found.is_empty() && length == 0
+                && let Some((part, end)) = words::opening(rest)
+            {
+                (found, taken) = (vec![part], end);
+            }
             if taken == 0 {
                 continue;
             }
@@ -491,6 +523,7 @@ pub(crate) fn tray(s: &App, p: &Pal) -> Option<El> {
         row().h(18.0).gap(2.0).center_y().children(bars.map(bar)).a11y_hidden()
     };
     let muted = call.muted;
+    let better = call.basic.then(|| action("arc-call-voice", tr("Better voice", "Voix plus naturelle"), false).on_press(voices));
     Some(
         row()
             .key("arc-call-strip")
@@ -519,6 +552,7 @@ pub(crate) fn tray(s: &App, p: &Pal) -> Option<El> {
                     .shrink()
                     .min_w(0.0),
             )
+            .children(better)
             .child(
                 action("arc-call-mute", if muted { tr("Turn on the microphone", "Rétablir le micro") } else { tr("Mute", "Couper le micro") }, false)
                     .on_press(|s: &mut App, tx: &mut Tx| {

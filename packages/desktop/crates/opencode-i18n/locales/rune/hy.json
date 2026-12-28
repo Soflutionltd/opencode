@@ -70,7 +70,6 @@
   "rune.command.file.tab.new": "Նոր ներդիր վահանակում",
   "rune.command.file.tab.next": "Վահանակի հաջորդ ներդիրը",
   "rune.command.file.tab.previous": "Վահանակի նախորդ ներդիրը",
-  "rune.command.prompt.dictate": "Թելադրել Hex-ով",
   "rune.command.prompt.submitAlternate": "Ուղարկել այլ կերպ (ուղղորդել կամ հերթագրել)",
   "rune.command.question.submit": "Հաջորդ հարցը կամ ուղարկել",
   "rune.command.session.find": "Գտնել նիստում",

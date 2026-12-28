@@ -1,4 +1,5 @@
 //! What a voice says of a written reply, and how to tell its echo from the user.
+use std::time::Duration;
 
 fn bare(words: &str) -> Vec<String> {
     let words = words.split(|own: char| !own.is_alphanumeric());
@@ -44,6 +45,41 @@ pub fn over<'a>(heard: &'a str, spoken: &str) -> Option<&'a str> {
         }
     }
     None
+}
+
+/// After one of these, the user looks for the next word.
+const HANGING: [&str; 72] = [
+    "et", "ou", "où", "mais", "donc", "or", "car", "que", "qui", "dont", "de", "du", "des", "le", "la", "les", "un", "une", "à", "au", "aux", "pour", "par", "avec",
+    "sans", "dans", "sur", "en", "si", "parce", "comme", "alors", "puis", "euh", "mon", "ma", "mes", "ton", "ta", "tes", "ce", "cette", "ces", "je", "tu", "il", "on",
+    "and", "but", "so", "the", "a", "an", "to", "of", "for", "with", "in", "if", "because", "then", "um", "uh", "that", "my", "your", "this", "i", "we", "is", "from",
+    "by",
+];
+
+/// How long the user stays silent before these words are a message.
+pub fn pause(heard: &str) -> Duration {
+    let heard = heard.trim();
+    let last = bare(heard.rsplit(char::is_whitespace).next().unwrap_or_default());
+    let hangs = heard.ends_with(',') || last.last().is_some_and(|own| HANGING.contains(&own.as_str()));
+    Duration::from_millis(match hangs {
+        true => 1600,
+        false if heard.ends_with(['.', '?', '!']) => 550,
+        false => 750,
+    })
+}
+
+/// The start of a sentence still being written, up to a comma, and where the rest starts. The voice
+/// begins with it rather than wait for the end.
+pub fn opening(written: &str) -> Option<(String, usize)> {
+    let line = written.split('\n').next()?;
+    if line.trim_start().starts_with(['`', '|', '#', '[']) || line.matches('`').count() % 2 == 1 {
+        return None;
+    }
+    let commas = line.match_indices(", ").map(|(at, _)| at + 1);
+    let end = commas.into_iter().find(|at| line[..*at].chars().count() >= 24)?;
+    // A link or a mark may go on after the comma.
+    let part = &line[..end];
+    let open = part.matches("**").count() % 2 == 1 || part.matches('`').count() % 2 == 1 || part.rfind('[') > part.rfind(')');
+    (!open).then(|| said(part)).flatten().map(|own| (own, end))
 }
 
 /// The sentences of a reply that are complete, as they are said, and where the rest starts.

@@ -70,7 +70,6 @@
   "rune.command.file.tab.new": "Ново јазиче во панелот",
   "rune.command.file.tab.next": "Следно јазиче во панелот",
   "rune.command.file.tab.previous": "Претходно јазиче во панелот",
-  "rune.command.prompt.dictate": "Диктирај со Hex",
   "rune.command.prompt.submitAlternate": "Испрати на другиот начин (насочи или стави во ред)",
   "rune.command.question.submit": "Следно прашање или испрати",
   "rune.command.session.find": "Најди во сесијата",

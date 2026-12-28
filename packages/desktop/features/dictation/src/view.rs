@@ -163,7 +163,7 @@ fn overlay_inner(host: &dyn DictationHost, p: &Pal, ops: &dyn overlay_ops::Overl
         }
         Phase::Failed { problem, notice: Notice::Shown, .. } => match problem.fix {
             Some(fix) => {
-                let fix_w = rune::text::measure(fix.label(), &[], UI_SMALL, None).0 + 8.0;
+                let fix_w = rune::text::measure(fix_label(fix), &[], UI_SMALL, None).0 + 8.0;
                 // The message takes the full top width; the fix sits at the bottom center.
                 let inner_w = (max_w - NOTICE_PAD_X * 2.0).max(0.0);
                 let text_w = rune::text::measure(&problem.says, &[], UI_SMALL, None).0.ceil();
@@ -286,12 +286,19 @@ fn heard_line(line: El, p: &Pal, w: &Words, preview: &rune::Live<[f32; 4]>) -> E
     line.child(words)
 }
 
+fn fix_label(fix: Fix) -> &'static str {
+    match fix {
+        Fix::MicSettings => opencode_i18n::t!("rune.dictation.micSettings"),
+        Fix::Install | Fix::OpenHex => fix.label(),
+    }
+}
+
 /// What a problem offers: Hex's download, Hex's window, or the microphone privacy page.
 fn fix_button_el(p: &Pal, fix: Fix) -> El {
     row()
         .key("dictation-fix")
         .role("button")
-        .label(fix.label().to_owned())
+        .label(fix_label(fix))
         .h(20.0)
         .px(4.0)
         .center_y()
@@ -300,5 +307,5 @@ fn fix_button_el(p: &Pal, fix: Fix) -> El {
         .press(p.pressed)
         .preserve_focus_on_press(true)
         .tab_index(-1)
-        .child(text(fix.label()).font(UI_SMALL).color(p.text))
+        .child(text(fix_label(fix)).font(UI_SMALL).color(p.text))
 }

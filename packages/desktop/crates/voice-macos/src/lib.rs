@@ -6,6 +6,7 @@
 //! has to be locked.
 #![cfg(target_os = "macos")]
 
+pub mod dictation;
 pub mod echo;
 mod engine;
 pub mod words;
@@ -19,8 +20,6 @@ use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender, channel};
 use std::sync::{Arc, LazyLock, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
 
-/// How long the user stays silent before what they said is a message.
-const PAUSE: Duration = Duration::from_millis(1100);
 /// In a noisy room the silence never comes: the words stop changing.
 const STILL: Duration = Duration::from_millis(2600);
 /// What the room gives back of the voice comes a little after it.
@@ -41,6 +40,8 @@ pub enum Heard {
     Interrupted,
     /// Everything asked for was read.
     Quiet,
+    /// The Mac only has a basic voice for this language. macOS offers better ones.
+    Basic,
     /// Comes several times a second, for what shows of the call.
     Beat,
     Failed(Trouble),
@@ -65,6 +66,8 @@ enum Msg {
     Say(String),
     Hush,
     Mute(bool),
+    /// Everything was said.
+    Finish,
     End,
     Allowed(bool),
     Ears(i32, String),
@@ -87,6 +90,7 @@ unsafe extern "C" {
     fn arc_ears_exist() -> bool;
     fn arc_ears_start(id: u64, language: *const c_char, told: Told) -> *mut c_void;
     fn arc_ears_hear(ears: *mut c_void, samples: *const f32, count: isize, rate: f64);
+    fn arc_ears_finish(ears: *mut c_void);
     fn arc_ears_settle(ears: *mut c_void);
     fn arc_ears_end(ears: *mut c_void);
 }
@@ -131,6 +135,11 @@ impl Ears {
     fn hear(&self, samples: &[f32], rate: f64) {
         // SAFETY: the samples are copied during the call.
         unsafe { arc_ears_hear(self.own, samples.as_ptr(), samples.len() as isize, rate) }
+    }
+
+    fn finish(&self) {
+        // SAFETY: `own` lives until `drop`.
+        unsafe { arc_ears_finish(self.own) }
     }
 
     fn settle(&self) {
@@ -280,6 +289,9 @@ fn run(language: &str, input: Input, tell: Sender<Msg>, inbox: &Receiver<Msg>, m
         }
     };
     let mut voice = engine::Voice::new(language, tell);
+    if voice.basic() {
+        heard(Heard::Basic);
+    }
     let mut turn = Turn {
         finals: String::new(),
         partial: String::new(),
@@ -337,7 +349,7 @@ fn run(language: &str, input: Input, tell: Sender<Msg>, inbox: &Receiver<Msg>, m
                         turn.partial = words;
                     }
                     turn.changed = Instant::now();
-                    if turn.during.is_none() && (turn.speaking() || turn.spoke.elapsed() < ECHO) {
+                    if turn.during.is_none() && !turn.spoken.is_empty() && (turn.speaking() || turn.spoke.elapsed() < ECHO) {
                         turn.during = Some(turn.spoken.clone());
                     }
                     if let Some(words) = turn.own_words() {
@@ -362,7 +374,7 @@ fn run(language: &str, input: Input, tell: Sender<Msg>, inbox: &Receiver<Msg>, m
                 _ if words == "language" => return Err(Trouble::Language),
                 _ => return Err(Trouble::Other(words)),
             },
-            Ok(Msg::Voice { .. } | Msg::Allowed(_)) | Err(RecvTimeoutError::Timeout) => {}
+            Ok(Msg::Voice { .. } | Msg::Allowed(_) | Msg::Finish) | Err(RecvTimeoutError::Timeout) => {}
         }
         if turn.waiting == 0 && turn.until.is_some_and(|own| own <= Instant::now()) {
             turn.until = None;
@@ -375,7 +387,7 @@ fn run(language: &str, input: Input, tell: Sender<Msg>, inbox: &Receiver<Msg>, m
             }
         }
         let loud = Duration::from_millis(meter.loud.load(Ordering::Relaxed));
-        let silent = start.elapsed().saturating_sub(loud) > PAUSE || turn.changed.elapsed() > STILL;
+        let silent = start.elapsed().saturating_sub(loud) > words::pause(&turn.words()) || turn.changed.elapsed() > STILL;
         if silent && !turn.settling && !turn.words().is_empty() {
             turn.settling = true;
             ears.settle();
@@ -414,8 +426,6 @@ fn play(sound: Vec<u8>, ears: Arc<Ears>, meter: Arc<Meter>, start: Instant, tell
     drop(ears);
     let sent = std::thread::Builder::new().name("voice-sound".into()).spawn(move || {
         let mut floor = 0.01;
-        // The ears take a moment to open, and what comes before is lost.
-        std::thread::sleep(Duration::from_secs(2));
         let mut parts = samples.chunks(800);
         while let Some(ears) = weak.upgrade() {
             let part = parts.next().unwrap_or(&[0.0; 800]);

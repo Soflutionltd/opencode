@@ -161,7 +161,14 @@ fn apply(host: &mut dyn TipsHost, effects: Vec<Effect>) -> bool {
             Effect::CheckHex => {
                 let wake = host.waker();
                 if rune::task::spawn("tip-hex", move || {
-                    HEX_INSTALLED.get_or_init(hex_client::installed);
+                    HEX_INSTALLED.get_or_init(|| {
+                        // A Mac that dictates by itself needs no Hex.
+                        #[cfg(target_os = "macos")]
+                        if voice_macos::available() {
+                            return true;
+                        }
+                        hex_client::installed()
+                    });
                     if let Some(wake) = wake {
                         wake();
                     }

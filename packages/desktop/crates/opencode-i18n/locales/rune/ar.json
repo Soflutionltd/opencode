@@ -70,7 +70,6 @@
   "rune.command.file.tab.new": "علامة تبويب جديدة في اللوحة",
   "rune.command.file.tab.next": "علامة التبويب التالية في اللوحة",
   "rune.command.file.tab.previous": "علامة التبويب السابقة في اللوحة",
-  "rune.command.prompt.dictate": "الإملاء باستخدام Hex",
   "rune.command.prompt.submitAlternate": "الإرسال بالطريقة الأخرى (توجيه أو وضع في قائمة الانتظار)",
   "rune.command.question.submit": "السؤال التالي أو الإرسال",
   "rune.command.session.find": "البحث في الجلسة",

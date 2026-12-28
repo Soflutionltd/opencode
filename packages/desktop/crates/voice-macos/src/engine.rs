@@ -30,7 +30,7 @@ fn guarded<T>(work: impl FnOnce() -> Result<T, Trouble>) -> Result<T, Trouble> {
     }
 }
 
-/// Asks for the microphone if needed. `false` when the call ended in the meantime.
+/// Asks for the microphone if needed. `false` when it is over in the meantime.
 pub(super) fn allowed(tell: &Sender<Msg>, inbox: &Receiver<Msg>) -> Result<bool, Trouble> {
     // SAFETY: the shared application lives as long as the process.
     let known = unsafe { AVAudioApplication::sharedInstance().recordPermission() };
@@ -50,7 +50,7 @@ pub(super) fn allowed(tell: &Sender<Msg>, inbox: &Receiver<Msg>) -> Result<bool,
         match inbox.recv() {
             Ok(Msg::Allowed(true)) => return Ok(true),
             Ok(Msg::Allowed(false)) => return Err(Trouble::Refused),
-            Ok(Msg::End) | Err(_) => return Ok(false),
+            Ok(Msg::End | Msg::Finish) | Err(_) => return Ok(false),
             Ok(_) => {}
         }
     }
@@ -77,6 +77,56 @@ unsafe fn first<'a>(sound: &'a AVAudioPCMBuffer, at: &AVAudioTime) -> Option<(&'
         }
         let samples = std::slice::from_raw_parts((*channels).as_ptr(), sound.frameLength() as usize);
         Some((samples, AVAudioTime::secondsForHostTime(at.hostTime())))
+    }
+}
+
+/// The microphone alone, which leaves the speakers to the music.
+pub(super) struct Microphone {
+    own: Retained<AVAudioEngine>,
+    input: Retained<AVAudioInputNode>,
+}
+
+impl Microphone {
+    pub(super) fn start(ears: &Arc<Ears>) -> Result<Self, Trouble> {
+        // SAFETY: the engine stays on this thread, and the block copies what it needs.
+        guarded(|| unsafe {
+            let own = AVAudioEngine::new();
+            let input = own.inputNode();
+            let format = input.outputFormatForBus(0);
+            let rate = format.sampleRate();
+            if rate <= 0.0 || format.channelCount() == 0 {
+                return Err(trouble("No microphone."));
+            }
+            let ears = Arc::downgrade(ears);
+            let heard = RcBlock::new(move |sound: NonNull<AVAudioPCMBuffer>, at: NonNull<AVAudioTime>| {
+                if let (Some(ears), Some((sound, _))) = (ears.upgrade(), first(sound.as_ref(), at.as_ref())) {
+                    ears.hear(sound, rate);
+                }
+            });
+            input.installTapOnBus_bufferSize_format_block(0, 1024, None, RcBlock::as_ptr(&heard));
+            own.prepare();
+            own.startAndReturnError().map_err(|why| trouble(why.localizedDescription()))?;
+            Ok(Self { own, input })
+        })
+    }
+
+    pub(super) fn running(&self) -> bool {
+        // SAFETY: reads a property.
+        unsafe { self.own.isRunning() }
+    }
+}
+
+impl Drop for Microphone {
+    fn drop(&mut self) {
+        guarded(|| {
+            // SAFETY: the tap was set on this bus.
+            unsafe {
+                self.input.removeTapOnBus(0);
+                self.own.stop();
+            }
+            Ok(())
+        })
+        .ok();
     }
 }
 
@@ -201,7 +251,25 @@ impl Voice {
             let all = AVSpeechSynthesisVoice::speechVoices();
             let better = all.iter().filter(|own| own.quality().0 > quality && own.language().to_string() == language);
             let better = better.max_by_key(|own| own.quality().0);
-            Self { synth: AVSpeechSynthesizer::new(), voice: better.or(usual), tell }
+            let own = Self { synth: AVSpeechSynthesizer::new(), voice: better.or(usual), tell };
+            own.warm();
+            own
+        }
+    }
+
+    pub(super) fn basic(&self) -> bool {
+        // SAFETY: reads a property.
+        self.voice.as_ref().is_some_and(|own| unsafe { own.quality() }.0 < 2)
+    }
+
+    /// The first words take over half a second to become sound. These are for nobody.
+    fn warm(&self) {
+        let nobody = RcBlock::new(|_: NonNull<AVAudioBuffer>| {});
+        // SAFETY: the system copies the block and keeps the words.
+        unsafe {
+            let words = AVSpeechUtterance::speechUtteranceWithString(&NSString::from_str("ok"));
+            words.setVoice(self.voice.as_deref());
+            self.synth.writeUtterance_toBufferCallback(&words, RcBlock::as_ptr(&nobody));
         }
     }
 
@@ -235,6 +303,7 @@ impl Voice {
             self.synth.stopSpeakingAtBoundary(AVSpeechBoundary::Immediate);
             self.synth = AVSpeechSynthesizer::new();
         }
+        self.warm();
     }
 }
 

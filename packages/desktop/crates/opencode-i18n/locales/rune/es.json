@@ -204,7 +204,6 @@
   "rune.command.file.tab.new": "Nueva pestaña en el panel",
   "rune.command.file.tab.next": "Siguiente pestaña del panel",
   "rune.command.file.tab.previous": "Pestaña anterior del panel",
-  "rune.command.prompt.dictate": "Dictar con Hex",
   "rune.command.prompt.submitAlternate": "Enviar de la otra forma (orientar o poner en cola)",
   "rune.command.prompt.submitInPlace": "Enviar sin desplazarse al final",
   "rune.command.question.submit": "Siguiente pregunta o enviar",

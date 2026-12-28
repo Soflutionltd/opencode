@@ -70,7 +70,6 @@
   "rune.command.file.tab.new": "زبانه جدید در پنل",
   "rune.command.file.tab.next": "زبانه بعدی در پنل",
   "rune.command.file.tab.previous": "زبانه قبلی در پنل",
-  "rune.command.prompt.dictate": "دیکته با Hex",
   "rune.command.prompt.submitAlternate": "ارسال به روش دیگر (هدایت یا افزودن به صف)",
   "rune.command.question.submit": "پرسش بعدی یا ارسال",
   "rune.command.session.find": "جستجو در جلسه",

@@ -70,7 +70,6 @@
   "rune.command.file.tab.new": "Nová karta v panelu",
   "rune.command.file.tab.next": "Další karta v panelu",
   "rune.command.file.tab.previous": "Předchozí karta v panelu",
-  "rune.command.prompt.dictate": "Diktovat pomocí Hex",
   "rune.command.prompt.submitAlternate": "Odeslat jinak (usměrnit nebo zařadit do fronty)",
   "rune.command.question.submit": "Další otázka nebo odeslat",
   "rune.command.session.find": "Najít v relaci",

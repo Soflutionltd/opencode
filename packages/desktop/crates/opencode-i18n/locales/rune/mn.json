@@ -70,7 +70,6 @@
   "rune.command.file.tab.new": "Самбарт шинэ таб",
   "rune.command.file.tab.next": "Самбарын дараагийн таб",
   "rune.command.file.tab.previous": "Самбарын өмнөх таб",
-  "rune.command.prompt.dictate": "Hex-ээр бичүүлэх",
   "rune.command.prompt.submitAlternate": "Нөгөө аргаар илгээх (чиглүүлэх эсвэл дараалалд оруулах)",
   "rune.command.question.submit": "Дараагийн асуулт эсвэл илгээх",
   "rune.command.session.find": "Сессэд хайх",

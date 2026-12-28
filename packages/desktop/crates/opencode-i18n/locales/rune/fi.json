@@ -70,7 +70,6 @@
   "rune.command.file.tab.new": "Uusi välilehti ruudussa",
   "rune.command.file.tab.next": "Ruudun seuraava välilehti",
   "rune.command.file.tab.previous": "Ruudun edellinen välilehti",
-  "rune.command.prompt.dictate": "Sanele Hexillä",
   "rune.command.prompt.submitAlternate": "Lähetä toisella tavalla (ohjaa tai lisää jonoon)",
   "rune.command.question.submit": "Seuraava kysymys tai lähetä",
   "rune.command.session.find": "Etsi istunnosta",

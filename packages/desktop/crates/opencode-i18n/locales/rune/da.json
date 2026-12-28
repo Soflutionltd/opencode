@@ -70,7 +70,6 @@
   "rune.command.file.tab.new": "Ny fane i ruden",
   "rune.command.file.tab.next": "Næste fane i ruden",
   "rune.command.file.tab.previous": "Forrige fane i ruden",
-  "rune.command.prompt.dictate": "Dikter med Hex",
   "rune.command.prompt.submitAlternate": "Send på den anden måde (styr eller sæt i kø)",
   "rune.command.question.submit": "Næste spørgsmål eller send",
   "rune.command.session.find": "Find i session",

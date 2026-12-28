@@ -8,7 +8,7 @@ use crate::settings::pages::access::{Access, Granted};
 pub(crate) const LISTED: bool = cfg!(any(target_os = "macos", target_os = "windows"));
 
 #[cfg(target_os = "macos")]
-pub(crate) use mac::{request, statuses};
+pub(crate) use mac::{open_voices, request, statuses};
 
 #[cfg(target_os = "windows")]
 pub(crate) fn statuses() -> Vec<(Access, Granted)> {
@@ -129,7 +129,16 @@ mod mac {
     }
 
     fn open_pane(pane: &str) {
-        let page = format!("x-apple.systempreferences:com.apple.preference.security?{pane}");
+        open_page(&format!("com.apple.preference.security?{pane}"));
+    }
+
+    /// Where macOS keeps its voices.
+    pub(crate) fn open_voices() {
+        open_page("com.apple.Accessibility-Settings.extension?SpokenContent");
+    }
+
+    fn open_page(page: &str) {
+        let page = format!("x-apple.systempreferences:{page}");
         if harness_log::record("openSettings", &[("url", &page)]) {
             return;
         }

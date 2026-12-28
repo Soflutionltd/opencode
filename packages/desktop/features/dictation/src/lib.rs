@@ -1,4 +1,7 @@
-//! Dictation through Hex: the mic in the composer's toolbar, or ⇧⌘M, records and puts the words
+//! Dictation: on a Mac its own recogniser writes the words (`mac.rs`), unless Hex runs. Elsewhere, and
+//! then, Hex does, as told below.
+//!
+//! The mic in the composer's toolbar, or ⇧⌘M, records and puts the words
 //! at the caret, ready to edit. A press starts and a second press (or the stop) finishes;
 //! holding ⇧⌘M past `HOLD` talks until it comes up. Esc throws the recording away. Send or ⏎
 //! while it listens finishes and sends with the words, as the iOS app's Send does; otherwise
@@ -24,6 +27,8 @@
 #![forbid(unsafe_code)]
 
 mod delivery;
+#[cfg(target_os = "macos")]
+mod mac;
 mod machine;
 mod view;
 mod watch;
@@ -203,7 +208,7 @@ fn ensure_backend(host: &mut dyn DictationHost) {
         let backend = watch::detect(&*host);
         drop(host.dictation().backend.set(backend));
     }
-    if matches!(host.dictation().backend.get(), Some(Backend::Fake)) && host.dictation().presence.is_none() {
+    if host.dictation().presence.is_none() && host.dictation().backend.get().is_some_and(Backend::always) {
         host.dictation_mut().presence = Some(Presence::Running);
     }
 }
@@ -326,7 +331,7 @@ impl Dictation {
     pub(crate) fn shows_mic(&self, backend: &Backend) -> bool {
         self.active()
             || matches!(self.phase, Phase::Failed { .. })
-            || matches!(backend, Backend::Fake)
+            || backend.always()
             || self.presence.is_some_and(|p| p != Presence::Missing)
     }
 
@@ -448,9 +453,15 @@ pub fn escape_error(host: &mut dyn DictationHost) -> bool {
 /// Runs the fix action offered by a failed dictation notice, then closes the popover.
 pub fn apply_fix(host: &mut dyn DictationHost, fix: Fix, tx: &mut Tx) {
     tx.instant();
-    // The fake (storybook, headless) opens nothing.
     let support = match resolve_backend(&*host) {
         Backend::Hex { support, .. } => support.clone(),
+        #[cfg(target_os = "macos")]
+        Backend::Mac { .. } => {
+            hex_client::open_mic_settings();
+            dismiss_notice(host);
+            return;
+        }
+        // The fake (storybook, headless) opens nothing.
         Backend::Fake => {
             dismiss_notice(host);
             return;
@@ -485,25 +496,25 @@ fn run(host: &mut dyn DictationHost, event: Event) -> bool {
                 drop(host.dictation().waker.set(wake));
             }
             let d = host.dictation_mut();
-            if let Some(Backend::Hex { file, support, .. }) = d.backend.get() {
-                let (cmd, rx) = mpsc::channel();
-                let (file, support, heard, waker) = (
-                    file.clone(),
-                    support.clone(),
-                    d.heard.clone(),
-                    d.waker.clone(),
-                );
-                let wakes = waker.get().is_some();
-                std::thread::spawn(move || {
-                    hex_client::dictate(&file, &support, SOURCE, &rx, &mut |h| {
-                        heard.lock().unwrap_or_else(|e| e.into_inner()).push((attempt, h));
-                        if let Some(wake) = waker.get() {
-                            wake();
-                        }
-                    });
-                });
-                step(d, Event::ThreadStarted { attempt, cmd, wakes });
+            let (heard, waker) = (d.heard.clone(), d.waker.clone());
+            let wakes = waker.get().is_some();
+            let mut tell = move |h| {
+                heard.lock().unwrap_or_else(|e| e.into_inner()).push((attempt, h));
+                if let Some(wake) = waker.get() {
+                    wake();
+                }
+            };
+            let (cmd, rx) = mpsc::channel();
+            match d.backend.get() {
+                Some(Backend::Hex { file, support, .. }) => {
+                    let (file, support) = (file.clone(), support.clone());
+                    std::thread::spawn(move || hex_client::dictate(&file, &support, SOURCE, &rx, &mut tell));
+                }
+                #[cfg(target_os = "macos")]
+                Some(Backend::Mac { sound }) => mac::dictate(sound.clone(), rx, tell),
+                Some(Backend::Fake) | None => return took,
             }
+            step(d, Event::ThreadStarted { attempt, cmd, wakes });
         }
         Some(Effect::Stop) => {
             if let Some(cmd) = host.dictation().rec().and_then(Rec::cmd) {

@@ -889,7 +889,6 @@
   "rune.command.file.tab.new": "ངོས་གཞི་ནང་ མཆོང་ལྡེ་གསརཔ།",
   "rune.command.file.tab.next": "ངོས་གཞི་ནང་ ཤུལ་མའི་མཆོང་ལྡེ།",
   "rune.command.file.tab.previous": "ངོས་གཞི་ནང་ ཧེ་མའི་མཆོང་ལྡེ།",
-  "rune.command.prompt.dictate": "Hex ཐོག་ ངག་བརྗོད་ཡིག་བཀོད་འབད།",
   "rune.command.prompt.submitAlternate": "ཐབས་ལམ་གཞན་གྱི་ཐོག་གཏང་ (ཁ་ཕྱོགས་སྟོན་ ཡང་ན་ གྲལ་རིམ་ནང་བཙུགས)།",
   "rune.command.prompt.submitInPlace": "མར་མ་འཐེན་པར་ གཏང་།",
   "rune.command.question.submit": "དྲི་བ་ཤུལ་མ་ ཡང་ན་ ཕུལ།",

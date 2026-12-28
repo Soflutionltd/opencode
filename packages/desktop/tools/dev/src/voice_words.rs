@@ -1,7 +1,7 @@
 //! What a call reads aloud, and how it leaves out its own echo.
 use voice_macos::{
     echo::Echo,
-    words::{is_echo, over, sentences},
+    words::{is_echo, opening, over, pause, sentences},
 };
 
 #[test]
@@ -20,6 +20,25 @@ fn code_tables_and_marks_are_left_to_the_eyes() {
     let (found, taken) = sentences(written, true);
     assert_eq!(found, ["Done", "Two files in src.", "1. Read the guide."]);
     assert_eq!(taken, written.len());
+}
+
+#[test]
+fn the_voice_begins_before_the_sentence_ends() {
+    let written = "Les tests passent tous sans erreur, mais il";
+    let part = "Les tests passent tous sans erreur,";
+    assert_eq!(opening(written), Some((part.to_owned(), part.len())));
+    assert_eq!(opening("Oui, je regarde"), None);
+    assert_eq!(opening("Voici le fichier du serveur `a, b"), None);
+    assert_eq!(opening("Voici **le fichier du serveur, puis"), None);
+}
+
+#[test]
+fn an_unfinished_sentence_is_given_more_time() {
+    let millis = |own| pause(own).as_millis();
+    assert!(millis("Lance les tests") < 800);
+    assert!(millis("Où en est la page ?") < 600);
+    assert!(millis("Lance les tests et") > 1500);
+    assert!(millis("Regarde le serveur,") > 1500);
 }
 
 #[test]

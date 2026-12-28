@@ -44,13 +44,23 @@ pub(crate) enum Backend {
     /// The real Hex: its endpoint file, its data folder (where Windows' Hex is installed), and
     /// whether `SEER_HEX` or `HEX_APPLICATION_SUPPORT_DIR` forces eager watching.
     Hex { file: PathBuf, support: PathBuf, force_watch: bool },
+    /// The recogniser of the Mac, on the microphone or, in trials, on a recording.
+    #[cfg(target_os = "macos")]
+    Mac { sound: Option<PathBuf> },
 }
 
 impl Backend {
+    /// Whether it needs no other app.
+    pub(crate) fn always(&self) -> bool {
+        !matches!(self, Backend::Hex { .. })
+    }
+
     /// Last observed Hex presence without probing the filesystem or spawning the watcher.
     pub(crate) fn presence(&self) -> Option<Presence> {
         match self {
             Backend::Fake => Some(Presence::Running),
+            #[cfg(target_os = "macos")]
+            Backend::Mac { .. } => Some(Presence::Running),
             Backend::Hex { .. } => WATCH.with(|cell| {
                 let hub = cell.borrow();
                 match &hub.state {
@@ -68,6 +78,8 @@ impl Backend {
     pub(crate) fn join(&self, wake: &Waker) -> WatchGuard {
         match self {
             Backend::Fake => WatchGuard::inert(),
+            #[cfg(target_os = "macos")]
+            Backend::Mac { .. } => WatchGuard::inert(),
             Backend::Hex { file, support, force_watch } => {
                 let (guard, replaced) = WATCH.with(|cell| {
                     let hub = &mut *cell.borrow_mut();
@@ -109,6 +121,8 @@ impl Backend {
     pub(crate) fn reprobe(&self) -> Option<Presence> {
         match self {
             Backend::Fake => Some(Presence::Running),
+            #[cfg(target_os = "macos")]
+            Backend::Mac { .. } => Some(Presence::Running),
             Backend::Hex { file, support, force_watch } => {
                 let (presence, notify) = WATCH.with(|cell| {
                     let hub = &mut *cell.borrow_mut();
@@ -182,12 +196,22 @@ fn arg(name: &str) -> Option<String> {
 pub(crate) fn detect(host: &dyn DictationHost) -> Backend {
     let headless = host.is_headless() || arg("--scene").is_some() || arg("--fixture").is_some();
     let seer_hex = std::env::var_os("SEER_HEX").is_some();
+    #[cfg(target_os = "macos")]
+    if let Some(sound) = std::env::var_os("SEER_CALL_SOUND") {
+        return Backend::Mac { sound: Some(sound.into()) };
+    }
     if !seer_hex && headless {
         return Backend::Fake;
     }
     let support = host.hex_support_dir().unwrap_or_default();
     let force_watch = seer_hex || std::env::var_os("HEX_APPLICATION_SUPPORT_DIR").is_some();
-    Backend::Hex { file: hex_client::discovery(&support), support, force_watch }
+    let file = hex_client::discovery(&support);
+    // Who runs Hex keeps its microphone and its model.
+    #[cfg(target_os = "macos")]
+    if !force_watch && !file.exists() && voice_macos::available() {
+        return Backend::Mac { sound: None };
+    }
+    Backend::Hex { file, support, force_watch }
 }
 
 struct WatchHub {

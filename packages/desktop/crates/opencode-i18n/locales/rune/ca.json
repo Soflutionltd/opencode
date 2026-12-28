@@ -70,7 +70,6 @@
   "rune.command.file.tab.new": "Pestanya nova a la subfinestra",
   "rune.command.file.tab.next": "Pestanya següent de la subfinestra",
   "rune.command.file.tab.previous": "Pestanya anterior de la subfinestra",
-  "rune.command.prompt.dictate": "Dicta amb Hex",
   "rune.command.prompt.submitAlternate": "Envia de l'altra manera (orienta o posa a la cua)",
   "rune.command.question.submit": "Pregunta següent o envia",
   "rune.command.session.find": "Cerca a la sessió",
