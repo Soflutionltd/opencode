@@ -1,5 +1,6 @@
-// The next message, offered in gray in the empty composer once a reply ends: Tab takes it, typing
-// makes it go. Off until the user turns it on in Settings, as each one asks a small model.
+// The next message, offered in gray in the empty composer once a reply ends, or when the user comes
+// back to one that ended meanwhile: Tab takes it, typing makes it go. Off until the user turns it on
+// in Settings, as each one asks a small model.
 
 const plugin = require("@opencode/plugin");
 const ui = require("@opencode/ui");
@@ -12,6 +13,9 @@ module.exports = plugin.defineWindow((ctx) => {
     const on = ctx.GetService("Store").Value("on", false);
     // What is offered in each conversation, until something is sent there.
     const offers = Object.create(null);
+    const asked = Object.create(null);
+    // The conversations whose reply ended while the user was elsewhere.
+    const waiting = Object.create(null);
     let focused = true;
 
     function here() {
@@ -24,6 +28,12 @@ module.exports = plugin.defineWindow((ctx) => {
         return on.Get() && sid != null ? offers[sid] : undefined;
     }
 
+    function forget(sid) {
+        delete offers[sid];
+        delete asked[sid];
+        delete waiting[sid];
+    }
+
     function show() {
         const text = current();
         if (text && Composer.IsEmpty()) {
@@ -33,21 +43,14 @@ module.exports = plugin.defineWindow((ctx) => {
         }
     }
 
-    Server.OnEvent("session.execution.").Connect(async (event) => {
-        const sid = event.data && event.data.sessionID;
-        if (!sid) {
+    // Asks for the conversation on screen, once its reply is in front of the user.
+    async function ask() {
+        const sid = here();
+        if (sid == null || !waiting[sid] || !on.Get() || !focused || !Composer.IsEmpty()) {
             return;
         }
-        delete offers[sid];
-        if (sid !== here()) {
-            return;
-        }
-        show();
-        if (event.type !== "session.execution.succeeded" || !on.Get() || !focused || !Composer.IsEmpty()) {
-            return;
-        }
+        delete waiting[sid];
         const ticket = {};
-        offers[sid] = undefined;
         asked[sid] = ticket;
         const res = await Server.RequestAsync("POST", `/api/experimental/session/${Server.EncodeUri(sid)}/suggestion`, {});
         const session = Sessions.Get(sid);
@@ -59,14 +62,27 @@ module.exports = plugin.defineWindow((ctx) => {
         if (sid === here()) {
             show();
         }
+    }
+
+    Server.OnEvent("session.execution.").Connect((event) => {
+        const sid = event.data && event.data.sessionID;
+        if (!sid) {
+            return;
+        }
+        forget(sid);
+        if (event.type === "session.execution.succeeded") {
+            waiting[sid] = true;
+        }
+        if (sid === here()) {
+            show();
+            ask();
+        }
     });
-    const asked = Object.create(null);
 
     Composer.Submitted.Connect(() => {
         const sid = here();
         if (sid != null) {
-            delete offers[sid];
-            delete asked[sid];
+            forget(sid);
         }
     });
     Composer.TextChanged.Connect((text) => {
@@ -74,10 +90,17 @@ module.exports = plugin.defineWindow((ctx) => {
             show();
         }
     });
-    Sessions.RoutedChanged.Connect(show);
-    on.Changed.Connect(show);
+    Sessions.RoutedChanged.Connect(() => {
+        show();
+        ask();
+    });
+    on.Changed.Connect(() => {
+        show();
+        ask();
+    });
     ctx.FocusChanged.Connect((now) => {
         focused = now;
+        ask();
     });
 
     ctx.AddCommand({

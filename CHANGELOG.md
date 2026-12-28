@@ -2,6 +2,10 @@
 
 Release notes for OpenCode V2, newest first.
 
+## Soflution Desktop 0.0.152 (2026-12-28)
+
+- The suggested next message is now also prepared when you come back to a conversation that finished while you were in another one or in another app. Nothing is asked for the conversations you do not open again.
+
 ## Soflution Desktop 0.0.151 (2026-12-28)
 
 - iPhone simulator: beside the conversation, see the simulator of the project live and touch it with the mouse, the wheel and the keyboard. It opens by itself when an agent uses one, and shows where the agent touches. Switch between light and dark, attach the screen to the message, turn it on or off, or choose another iPhone. It needs Xcode and PhoneSimulator on the Mac.
