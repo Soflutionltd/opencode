@@ -175,7 +175,7 @@ pub(super) fn items(s: &App, p: &Pal, scope: &str, queues: bool) -> Vec<El> {
         session_view::style::dock_w().to_bits(),
         session_view::scroller::device_scale().to_bits(),
         (session_view::style::hover_none(), session_view::style::touch_controls()),
-        (s.narrow(), s.layout.narrow.sm(), arc::enabled().then(|| arc::approval_label(s))),
+        (s.narrow(), s.layout.narrow.sm(), arc::enabled().then(|| arc::approval_label(s)), arc::compare::active(s)),
         crate::keymap::overrides::version(),
         crate::speech::listening(s),
         (
@@ -298,7 +298,9 @@ fn items_inner(
     }
     out.extend(agent.map(hidden));
     let model_start = out.len();
-    if meta.presets {
+    if arc::compare::active(s) {
+        // The models are over the prompt.
+    } else if meta.presets {
         out.push(hidden(opencode_pickers::presets::view::trigger(s, p, fold.chevrons).shrink().min_w(0.0)));
     } else {
         out.push(hidden(

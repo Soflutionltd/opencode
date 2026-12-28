@@ -488,13 +488,13 @@ impl App {
                 }
             }
             launch::saved::page_tab::note(self);
-            crate::view::arc::initialize(self);
         }
         *self.fixture_run.base_ms = wall_ms();
         *self.now_ms = *self.fixture_run.base_ms;
         let allow_send = !flag("--read-only") && attended();
         let init_base = had_first.then(|| server.base.clone());
         *self.source = Source::Live { server, requests: None, writes: None, allow_send };
+        if !is_settings { crate::view::arc::initialize(self); }
         if !is_settings && explicit_session.is_none() && doc.tabs.as_ref().is_some_and(Vec::is_empty) && doc.unread_tabs.is_empty() {
             self.keep_restored_empty_home();
         }

@@ -6305,12 +6305,14 @@ async fn several_models_answer_and_the_chosen_answer_goes_on() {
         ("say", json!("The blue one")),
         ("say", json!("The blue one")),
     ]);
-    let wish =
-        json!({"text":"Which key?","models":["anthropic/claude-two","anthropic/claude-three"]});
+    let shown = json!({"displayText":"Which key, really?","comments":[],"source":"nobody"});
+    let wish = json!({"text":"Which key?","models":["anthropic/claude-two","anthropic/claude-three"],"metadata":shown});
     let (status, started) = server.send("POST", route, wish).await;
     assert_eq!(status, StatusCode::OK, "{started}");
     let rivals = started["data"]["rivals"].as_array().unwrap().clone();
     assert_eq!(rivals.len(), 2);
+    assert_eq!(rivals[0]["model"]["id"], "claude-two");
+    assert_eq!(started["data"]["text"], "Which key, really?");
     for rival in &rivals {
         server.settle(rival["session"].as_str().unwrap()).await;
     }
@@ -6355,6 +6357,9 @@ async fn several_models_answer_and_the_chosen_answer_goes_on() {
     assert_eq!(asked, calls);
     let list = messages.as_array().unwrap();
     let place = list.iter().position(|own| own["text"] == "Which key?");
+    let metadata = &list[place.unwrap()]["metadata"];
+    assert_eq!(metadata["displayText"], "Which key, really?");
+    assert!(metadata["source"].is_null());
     let reply = list[place.unwrap()..].iter();
     let mut reply = reply.filter(|own| own["type"] == "assistant");
     let reply = reply.next().unwrap();

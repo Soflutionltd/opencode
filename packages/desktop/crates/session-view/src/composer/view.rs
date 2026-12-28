@@ -318,9 +318,11 @@ fn toolbar_frame(
     items: Vec<El>,
     trailing_items: Vec<El>,
     submit: Option<El>,
+    wide: bool,
 ) -> El {
     let slot = submit.map(|b| {
-        let s = el().key("submit-slot").size(28.0, 28.0).child(b);
+        let s = el().key("submit-slot").h(28.0).child(b);
+        let s = if wide { s } else { s.w(28.0) };
         match flight {
             Some(f) => s
                 .matched(format!("{f}/submit"))

@@ -611,8 +611,13 @@ impl ComposerHost for App {
         toolbar::trailing(self, p, scope)
     }
     fn composer_before_editor(&self, p: &Pal) -> Option<El> {
-        crate::dictation::preview(self, p)
+        let models = crate::view::arc::compare::chips(self, p);
+        match (models, crate::dictation::preview(self, p)) {
+            (Some(models), Some(preview)) => Some(col().w_full().child(models).child(preview)),
+            (models, preview) => models.or(preview),
+        }
     }
+    fn composer_submit(&self, p: &Pal) -> Option<El> { crate::view::arc::compare::submit(self, p) }
     fn composer_held_height(&self) -> Option<f32> {
         self.kernel.slots.get(&crate::suggestions::SUGGEST).state.held_height()
     }

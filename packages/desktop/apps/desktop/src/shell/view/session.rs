@@ -317,6 +317,10 @@ pub(super) fn session_body(s: &App, p: &Pal, id: &str, page_key: &'static str, w
         opencode_plugin_spec::ShaderTarget::Timeline,
         content,
     );
+    // The answers of several models show in the place of the conversation, composer included.
+    let compared = crate::view::arc::compare::page(s, p, id);
+    let comparing = compared.is_some();
+    let content = compared.unwrap_or(content);
     // Keep the header first in Tab order and above the independently cached timeline.
     let header_overlay = with_header.then(|| {
         let mut wrap = col()
@@ -357,7 +361,13 @@ pub(super) fn session_body(s: &App, p: &Pal, id: &str, page_key: &'static str, w
         .then(|| narrow_find_bar(s, p, chrome_now.hairline))
         .flatten()
         .map(|bar| if opening_inert { bar.inert() } else { bar });
-    let composer_hash = composer_dock_hash(s, p, composer_surfaces_ver, Some((id, session_chrome_id)));
+    let dock = if comparing {
+        super::clear_rendered_dock(s);
+        None
+    } else {
+        let hash = composer_dock_hash(s, p, composer_surfaces_ver, Some((id, session_chrome_id)));
+        Some(composer_dock_with(s, p, hash))
+    };
     // Unconditional `.shrink().min_h(0.0)` keeps the flex spine above `scroll-{id}` definite under
     // Flexbox §4.5 so Rune's bounded `CommitKind::Remount` validates 100% of timeline scrollports.
     let page = col()
@@ -377,7 +387,7 @@ pub(super) fn session_body(s: &App, p: &Pal, id: &str, page_key: &'static str, w
         })
         .children(narrow_find)
         .child(timeline_stack)
-        .child(composer_dock_with(s, p, composer_hash));
+        .children(dock);
     if *s.diag.debug {
         col()
             .key("session-debug-wrap")

@@ -213,6 +213,10 @@ pub fn run_message_menu_item(
 
 /// Runs plugin menu item `key` for `target`; false when it isn't one.
 pub fn run_menu_item(app: &mut App, key: &str, target: &str, tx: &mut Tx) -> bool {
+    if key == crate::view::arc::compare::MENU {
+        crate::view::arc::compare::begin(app, tx);
+        return true;
+    }
     #[cfg(target_arch = "wasm32")]
     let wake_owner = crate::plugin_host::runtime::psbc_web::menu_owner_before_wake(app, key);
     let Some((i, f)) = find_menu_fn(app, key, "run") else {
@@ -315,7 +319,10 @@ pub fn composer_add_menu_items(app: &App) -> Vec<(String, String, bool, Option<r
         }
     }
     out.sort_by_key(|(order, _)| *order);
-    out.into_iter().map(|(_, item)| item).collect()
+    let compare = crate::view::arc::compare::offered(app).then(|| {
+        (crate::view::arc::compare::MENU.to_owned(), crate::view::arc::compare::menu_title().to_owned(), true, None)
+    });
+    compare.into_iter().chain(out.into_iter().map(|(_, item)| item)).collect()
 }
 
 /// Checks whether a running `AddLinkHandler` matches `href` and reports `exists(link)`.

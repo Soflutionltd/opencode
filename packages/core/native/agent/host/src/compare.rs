@@ -3,7 +3,7 @@
 use super::{
     Failure, Reply, Shared,
     agents::{self, Agent},
-    failure, interactive, invalid, message,
+    failure, interactive, invalid, live, message,
     read::require_session,
     unavailable,
 };
@@ -75,6 +75,12 @@ fn words(reply: &Value) -> String {
     texts.collect::<Vec<_>>().join("\n\n").trim().to_owned()
 }
 
+/// The tool a model uses right now.
+fn doing(reply: &Value) -> Option<Value> {
+    let last = reply["content"].as_array()?.last()?;
+    (last["type"] == "tool").then(|| json!({"name":last["name"],"input":last["state"]["input"]}))
+}
+
 pub async fn state(State(host): State<Shared>, Path(sid): Path<String>) -> Reply {
     let host = host.owner(&sid).await?;
     let Some(found) = known(&host, &sid).await? else {
@@ -89,13 +95,24 @@ pub async fn state(State(host): State<Shared>, Path(sid): Path<String>) -> Reply
         let Some(row) = row.await? else {
             continue;
         };
-        let reply = reply(&host, rival).await?.unwrap_or_default();
+        // What it writes now is not stored yet.
+        let live = running.then(|| live::message(&host.feed, &rival.session));
+        let reply = match live.flatten() {
+            Some(live) => live,
+            None => reply(&host, rival).await?.unwrap_or_default(),
+        };
         let mut shown = json!({"session":rival.session,"model":rival.model,"running":running,
             "text":words(&reply),"cost":row["cost"],"started":row["time_created"]});
-        if !running {
+        if running {
+            shown["doing"] = doing(&reply).unwrap_or_default();
+        } else {
             shown["outcome"] = row["idle_outcome"].clone();
             shown["ended"] = row["time_idle"].clone();
-            shown["error"] = reply["error"]["message"].clone();
+            // Stopping one is no error of the model.
+            shown["stopped"] = json!(reply["error"]["type"] == "aborted");
+            if shown["stopped"] == false {
+                shown["error"] = reply["error"]["message"].clone();
+            }
         }
         rivals.push(shown);
     }
@@ -114,6 +131,8 @@ pub struct Wish {
     files: Vec<super::attach::File>,
     #[serde(default)]
     skills: Vec<super::skills::Named>,
+    /// What clients show in place of the text, as with any prompt.
+    metadata: Option<serde_json::Map<String, Value>>,
 }
 
 /// Asks the models, in place of the comparison before.
@@ -124,14 +143,13 @@ pub async fn start(
 ) -> Reply {
     host.live()?;
     let host = host.owner(&sid).await?;
-    let mut names = input.models;
+    let names = input.models;
     let given = names.len();
-    names.sort();
-    names.dedup();
+    let different = names.iter().collect::<std::collections::HashSet<_>>().len();
     if input.text.trim().is_empty() || input.text.len() > 128 * 1024 {
         return Err(invalid());
     }
-    if names.len() != given || !MODELS.contains(&given) {
+    if different != given || !MODELS.contains(&given) {
         return Err(conflict("Choose two to four different models."));
     }
     if host.live()?.lock().await.runs(&sid) {
@@ -147,9 +165,19 @@ pub async fn start(
         let model = agents::choose(&host, Some(name), None).await;
         models.extend(model.map_err(|halt| conflict(&halt.reason()))?);
     }
-    let text = input.text.clone();
+    let shown = input
+        .metadata
+        .as_ref()
+        .and_then(|own| own.get("displayText"));
+    let shown = shown.and_then(Value::as_str).filter(|own| !own.is_empty());
+    let text = shown.unwrap_or(&input.text).to_owned();
     let payload = interactive::compose(&host, input.text, input.files, vec![], input.skills);
-    let payload = payload.await?;
+    let mut payload = payload.await?;
+    if let Some(mut metadata) = input.metadata {
+        metadata
+            .retain(|name, _| matches!(name.as_str(), "displayText" | "comments" | "attachments"));
+        payload["metadata"] = metadata.into();
+    }
     let mut rivals = Vec::with_capacity(given);
     for model in models {
         rivals.push(branch(&host, &sid, &agent, model).await?);

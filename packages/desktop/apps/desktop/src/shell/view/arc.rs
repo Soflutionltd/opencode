@@ -12,6 +12,7 @@ pub(crate) mod projects;
 pub(crate) mod chat;
 pub(crate) mod access;
 pub(crate) mod resume;
+pub(crate) mod compare;
 pub(crate) mod guide;
 #[cfg(target_os = "macos")]
 pub(crate) mod capture;
@@ -73,18 +74,22 @@ pub(crate) fn enabled() -> bool {
     opencode_i18n::ARCCODE
 }
 
+/// Runs once the window reads its server: before that, nothing it changes would be saved.
 pub(crate) fn initialize(s: &mut App) {
     use opencode_feature_settings::new_navigation::{GroupBy, NavMode, SidebarSort};
     projects::load(s);
-    // Once: a message sent while the agent works waits in the queue tray. A later choice stays.
-    if enabled() && crate::storage::text("arc.live", "follow-up.v1").is_none() {
-        s.change_settings(|settings| settings.follow_up = crate::settings::FollowUp::Queue);
-        crate::storage::set_json("arc.live", "follow-up.v1", &serde_json::Value::Bool(true));
+    if !enabled() {
+        return;
     }
-    if !enabled() || crate::storage::text("arc.live", "navigation.v4").is_some() {
+    *s.sidebar_w = (*s.sidebar_w).max(MIN_WIDTH);
+    // Once: a message sent while the agent works waits in the queue tray, and the sidebar lists
+    // conversations by project. A later choice stays. `follow-up.v1` and `navigation.v4` were set
+    // by versions that did not save these settings: they say nothing.
+    if crate::storage::text("arc.live", FIRST).is_some() {
         return;
     }
     s.change_settings(|settings| {
+        settings.follow_up = crate::settings::FollowUp::Queue;
         let nav = &mut settings.new_navigation;
         nav.mode = NavMode::Sessions;
         nav.group_by = GroupBy::Project;
@@ -94,9 +99,14 @@ pub(crate) fn initialize(s: &mut App) {
     });
     *s.layout = crate::layout_state::Shell::at_rest(s.settings.effective_tab_layout());
     *s.sidebar_open = true;
-    *s.sidebar_w = (*s.sidebar_w).clamp(MIN_WIDTH, 296.0);
-    crate::storage::set_json("arc.live", "navigation.v4", &serde_json::Value::Bool(true));
+    *s.sidebar_w = (*s.sidebar_w).min(296.0);
+    if s.persists() {
+        crate::storage::set_json("arc.live", FIRST, &serde_json::Value::Bool(true));
+    }
 }
+
+/// Set once the first settings are saved.
+const FIRST: &str = "first-settings.v1";
 
 pub(crate) static FILTER: Icon = Icon {
     name: "arc-filter",

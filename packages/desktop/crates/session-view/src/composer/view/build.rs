@@ -41,6 +41,7 @@ pub(super) trait ComposerOps: 'static {
     fn composer_toolbar_items(&self, p: &Pal, scope: &str, busy: bool) -> Vec<El>;
     fn attachment_chips(&self, p: &Pal) -> Option<El>;
     fn composer_before_editor(&self, p: &Pal) -> Option<El>;
+    fn composer_submit(&self, p: &Pal) -> Option<El>;
     fn attach_box_press(&self, el: El) -> El;
 }
 
@@ -86,6 +87,7 @@ impl<S: ComposerHost> ComposerOps for S {
         <S as ComposerHost>::composer_toolbar_items(self, p, scope, busy && ready(self))
     }
     fn attachment_chips(&self, p: &Pal) -> Option<El> { attachments::chips(self, p) }
+    fn composer_submit(&self, p: &Pal) -> Option<El> { <S as ComposerHost>::composer_submit(self, p) }
     fn composer_before_editor(&self, p: &Pal) -> Option<El> { <S as ComposerHost>::composer_before_editor(self, p) }
     fn attach_box_press(&self, el: El) -> El { el.on_press(on_box_press::<S>) }
 }
@@ -266,8 +268,10 @@ pub(super) fn composer_build_inner(
                 // thread-local, so it must run first within this build.
                 let trailing_items = s.composer_toolbar_trailing(p, scope);
                 let items = s.composer_toolbar_items(p, scope, busy);
-                let submit = if !docked { Some(make_submit(p, scope, shell)) } else { None };
-                Some(toolbar_frame(face_tr, flight.as_deref(), items, trailing_items, submit))
+                let own = s.composer_submit(p).filter(|_| !docked && scope.is_empty());
+                let wide = own.is_some();
+                let submit = own.or_else(|| (!docked).then(|| make_submit(p, scope, shell)));
+                Some(toolbar_frame(face_tr, flight.as_deref(), items, trailing_items, submit, wide))
             } else {
                 None
             };

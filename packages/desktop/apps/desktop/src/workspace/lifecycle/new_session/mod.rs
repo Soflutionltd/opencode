@@ -508,7 +508,7 @@ impl App {
     }
 
     /// Where the open draft's session runs: a new worktree of its project, or its folder.
-    fn start_place(&self) -> Place {
+    pub(crate) fn start_place(&self) -> Place {
         match self.draft_project().filter(|_| self.draft_creates()) {
             Some(project) => Place::New { project: project.id.clone(), from: project.directory.clone(), branch: self.draft_base().map(str::to_owned) },
             None => Place::Existing(self.draft_dir().to_owned()),

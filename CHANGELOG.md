@@ -2,6 +2,10 @@
 
 Release notes for OpenCode V2, newest first.
 
+## Soflution Desktop 0.0.148 (2026-12-28)
+
+- Compare models: from the + menu, ask two to four models the same question, read their answers side by side as they are written, and go on with the one you keep. Display settings (sorting, grouping, what a message does while the agent works, sidebar width) are kept when ArcCode restarts: they went back to their first values each time. The last tools and tests that needed Bun or Node.js are gone.
+
 ## Soflution Desktop 0.0.147 (2026-12-28)
 
 - Building the browser version, and what a developer runs beside it, needs neither Bun nor Node.js: every step is a Rust command. The browser and Linux versions build again.

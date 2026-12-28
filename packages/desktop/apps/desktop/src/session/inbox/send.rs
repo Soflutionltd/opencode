@@ -340,6 +340,8 @@ impl App {
             self.flush_pending_draft();
         }
         // Commands take no path attachments or quotes; they wait in the composer for the next prompt.
+        let comparing = clear_draft && command.is_none() && crate::view::arc::compare::active(self);
+        let kept = comparing.then(|| self.composer_ext.attach.paths.clone());
         let mut refs = if command.is_none() { std::mem::take(&mut self.composer_ext.attach.paths) } else { Vec::new() };
         for r in &mut refs {
             r.mentions = wire
@@ -405,6 +407,12 @@ impl App {
             agent,
             model,
         };
+        if let Some(paths) = kept {
+            // The composer keeps everything until the service took the question.
+            self.composer_ext.attach.paths = paths;
+            self.composer_ext.attach.context = saved_context;
+            return crate::view::arc::compare::ask(self, prompt, tx);
+        }
         // The person's prompt goes out from this window, so its session's browser is this
         // window's (`packages/gui-plugins/src/browser/model.ts` `ready`).
         #[cfg(not(target_arch = "wasm32"))]
