@@ -1,6 +1,8 @@
 //! The library of skills and MCP servers. Its catalog is made once a day by `arccode-library`, read when
 //! the library is opened, and let go of when it is not looked at any more.
-use super::{Failure, Reply, Shared, failure, invalid, locked, policies::Action, unavailable};
+use super::{
+    Failure, Reply, Shared, failure, invalid, locked, policies::Action, skills, unavailable,
+};
 use arccode_library::{Catalog, Category, Files, Folder, Item, Kind, Repository, VERSION};
 use axum::{
     Json,
@@ -20,6 +22,9 @@ use std::{
     time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
 
+pub mod figures;
+pub mod folders;
+mod hub;
 pub mod installed;
 pub mod plugins;
 mod suggest;
@@ -32,6 +37,7 @@ const FILES: &str = "files.json.zst";
 const FRESH: Duration = Duration::from_secs(12 * 60 * 60);
 const IDLE: Duration = Duration::from_secs(5 * 60);
 const PATIENCE: Duration = Duration::from_secs(30);
+const SOON: Duration = Duration::from_secs(2);
 const PACKED: usize = 32 * 1024 * 1024;
 const PLAIN: u64 = 128 * 1024 * 1024;
 /// A skill, with all of its files.
@@ -197,9 +203,14 @@ impl Shelf {
             "official":item.official,"installs":item.installs,"weeks":item.weeks,"scripts":item.scripts,
             "more":item.repository.and_then(|own| self.groups.get(&(item.kind, own))).map_or(0, |(count, _)| count - 1),
             "local":server.is_some_and(|own| own.url.is_none()),
-            "installed":state.scope(item),"blocked":state.blocks(item),
+            "installed":state.scope(item).map(|own| json!(own)).or_else(|| state.behind(item).then(|| json!("hub"))),"blocked":state.blocks(item),
         })
     }
+}
+
+/// A day such as `2026-12-27` as a number that grows.
+fn day(text: &str) -> f64 {
+    text.replace('-', "").parse().unwrap_or_default()
 }
 
 /// How much faster it is installed than before.
@@ -348,12 +359,23 @@ async fn shelf(host: &Shared) -> Result<Arc<Shelf>, Failure> {
             // A copy that cannot be read is not one.
             let _ = fs::remove_file(library.folder.join(CATALOG));
             let fresh = library.refresh().await?;
-            library.hold(fresh.ok_or_else(offline)?)
+            let shelf = library.hold(fresh.ok_or_else(offline)?);
+            host.feed.send("library.updated", &json!({}));
+            shelf
         }
     };
     let host = host.clone();
     tokio::spawn(async move { keep(host).await });
     Ok(shelf)
+}
+
+/// The catalog when it is here soon. What is on this computer does not wait for the network: the page is
+/// told once the catalog comes.
+async fn soon(host: &Shared) -> Option<Arc<Shelf>> {
+    let own = host.clone();
+    let reading = tokio::spawn(async move { shelf(&own).await.ok() });
+    let reading = tokio::time::timeout(SOON, reading).await;
+    reading.ok()?.ok()?
 }
 
 /// Looks after the catalog while it is used.
@@ -497,6 +519,8 @@ enum Sort {
     Stars,
     Installs,
     Rising,
+    /// Changed last.
+    Recent,
 }
 
 #[derive(Deserialize)]
@@ -571,6 +595,7 @@ pub async fn list(State(host): State<Shared>, Query(asked): Query<Asked>) -> Rep
                 Sort::Stars => f64::from(shelf.stars(item)),
                 Sort::Installs => f64::from(item.installs),
                 Sort::Rising => growth(item),
+                Sort::Recent => shelf.repository(item).map_or(0.0, |own| day(&own.pushed)),
             };
             Some((item, score, order))
         })
@@ -645,6 +670,8 @@ pub async fn home(State(host): State<Shared>, Query(place): Query<Place>) -> Rep
     let servers = suggest::SERVICES
         .iter()
         .filter_map(|name| shelf.find(Kind::Mcp, name));
+    let folders = suggest::folders(&shelf);
+    let (theme, featured) = suggest::featured(&shelf, shelf.catalog.made);
     let count = |kind| {
         shelf
             .catalog
@@ -660,6 +687,8 @@ pub async fn home(State(host): State<Shared>, Query(place): Query<Place>) -> Rep
         "rising":rising.collect::<Vec<_>>(),
         "skills":best(Kind::Skill).into_iter().take(EACH).map(show).collect::<Vec<_>>(),
         "servers":servers.map(show).collect::<Vec<_>>(),
+        "folders":folders,
+        "featured":{"theme":theme,"items":featured.into_iter().map(show).collect::<Vec<_>>()},
     })))
 }
 

@@ -7,7 +7,10 @@ use super::super::{
     policies::{BLOCKED, Policies},
     skills, unavailable,
 };
-use super::{MANIFEST, folder, missing, plugins, policy, refused, store};
+use super::{
+    MANIFEST, Shelf, folder, folders::Folders, hub, hub::Hub, missing, plugins, policy, refused,
+    store,
+};
 use arccode_library::{Item, Kind, Need, Server};
 use axum::{
     Json,
@@ -82,6 +85,8 @@ pub struct State {
     /// The addresses of the servers that are set.
     addresses: Vec<(Reach, String)>,
     policies: Policies,
+    /// The servers of a gateway.
+    behind: Vec<String>,
 }
 
 /// The entries of a configuration, with the path of each.
@@ -225,6 +230,12 @@ impl State {
             owns,
             addresses,
             policies: host.setup.policies.clone(),
+            behind: Hub::find(host).map_or_else(Vec::new, |hub| {
+                hub.servers()
+                    .into_iter()
+                    .map(|own| own.name.to_lowercase())
+                    .collect()
+            }),
         }
     }
 
@@ -257,6 +268,11 @@ impl State {
             known.find(|(_, own)| *own == plain(url)).map(|own| own.0)
         };
         known.map(|own| own.reach).or_else(|| same(url?))
+    }
+
+    /// Whether a gateway of the user has it.
+    pub fn behind(&self, item: &Item) -> bool {
+        item.kind == Kind::Mcp && self.behind.iter().any(|name| is(item, name))
     }
 
     pub fn blocks(&self, item: &Item) -> bool {
@@ -348,10 +364,38 @@ fn unwritten(text: String) -> Failure {
 /// Everything the user has, with where each comes from.
 pub async fn list(Extract(main): Extract<Shared>, Query(place): Query<super::Place>) -> Reply {
     let host = main.at(place.directory.as_deref()).await?;
+    everything(&host).await.map(Json)
+}
+
+/// Whether an item goes by this name.
+fn is(item: &Item, name: &str) -> bool {
+    item.id == name || item.name.to_lowercase().replace(' ', "-") == name
+}
+
+/// The item of the library a server is, by its name when nothing else says it.
+fn called<'a>(shelf: &'a Shelf, name: &str) -> Option<&'a Item> {
+    let name = name.to_lowercase();
+    let first = name.split(['-', '_']).next().unwrap_or(&name);
+    let mut known = shelf.catalog.items.iter();
+    let known = known.find(|item| item.kind == Kind::Mcp && is(item, &name));
+    known.or_else(|| {
+        // `cloudflare-api` has the picture of Cloudflare.
+        let mut near = shelf.catalog.items.iter();
+        near.find(|item| {
+            item.kind == Kind::Mcp
+                && item.official
+                && first.len() > 3
+                && item.id.split('-').next() == Some(first)
+        })
+    })
+}
+
+pub async fn everything(host: &Shared) -> Result<Value, Failure> {
+    let host = host.clone();
     let known = skills::all(&host).await?;
     let live = host.mcp.as_ref().map(|servers| servers.shown());
     // What is installed is shown without the catalog too.
-    let shelf = super::shelf(&host).await.ok();
+    let shelf = super::soon(&host).await;
     let work = move || {
         let state = State::load(&host);
         let describe = |kind, id: &str| {
@@ -464,10 +508,46 @@ pub async fn list(Extract(main): Extract<Shared>, Query(place): Query<super::Pla
             let origin = if from.is_some() { "plugin" } else { "managed" };
             json!({"key":own["name"],"origin":origin,"plugin":from,"on":on,"live":own})
         }));
-        json!({"skills":skills,"servers":servers,"plugins":bundles})
+        if let Some(hub) = Hub::find(&host) {
+            for own in &mut servers {
+                let name = own["key"].as_str().unwrap_or_default();
+                if name.eq_ignore_ascii_case(hub::NAME) {
+                    own["gateway"] = json!(true);
+                }
+            }
+            for own in hub.servers() {
+                let item = shelf.as_ref().and_then(|shelf| {
+                    let item = called(shelf, &own.name)?;
+                    Some(shelf.describe(item, &state))
+                });
+                servers.push(
+                    json!({"key":own.name,"name":own.name,"description":own.about,
+                    "origin":"hub","on":own.on,"item":item}),
+                );
+            }
+            let (read, more) = hub.agents();
+            let known =
+                |rows: &[Value], own: &Value| rows.iter().any(|row| row["key"] == own["key"]);
+            for (rows, more) in [(&mut skills, read), (&mut bundles, more)] {
+                let more = more.into_iter().filter(|own| !known(rows, own));
+                let more = more.collect::<Vec<_>>();
+                rows.extend(more);
+            }
+        }
+        let folders = Folders::read(&host.library.folder);
+        for (kind, rows) in [
+            (Kind::Skill, &mut skills),
+            (Kind::Mcp, &mut servers),
+            (Kind::Plugin, &mut bundles),
+        ] {
+            for row in rows {
+                row["folder"] = json!(folders.of(kind, row));
+            }
+        }
+        json!({"skills":skills,"servers":servers,"plugins":bundles,"folders":folders.show()})
     };
     let found = tokio::task::spawn_blocking(work).await;
-    Ok(Json(found.map_err(|_| unavailable())?))
+    found.map_err(|_| unavailable())
 }
 
 #[derive(Deserialize)]

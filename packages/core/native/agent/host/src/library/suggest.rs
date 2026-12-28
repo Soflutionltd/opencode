@@ -1,6 +1,7 @@
 //! What suits a project, found from its own files. Nothing about them leaves this computer.
 use super::{Shelf, growth, installed::State, matching};
-use arccode_library::{Item, Kind};
+use arccode_library::{Category, Item, Kind};
+use serde_json::{Value, json};
 use std::{fs, path::Path};
 
 /// Shown first among the servers, by their identifiers in the catalog.
@@ -18,6 +19,21 @@ pub const SERVICES: [&str; 12] = [
     "context7",
     "atlassian",
 ];
+/// Shown together at the top of the store, one group a week.
+const GROUPS: [(&str, [&str; 4]); 5] = [
+    (
+        "shop",
+        ["stripe", "supabase", "cloudflare-workers", "paypal"],
+    ),
+    ("team", ["notion", "linear", "atlassian", "airtable"]),
+    (
+        "repair",
+        ["sentry", "github", "playwright", "chrome-devtools"],
+    ),
+    ("design", ["canva", "miro", "webflow", "gamma"]),
+    ("search", ["exa", "firecrawl", "context7", "deepwiki"]),
+];
+const WEEK: u64 = 7 * 24 * 60 * 60;
 const MOST: usize = 6;
 const MANIFEST: u64 = 512 * 1024;
 /// Folders of a project looked into besides its top.
@@ -177,6 +193,41 @@ pub fn picks<'a>(
     let servers = servers.into_iter().take(MOST / 3).collect::<Vec<_>>();
     let skills = skills.into_iter().take(MOST - servers.len());
     skills.chain(servers).collect()
+}
+
+/// The group of the week a catalog was made in, with those of it the catalog has.
+pub fn featured(shelf: &Shelf, made: u64) -> (&'static str, Vec<&Item>) {
+    let (theme, names) = GROUPS[(made / WEEK) as usize % GROUPS.len()];
+    let items = names.iter().filter_map(|name| shelf.find(Kind::Mcp, name));
+    (theme, items.collect())
+}
+
+/// What the store has of each category, with the pictures of its best known.
+pub fn folders(shelf: &Shelf) -> Vec<Value> {
+    let all = [
+        Category::Development,
+        Category::Design,
+        Category::Data,
+        Category::Cloud,
+        Category::Testing,
+        Category::Security,
+        Category::Writing,
+    ];
+    let folder = |category: Category| {
+        let items = shelf.catalog.items.iter();
+        let items = items.filter(|item| item.category == category);
+        let mut best = items
+            .clone()
+            .filter(|item| item.official && item.icon.is_some());
+        let mut icons = Vec::new();
+        while let Some(item) = best.next().filter(|_| icons.len() < 3) {
+            if !icons.contains(&&item.icon) {
+                icons.push(&item.icon);
+            }
+        }
+        json!({"id":category,"count":items.count(),"icons":icons})
+    };
+    all.into_iter().map(folder).collect()
 }
 
 #[cfg(test)]

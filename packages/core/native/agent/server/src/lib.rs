@@ -4,6 +4,7 @@
 pub mod attached;
 pub mod automations;
 pub mod blobs;
+pub mod calls;
 pub mod catalog;
 pub mod claude;
 pub mod compaction;

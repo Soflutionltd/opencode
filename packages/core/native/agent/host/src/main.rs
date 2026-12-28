@@ -537,6 +537,14 @@ fn routes(host: &Shared) -> Router<Shared> {
             .route("/api/experimental/library/items", get(library::list))
             .route("/api/experimental/library/item", get(library::item))
             .route(
+                "/api/experimental/library/figures",
+                get(library::figures::show),
+            )
+            .route(
+                "/api/experimental/library/folders",
+                post(library::folders::change),
+            )
+            .route(
                 "/api/experimental/library/installed",
                 get(library::installed::list)
                     .post(library::installed::add)

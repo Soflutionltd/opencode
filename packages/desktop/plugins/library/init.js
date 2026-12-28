@@ -30,6 +30,14 @@ module.exports = plugin.defineWindow((ctx) => {
         tab: "home",
         category: null,
         sort: "stars",
+        // The open folder of the user's own, and whether the group of the week is open.
+        folder: null,
+        group: false,
+        // What the figures are of.
+        days: 30,
+        project: false,
+        allFigures: false,
+        shownReasons: null,
         // The item whose page shows, over the list it was opened from.
         open: [],
         shown: PAGE,
@@ -303,7 +311,59 @@ module.exports = plugin.defineWindow((ctx) => {
         Toast.Success(I18n.T("added", { name: res.json.key }));
     }
 
+    async function arrange(change) {
+        const res = await Server.RequestAsync("POST", route("/folders"), change);
+        changed.Fire();
+        if (!res.ok) {
+            Toast.Error(I18n.T("failed"), told(res));
+            return null;
+        }
+        return res.json;
+    }
+
+    const naming = (title, initial) => Dialog.PromptAsync({ title, initial, placeholder: I18n.T("folder.name"), confirmLabel: I18n.T("folder.save"), cancelLabel: I18n.T("cancel") });
+
+    async function make() {
+        const title = await naming(I18n.T("folder.make"), "");
+        const done = title == null || title.trim() === "" ? null : await arrange({ action: "make", name: title });
+        if (done != null) {
+            show({ folder: done.id });
+        }
+    }
+
+    async function rename(folder) {
+        const title = await naming(I18n.T("folder.rename"), folder.name);
+        if (title != null && title.trim() !== "" && title !== folder.name) {
+            await arrange({ action: "rename", id: folder.id, name: title });
+        }
+    }
+
+    async function discard(folder) {
+        const sure = await Dialog.ConfirmAsync({ title: I18n.T("folder.remove.title", { name: folder.name }), body: I18n.T("folder.remove.about"), confirmLabel: I18n.T("folder.remove"), cancelLabel: I18n.T("cancel"), destructive: true });
+        if (sure) {
+            await arrange({ action: "remove", id: folder.id });
+        }
+    }
+
+    async function move(kind, row, options) {
+        const to = await Dialog.SelectAsync({ title: I18n.T("move"), options, value: row.folder });
+        if (to != null && to !== row.folder) {
+            await arrange({ action: "move", of: kind, key: row.key, to });
+        }
+    }
+
+    // The agent looks into it in a new conversation. The user reads what is asked, then sends it.
+    async function repair(own, title) {
+        const place = folder() || (await Workspace.PickDirectoryAsync({ title: I18n.T("figures.where") }));
+        if (place == null) {
+            return;
+        }
+        const failures = own.reasons.map((reason) => `- ${reason.tool} (${reason.count}): ${reason.text}`).join("\n");
+        Layout.NewDraft(place, I18n.T("figures.prompt", { name: title, calls: own.calls, failed: own.failures, failures }));
+    }
+
     const model = {
+        make, rename, discard, move, repair,
         I18n, state, drawn, search, name, address, fields, System, read, show, folder, ask, confirm, remove, turn, own, pick,
         signIn: (live, title) => task.spawn(signIn, live, title),
         update: (item, scope) => add(item, scope, {}, false),
@@ -354,7 +414,7 @@ module.exports = plugin.defineWindow((ctx) => {
         description: I18n.T("about"),
         icon: "extensions",
         wide: true,
-        entries: [{ id: "library", title: I18n.T("title"), keywords: "skills mcp plugins extensions store connectors" }],
+        entries: [{ id: "library", title: I18n.T("title"), keywords: "skills mcp plugins extensions store connectors folders statistics" }],
         renderActions: () => views().header(),
         render: (_view, props) => views().page(props.width || 1120),
     });

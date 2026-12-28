@@ -541,3 +541,168 @@ async fn a_plugin_brings_its_parts_and_no_rights() {
     assert!(!has(&api("/api/command").await, "name", "kit:go"));
     assert!(!project.join("ran").exists());
 }
+
+/// A tool call as a conversation keeps it.
+fn call(name: &str, input: Value, error: Option<&str>) -> Value {
+    let mut state = json!({"status":"completed","input":input,"content":[]});
+    if let Some(error) = error {
+        state = json!({"status":"error","input":input,"error":{"type":"unknown","message":error}});
+    }
+    json!({"type":"tool","id":name,"name":name,"state":state,
+        "time":{"created":0,"ran":100,"completed":300}})
+}
+
+#[tokio::test]
+async fn own_extensions_have_folders_and_figures() {
+    let port = source().await;
+    let home = tempfile::tempdir().unwrap();
+    let home = home.path().canonicalize().unwrap();
+    let project = home.join("work");
+    fs::create_dir_all(&project).unwrap();
+    fs::create_dir_all(home.join("config")).unwrap();
+    let none = json!({"type":"local","command":["/none"]});
+    let config = json!({"model":"mine/slow","mcp":{"ledger":none,"McpHub":none},
+        "providers":{"mine":{"name":"Mine","package":"aisdk:@ai-sdk/openai-compatible",
+            "settings":{"baseURL":"http://127.0.0.1:9/v1","apiKey":"k"},"models":{"slow":{"name":"Slow"}}}}});
+    fs::write(home.join("config/opencode.json"), config.to_string()).unwrap();
+    // The gateway keeps its servers and its journal in the home folder.
+    let hub = home.join(".McpHub");
+    fs::create_dir_all(hub.join("agents/skills/sql")).unwrap();
+    let text = "---\nname: sql\ndescription: Writes SQL\n---\nBody";
+    fs::write(hub.join("agents/skills/sql/SKILL.md"), text).unwrap();
+    let agents = json!({"items":[{"name":"sql","type":"skill","path":"skills/sql"},
+        {"name":"legal","type":"plugin","path":"plugins/legal"}]});
+    fs::write(hub.join("agents/catalog.json"), agents.to_string()).unwrap();
+    let servers = json!({"servers":{"stripe":{"command":"x","env":{"KEY":"hidden-key"}},
+        "figma":{"disabled":true},"_note":{}},"settings":{}});
+    fs::write(hub.join("config.json"), servers.to_string()).unwrap();
+    let now = chrono::Utc::now();
+    let stamp = now.to_rfc3339_opts(chrono::SecondsFormat::Millis, true);
+    let line = |status: &str, error: Option<&str>| {
+        json!({"ts":stamp,"server":"stripe","tool":"charge","status":status,"duration_ms":900,
+            "error":error,"decision":"allow","args":{"secret":"hidden-key"}})
+        .to_string()
+    };
+    let wrong = Some("Input validation error: currency is required");
+    let lines = [
+        line("ok", None),
+        line("tool_error", wrong),
+        line("tool_error", wrong),
+        line("tool_error", wrong),
+        line("blocked", None),
+        "half a li".into(),
+    ];
+    fs::write(hub.join("audit.jsonl"), lines.join("\n")).unwrap();
+    let past = (now - chrono::Duration::days(5))
+        .format("%Y-%m-%d")
+        .to_string();
+    let daily = json!({"days":{past:{"stripe":{"calls":6,"errors":1}}}});
+    fs::write(hub.join("usage-daily.json"), daily.to_string()).unwrap();
+
+    let service = Service::open(&home, &project, port);
+    let api = service.base.replace("experimental/library", "session");
+    let made = service
+        .http
+        .post(&api)
+        .basic_auth("opencode", Some(PASSWORD));
+    let made = made.json(&json!({"location":{"directory":project}}));
+    let made: Value = made.send().await.unwrap().json().await.unwrap();
+    let session = made["data"]["id"].as_str().unwrap().to_owned();
+    let gateway = json!({"server":"stripe","tool":"charge","arguments":{}});
+    let reading = json!({"server":"mcphub","tool":"skill_read","arguments":{"name":"sql"}});
+    let content = json!({"content":[
+        {"type":"text","text":"Hello"},
+        call("ledger_read", json!({}), None),
+        call("ledger_read", json!("half"), Some("No such page")),
+        call("McpHub_mcphub_call", gateway, None),
+        call("McpHub_mcphub_call", reading, None),
+        call("McpHub_mcphub_batch", json!({"calls":["odd",{"server":"stripe"}]}), None),
+        call("shell", json!({}), Some("exit 1")),
+    ]});
+    // The service keeps its database to itself.
+    drop(service);
+    let at = now.timestamp_millis();
+    let db = rusqlite::Connection::open(home.join("interactive.sqlite")).unwrap();
+    db.busy_timeout(Duration::from_secs(5)).unwrap();
+    let adding = "INSERT INTO session_message(id,session_id,type,seq,time_created,time_updated,data) VALUES('msg_fixture',?1,'assistant',900,?2,?2,?3)";
+    db.execute(adding, rusqlite::params![session, at, content.to_string()])
+        .unwrap();
+    drop(db);
+    let service = Service::open(&home, &project, port);
+
+    let found = service.get("/installed").await;
+    assert!(!found.to_string().contains("hidden-key"));
+    let row = |found: &Value, kind: &str, key: &str| {
+        let mut rows = found[kind].as_array().unwrap().iter();
+        rows.find(|own| own["key"] == key).cloned().unwrap()
+    };
+    let stripe = row(&found, "servers", "stripe");
+    assert_eq!(
+        (&stripe["origin"], &stripe["on"], &stripe["folder"]),
+        (&json!("hub"), &json!(true), &json!("sales"))
+    );
+    assert_eq!(row(&found, "servers", "figma")["on"], false);
+    assert_eq!(row(&found, "servers", "McpHub")["gateway"], true);
+    let sql = row(&found, "skills", "sql");
+    assert_eq!(
+        (&sql["description"], &sql["folder"]),
+        (&json!("Writes SQL"), &json!("data"))
+    );
+    assert_eq!(row(&found, "plugins", "legal")["folder"], "security");
+
+    let change = async |body: Value| service.ask("POST", "/folders", Some(body)).await;
+    let (status, made) = change(json!({"action":"make","name":"Clients"})).await;
+    assert_eq!(status, 200, "{made}");
+    let (status, again) = change(json!({"action":"make","name":"clients"})).await;
+    assert_eq!((status, &again["reason"]), (400, &json!("folderName")));
+    let into = json!({"action":"move","of":"mcp","key":"stripe","to":made["id"]});
+    assert_eq!(change(into).await.0, 200);
+    let found = service.get("/installed").await;
+    assert_eq!(row(&found, "servers", "stripe")["folder"], made["id"]);
+    assert_eq!(found["folders"][0]["name"], "Clients");
+
+    let own = |found: &Value, key: &str| row(found, "extensions", key);
+    let all = service.get("/figures?days=30").await;
+    let stripe = own(&all, "stripe");
+    assert_eq!(
+        (&stripe["calls"], &stripe["failures"], &stripe["broken"]),
+        (&json!(10), &json!(4), &json!(true)),
+        "{all}"
+    );
+    assert_eq!(
+        (
+            &stripe["reasons"][0]["kind"],
+            &stripe["reasons"][0]["count"]
+        ),
+        (&json!("argument"), &json!(3))
+    );
+    let ledger = own(&all, "ledger");
+    assert_eq!(
+        (&ledger["calls"], &ledger["median"]),
+        (&json!(2), &json!(200))
+    );
+    assert_eq!((&all["calls"], &all["failures"]), (&json!(12), &json!(5)));
+    assert_eq!(own(&all, "sql")["kind"], "skill");
+    assert_eq!(all["days"].as_array().unwrap().len(), 30);
+    assert_eq!(all["shared"], true);
+
+    // Of one project, only its conversations count.
+    let one = service.get("/figures?days=7&project=true").await;
+    assert_eq!((&one["shared"], &one["calls"]), (&json!(false), &json!(4)));
+    assert_eq!(own(&one, "stripe")["calls"], 2);
+}
+
+#[tokio::test]
+async fn what_is_installed_does_not_wait_for_the_network() {
+    // Takes connections and never answers.
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let home = tempfile::tempdir().unwrap();
+    let home = home.path().canonicalize().unwrap();
+    let service = Service::open(&home, &home, port);
+    let wait = Duration::from_secs(8);
+    for path in ["/installed", "/figures"] {
+        let found = tokio::time::timeout(wait, service.get(path)).await;
+        assert!(found.is_ok(), "{path}");
+    }
+}

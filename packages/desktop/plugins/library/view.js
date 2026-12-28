@@ -3,16 +3,12 @@
 
 const ui = require("@opencode/ui");
 
-const CATEGORIES = [
-    ["design", "#d6457a"],
-    ["development", "#3673e0"],
-    ["testing", "#2e9d68"],
-    ["security", "#d9822b"],
-    ["data", "#7a56d8"],
-    ["cloud", "#2596b8"],
-    ["writing", "#8a7355"],
-];
-const SORTS = ["stars", "installs", "rising"];
+const CATEGORIES = ["design", "development", "testing", "security", "data", "cloud", "writing"];
+const THEMES = ["development", "design", "data", "cloud", "testing", "security", "writing", "sales", "team", "automation", "ai"];
+// What the catalog can really rank for each kind.
+const SORTS = { skill: ["rising", "stars", "installs", "recent"], mcp: ["stars", "recent"], plugin: ["stars", "recent"] };
+// See-through, so they suit a dark window too.
+const TINTS = { blue: ui.hex("#2f6bea1f"), orange: ui.hex("#e8862e26") };
 const GOLD = ui.hex("#f0b429");
 const PAGE = 40;
 // The service's own limit for one answer.
@@ -68,7 +64,8 @@ exports.create = (model) => {
                 if (!there) {
                     task.spawn(model.ask, item);
                 } else if (large) {
-                    show({ tab: "mine", open: [], text: "" });
+                    search.SetText("");
+                    show({ tab: item.kind, open: [], text: "" });
                 } else {
                     model.open(item);
                 }
@@ -123,15 +120,27 @@ exports.create = (model) => {
         return ui.row({ w: "full", py: 100, center: true }, [ui.loader({ label: t("loading") })]);
     }
 
-    function category(id, color, on) {
-        return ui.row(
-            {
-                key: `category-${id}`, h: 30, px: 10, gap: 6, align: "center", radius: 15, role: "button", label: t(`category.${id}`), focusable: true, shrink: false,
-                selected: on, fill: on ? "accent-subtle" : "surface-1", border: on ? "accent" : "border-weak", hover: "surface-hover",
-                onPress: () => show({ category: on ? null : id, tab: state.tab === "home" ? "skill" : state.tab, open: [] }),
-            },
-            [ui.icon(`library:${id}`, { size: 14, color: ui.hex(color) }), words(t(`category.${id}`), 12, { weight: "medium", noWrap: true })],
-        );
+    const three = (width) => (width >= 900 ? 3 : width >= 600 ? 2 : 1);
+
+    // Its stars and who publishes it, on the line under its name.
+    const short = (item) => ui.row({ gap: 6, align: "center", minW: 0 }, [
+        ...stars(item),
+        quiet(item.kind === "skill" && item.installs > 0 && state.sort === "installs" ? t("installs", { count: compact(item.installs) }) : item.about, line),
+    ]);
+
+    const fan = (items) => ui.row({ w: 136, cols: 2, gap: 12, wrap: true, shrink: false }, items.slice(0, 4).map((item) => picture(item, 62)));
+
+    function hero(key, tint, ink, over, title, about, action, side) {
+        return ui.row({ key: `hero-${key}`, w: "50%", grow: 1, shrink: true, minW: 0, h: 208, px: 24, py: 22, gap: 16, radius: 16, fill: tint, align: "center" }, [
+            ui.col({ grow: 1, shrink: true, minW: 0, h: "full", gap: 4 }, [
+                words(over, 13, { weight: "semibold", color: ink, ...line }),
+                words(title, 21, { weight: "bold", role: "heading", wrap: true, maxLines: 2 }),
+                words(about, 13, { wrap: true, color: "text-base", maxLines: 3 }),
+                ui.spacer(),
+                ui.row({}, [action]),
+            ]),
+            side,
+        ]);
     }
 
     function home(width) {
@@ -139,84 +148,91 @@ exports.create = (model) => {
         if (found.json == null || found.json.skills == null) {
             return waiting(found, model.refresh);
         }
-        const { topics, picks, rising, skills, servers } = found.json;
+        const { made, topics, picks, rising, skills, servers, folders, featured } = found.json;
+        if (state.group) {
+            const back = ui.row({ w: "full" }, [ui.button({ key: "back", text: t("back"), icon: "arrow-left", variant: "ghost-muted", size: "small", onPress: () => show({ group: false }) })]);
+            return ui.col({ w: "full", gap: 16 }, [
+                back,
+                words(t(`group.${featured.theme}`), 24, { weight: "bold", role: "heading", wrap: true }),
+                words(t(`group.${featured.theme}.about`), 14, { color: "text-base", wrap: true }),
+                ui.col({ w: "full", gap: 1 }, featured.items.map((item) => row(item))),
+            ]);
+        }
         const project = (model.folder() || "").split("/").pop();
-        const suited = picks.length > 0
-            ? card([
-                ui.row({ gap: 6, align: "center" }, [ui.icon("folder", { size: 14, color: "accent" }), quiet(project, { weight: "semibold", color: "text-interactive", ...line })]),
-                words(t("picked"), 21, { weight: "bold", role: "heading" }),
-                quiet(t("picked.about", { topics: I18n.List(topics.slice(0, 4)) }), { wrap: true }),
-                ui.col({ w: "full" }, picks.slice(0, 4).map((item) => row(item, { about: t("picked.for", { topic: item.topic, about: item.about }) }))),
-            ], { grow: 1, w: width >= 760 ? "50%" : "full" })
-            : null;
-        const climbing = card([
-            ui.row({ gap: 6, align: "center" }, [ui.icon("library:rising", { size: 14, color: "status-success" }), quiet(t("weeks"), { weight: "semibold", ...line })]),
-            words(t("rising"), 21, { weight: "bold", role: "heading" }),
-            quiet(t("rising.about"), { wrap: true }),
-            suited == null
-                ? grid(rising.slice(0, 6), width >= 600 ? 2 : 1, (item) => row(item, { about: t("growth", { count: item.growth }) }))
-                : ui.col({ w: "full" }, rising.slice(0, 4).map((item) => row(item, { about: t("growth", { count: item.growth }) }))),
-        ], { grow: 1, w: suited == null || width < 760 ? "full" : "50%" });
         const beside = width >= 760;
-        const best = (item, at) => row(item, {
+        // One the user can read the description of.
+        const readable = (item) => !/[\u3000-\u9fff\uac00-\ud7af]/.test(item.about);
+        const star = rising.find((item) => item.installed == null && readable(item)) || rising[0];
+        const heroes = [
+            ...(featured.items.length < 2 ? [] : [hero("group", TINTS.blue, "text-interactive", t("group"), t(`group.${featured.theme}`), t(`group.${featured.theme}.about`),
+                ui.button({ text: t("group.open"), variant: "contrast", onPress: () => show({ group: true }) }), fan(featured.items))]),
+            ...(star == null ? [] : [hero("skill", TINTS.orange, "status-warning", t("moment"), star.name, star.about, get(star, false), picture(star, 104))]),
+        ];
+        const ranked = (item, at) => row(item, { rank: at + 1, about: short(item) });
+        // A catalog that was not made again lately says of when it is.
+        const old = Date.now() - made * 1000 > 9 * 24 * 60 * 60 * 1000;
+        const climbing = (item, at) => row(item, {
             rank: at + 1,
-            about: ui.row({ gap: 6, align: "center", minW: 0 }, [...stars(item), quiet(item.publisher || "", line)]),
+            about: ui.row({ gap: 6, align: "center", minW: 0 }, [quiet(t("growth", { count: I18n.Number(item.growth) }), { color: "status-success", weight: "semibold", noWrap: true, shrink: false }), quiet(item.about, line)]),
         });
-        const tile = (item) => ui.col(
-            {
-                key: `tile-${item.id}`, align: "center", gap: 9, py: 18, px: 10, radius: 14, fill: "surface-1", border: "border-weak", hover: "surface-hover", minW: 0,
-                role: "button", label: item.name, focusable: true, onPress: () => model.open(item),
-            },
-            [picture(item, 52), words(item.name, 13, { weight: "semibold", ...line }), get(item, false)],
-        );
-        return ui.col({ w: "full", gap: 34 }, [
-            ui[beside ? "row" : "col"]({ w: "full", gap: 14, align: "stretch" }, suited == null ? [climbing] : [suited, climbing]),
-            ui.col({ w: "full", gap: 10 }, [heading(t("best"), t("best.about"), () => show({ tab: "skill", category: null, sort: "stars" })), grid(skills, width >= 940 ? 3 : width >= 600 ? 2 : 1, best)]),
-            ui.col({ w: "full", gap: 12 }, [
-                heading(t("tools"), t("tools.about"), () => show({ tab: "mcp", category: null })),
-                ui.row({ w: "full", cols: width >= 940 ? 6 : width >= 600 ? 4 : 3, gap: 10, wrap: true }, servers.map(tile)),
+        const all = (change) => () => show({ category: null, sort: "stars", group: false, ...change });
+        return ui.col({ w: "full", gap: 30 }, [
+            ...(heroes.length === 0 ? [] : [ui[beside ? "row" : "col"]({ w: "full", gap: 16 }, heroes)]),
+            ...(picks.length === 0 ? [] : [ui.col({ w: "full", gap: 8 }, [heading(t("picked.of", { project }), t("picked.about", { topics: I18n.List(topics.slice(0, 4)) })), grid(picks.slice(0, 6), three(width), (item) => row(item, { about: t("picked.for", { topic: item.topic, about: item.about }) }))])]),
+            ...(rising.length === 0 ? [] : [ui.col({ w: "full", gap: 8 }, [
+                heading(t("rising"), old ? t("asof", { date: I18n.Date(made * 1000, "monthDayYear") }) : t("weeks"), all({ tab: "skill", sort: "rising" })),
+                grid(rising, three(width), climbing),
+            ])]),
+            ui.col({ w: "full", gap: 8 }, [heading(t("best"), t("best.about"), all({ tab: "skill" })), grid(skills.slice(0, 6), three(width), ranked)]),
+            ui.col({ w: "full", gap: 8 }, [heading(t("tools"), t("tools.about"), all({ tab: "mcp" })), grid(servers.slice(0, 6), three(width), (item) => row(item, { about: short(item) }))]),
+            ui.col({ w: "full", gap: 8 }, [
+                heading(t("needs")),
+                own.shelf(width, folders.map((folder) => ({ id: folder.id, title: t(`category.${folder.id}`), count: folder.count, icons: folder.icons, alarm: 0, press: all({ tab: "mcp", category: folder.id }) }))),
             ]),
-            ui.col({ w: "full", gap: 12 }, [heading(t("categories")), ui.row({ w: "full", gap: 8, wrap: true }, CATEGORIES.map(([id, color]) => category(id, color, false)))]),
         ]);
     }
 
     function list(kind, width) {
-        const found = read("/items", {
-            kind, category: state.category, sort: kind === "mcp" || kind === "plugin" ? "stars" : state.sort, text: state.text, limit: Math.min(state.shown, MOST),
-        });
+        const sorts = SORTS[kind] || SORTS.mcp;
+        const sort = sorts.includes(state.sort) ? state.sort : "stars";
+        const found = read("/items", { kind, category: state.category, sort, text: state.text, limit: Math.min(state.shown, MOST) });
         const items = found.json == null ? null : found.json.items;
-        const chosen = ui.row({ w: "full", gap: 8, wrap: true }, [
-            ...CATEGORIES.map(([id, color]) => category(id, color, state.category === id)),
+        const chosen = ui.row({ w: "full", gap: 7, align: "center", wrap: true }, [
+            ...sorts.map((id) => ui.row(
+                { key: `sort-${id}`, h: 28, px: 12, align: "center", radius: 14, role: "button", label: t(`sort.${id}`), focusable: true, shrink: false, fill: sort === id ? "surface-inverse" : "surface-1", border: sort === id ? "surface-inverse" : "border-weak", ...(sort === id ? {} : { hover: "surface-hover" }), onPress: () => show({ sort: id }) },
+                [words(t(`sort.${id}`), 12, { weight: "medium", noWrap: true, color: sort === id ? "bg-base" : "text-base" })],
+            )),
+            ui.spacer(),
+            ui.select({
+                value: state.category || "all", label: t("categories"),
+                options: [{ value: "all", label: t("categories.all") }, ...CATEGORIES.map((id) => ({ value: id, label: t(`category.${id}`) }))],
+                onChange: (event) => show({ category: event.value === "all" ? null : event.value }),
+            }),
         ]);
         if (items == null) {
-            return ui.col({ w: "full", gap: 16 }, [chosen, waiting(found, model.refresh)]);
+            return ui.col({ w: "full", gap: 14 }, [chosen, waiting(found, model.refresh)]);
         }
-        const figures = (item) => (item.kind === "skill" && width >= 700 ? [
-            ui.box({ w: 74, h: 24, shrink: false }, item.weeks.length > 2 ? [ui.chart({ kind: "sparkline", height: 24, series: [{ values: item.weeks, color: "accent" }] })] : []),
-            quiet(t("installs", { count: compact(item.installs) }), { w: 112, textAlign: "end", noWrap: true, shrink: false, tabular: true }),
-        ] : []);
-        const about = (item) => ui.row({ gap: 8, align: "center", minW: 0 }, [
-            ...stars(item),
-            quiet(item.more > 0 && state.sort === "stars" && item.kind === "skill" && state.text === "" ? t("more", { publisher: item.publisher, count: item.more }) : item.publisher || "", { ...line, color: "text-weaker" }),
-            ...(width >= 700 ? [quiet(item.about, { ...line, grow: 1 })] : []),
-        ]);
-        const rows = items.map((item, at) => row(item, { rank: at + 1, about: about(item), ends: figures(item) }));
         const total = found.json.total;
-        return ui.col({ w: "full", gap: 14 }, [
+        return ui.col({ w: "full", gap: 10 }, [
             chosen,
-            ui.row({ w: "full", h: 28, gap: 8, align: "center", pl: 8 }, [
-                quiet(t(state.text === "" ? "total" : "results", { count: I18n.Number(total) })),
-                ui.spacer(),
-                ...(kind === "skill" ? [ui.select({
-                    w: 190, value: state.sort, label: t("sort"), options: SORTS.map((value) => ({ value, label: t(`sort.${value}`) })), onChange: (event) => show({ sort: event.value }),
-                })] : []),
-            ]),
-            rows.length === 0 ? ui.row({ w: "full", py: 80, center: true }, [words(t("nothing"), 14, { color: "text-weak" })]) : ui.col({ w: "full", gap: 1 }, rows),
+            quiet(t(state.text === "" ? "total" : "results", { count: I18n.Number(total) }), { pl: 8 }),
+            items.length === 0 ? ui.row({ w: "full", py: 60, center: true }, [words(t("nothing"), 14, { color: "text-weak" })]) : grid(items, three(width), (item) => row(item, { about: short(item) })),
             ...(items.length < total && items.length < MOST
-                ? [ui.row({ w: "full", center: true, py: 8 }, [ui.button({ text: t("further"), variant: "outline", loading: found.status === "loading", onPress: () => show({ shown: state.shown + PAGE, open: state.open }) })])]
+                ? [ui.row({ w: "full", center: true, py: 8 }, [ui.button({ text: t("further"), variant: "outline", loading: found.status === "loading", onPress: () => show({ shown: state.shown + PAGE }) })])]
                 : []),
         ]);
     }
+
+    // The user's own first, then the store.
+    function shop(kind, width) {
+        const mine = own.block(kind, width);
+        return ui.col({ w: "full", gap: 30 }, [
+            ...(mine == null ? [] : [mine]),
+            ui.col({ w: "full", gap: 12 }, [heading(t("store")), field(kind, { w: "full" }), list(kind, width)]),
+        ]);
+    }
+
+    const field = (asked, props) => ui.field({ key: "search", editor: search, icon: "magnifying-glass", placeholder: t(asked === "home" ? "search" : `search.${asked}`), label: t(asked === "home" ? "search" : `search.${asked}`), clearable: search.Text() !== "", ...props });
 
     function detail(asked, width) {
         const found = read("/item", asked);
@@ -313,74 +329,13 @@ exports.create = (model) => {
         ]);
     }
 
-    const status = (row) => {
-        if (row.blocked) {
-            return ["warning", "status.blocked"];
-        }
-        const own = row.live == null ? null : row.live.status.status;
-        if (!row.on || own == null) {
-            return null;
-        }
-        const known = { connected: ["success", "status.connected"], needs_auth: ["warning", "status.account"], failed: ["danger", "status.failed"], pending: ["subtle", "status.pending"] };
-        return known[own] || null;
-    };
-
-    function mine() {
-        const found = read("/installed");
-        if (found.json == null || found.json.skills == null) {
-            return waiting(found, model.refresh);
-        }
-        const line1 = (kind, row) => {
-            const item = row.item || { name: row.name || row.key, icon: null, kind };
-            const fixed = row.scope == null;
-            const origin = row.origin === "plugin" ? row.plugin : row.scope == null ? t(`origin.${row.origin}`) : t(row.scope === "all" ? "scope.all" : "scope.project");
-            const told = status(row);
-            const busy = state.busy.has(row.key);
-            const held = row.parts == null ? [] : [["skills", row.parts.skills.length], ["commands", row.parts.commands.length], ["agents", row.parts.agents.length], ["servers", row.servers.length]];
-            const parts = held.filter(([, count]) => count > 0).map(([part, count]) => t(`inside.${part}`, { count }));
-            const about = parts.length > 0 ? parts.join(" · ") : row.live != null && row.live.status.error ? row.live.status.error : row.description || row.url || row.command || (row.item && row.item.about) || "";
-            return ui.row(
-                { key: `mine-${kind}-${row.scope || "fixed"}-${row.key}`, w: "full", gap: 12, px: 14, py: 11, align: "center", minW: 0 },
-                [
-                    picture(item, 36),
-                    ui.col({ grow: 1, shrink: true, minW: 0, gap: 2 }, [
-                        ui.row({ gap: 7, align: "center", minW: 0 }, [
-                            words(item.name, 13, { weight: "semibold", ...line }),
-                            ui.badge({ text: origin, variant: "subtle" }),
-                            ...(told == null ? [] : [ui.badge({ text: t(told[1]), variant: told[0] })]),
-                        ]),
-                        quiet(about, line),
-                    ]),
-                    ...(row.live != null && row.on && row.live.status.status === "needs_auth" && row.live.integrationID != null
-                        ? [ui.button({ text: t("signIn"), variant: "primary", shrink: false, onPress: () => model.signIn(row.live, item.name) })] : []),
-                    ...(row.update ? [ui.button({ text: t("update"), variant: "primary", shrink: false, loading: busy || state.busy.has(row.item.id), onPress: () => task.spawn(model.update, row.item, row.scope) })] : []),
-                    ...(fixed || row.origin === "own" && kind === "skill" ? [] : [ui.button({ text: t("remove"), label: `${t("remove")} ${item.name}`, variant: "ghost-muted", shrink: false, disabled: busy, onPress: () => task.spawn(model.remove, kind, row, item.name) })]),
-                    ...(fixed ? [] : [ui.switch({ checked: row.on, disabled: busy, label: item.name, onChange: (event) => task.spawn(model.turn, kind, row, event.checked) })]),
-                ],
-            );
-        };
-        const group = (kind, title, rows) => {
-            // Those that can change come first, then those of the app and of other programs.
-            const sorted = [...rows.filter((own) => own.scope != null), ...rows.filter((own) => own.scope == null)];
-            const lines = sorted.flatMap((own, at) => (at === 0 ? [] : [ui.divider({ mx: 14 })]).concat([line1(kind, own)]));
-            return ui.col({ w: "full", gap: 10 }, [
-                heading(title, I18n.Number(rows.length)),
-                rows.length === 0 ? quiet(t(state.text === "" ? `none.${kind}` : "nothing")) : ui.col({ w: "full", radius: 14, fill: "surface-1", border: "border-weak", clip: 14 }, lines),
-            ]);
-        };
-        const wanted = state.text.toLowerCase();
-        const kept = (rows) => rows.filter((own) => `${own.key} ${own.name || ""} ${own.item ? own.item.name : ""}`.toLowerCase().includes(wanted));
-        return ui.col({ w: "full", gap: 28 }, [
-            ui.row({ w: "full", align: "center" }, [quiet(t("mine.about"), { ...line, grow: 1 }), ui.button({ key: "own", text: t("own"), icon: "plus", variant: "outline", shrink: false, onPress: model.add })]),
-            group("mcp", "MCP", kept(found.json.servers)),
-            group("skill", "Skills", kept(found.json.skills)),
-            group("plugin", "Plugins", kept(found.json.plugins)),
-        ]);
-    }
+    const base = { t, words, quiet, line, picture, heading, waiting, themes: THEMES };
+    const own = require("./mine.js").create(model, base);
+    const figures = require("./figures.js").create(model, base);
 
     function scopes() {
-        const own = model.folder();
-        const options = [["all", t("scope.all")], ...(own == null ? [] : [["project", t("scope.only", { project: own.split("/").pop() })]])];
+        const place = model.folder();
+        const options = [["all", t("scope.all")], ...(place == null ? [] : [["project", t("scope.only", { project: place.split("/").pop() })]])];
         return ui.row({ w: "full", gap: 8, role: "radiogroup", label: t("scope") }, options.map(([value, label]) =>
             ui.row(
                 {
@@ -403,19 +358,18 @@ exports.create = (model) => {
     return {
         header() {
             drawn.Version();
-            const tabs = [["home", t("discover")], ["skill", "Skills"], ["mcp", "MCP"], ["plugin", "Plugins"], ["mine", t("mine")]];
-            const asked = { home: "search", mine: "search.mine" }[state.tab] || `search.${state.tab}`;
+            const tabs = [["home", t("discover")], ["mcp", "MCP"], ["skill", "Skills"], ["plugin", "Plugins"], ["figures", t("figures")]];
             return ui.row({ w: "full", gap: 16, align: "center" }, [
                 ui.tabs({
                     items: tabs.map(([id, label]) => ({ id, label })),
                     value: state.tab,
                     onChange: (event) => {
                         search.SetText("");
-                        show({ tab: event.value, category: null, open: [], text: "" });
+                        show({ tab: event.value, category: null, folder: null, group: false, sort: "stars", open: [], text: "" });
                     },
                 }),
                 ui.spacer(),
-                ui.field({ key: "search", w: 300, shrink: true, editor: search, icon: "magnifying-glass", placeholder: t(asked), label: t(asked), clearable: search.Text() !== "" }),
+                ...(state.tab === "home" ? [field("home", { w: 280, shrink: true })] : []),
             ]);
         },
         page(width) {
@@ -424,13 +378,13 @@ exports.create = (model) => {
             if (open != null) {
                 return detail(open, width);
             }
-            if (state.tab === "mine") {
-                return mine();
+            if (state.tab === "figures") {
+                return figures.page(width);
             }
             if (state.tab === "home") {
                 return state.text === "" ? home(width) : list(null, width);
             }
-            return list(state.tab, width);
+            return shop(state.tab, width);
         },
         adding() {
             drawn.Version();
