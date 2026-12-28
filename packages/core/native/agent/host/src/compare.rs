@@ -68,7 +68,8 @@ async fn reply(host: &Shared, rival: &Rival) -> Result<Option<Value>, Failure> {
     .await
 }
 
-fn words(reply: &Value) -> String {
+/// The text of a reply, without its reasoning and tools.
+pub fn words(reply: &Value) -> String {
     let parts = reply["content"].as_array().into_iter().flatten();
     let texts = parts.filter(|part| part["type"] == "text");
     let texts = texts.filter_map(|part| part["text"].as_str());

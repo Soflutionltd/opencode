@@ -54,6 +54,7 @@ mod permissions;
 mod persistent;
 mod plans;
 mod policies;
+mod previews;
 mod projects;
 mod question;
 mod quota;
@@ -608,6 +609,7 @@ fn router(host: Shared) -> Router {
                 get(attached::pinned).put(attached::pin),
             )
             .route("/api/experimental/session/finished", get(read::finished))
+            .route("/api/experimental/session/previews", get(previews::list))
             .route(
                 "/api/session/{session}",
                 axum::routing::patch(edits::update).delete(operations::remove),

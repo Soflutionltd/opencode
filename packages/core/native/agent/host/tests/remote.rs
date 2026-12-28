@@ -6082,6 +6082,11 @@ async fn only_conversations_nobody_needs_are_named_as_finished() {
     };
     assert_eq!(named(late).await, json!(["ses_read"]));
     assert_eq!(named(late - 3_600_000).await, json!([]));
+    let route = "experimental/session/previews?sessions=ses_read,ses_none,ses_unread";
+    let found = server.get(route).await;
+    assert_eq!(found.as_object().unwrap().len(), 2, "{found}");
+    assert!(!found["ses_read"]["text"].as_str().unwrap().is_empty());
+    assert!(found["ses_read"]["error"].is_null());
 }
 
 #[tokio::test]

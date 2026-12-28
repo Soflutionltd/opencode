@@ -14,6 +14,7 @@ pub(crate) mod access;
 pub(crate) mod resume;
 pub(crate) mod compare;
 pub(crate) mod guide;
+pub(crate) mod todo;
 #[cfg(target_os = "macos")]
 pub(crate) mod capture;
 #[cfg(target_os = "macos")]
@@ -282,7 +283,7 @@ fn shortcuts(s: &App, p: &Pal) -> El {
         "en" | "fr" => (t!("rune.arc.new"), t!("rune.arc.scheduled"), t!("rune.arc.review")),
         _ => (t!("command.session.new"), t!("automations.title"), t!("plugin.review.tab.title")),
     };
-    let scheduled = matches!(rune::Tracked::untracked(&s.route), Route::Automations) && !s.settings_open();
+    let scheduled = matches!(rune::Tracked::untracked(&s.route), Route::Automations) && !s.settings_open() && !todo::shown(s);
     let library = Page::Plugin(opencode_feature_settings::LIBRARY.to_owned());
     let extensions = s.settings_open() && s.kernel.slots.get(&crate::settings::SETTINGS_PAGES).page == library;
     col()
@@ -294,6 +295,7 @@ fn shortcuts(s: &App, p: &Pal) -> El {
                 .on_press(|s: &mut App, tx: &mut Tx| s.new_session(tx))
                 .on_secondary_press(|s: &mut App, press, tx| crate::recently_closed::open(s, press, tx)),
         )
+        .children(todo::offered(s).then(|| todo::entry(s, p)))
         .child(
             action_row(p, "arc-scheduled", &crate::automations::CLOCK, tasks, vec![], scheduled)
                 .on_press(crate::automations::toggle),

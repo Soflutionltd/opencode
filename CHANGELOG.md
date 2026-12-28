@@ -2,6 +2,10 @@
 
 Release notes for OpenCode V2, newest first.
 
+## Soflution Desktop 0.0.154 (2026-12-28)
+
+- To do: a new page in the sidebar gathers, for every project, what waits for you. First the agents that need an answer, where a short command can be allowed once or denied on the spot, then the finished replies you have not read, with how each starts. Click one to open it, or mark it as read. The count shows beside the entry.
+
 ## Soflution Desktop 0.0.153 (2026-12-28)
 
 - Scheduled tasks can look before they ask a model: the prompt is sent only when a command you approve finds something to do, or when a pull request of the project was opened or had a check fail. Nothing is spent the rest of the time. Ask an agent to set one up; its details say when it runs. Pull requests are read with your own GitHub command, and nothing is written there.

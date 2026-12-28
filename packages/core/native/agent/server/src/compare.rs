@@ -53,4 +53,12 @@ impl Store {
             .query_row([sid, asked], |row| row.get(0))
             .optional()
     }
+
+    /// The last message a model wrote in a conversation.
+    pub fn last_reply(&self, sid: &str) -> Result<Option<String>> {
+        self.0
+            .prepare_cached("SELECT id FROM session_message WHERE session_id=?1 AND type='assistant' ORDER BY seq DESC LIMIT 1")?
+            .query_row([sid], |row| row.get(0))
+            .optional()
+    }
 }
