@@ -13,7 +13,7 @@
   "quote.label": "终端",
   "quote.tooLong": "所选内容过长",
   "rename.failed": "无法重命名终端",
-  "rename.unsupported": "OpenCode 的终端服务重启后即可重命名终端",
+  "rename.unsupported": "ArcCode 的终端服务重启后即可重命名终端",
   "request.timedOut": "服务器响应超时",
   "serverOutdated": "此服务器版本过旧，不支持终端；请更新其上的 OpenCode",
   "unavailable": "此服务器上没有可用的终端"

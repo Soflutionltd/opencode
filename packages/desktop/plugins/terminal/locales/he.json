@@ -15,7 +15,7 @@
   "create.failed": "לא ניתן ליצור מסוף",
   "create.unsupported": "שרת זה ישן מדי עבור מסופים. עדכן את OpenCode בשרת זה.",
   "rename.failed": "לא ניתן לשנות את שם המסוף",
-  "rename.unsupported": "שינוי שם מסוף יהיה זמין לאחר ששירות המסוף של OpenCode יופעל מחדש",
+  "rename.unsupported": "שינוי שם מסוף יהיה זמין לאחר ששירות המסוף של ArcCode יופעל מחדש",
   "disconnected": "המסוף התנתק",
   "connectionFailed": "החיבור למסוף נכשל",
   "serverOutdated": "שרת זה ישן מדי עבור מסופים; עדכן בו את OpenCode",

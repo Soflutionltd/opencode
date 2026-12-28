@@ -15,7 +15,7 @@
   "create.failed": "Es konnte kein Terminal erstellt werden",
   "create.unsupported": "Dieser Server ist für Terminals zu alt. Aktualisieren Sie OpenCode auf diesem Server.",
   "rename.failed": "Das Terminal konnte nicht umbenannt werden",
-  "rename.unsupported": "Das Umbenennen von Terminals ist nach einem Neustart des Terminal-Dienstes von OpenCode verfügbar",
+  "rename.unsupported": "Das Umbenennen von Terminals ist nach einem Neustart des Terminal-Dienstes von ArcCode verfügbar",
   "disconnected": "Terminal getrennt",
   "connectionFailed": "Terminal-Verbindung fehlgeschlagen",
   "serverOutdated": "Dieser Server ist für Terminals zu alt; aktualisieren Sie OpenCode darauf",

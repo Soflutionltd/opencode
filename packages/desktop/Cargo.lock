@@ -1228,7 +1228,7 @@ dependencies = [
 
 [[package]]
 name = "opencode-desktop"
-version = "0.0.158"
+version = "0.0.159"
 dependencies = [
  "arc-settings-macos",
  "base64",

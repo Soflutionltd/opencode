@@ -15,7 +15,7 @@
   "create.failed": "Kundi ikki stovna ein terminal",
   "create.unsupported": "Hesin ambætarin er ov gamal til terminalar. Dagfør OpenCode á hesum ambætaranum.",
   "rename.failed": "Kundi ikki umnevna terminalin",
-  "rename.unsupported": "Umnevning av terminalum verður tøk, tá ið terminaltænastan hjá OpenCode er endurbyrjað",
+  "rename.unsupported": "Umnevning av terminalum verður tøk, tá ið terminaltænastan hjá ArcCode er endurbyrjað",
   "disconnected": "Terminalurin er slitin",
   "connectionFailed": "Terminalsambandið miseydnaðist",
   "serverOutdated": "Hesin ambætarin er ov gamal til terminalar; dagfør OpenCode á honum",

@@ -15,7 +15,7 @@
   "create.failed": "Kreiranje terminala nije uspjelo",
   "create.unsupported": "Ovaj server je prestar za terminale. Ažurirajte OpenCode na ovom serveru.",
   "rename.failed": "Preimenovanje terminala nije uspjelo",
-  "rename.unsupported": "Preimenovanje terminala bit će dostupno nakon ponovnog pokretanja OpenCode servisa za terminale",
+  "rename.unsupported": "Preimenovanje terminala bit će dostupno nakon ponovnog pokretanja ArcCode servisa za terminale",
   "disconnected": "Veza s terminalom je prekinuta",
   "connectionFailed": "Povezivanje s terminalom nije uspjelo",
   "serverOutdated": "Ovaj server je prestar za terminale; ažurirajte OpenCode na njemu",

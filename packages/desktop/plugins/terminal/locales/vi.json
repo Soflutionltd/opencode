@@ -15,7 +15,7 @@
   "create.failed": "Không thể tạo terminal",
   "create.unsupported": "Máy chủ này quá cũ để dùng terminal. Hãy cập nhật OpenCode trên máy chủ này.",
   "rename.failed": "Không thể đổi tên terminal",
-  "rename.unsupported": "Tính năng đổi tên terminal sẽ khả dụng sau khi dịch vụ terminal của OpenCode khởi động lại",
+  "rename.unsupported": "Tính năng đổi tên terminal sẽ khả dụng sau khi dịch vụ terminal của ArcCode khởi động lại",
   "disconnected": "Terminal đã ngắt kết nối",
   "connectionFailed": "Kết nối terminal thất bại",
   "serverOutdated": "Máy chủ này quá cũ để dùng terminal; hãy cập nhật OpenCode trên máy chủ",
