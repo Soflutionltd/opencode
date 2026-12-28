@@ -179,7 +179,7 @@ pub async fn infer(
         Failure(StatusCode::BAD_GATEWAY, body)
     };
     if frame.kind != Kind::Aside && !connected(host).await? {
-        let message = "Connect Claude Agent first".to_owned();
+        let message = "Connect Anthropic first".to_owned();
         return Err(refuse(Refusal {
             reason: "authentication",
             ..message.into()

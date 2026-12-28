@@ -90,7 +90,7 @@ async fn offers(host: &Shared) -> Option<(String, Arc<Offers>)> {
         return None;
     }
     let remote = Remote::connected(Api::OPENAI, String::new(), "openai", Traits::default());
-    let access = enter(host, "openai", &remote, None, false).await.ok()?;
+    let access = enter(host, "openai", &remote, None).await.ok()?;
     let offers = host.accounts.issuer.models(access.key.expose()).await?;
     Some((own.id.clone(), Arc::new(offers)))
 }
@@ -362,7 +362,7 @@ fn describe(host: &Host, integration: &str, kind: &Kind, saved: &[Credential]) -
     let program = program.filter(|_| integration == claude::ID);
     let mut methods = match server {
         _ if program.is_some() => {
-            vec![json!({"type":"external","id":claude::METHOD,"label":claude::NAME})]
+            vec![json!({"type":"external","id":claude::METHOD,"label":claude::LOGIN})]
         }
         Some(server) => vec![json!({"type":"oauth","id":integration,"label":server.name})],
         None if integration == copilot::ID => vec![copilot::method()],
@@ -1136,17 +1136,15 @@ pub async fn access(
     remote: &Remote,
     session: Option<&str>,
 ) -> Result<Access, Failure> {
-    let free = endpoint.catalog.as_ref().is_some_and(|own| own.free);
-    enter(host, &endpoint.provider, remote, session, free).await
+    enter(host, &endpoint.provider, remote, session).await
 }
 
-/// The same for any model. A free one of OpenCode needs no account.
+/// The same for any model.
 pub async fn enter(
     host: &Shared,
     provider: &str,
     remote: &Remote,
     session: Option<&str>,
-    free: bool,
 ) -> Result<Access, Failure> {
     let asking = match session.filter(|own| !own.is_empty()) {
         Some(id) => Some(Asking::read(host, id).await?),
@@ -1227,7 +1225,6 @@ pub async fn enter(
             .iter()
             .find_map(|name| set(name))
             .or_else(|| remote.key.as_ref().map(|key| key.expose().to_owned()))
-            .or_else(|| (free && given(integration)).then(|| "public".into()))
             .or_else(|| remote.open.then(String::new))
             .map(|key| ready(&key, None))
             .ok_or_else(|| {
@@ -1325,17 +1322,9 @@ async fn renew(host: Shared, key: String) -> Result<Result<Value, String>, Failu
     Ok(Ok(value))
 }
 
-/// Whether a provider gives models to those without an account.
-fn given(integration: &str) -> bool {
-    let off = std::env::var("OPENCODE_DISABLE_FREE_MODELS").unwrap_or_default();
-    integration == OPENCODE && !matches!(off.to_lowercase().as_str(), "1" | "true")
-}
-
 /// What the accounts of the user open.
 struct Opened {
     connected: BTreeSet<String>,
-    /// Whether OpenCode's free models are used without an account.
-    free: bool,
     /// The kind of ChatGPT account, and what it says it opens when that is known.
     plan: Option<(Method, Option<Arc<Offers>>)>,
     /// The accounts that say where models are.
@@ -1346,7 +1335,6 @@ impl Opened {
     async fn read(host: &Host) -> Result<Self, Failure> {
         let saved = saved(host).await?;
         let active = |id: &str| saved.iter().rfind(|item| item.integration == id);
-        let mut free = false;
         let mut connected = BTreeSet::new();
         let mut clouds = BTreeMap::new();
         for id in offered(host).into_keys() {
@@ -1372,8 +1360,6 @@ impl Opened {
             }
             if open {
                 connected.insert(id);
-            } else if account.is_none() && given(&id) {
-                free = true;
             }
         }
         let plan = active("openai").and_then(|item| {
@@ -1382,7 +1368,6 @@ impl Opened {
         });
         Ok(Self {
             connected,
-            free,
             plan,
             clouds,
         })
@@ -1409,8 +1394,8 @@ impl Opened {
         speed.is_some_and(|speed| speed.is_empty() || speeds.iter().any(|own| own == speed))
     }
 
-    fn has(&self, integration: &str, free: bool) -> bool {
-        self.connected.contains(integration) || (free && self.free && integration == OPENCODE)
+    fn has(&self, integration: &str) -> bool {
+        self.connected.contains(integration)
     }
 }
 
@@ -1434,7 +1419,6 @@ pub async fn ready(host: &Host) -> Result<Vec<Arc<Endpoint>>, Failure> {
         let allowed = position <= configured
             || account != Some("openai")
             || remote.is_none_or(|own| opened.covers(&listed, &entry.id, own.name(entry)));
-        let free = entry.catalog.as_ref().is_some_and(|own| own.free);
         let open = remote.is_some_and(|remote| remote.open);
         // A model is only shown when its whole address is known.
         let reached = remote.is_none_or(|own| {
@@ -1445,7 +1429,7 @@ pub async fn ready(host: &Host) -> Result<Vec<Arc<Endpoint>>, Failure> {
                     || cloud::address(api, base, account, &own.traits.settings).is_ok()
             })
         });
-        allowed && reached && (open || account.is_none_or(|id| opened.has(id, free)))
+        allowed && reached && (open || account.is_none_or(|id| opened.has(id)))
     });
     Ok(entries)
 }
@@ -1466,7 +1450,7 @@ pub async fn makers(host: &Host) -> Result<Vec<Arc<Maker>>, Failure> {
             },
             _ => true,
         };
-        plan && opened.has(&own.provider, own.free)
+        plan && opened.has(&own.provider)
             && !host.setup.policies.denies(Action::Provider, &own.provider)
     };
     Ok(listed.makers.iter().filter(usable).cloned().collect())

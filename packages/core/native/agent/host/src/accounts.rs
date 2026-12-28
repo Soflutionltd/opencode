@@ -75,6 +75,16 @@ pub async fn catalog(host: &Shared) -> Result<BTreeMap<String, Value>, Failure> 
                 "package":"arccode:local","integrationID":id})
         });
     }
+    // Someone with both sees which one uses the Claude plan, and which one is paid by use.
+    if providers.contains_key("anthropic")
+        && let Some(own) = providers.get_mut(super::claude::ID)
+    {
+        own["name"] = json!(format!(
+            "{} ({})",
+            super::claude::NAME,
+            super::claude::LOGIN
+        ));
+    }
     Ok(providers)
 }
 pub async fn list(State(host): State<Shared>, Query(scope): Query<Scope>) -> Reply {

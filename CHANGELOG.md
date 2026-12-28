@@ -2,6 +2,10 @@
 
 Release notes for OpenCode V2, newest first.
 
+## Soflution Desktop 0.0.141 (2026-12-28)
+
+- Claude models are listed under Anthropic, as other makers are. The free models of OpenCode, which its servers refuse to other apps, are no longer offered without an OpenCode account.
+
 ## Soflution Desktop 0.0.140 (2026-12-28)
 
 - Messages that wait stay in the list when a reply fails, the service restarts or the computer stops. New conversations approve ordinary work for you: edits of the project and usual commands. Sensitive commands and anything outside the project still ask, and what you already chose for a conversation is kept. A busy disk no longer ends a reply with "Storage unavailable".

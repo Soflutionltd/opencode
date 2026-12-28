@@ -239,7 +239,7 @@ impl Maker {
             _ => Api::COMPATIBLE,
         };
         let remote = Remote::connected(api, self.base.clone(), &self.provider, Traits::default());
-        let access = connect::enter(host, &self.provider, &remote, Some(sid), self.free);
+        let access = connect::enter(host, &self.provider, &remote, Some(sid));
         let access = access.await.map_err(|own| super::codemode::reason(&own))?;
         let mut http = HttpOptions::default().timeout(TimeoutConfig {
             total: None,

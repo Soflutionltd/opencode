@@ -5199,8 +5199,9 @@ async fn makers() -> (u16, Log, Arc<AtomicBool>, tokio::task::JoinHandle<()>) {
     let catalog = json!({"opencode":{"id":"opencode","name":"OpenCode","env":["OPENCODE_API_KEY"],"models":{
         "sorter":model("sorter","decision","opencode/decisions",0),
         "painter":model("painter","image","openai-compatible/images",0),
-        "gold":model("gold","image","openai-compatible/images",9),
-        "camera":model("camera","video","openrouter/videos",0)}}});
+        "camera":model("camera","video","openrouter/videos",0)}},
+        "other":{"id":"other","name":"Other","env":["OTHER_API_KEY"],"models":{
+        "gold":model("gold","image","openai-compatible/images",9)}}});
     let log = Log::default();
     let ready = Arc::new(AtomicBool::new(false));
     let (seen, done) = (log.clone(), ready.clone());
@@ -5260,9 +5261,20 @@ async fn images_and_videos_are_made_beside_the_conversation() {
     fixture.config["catalog"] = json!({"port":port});
     fixture.config["interactive"]["config"] = json!({"directory":settings});
     let server = Server::open(&fixture.home, &fixture.config);
-    // Only what is given away can be used without an account.
+    // Nothing is offered without an account, not even what costs nothing.
     let types = "model?types=image&types=video&types=decision";
     let mut found = Value::Null;
+    let path = "integration/opencode/connect/key";
+    for _ in 0..500 {
+        let known = server.get("integration").await.to_string();
+        if known.contains("\"opencode\"") {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    assert_eq!(server.get(types).await, json!([]));
+    let (status, said) = server.send("POST", path, json!({"key":"public"})).await;
+    assert!(status.is_success(), "{said}");
     for _ in 0..500 {
         found = server.get(types).await;
         if found[0].is_object() {
@@ -5298,7 +5310,7 @@ async fn images_and_videos_are_made_beside_the_conversation() {
         ),
         (
             "generate_image",
-            json!({"prompt":"a cat","model":"opencode/gold"}),
+            json!({"prompt":"a cat","model":"other/gold"}),
         ),
         ("generate_video", json!({"prompt":"refuse"})),
         (

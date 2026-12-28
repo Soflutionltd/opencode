@@ -245,7 +245,7 @@ async fn the_user_connects_the_account_of_the_program() {
     let fixture = Fixture::new();
     let server = fixture.open();
     let about = server.get("integration/claude-agent").await;
-    assert_eq!(about["name"], "Claude Agent");
+    assert_eq!(about["name"], "Anthropic");
     assert_eq!(about["methods"][0]["type"], "external");
     assert_eq!(server.get("model").await, json!([]));
     let path = "integration/claude-agent/connect/external";

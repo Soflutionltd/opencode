@@ -1085,9 +1085,8 @@ Long prompts of GPT models that cost more, or use up a ChatGPT plan faster, are 
 Claude models work in 432,000 tokens, as on the main server. Requests of a conversation carry its name, or that of the
 conversation it was copied from or works for, so that providers find the prompts they already read.
 
-The free models of OpenCode need no account. Only those whose every price is zero are listed: the main server also
-shows its paid image and video models as free, and they fail. A new conversation prefers a model of an account to a
-free one. `OPENCODE_DISABLE_FREE_MODELS=1` hides them.
+The free models of OpenCode are reserved for its own app, which its gateway checks: they are only listed with an
+OpenCode account. A new conversation prefers another model of an account to a free one.
 
 ### Live events and terminals
 

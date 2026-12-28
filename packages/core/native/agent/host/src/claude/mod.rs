@@ -20,7 +20,10 @@ use std::{
 };
 
 pub use arccode_server::claude::ID;
-pub const NAME: &str = "Claude Agent";
+/// The maker, as for the other providers.
+pub const NAME: &str = "Anthropic";
+/// How the user signs in to it.
+pub const LOGIN: &str = "Claude Code";
 /// How an account is connected: the program keeps the sign-in itself.
 pub const METHOD: &str = "claude-login";
 
