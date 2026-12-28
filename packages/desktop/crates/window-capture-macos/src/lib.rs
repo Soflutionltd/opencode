@@ -1,7 +1,10 @@
 //! Captures the frontmost window of another app: its image, and the text it exposes to assistive
-//! technologies.
+//! technologies. Then [`control`]: using an app for the user, inside that app alone.
 #![cfg(target_os = "macos")]
 
+pub mod apps;
+pub mod control;
+pub mod keys;
 mod text;
 mod windows;
 
@@ -73,6 +76,21 @@ fn image(window: u32) -> Result<Vec<u8>, Error> {
         Ok(png) if output.status.success() && !png.is_empty() => Ok(png),
         _ => Err(Error::Image(String::from_utf8_lossy(&output.stderr).trim().to_owned())),
     }
+}
+
+/// The same image `width` pixels wide, as a JPEG.
+fn smaller(png: &[u8], width: u32, quality: &str) -> Option<Vec<u8>> {
+    let folder = Folder::new().ok()?;
+    let (from, to) = (folder.0.join("window.png"), folder.0.join("window.jpg"));
+    fs::write(&from, png).ok()?;
+    let output = Command::new("/usr/bin/sips")
+        .args(["-s", "format", "jpeg", "-s", "formatOptions", quality, "--resampleWidth", &width.to_string()])
+        .arg(&from)
+        .arg("--out")
+        .arg(&to)
+        .output()
+        .ok()?;
+    fs::read(&to).ok().filter(|jpeg| output.status.success() && !jpeg.is_empty())
 }
 
 /// A private folder for one capture, removed with everything in it.

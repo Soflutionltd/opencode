@@ -56,7 +56,7 @@ pub fn is_browser_tool(name: &str) -> bool {
 
 /// Whether an MCP tool name belongs to the host's local `knobs_*`, `settings_*` or `app_*` tool family.
 pub fn is_host_control_tool(name: &str) -> bool {
-    ["knobs_", "settings_", "app_"].iter().any(|family| name.starts_with(family))
+    ["knobs_", "settings_", "app_", "mac_app_"].iter().any(|family| name.starts_with(family))
 }
 
 /// Whether an MCP tool is strictly local-only and stripped from remote `tools/list`.

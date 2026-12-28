@@ -16,6 +16,8 @@ pub(crate) mod compare;
 pub(crate) mod guide;
 #[cfg(target_os = "macos")]
 pub(crate) mod capture;
+#[cfg(target_os = "macos")]
+pub(crate) mod mac_apps;
 pub(crate) mod system;
 
 /// The composer's hint under a question.

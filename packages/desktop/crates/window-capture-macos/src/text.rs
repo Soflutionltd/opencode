@@ -17,10 +17,10 @@ const MAX_ELEMENTS: usize = 30_000;
 const MAX_CHARS: usize = 100_000;
 /// Apps built on Chromium start describing their pages only once asked to.
 const WARM_UP: [Duration; 3] = [Duration::from_millis(300), Duration::from_millis(500), Duration::from_millis(700)];
-const POINT: u32 = 1;
-const SIZE: u32 = 2;
+pub(crate) const POINT: u32 = 1;
+pub(crate) const SIZE: u32 = 2;
 
-type Reference = *const c_void;
+pub(crate) type Reference = *const c_void;
 
 #[link(name = "ApplicationServices", kind = "framework")]
 unsafe extern "C" {
@@ -58,12 +58,12 @@ pub(crate) struct Read {
     pub text: String,
 }
 
-pub(crate) fn read(target: &Window) -> Read {
-    let until = Instant::now() + BUDGET;
+/// The described app of a process, asked to describe its pages too.
+pub(crate) fn application(pid: i32) -> Option<CFType> {
     // SAFETY: returns an element the caller owns.
-    let app = unsafe { AXUIElementCreateApplication(target.pid) };
+    let app = unsafe { AXUIElementCreateApplication(pid) };
     if app.is_null() {
-        return Read { title: None, text: String::new() };
+        return None;
     }
     // SAFETY: non-null and owned, see above.
     let app = unsafe { CFType::wrap_under_create_rule(app) };
@@ -77,6 +77,19 @@ pub(crate) fn read(target: &Window) -> Read {
             CFBoolean::true_value().as_CFTypeRef(),
         );
     }
+    Some(app)
+}
+
+pub(crate) fn set(element: &CFType, name: &'static str, value: &CFType) -> i32 {
+    // SAFETY: the element, the name and the value outlive the call.
+    unsafe { AXUIElementSetAttributeValue(element.as_CFTypeRef(), CFString::from_static_string(name).as_concrete_TypeRef(), value.as_CFTypeRef()) }
+}
+
+pub(crate) fn read(target: &Window) -> Read {
+    let until = Instant::now() + BUDGET;
+    let Some(app) = application(target.pid) else {
+        return Read { title: None, text: String::new() };
+    };
     let Some(window) = matching(&app, target.frame) else {
         return Read { title: None, text: String::new() };
     };
@@ -107,7 +120,7 @@ fn matching(app: &CFType, frame: [f64; 4]) -> Option<CFType> {
 
 /// The attributes in order. One that is missing comes back as an error value, which every reader
 /// below skips by type.
-fn values(element: &CFType, names: &[&'static str]) -> Option<Vec<CFType>> {
+pub(crate) fn values(element: &CFType, names: &[&'static str]) -> Option<Vec<CFType>> {
     let names: Vec<CFString> = names.iter().map(|name| CFString::from_static_string(name)).collect();
     let names = CFArray::from_CFTypes(&names);
     let mut out: CFArrayRef = std::ptr::null();
@@ -128,26 +141,35 @@ fn is(value: &CFType, kind: usize) -> bool {
     unsafe { CFGetTypeID(value.as_CFTypeRef()) == kind }
 }
 
-fn cast<T: ConcreteCFType>(value: &CFType) -> Option<T> {
+pub(crate) fn cast<T: ConcreteCFType>(value: &CFType) -> Option<T> {
     value.downcast::<T>()
 }
 
-fn words(value: &CFType) -> Option<String> {
+pub(crate) fn words(value: &CFType) -> Option<String> {
     let text = cast::<CFString>(value)?.to_string();
     let text = text.trim();
     (!text.is_empty()).then(|| text.to_owned())
 }
 
-fn elements(value: &CFType) -> Vec<CFType> {
+pub(crate) fn items(value: &CFType) -> Vec<CFType> {
     let Some(list) = cast::<CFArray>(value) else { return Vec::new() };
-    // SAFETY: accessibility arrays hold Core Foundation objects, whose type is checked below.
+    // SAFETY: accessibility arrays hold Core Foundation objects, whose type every reader checks.
     let list: CFArray<CFType> = unsafe { CFArray::wrap_under_get_rule(list.as_concrete_TypeRef()) };
-    // SAFETY: takes no argument.
-    let kind = unsafe { AXUIElementGetTypeID() };
-    list.iter().filter(|item| is(item, kind)).map(|item| item.clone()).collect()
+    list.iter().map(|item| item.clone()).collect()
 }
 
-fn pair(value: &CFType, kind: u32) -> Option<[f64; 2]> {
+pub(crate) fn is_element(value: &CFType) -> bool {
+    // SAFETY: takes no argument.
+    is(value, unsafe { AXUIElementGetTypeID() })
+}
+
+pub(crate) fn elements(value: &CFType) -> Vec<CFType> {
+    let mut found = items(value);
+    found.retain(is_element);
+    found
+}
+
+pub(crate) fn pair(value: &CFType, kind: u32) -> Option<[f64; 2]> {
     let mut out = [0f64; 2];
     // SAFETY: the type is checked first, and CGPoint and CGSize are both two doubles. The function
     // returns false, writing nothing, when the value holds another kind.

@@ -114,6 +114,8 @@ pub fn tools() -> Vec<McpTool> {
         ),
     ]);
     list.extend(super::organize::tools());
+    #[cfg(target_os = "macos")]
+    list.extend(crate::view::arc::mac_apps::tools());
     list
 }
 
@@ -128,7 +130,11 @@ pub fn call(app: &mut App, call: McpCall, tx: &mut Tx) -> Option<McpCall> {
         "knobs_reset" => knobs_reset(app, &call.arguments, tx),
         "settings_get" => settings_get(app, &call.arguments),
         "settings_set" => settings_set(app, &call.arguments, tx),
-        _ => return super::organize::call(app, call, tx),
+        _ => {
+            #[cfg(target_os = "macos")]
+            let call = crate::view::arc::mac_apps::call(app, call)?;
+            return super::organize::call(app, call, tx);
+        }
     };
     call.respond(result);
     None

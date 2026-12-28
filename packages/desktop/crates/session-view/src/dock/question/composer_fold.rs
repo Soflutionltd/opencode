@@ -409,6 +409,10 @@ pub(super) fn header<S: DockHost>(s: &S, p: &Pal, f: &Form, bound: &std::rc::Rc<
         let b_hover = std::rc::Rc::clone(bound);
         actions = actions.on_hover_change(move |s: &mut S, inside: bool, tx: &mut Tx| track_actions_hover(s, &b_hover, inside, tx));
     }
+    let details = match s.dock_form_icon(&f.id) {
+        Some(image) => row().w_full().gap(12.0).items_start().child(col().pt(6.0).child(image)).child(col().grow(1.0).shrink().min_w(0.0).child(details)),
+        None => details,
+    };
     let header_row = header_frame(p, stacked, minimized, tint, details, actions);
     if live {
         let (b_hover, b_press) = (std::rc::Rc::clone(bound), std::rc::Rc::clone(bound));

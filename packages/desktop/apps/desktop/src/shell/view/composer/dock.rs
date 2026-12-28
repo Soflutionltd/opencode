@@ -246,6 +246,7 @@ pub(in crate::shell::view) struct ComposerDockStamp {
     has_go_limit: bool,
     has_resume: bool,
     has_compare: bool,
+    has_mac_app: bool,
     has_queue: bool,
     active_dock_region: Option<u64>,
     question_state: Option<u64>,
@@ -446,15 +447,20 @@ pub(in crate::shell::view) fn composer_dock_hash(
     let has_resume = resume_stamp.is_some();
     let compare_stamp = session_id.filter(|_| !is_child && !missing).and_then(|id| crate::view::arc::compare::dock_stamp(s, id));
     let has_compare = compare_stamp.is_some();
+    #[cfg(target_os = "macos")]
+    let mac_app_stamp = session_id.filter(|_| !is_child && !missing).and_then(|id| crate::view::arc::mac_apps::dock_stamp(s, id));
+    #[cfg(not(target_os = "macos"))]
+    let mac_app_stamp = None::<u64>;
+    let has_mac_app = mac_app_stamp.is_some();
     let has_queue = queue_key.is_some();
     let queue_stamp = if !is_child && !missing {
         let mut qh = DefaultHasher::new();
         (pal_key, locale_id, dock_w_bits, queue_key, crate::keymap::overrides::version()).hash(&mut qh);
         qh.finish()
     } else { 0 };
-    let above_hash = if has_go_limit || free_limited || has_resume || has_compare {
+    let above_hash = if has_go_limit || free_limited || has_resume || has_compare || has_mac_app {
         let mut ah = DefaultHasher::new();
-        (pal_key, locale_id, dock_w_bits, route_server, checkout_server, go_stamp, free_limited, resume_stamp, compare_stamp).hash(&mut ah);
+        (pal_key, locale_id, dock_w_bits, route_server, checkout_server, go_stamp, free_limited, resume_stamp, compare_stamp, mac_app_stamp).hash(&mut ah);
         ah.finish()
     } else { 0 };
     let before_slots_ver = if !is_child && !missing {
@@ -473,7 +479,7 @@ pub(in crate::shell::view) fn composer_dock_hash(
         dock_w_bits,
         composer_surfaces_ver,
         (route_server, checkout_server, session_id, is_child, missing, free_limited, session_chrome, queue_key, body_hash),
-        ((go_stamp, resume_stamp, compare_stamp), pending_stamp, active_dock.map(|d| d.state), selected_badge, before_hash),
+        ((go_stamp, resume_stamp, compare_stamp, mac_app_stamp), pending_stamp, active_dock.map(|d| d.state), selected_badge, before_hash),
     );
     let mut h = DefaultHasher::new();
     inputs.hash(&mut h);
@@ -489,6 +495,7 @@ pub(in crate::shell::view) fn composer_dock_hash(
         has_go_limit,
         has_resume,
         has_compare,
+        has_mac_app,
         has_queue,
         active_dock_region: active_dock.map(|d| d.region),
         question_state: active_dock.filter(|d| d.above).map(|d| d.state),
@@ -531,6 +538,7 @@ pub(in crate::shell::view) fn composer_dock_with(
         has_go_limit,
         has_resume,
         has_compare,
+        has_mac_app,
         has_queue,
         active_dock_region,
         question_state,
@@ -589,7 +597,7 @@ pub(in crate::shell::view) fn composer_dock_with(
         })),
         _ => None,
     };
-    let above = (has_go_limit || free_limited || has_resume || has_compare).then(|| {
+    let above = (has_go_limit || free_limited || has_resume || has_compare || has_mac_app).then(|| {
         with_prefixed_key("composer-above-", target, |above_key| {
             rune::region_with(above_key, above_hash, || {
                 let go_tray = match rune::Tracked::untracked(&s.route) {
@@ -604,6 +612,13 @@ pub(in crate::shell::view) fn composer_dock_with(
                     Route::Session { id, .. } if has_compare => crate::view::arc::compare::tray(s, p, id),
                     _ => None,
                 };
+                #[cfg(target_os = "macos")]
+                let mac_app_tray = match rune::Tracked::untracked(&s.route) {
+                    Route::Session { id, .. } if has_mac_app => crate::view::arc::mac_apps::tray(s, p, id),
+                    _ => None,
+                };
+                #[cfg(not(target_os = "macos"))]
+                let mac_app_tray = None::<El>;
                 col()
                     .transition(Transition::none())
                     .w_full()
@@ -611,6 +626,7 @@ pub(in crate::shell::view) fn composer_dock_with(
                     .children(go_tray)
                     .children(resume_tray)
                     .children(compare_tray)
+                    .children(mac_app_tray)
                     .children(free_limited.then(|| crate::free_limit::panel(p).mb(8.0)))
             })
         })

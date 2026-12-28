@@ -69,6 +69,10 @@ pub trait DockHost: ComposerHost {
     fn dock_pending_stamp(&self, _id: &str) -> DockPendingStamp {
         DockPendingStamp::Uncached
     }
+    /// An image beside form `id`, for one that is about an app.
+    fn dock_form_icon(&self, _id: &str) -> Option<rune::El> {
+        None
+    }
     /// Session `id`'s parent, when it's a subagent.
     fn dock_parent(&self, id: &str) -> Option<String>;
     /// Display label for session `id` (title, else agent name), shown on the permission dock when

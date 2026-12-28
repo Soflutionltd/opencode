@@ -2,6 +2,10 @@
 
 Release notes for OpenCode V2, newest first.
 
+## Soflution Desktop 0.0.149 (2026-12-28)
+
+- Use Mac apps: once you turn it on in Settings › Permissions, an agent can look at an app, click and type in it while you keep working in another. You accept each app, for the conversation or always, a strip shows what it does, and Stop or ⌃⌥Esc ends it. Password managers, terminals and System Settings are never available. macOS and the Dock now call the app ArcCode.
+
 ## Soflution Desktop 0.0.148 (2026-12-28)
 
 - Compare models: from the + menu, ask two to four models the same question, read their answers side by side as they are written, and go on with the one you keep. Display settings (sorting, grouping, what a message does while the agent works, sidebar width) are kept when ArcCode restarts: they went back to their first values each time. The last tools and tests that needed Bun or Node.js are gone.

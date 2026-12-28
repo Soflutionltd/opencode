@@ -64,17 +64,54 @@ impl Access {
 }
 
 pub fn view<H: SettingsHost + 'static>(s: &H, p: &Pal) -> El {
-    let rows = s
-        .system_access()
-        .into_iter()
-        .map(|(access, granted)| crate::rows::setting_at(p, access.key(), access.title(), access.about(), control::<H>(p, access, granted), true))
-        .collect();
+    let on = s.mac_apps();
+    let granted = s.system_access();
+    let row = |(access, granted): (Access, Granted)| crate::rows::setting_at(p, access.key(), access.title(), access.about(), control::<H>(p, access, granted), true);
+    // What the use of apps needs shows with it.
+    let (needed, others): (Vec<_>, Vec<_>) = granted.into_iter().partition(|(access, _)| on.is_some() && matches!(access, Access::Screen | Access::Accessibility));
+    let apps = on.map(|on| apps(s, p, on, needed.into_iter().map(row).collect()));
+    let others = crate::list(p, "access-list", others.into_iter().map(row).collect());
+    let others = if apps.is_some() { crate::rows::section(p, t!("rune.arc.system.computer"), others) } else { others };
     let body = col()
         .w_full()
-        .gap(16.0)
-        .child(crate::list(p, "access-list", rows))
-        .child(crate::rows::about(p, t!("rune.arc.system.note")).w_full().wrap());
+        .gap(32.0)
+        .children(apps)
+        .child(col().w_full().gap(16.0).child(others).child(crate::rows::about(p, t!("rune.arc.system.note")).w_full().wrap()));
     page_with(p, "settings-access-page", header(p, t!("rune.arc.system"), t!("rune.arc.system.about")), body, true)
+}
+
+/// The use of other apps by agents: the switch and what it needs, then the apps by their answer.
+fn apps<H: SettingsHost + 'static>(s: &H, p: &Pal, on: bool, needed: Vec<El>) -> El {
+    let toggle = crate::rows::switch(p, "mac-apps-switch", on).on_press(move |s: &mut H, tx: &mut Tx| s.set_mac_apps(!on, tx));
+    let mut rows = vec![crate::rows::setting_at(p, "mac-apps", t!("rune.arc.macApps.allow"), t!("rune.arc.macApps.allowAbout"), toggle, true)];
+    rows.extend(needed);
+    let allowed: Vec<El> = s
+        .mac_apps_allowed()
+        .into_iter()
+        .map(|(id, name)| {
+            let own = id.clone();
+            let withdraw = widgets::button(t!("rune.arc.macApps.withdraw"), ButtonVariant::Neutral)
+                .on_press(move |s: &mut H, tx: &mut Tx| s.forget_mac_app(&own, tx))
+                .build(&kit(p))
+                .key("mac-app-withdraw")
+                .described_by("title");
+            let named = row().gap(12.0).center_y().children(s.mac_app_icon(&id)).child(text(name).key("title").font(UI_MED).color(p.text));
+            row().key(format!("mac-app-{id}")).w_full().py(12.0).justify_between().center_y().child(named).child(withdraw)
+        })
+        .collect();
+    let allowed = (!allowed.is_empty()).then(|| crate::rows::section(p, t!("rune.arc.macApps.always"), crate::list(p, "mac-apps-always", allowed)));
+    let never = [
+        ("mac-apps-secrets", t!("rune.arc.macApps.secrets"), t!("rune.arc.macApps.secretsAbout")),
+        ("mac-apps-terminals", t!("rune.arc.macApps.terminals"), t!("rune.arc.macApps.terminalsAbout")),
+        ("mac-apps-system", t!("rune.arc.macApps.system"), t!("rune.arc.macApps.systemAbout")),
+    ];
+    let never = never.into_iter().map(|(key, title, about)| crate::rows::setting_at(p, key, title, about, rune::el(), true)).collect();
+    col()
+        .w_full()
+        .gap(32.0)
+        .child(crate::rows::section(p, t!("rune.arc.macApps"), crate::list(p, "mac-apps-list", rows)))
+        .children(allowed)
+        .children(on.then(|| crate::rows::section(p, t!("rune.arc.macApps.never"), crate::list(p, "mac-apps-never", never))))
 }
 
 fn control<H: SettingsHost + 'static>(p: &Pal, access: Access, granted: Granted) -> El {

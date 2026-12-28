@@ -451,7 +451,7 @@ fn is_hidden_or_silenced(s: &App, sid: &str) -> bool {
     crate::servers::registry::is_hidden(s, active) || crate::session_menu::preferences::silenced(s, active, sid)
 }
 fn form_kind_enabled(kind: &str, prefs: NotifyKinds) -> bool {
-    match kind { "question" | "mcp-elicitation" => prefs.questions, "websearch.provider" => prefs.permissions, _ => false }
+    match kind { "question" | "mcp-elicitation" => prefs.questions, "websearch.provider" | "mac-app" => prefs.permissions, _ => false }
 }
 fn request_eligible(s: &App, req_id: &str, asker: &str, check_auto: bool) -> bool {
     !req_id.is_empty()

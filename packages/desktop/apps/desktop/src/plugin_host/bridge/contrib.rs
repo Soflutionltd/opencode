@@ -247,6 +247,12 @@ pub fn mcp_tools_generation() -> u64 {
     MCP_TOOLS_GENERATION.load(Ordering::Relaxed)
 }
 
+/// The host's own tools changed: they are listed with the plugins'.
+#[cfg(target_os = "macos")]
+pub(crate) fn mcp_tools_changed() {
+    MCP_TOOLS_GENERATION.fetch_add(1, Ordering::Relaxed);
+}
+
 /// Runs a plugin's MCP tool, or hands `call` back when no plugin has one by its name.
 /// `session` is the open or routed session handling the call (the caller may be a subagent).
 pub fn mcp_call(app: &mut App, session: &str, call: McpCall, tx: &mut Tx) -> Option<McpCall> {

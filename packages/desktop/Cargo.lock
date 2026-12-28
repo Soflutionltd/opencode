@@ -1088,7 +1088,7 @@ dependencies = [
 
 [[package]]
 name = "opencode-desktop"
-version = "0.0.148"
+version = "0.0.149"
 dependencies = [
  "arc-settings-macos",
  "base64",
@@ -1219,6 +1219,7 @@ dependencies = [
  "syn 2.0.119",
  "tiny_http",
  "toml",
+ "window-capture-macos",
 ]
 
 [[package]]
@@ -4476,6 +4477,7 @@ name = "window-capture-macos"
 version = "0.0.1"
 dependencies = [
  "core-foundation",
+ "libc",
 ]
 
 [[package]]

@@ -21,5 +21,8 @@ syn = { version = "2", features = ["full"] }
 tiny_http = "0.12"
 toml = "1"
 
+[target.'cfg(target_os = "macos")'.dev-dependencies]
+window-capture-macos = { path = "../../crates/window-capture-macos" }
+
 [lints]
 workspace = true

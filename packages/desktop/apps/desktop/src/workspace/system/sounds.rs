@@ -66,7 +66,7 @@ fn completion_turn_key(server: &opencode_kit::servers::ServerKey, ty: &str, sid:
 fn form_kind_sound<'a>(sounds: &'a crate::settings::Sounds, kind: &str) -> Option<&'a str> {
     match kind {
         "question" | "mcp-elicitation" => sounds.questions.as_deref(),
-        "websearch.provider" => sounds.permissions.as_deref(),
+        "websearch.provider" | "mac-app" => sounds.permissions.as_deref(),
         _ => None,
     }
 }

@@ -43,30 +43,44 @@ fn frame(info: &Info) -> Option<[f64; 4]> {
     Some([number(&bounds, "X")?, number(&bounds, "Y")?, number(&bounds, "Width")?, number(&bounds, "Height")?])
 }
 
-pub(crate) fn front(own: u32) -> Option<Window> {
+fn windows(options: u32) -> Vec<Info> {
     // SAFETY: the function returns null or an array the caller owns.
-    let list = unsafe { CGWindowListCopyWindowInfo(ON_SCREEN_ONLY | EXCLUDE_DESKTOP, 0) };
+    let list = unsafe { CGWindowListCopyWindowInfo(options, 0) };
     if list.is_null() {
-        return None;
+        return Vec::new();
     }
     // SAFETY: a non-null result is an owned array of dictionaries keyed by strings.
     let list: CFArray<Info> = unsafe { CFArray::wrap_under_create_rule(list) };
-    // Front to back.
-    list.iter().find_map(|info| {
-        let pid = number(&info, "kCGWindowOwnerPID")?;
-        let frame = frame(&info)?;
-        let regular = number(&info, "kCGWindowLayer")? == 0.0
-            && number(&info, "kCGWindowAlpha").is_none_or(|alpha| alpha > 0.0)
-            && frame[2] >= MIN_SIDE
-            && frame[3] >= MIN_SIDE;
-        (regular && pid != f64::from(own)).then(|| {
-            Some(Window {
-                id: number(&info, "kCGWindowNumber")? as u32,
-                pid: pid as i32,
-                app: string(&info, "kCGWindowOwnerName")?,
-                title: string(&info, "kCGWindowName"),
-                frame,
-            })
-        })?
+    list.iter().map(|info| info.clone()).collect()
+}
+
+fn window(info: &Info) -> Option<Window> {
+    let frame = frame(info)?;
+    let regular = number(info, "kCGWindowLayer")? == 0.0
+        && number(info, "kCGWindowAlpha").is_none_or(|alpha| alpha > 0.0)
+        && frame[2] >= MIN_SIDE
+        && frame[3] >= MIN_SIDE;
+    regular.then_some(())?;
+    Some(Window {
+        id: number(info, "kCGWindowNumber")? as u32,
+        pid: number(info, "kCGWindowOwnerPID")? as i32,
+        app: string(info, "kCGWindowOwnerName")?,
+        title: string(info, "kCGWindowName"),
+        frame,
     })
+}
+
+pub(crate) fn front(own: u32) -> Option<Window> {
+    // Front to back.
+    windows(ON_SCREEN_ONLY | EXCLUDE_DESKTOP).iter().filter_map(window).find(|window| f64::from(window.pid) != f64::from(own))
+}
+
+/// The windows of one process, the ones on screen first.
+pub(crate) fn of(pid: i32) -> Vec<Window> {
+    let mut found: Vec<Window> = windows(ON_SCREEN_ONLY | EXCLUDE_DESKTOP).iter().filter_map(window).filter(|window| window.pid == pid).collect();
+    let hidden = windows(EXCLUDE_DESKTOP);
+    let hidden = hidden.iter().filter_map(window).filter(|window| window.pid == pid);
+    let hidden: Vec<Window> = hidden.filter(|window| !found.iter().any(|own| own.id == window.id)).collect();
+    found.extend(hidden);
+    found
 }

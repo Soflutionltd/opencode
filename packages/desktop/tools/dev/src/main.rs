@@ -6,6 +6,8 @@
 mod cargo_config;
 mod checks;
 mod fixture;
+#[cfg(all(test, target_os = "macos"))]
+mod mac_apps;
 mod measure;
 mod plugin;
 mod rekey;

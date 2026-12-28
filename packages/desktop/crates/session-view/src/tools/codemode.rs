@@ -72,7 +72,8 @@ pub fn namespace_chip(p: &Pal, name: &str) -> El {
         format!("ns-{name}"),
         whisper_tint(p),
         p.border,
-        text(name.to_owned())
+        // The tools of the app itself go by the name the user knows.
+        text(if name == "rune" { "ArcCode".to_owned() } else { name.to_owned() })
             .font(UI.lh(crate::activity::BADGE_H))
             .color(p.text),
     )

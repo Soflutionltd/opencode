@@ -143,6 +143,18 @@ impl SettingsHost for App {
     fn lists_system_access(&self) -> bool { crate::view::arc::system::LISTED }
     fn system_access(&self) -> Vec<(pages::access::Access, pages::access::Granted)> { crate::view::arc::system::statuses() }
     fn request_system_access(&mut self, access: pages::access::Access, tx: &mut Tx) { crate::view::arc::system::request(self, access, tx); }
+    #[cfg(target_os = "macos")]
+    fn mac_apps(&self) -> Option<bool> { Some(crate::view::arc::mac_apps::on()) }
+    #[cfg(target_os = "macos")]
+    fn set_mac_apps(&mut self, on: bool, tx: &mut Tx) { crate::view::arc::mac_apps::set_on(self, on, tx); }
+    #[cfg(target_os = "macos")]
+    fn mac_apps_allowed(&self) -> Vec<(String, String)> { crate::view::arc::mac_apps::always().into_iter().map(|own| (own.id, own.name)).collect() }
+    #[cfg(target_os = "macos")]
+    fn mac_app_icon(&self, id: &str) -> Option<El> {
+        crate::view::arc::mac_apps::always().iter().find(|own| own.id == id).map(|own| crate::view::arc::mac_apps::icon_of(self, &own.path, 28.0))
+    }
+    #[cfg(target_os = "macos")]
+    fn forget_mac_app(&mut self, id: &str, tx: &mut Tx) { crate::view::arc::mac_apps::forget(self, id, tx); }
 
     crate::kernel::impl_app_field_methods!(settings => get: settings, mut: settings_mut -> Settings);
     crate::kernel::impl_app_slot_methods!(SETTINGS_PAGES => get: settings_pages, mut: settings_pages_mut -> pages::State);

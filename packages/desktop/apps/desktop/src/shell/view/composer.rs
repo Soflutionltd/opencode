@@ -198,6 +198,8 @@ impl session_view::dock::DockHost for App {
     fn dock_mut(&mut self) -> &mut session_view::dock::Dock {
         self.kernel.slots.get_mut(&crate::question::QUESTION)
     }
+    #[cfg(target_os = "macos")]
+    fn dock_form_icon(&self, id: &str) -> Option<El> { arc::mac_apps::form_icon(self, id) }
     fn dock_pending(&self, id: &str) -> Vec<opencode_kit::model::Pending> {
         self.pending_for(id).into_iter().cloned().collect()
     }
