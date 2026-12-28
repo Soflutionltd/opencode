@@ -5787,6 +5787,124 @@ async fn a_review_leaves_remarks_on_changed_lines_and_the_conversation_fixes_the
 }
 
 #[tokio::test]
+async fn an_automation_asks_the_model_only_when_there_is_something_to_do() {
+    let set = scripted_project().await;
+    let (project, programs) = (&set.project, set.home.join(".local/bin"));
+    std::fs::create_dir_all(&programs).unwrap();
+    let program = programs.join("gh");
+    std::fs::write(&program, "#!/bin/sh\ncat \"$0.json\"\n").unwrap();
+    std::fs::set_permissions(
+        &program,
+        std::os::unix::fs::PermissionsExt::from_mode(0o700),
+    )
+    .unwrap();
+    let publish = |all: Value| std::fs::write(programs.join("gh.json"), all.to_string()).unwrap();
+    git(project, &["init", "-q", "-b", "main"]);
+    git(
+        project,
+        &["remote", "add", "origin", "https://github.com/me/it.git"],
+    );
+    let server = Server::open(&set.home, &set.config);
+    server.prompt("ses_when", "hello").await;
+    server.settle("ses_when").await;
+    let open = json!({"permissions":[{"action":"*","resource":"*","effect":"allow"}]});
+    server.send("PATCH", "session/ses_when", open).await;
+    let base = "experimental/automation";
+    let make = async |when: Value| {
+        let action = json!({"type":"prompt","prompt":"Look at it.","when":when});
+        let body = json!({"sessionID":"ses_when","name":"x","action":action,
+            "trigger":{"type":"cron","cron":"0 9 * * mon"}});
+        server.send("POST", base, body).await
+    };
+    let run = async |made: &Value| {
+        let path = format!("{base}/{}/run", made["data"]["id"].as_str().unwrap());
+        let (status, own) = server.send("POST", &path, json!(null)).await;
+        assert!(status.is_success(), "{own}");
+        own["data"].clone()
+    };
+    let sent = async || {
+        let messages = server.settle("ses_when").await;
+        let all = messages.as_array().unwrap().iter();
+        let all = all.filter_map(|own| own["text"].as_str());
+        let all = all.filter(|text| text.starts_with("Look at it."));
+        all.map(str::to_owned).collect::<Vec<_>>()
+    };
+
+    // The exit code of a command tells.
+    let (_, made) = make(json!({"command":"cat todo 2>/dev/null"})).await;
+    let own = run(&made).await;
+    assert_eq!(own["lastOutcome"], "skipped", "{own}");
+    assert_eq!(
+        (&own["lastOutput"], &own["runCount"]),
+        (&json!("Nothing to do"), &json!(0))
+    );
+    assert!(sent().await.is_empty());
+    std::fs::write(project.join("todo"), "two bugs\n").unwrap();
+    let own = run(&made).await;
+    assert_eq!(
+        (&own["lastOutcome"], &own["runCount"]),
+        (&json!("fired"), &json!(1))
+    );
+    let told = sent().await;
+    assert_eq!(told.len(), 1);
+    assert!(
+        told[0].contains("What the check found:\n\ntwo bugs"),
+        "{told:?}"
+    );
+    let (_, made) = make(json!({"command":"exit 3"})).await;
+    let own = run(&made).await;
+    assert_eq!(own["lastOutcome"], "failed");
+    assert!(own["lastOutput"].as_str().unwrap().contains("Exit code: 3"));
+
+    // What cannot be read is told before anything is kept.
+    let (status, error) = make(json!({"pullRequest":["opened"]})).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    assert!(
+        error["message"].as_str().unwrap().contains("signed in"),
+        "{error}"
+    );
+    let (status, _) = make(json!({"pullRequest":[]})).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+
+    // Only what happens from then on counts, and once.
+    let (past, later) = ("2020-01-01T00:00:00Z", "2999-01-01T00:00:00Z");
+    let pull = |number: u32, made: &str, commit: &str, failed: Option<&str>| {
+        let ended = failed.map_or("SUCCESS", |_| "FAILURE");
+        json!({"number":number,"url":format!("https://github.com/me/it/pull/{number}"),"createdAt":made,"headRefOid":commit,
+            "statusCheckRollup":[{"name":"test\nnow","status":"COMPLETED","conclusion":ended,"startedAt":past,"completedAt":failed.unwrap_or(past)}]})
+    };
+    let old = pull(1, past, "a", Some(past));
+    publish(json!([old]));
+    let (status, made) = make(json!({"pullRequest":["opened","failed"]})).await;
+    assert_eq!(status, StatusCode::OK, "{made}");
+    assert_eq!(run(&made).await["lastOutcome"], "skipped");
+    publish(json!([pull(2, later, "b", None), old]));
+    assert_eq!(run(&made).await["lastOutcome"], "fired");
+    let told = sent().await;
+    assert!(
+        told[1].ends_with("- Pull request #2 was opened: https://github.com/me/it/pull/2"),
+        "{told:?}"
+    );
+    assert_eq!(run(&made).await["lastOutcome"], "skipped");
+    publish(json!([pull(2, later, "c", Some(later)), old]));
+    assert_eq!(run(&made).await["lastOutcome"], "fired");
+    let told = sent().await;
+    assert!(
+        told[2].ends_with(
+            "- Checks failed on pull request #2 (test now): https://github.com/me/it/pull/2"
+        ),
+        "{told:?}"
+    );
+    assert_eq!(run(&made).await["lastOutcome"], "skipped");
+    // The same check of another commit is news.
+    publish(json!([pull(2, later, "d", Some(later)), old]));
+    assert_eq!(run(&made).await["lastOutcome"], "fired");
+    assert_eq!(sent().await.len(), 4);
+    std::fs::remove_file(programs.join("gh.json")).unwrap();
+    assert_eq!(run(&made).await["lastOutcome"], "failed");
+}
+
+#[tokio::test]
 async fn the_pull_request_of_a_branch_is_followed_and_dealt_with() {
     let set = scripted_project().await;
     let (project, programs) = (&set.project, set.home.join(".local/bin"));

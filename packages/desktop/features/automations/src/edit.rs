@@ -176,7 +176,7 @@ impl Form {
 
     fn action_with(&self, body: String) -> AutomationAction {
         match &self.action {
-            AutomationAction::Prompt { to, .. } => AutomationAction::Prompt { prompt: body, to: to.clone() },
+            AutomationAction::Prompt { to, when, .. } => AutomationAction::Prompt { prompt: body, to: to.clone(), when: when.clone() },
             AutomationAction::Code { args, .. } => AutomationAction::Code { code: body, args: args.clone() },
             AutomationAction::Shell { .. } => AutomationAction::Shell { command: body },
         }

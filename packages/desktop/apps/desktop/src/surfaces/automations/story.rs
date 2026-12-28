@@ -59,7 +59,7 @@ fn sample_rows(now_ms: i64) -> Vec<AutomationInfo> {
         ),
         sample_automation(
             "aut_brief", "Morning release brief", lumen, AutomationTrigger::Cron { cron: "0 9 * * 1-5".into(), tz: None },
-            AutomationAction::Prompt { prompt: "Summarize release activity since yesterday.".into(), to: AutomationTarget::Session("ses_fx0003aaaaaaaaaaaaaaaaaa".into()) },
+            AutomationAction::Prompt { prompt: "Summarize release activity since yesterday.".into(), to: AutomationTarget::Session("ses_fx0003aaaaaaaaaaaaaaaaaa".into()), when: None },
             AutomationStatus::Active, Some(now_ms + 86_400_000), (1, Some(now_ms - 86_400_000), Some(AutomationOutcome::Fired), None), (now_ms - 172_800_000, now_ms - 120_000),
         ),
         sample_automation(
@@ -69,7 +69,7 @@ fn sample_rows(now_ms: i64) -> Vec<AutomationInfo> {
         ),
         sample_automation(
             "aut_triage", "Issue triage sweep", lumen, AutomationTrigger::Cron { cron: "30 */6 * * *".into(), tz: None },
-            AutomationAction::Prompt { prompt: "Label and route new issues.".into(), to: AutomationTarget::Session("ses_fx0009aaaaaaaaaaaaaaaaaa".into()) },
+            AutomationAction::Prompt { prompt: "Label and route new issues.".into(), to: AutomationTarget::Session("ses_fx0009aaaaaaaaaaaaaaaaaa".into()), when: None },
             AutomationStatus::Active, Some(now_ms + 2 * 3_600_000), (8, Some(now_ms - 4 * 3_600_000), Some(AutomationOutcome::Fired), None), (now_ms - 172_800_000, now_ms - 150_000),
         ),
         sample_automation(
@@ -79,7 +79,7 @@ fn sample_rows(now_ms: i64) -> Vec<AutomationInfo> {
         ),
         sample_automation(
             "aut_docs", "Documentation review", lumen, AutomationTrigger::Every { every: "1 day".into(), tz: None },
-            AutomationAction::Prompt { prompt: "Review the documentation changes.".into(), to: AutomationTarget::Subagent { agent: "reviewer".into(), model: None } },
+            AutomationAction::Prompt { prompt: "Review the documentation changes.".into(), to: AutomationTarget::Subagent { agent: "reviewer".into(), model: None }, when: None },
             AutomationStatus::Paused, None, (0, None, None, None), (now_ms - 345_600_000, now_ms - 240_000),
         ),
         sample_automation(

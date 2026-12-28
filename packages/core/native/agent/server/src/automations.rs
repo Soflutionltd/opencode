@@ -63,6 +63,26 @@ pub enum Target {
     },
 }
 
+#[derive(Serialize, Deserialize, Clone, Copy, PartialEq)]
+#[serde(rename_all = "lowercase")]
+pub enum Happening {
+    Opened,
+    Failed,
+}
+
+/// What is looked at, without a model, before a prompt is sent.
+#[derive(Serialize, Deserialize, Clone, PartialEq)]
+#[serde(untagged, deny_unknown_fields)]
+pub enum Condition {
+    /// Exit code 0 sends it, 1 waits for the next time, anything else is a failure.
+    Command { command: String },
+    /// What happened to the pull requests of the project since the last time.
+    Pulls {
+        #[serde(rename = "pullRequest")]
+        pulls: Vec<Happening>,
+    },
+}
+
 #[derive(Serialize, Deserialize, Clone, PartialEq)]
 #[serde(tag = "type", rename_all = "lowercase")]
 pub enum Action {
@@ -71,6 +91,8 @@ pub enum Action {
         /// Left out by whoever means the conversation that creates the automation.
         #[serde(skip_serializing_if = "Option::is_none")]
         to: Option<Target>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        when: Option<Condition>,
     },
     Shell {
         command: String,
@@ -149,6 +171,20 @@ impl Note {
             output: Some(output.into()),
             ..Self::default()
         }
+    }
+}
+
+impl Action {
+    pub fn condition(&self) -> Option<&Condition> {
+        match self {
+            Self::Prompt { when, .. } => when.as_ref(),
+            _ => None,
+        }
+    }
+
+    /// Whether it takes a while before anything can be sent.
+    pub fn slow(&self) -> bool {
+        matches!(self, Self::Code { .. }) || self.condition().is_some()
     }
 }
 

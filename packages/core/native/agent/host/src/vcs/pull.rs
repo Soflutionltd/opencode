@@ -65,7 +65,8 @@ fn checks(all: &Value) -> Vec<Value> {
         let started = word("startedAt").unwrap_or_default();
         let known = last.get(&name).is_none_or(|(at, _)| *at <= started);
         if known {
-            let shown = json!({"name":name,"state":outcome(check),"url":url});
+            let ended = word("completedAt").unwrap_or(started);
+            let shown = json!({"name":name,"state":outcome(check),"url":url,"ended":ended});
             last.insert(name, (started, shown));
         }
     }
@@ -160,6 +161,25 @@ async fn read(git: &Git) -> Option<Value> {
         "base":found["baseRefName"],"review":review,"conflict":found["mergeable"] == "CONFLICTING",
         "checks":checks(&found["statusCheckRollup"]),"remarks":remarks,
     }))
+}
+
+/// The newest open pull requests of the project of a folder. `None` when GitHub cannot be read.
+pub async fn open(host: &Shared) -> Option<Vec<Value>> {
+    let git = repository(host)?;
+    let asked = [
+        "pr",
+        "list",
+        "--limit",
+        "30",
+        "--json",
+        "number,url,createdAt,headRefOid,statusCheckRollup",
+    ];
+    let found = serde_json::from_slice::<Vec<Value>>(&ask(&git, &asked).await?).ok()?;
+    let shown = found.into_iter().map(|mut own| {
+        own["checks"] = json!(checks(&own["statusCheckRollup"]));
+        own
+    });
+    Some(shown.collect())
 }
 
 pub async fn state(State(host): State<Shared>, Query(scope): Query<Scope>) -> Reply {

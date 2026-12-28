@@ -29,7 +29,8 @@ pub enum AutomationTarget {
 /// Action executed when an automation fires (`Automation.Action`).
 #[derive(Clone, Debug, PartialEq)]
 pub enum AutomationAction {
-    Prompt { prompt: String, to: AutomationTarget },
+    /// `when` is what the service looks at first: a command, or what happened to pull requests.
+    Prompt { prompt: String, to: AutomationTarget, when: Option<Value> },
     Code { code: String, args: Option<Value> },
     Shell { command: String },
 }
@@ -191,7 +192,7 @@ fn trigger_json(trigger: &AutomationTrigger) -> Value {
 fn action_json(action: &AutomationAction) -> Value {
     let mut out = Map::new();
     match action {
-        AutomationAction::Prompt { prompt, to } => {
+        AutomationAction::Prompt { prompt, to, when } => {
             out.insert("type".into(), Value::String("prompt".into()));
             out.insert("prompt".into(), Value::String(prompt.clone()));
             let mut target = Map::new();
@@ -207,6 +208,9 @@ fn action_json(action: &AutomationAction) -> Value {
                 }
             }
             out.insert("to".into(), Value::Object(target));
+            if let Some(when) = when {
+                out.insert("when".into(), when.clone());
+            }
         }
         AutomationAction::Code { code, args } => {
             out.insert("type".into(), Value::String("code".into()));
@@ -295,7 +299,8 @@ fn parse_action(v: &Value) -> Option<AutomationAction> {
                     model: to_obj.get("model").and_then(Value::as_str).map(str::to_owned),
                 }
             };
-            Some(AutomationAction::Prompt { prompt, to })
+            let when = v.get("when").filter(|when| !when.is_null()).cloned();
+            Some(AutomationAction::Prompt { prompt, to, when })
         }
         "code" => Some(AutomationAction::Code {
             code: v.get("code")?.as_str()?.to_owned(),
@@ -384,8 +389,8 @@ strict_map!('de, WireTarget, WireTarget(None), |map| {
 struct WireAction(Option<AutomationAction>);
 
 strict_map!('de, WireAction, WireAction(None), |map| {
-    let (mut ty, mut prompt, mut to, mut code, mut args, mut command) =
-        (None, None, None, None, None, None);
+    let (mut ty, mut prompt, mut to, mut code, mut args, mut command, mut when) =
+        (None, None, None, None, None, None, None);
     while let Some(k) = map.next_key::<KeyStr<'de>>()? {
         match &*k {
             "type" => ty = map.next_value::<StrictLenientStr<'de>>()?.0,
@@ -393,6 +398,7 @@ strict_map!('de, WireAction, WireAction(None), |map| {
             "to" => to = map.next_value::<WireTarget>()?.0,
             "code" => code = map.next_value::<StrictLenientString>()?.0,
             "args" => args = map.next_value::<Option<Value>>()?,
+            "when" => when = map.next_value::<Option<Value>>()?,
             "command" => command = map.next_value::<StrictLenientString>()?.0,
             _ => {
                 map.next_value::<StrictIgnored>()?;
@@ -402,7 +408,7 @@ strict_map!('de, WireAction, WireAction(None), |map| {
     let action = match ty.as_deref() {
         Some("prompt") => prompt
             .zip(to)
-            .map(|(prompt, to)| AutomationAction::Prompt { prompt, to }),
+            .map(|(prompt, to)| AutomationAction::Prompt { prompt, to, when }),
         Some("code") => code.map(|code| AutomationAction::Code { code, args }),
         Some("shell") => command.map(|command| AutomationAction::Shell { command }),
         _ => None,

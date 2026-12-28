@@ -5,7 +5,8 @@ use std::cell::OnceCell;
 use std::collections::HashMap;
 use std::rc::Rc;
 
-use opencode_kit::model::{AutomationAction, AutomationInfo, AutomationTarget, AutomationTrigger};
+use opencode_i18n::t;
+use opencode_kit::model::{AutomationAction, AutomationInfo, AutomationOutcome, AutomationTarget, AutomationTrigger};
 use opencode_kit::servers::ServerKey;
 use serde_json::{Map, Value};
 
@@ -55,7 +56,13 @@ impl Entry {
             .map(str::trim_end)
             .filter(|o| !o.is_empty())?;
         Some(Rc::clone(
-            self.last_output_body.get_or_init(|| Rc::from(trimmed)),
+            self.last_output_body.get_or_init(|| match self.row.last_outcome {
+                // The words of the service for a condition that was not met.
+                Some(AutomationOutcome::Skipped) if trimmed == "Nothing to do" => {
+                    Rc::from(t!("rune.automations.nothing"))
+                }
+                _ => Rc::from(trimmed),
+            }),
         ))
     }
 

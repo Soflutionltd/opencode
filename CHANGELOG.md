@@ -2,6 +2,10 @@
 
 Release notes for OpenCode V2, newest first.
 
+## Soflution Desktop 0.0.153 (2026-12-28)
+
+- Scheduled tasks can look before they ask a model: the prompt is sent only when a command you approve finds something to do, or when a pull request of the project was opened or had a check fail. Nothing is spent the rest of the time. Ask an agent to set one up; its details say when it runs. Pull requests are read with your own GitHub command, and nothing is written there.
+
 ## Soflution Desktop 0.0.152 (2026-12-28)
 
 - The suggested next message is now also prepared when you come back to a conversation that finished while you were in another one or in another app. Nothing is asked for the conversations you do not open again.

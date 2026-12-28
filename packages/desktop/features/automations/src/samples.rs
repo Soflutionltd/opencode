@@ -67,7 +67,7 @@ fn cron(expr: &str) -> AutomationTrigger {
 }
 
 fn prompt(text: &str, session: &str) -> AutomationAction {
-    AutomationAction::Prompt { prompt: text.into(), to: AutomationTarget::Session(session.into()) }
+    AutomationAction::Prompt { prompt: text.into(), to: AutomationTarget::Session(session.into()), when: None }
 }
 
 pub fn long_rows(now_ms: i64) -> Vec<AutomationInfo> {
@@ -95,6 +95,7 @@ pub fn long_rows(now_ms: i64) -> Vec<AutomationInfo> {
                 AutomationAction::Prompt {
                     prompt: "List the dependencies that are behind their latest release and note any with a security advisory.".into(),
                     to: AutomationTarget::Subagent { agent: "reviewer".into(), model: None },
+                    when: None,
                 },
                 now_ms,
                 14,

@@ -1,5 +1,7 @@
 //! Work that starts by itself, at a time, at an interval or on a cron: a prompt or a command. Behaves
 //! as `packages/core/src/automation.ts`.
+mod condition;
+
 use super::{
     Failure, Reply, Shared,
     access::{Wanted, access},
@@ -349,7 +351,7 @@ async fn resolve(
     caller: Caller<'_>,
 ) -> Result<Action, Stop> {
     match action {
-        Action::Prompt { prompt, to } => {
+        Action::Prompt { prompt, to, when } => {
             if prompt.is_empty() {
                 return Err(wrong("The prompt is empty"));
             }
@@ -378,8 +380,12 @@ async fn resolve(
                     subagent(owner, name, model.as_ref()).await?;
                 }
             }
+            if let Some(when) = when.as_ref().filter(|_| !approved) {
+                let about = json!({"automation":name,"trigger":trigger,"unattended":true});
+                condition::check(host, owner, when, caller, about).await?;
+            }
             let to = Some(to);
-            Ok(Action::Prompt { prompt, to })
+            Ok(Action::Prompt { prompt, to, when })
         }
         Action::Shell { command } => {
             let owner = owner.ok_or_else(|| wrong("A shell action needs a session"))?;
@@ -443,6 +449,9 @@ impl Edit {
         own.name = self.name.clone();
         own.trigger = self.trigger.clone();
         own.tz = self.tz.clone();
+        if own.action.condition() != self.action.condition() {
+            own.state = condition::start(&self.action, self.at);
+        }
         own.action = self.action.clone();
         own.expires = self.expires;
         own.timeout = self.timeout.clone();
@@ -601,7 +610,7 @@ async fn create(main: &Shared, input: Creation, caller: Caller<'_>) -> Result<Au
         retry: None,
         expires: None,
         timeout: None,
-        state: Value::Null,
+        state: condition::start(&edit.action, edit.at),
         runs: 0,
         ran: None,
         message: None,
@@ -746,13 +755,20 @@ fn label(name: &str) -> String {
 }
 
 /// Does what an automation is for. One that cannot be done any more is `Invalid`.
-async fn fire(main: &Shared, own: &Automation, run: Run, started: i64) -> Result<(), Stop> {
+async fn fire(
+    main: &Shared,
+    own: &Automation,
+    run: Run,
+    started: i64,
+    found: Option<condition::Found>,
+) -> Result<(), Stop> {
     let late = run.due.is_some_and(|due| started - due >= LATE);
     let outcome = if late { "late" } else { "fired" };
     let (prompt, to) = match &own.action {
         Action::Prompt {
             prompt,
             to: Some(to),
+            ..
         } => (prompt, to),
         Action::Prompt { .. } => return Err(wrong("The prompt has no target")),
         Action::Shell { command } => return launch(main, own, command, run, started).await,
@@ -778,13 +794,18 @@ async fn fire(main: &Shared, own: &Automation, run: Run, started: i64) -> Result
         return settled.await.map(|_| ());
     }
     let mid = format!("msg_{}_{}", own.id, own.runs + 1);
+    let (prompt, state) = match found {
+        Some(found) => (found.told(prompt), found.state),
+        None => (prompt.clone(), None),
+    };
     let note = Note {
         outcome,
         output: Some(sent(to, &place.sid)),
         message: Some(mid.clone()),
+        state,
         ..Note::default()
     };
-    let payload = message(own, &run, started, prompt);
+    let payload = message(own, &run, started, &prompt);
     interactive::deliver(&place.host, place.sid, mid, payload, true).await?;
     let settle = move |own: Automation| own.settle(&run, now(), Some(started), note);
     change(main, &own.id, settle).await.map(|_| ())
@@ -940,7 +961,7 @@ async fn compute(main: &Shared, own: &Automation, run: Run, started: i64) -> Res
     change(main, &own.id, settle).await.map(|_| ())
 }
 
-/// Runs a program beside the others. `None` when it already runs.
+/// Runs a program, or looks at a condition, beside the others. `None` when it already runs.
 fn begin(main: &Shared, own: Automation, run: Run, started: i64) -> Option<JoinHandle<()>> {
     let mut programs = locked(&main.timers.programs);
     if programs.contains_key(&own.id) {
@@ -949,7 +970,11 @@ fn begin(main: &Shared, own: Automation, run: Run, started: i64) -> Option<JoinH
     let (id, main) = (own.id.clone(), main.clone());
     let task = tokio::spawn(async move {
         let scheduled = run.due.is_some();
-        let done = compute(&main, &own, run, started).await;
+        let done = if own.action.condition().is_some() {
+            condition::follow(&main, &own, run, started).await
+        } else {
+            compute(&main, &own, run, started).await
+        };
         if let Err(stop) = done
             && let Err(stop) = unfinished(&main, &own, stop, started, scheduled).await
         {
@@ -1080,11 +1105,11 @@ async fn scheduled(main: &Shared, key: &str, from: i64) -> Result<(), Stop> {
         change(main, key, wait).await?;
         return Ok(());
     }
-    if matches!(own.action, Action::Code { .. }) {
+    if own.action.slow() {
         begin(main, own, run, started);
         return Ok(());
     }
-    match fire(main, &own, run, started).await {
+    match fire(main, &own, run, started, None).await {
         Ok(()) => Ok(()),
         Err(stop) => unfinished(main, &own, stop, started, true).await,
     }
@@ -1099,7 +1124,7 @@ async fn manual(main: &Shared, key: &str) -> Result<Automation, Stop> {
     let run = own.claim(None);
     let run = run.ok_or_else(|| wrong("An event automation runs only when its event arrives"))?;
     let started = now();
-    if matches!(own.action, Action::Code { .. }) {
+    if own.action.slow() {
         let program = begin(main, own, run, started);
         drop(turn);
         let program = program.ok_or_else(|| wrong("The automation is already running"))?;
@@ -1107,7 +1132,7 @@ async fn manual(main: &Shared, key: &str) -> Result<Automation, Stop> {
         let _ = program.await;
         return find(main, key).await;
     }
-    if let Err(stop) = fire(main, &own, run, started).await {
+    if let Err(stop) = fire(main, &own, run, started, None).await {
         unfinished(main, &own, stop, started, false).await?;
     }
     find(main, key).await
@@ -1282,6 +1307,8 @@ pub async fn remove(
 
 const CODE: &str = r#"Code Mode JavaScript run at each time without a model, 32 KB of output at most. Call tools statically as tools.<ns>.<tool>(...) or tools["ns-name"].tool(...); each is approved once here, to run unattended. A shell command still running at its timeout is stopped and the call throws. Receives input = { state, now, runs, args } (also globals): state starts null, now is epoch ms, runs counts earlier runs. Return nothing, or { state?, done?, send? }. state is JSON kept for the next run; done: true stops for good; send: { prompt } prompts this session, and send: { prompt, to: { subagent, model? } } starts a child that does not report back. Omit send to stay quiet. A rejected send keeps neither state nor done. Example: if (runs < 2) return; return { done: true, send: { prompt: "Three checks elapsed. Review the build." } }"#;
 
+const WHEN: &str = "Looked at without a model at each time: the prompt is sent only when there is something to do, so nothing is spent otherwise. Use it whenever the need can be checked first. pullRequest reads GitHub with the user's gh and tells which pull requests of this project were opened, or had a check fail, since the last time.";
+
 /// The tools that let the model manage the automations of its project.
 pub fn definitions() -> Vec<Value> {
     let text = |about: &str| json!({"type":"string","description":about});
@@ -1297,7 +1324,10 @@ pub fn definitions() -> Vec<Value> {
         shape(json!(["type", "cron"]), json!({"type":kind("cron"),"cron":text("Such as \"0 9 * * 1-5\""),"tz":tz}))]});
     let action = json!({"description":"What it does.","anyOf":[
         shape(json!(["type", "prompt"]), json!({"type":kind("prompt"),"prompt":text("The message the target receives, with enough context to act on it without this conversation"),
-            "to":shape(json!([]), json!({"session":text("An existing session, by default this one"),"subagent":text("An agent that starts in a new child session at each run"),"model":text("For the subagent: providerID/modelID")}))})),
+            "to":shape(json!([]), json!({"session":text("An existing session, by default this one"),"subagent":text("An agent that starts in a new child session at each run"),"model":text("For the subagent: providerID/modelID")})),
+            "when":{"description":WHEN,"anyOf":[
+                shape(json!(["command"]), json!({"command":text("Exit code 0 sends the prompt with its output, 1 means nothing to do, anything else is a failure")})),
+                shape(json!(["pullRequest"]), json!({"pullRequest":{"type":"array","items":{"type":"string","enum":["opened","failed"]}}}))]}})),
         shape(json!(["type", "shell"]), json!({"type":kind("shell"),"command":text("Runs without a model, once approved here")})),
         shape(json!(["type", "code"]), json!({"type":kind("code"),"code":text(CODE),"args":{"description":"JSON passed to every run as input.args"}}))]});
     let expires = "When it stops for good: a time, or \"in 8 hours\"";
@@ -1503,7 +1533,7 @@ fn summary(own: &Automation) -> String {
         Trigger::Event { server, event, .. } => format!("on {server} {event}"),
     };
     let action = match &own.action {
-        Action::Prompt { prompt, to } => {
+        Action::Prompt { prompt, to, when } => {
             let to = match to {
                 None => String::new(),
                 Some(Target::Session { session }) => session.clone(),
@@ -1512,7 +1542,11 @@ fn summary(own: &Automation) -> String {
                     format!("subagent {subagent}{}", model.unwrap_or_default())
                 }
             };
-            format!("prompt {to}: {}", clip(prompt))
+            let when = when
+                .as_ref()
+                .map(|when| format!("{}, ", condition::shown(when)));
+            let when = when.unwrap_or_default();
+            format!("{when}prompt {to}: {}", clip(prompt))
         }
         Action::Shell { command } => format!("shell: {}", clip(command)),
         Action::Code { code, .. } => {

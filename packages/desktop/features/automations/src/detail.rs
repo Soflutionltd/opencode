@@ -401,6 +401,9 @@ fn details(s: &dyn AutomationsHost, ops: &dyn DetailOps, p: &Pal, entry: &Entry)
             .child(instant_with_zone(p, format_date(at), at, &info.tz, META));
         rows = rows.child(field(p, t!("automations.nextRunLabel"), next_val));
     }
+    if let Some(when) = condition(&info.action) {
+        rows = rows.child(field(p, t!("rune.automations.when"), text(when).font(META).color(p.text).wrap()));
+    }
     let shown = s.tilde(&entry.server, &info.directory);
     rows = rows.child(field(
         p,
@@ -423,6 +426,21 @@ fn details(s: &dyn AutomationsHost, ops: &dyn DetailOps, p: &Pal, entry: &Entry)
         rows = rows.child(field(p, t!("automations.expires"), instant_with_zone(p, format_date(at), at, &info.tz, META)));
     }
     rows
+}
+
+/// What is looked at before the prompt is sent, in words.
+fn condition(action: &AutomationAction) -> Option<String> {
+    let AutomationAction::Prompt { when: Some(when), .. } = action else { return None };
+    if let Some(command) = when.get("command").and_then(Value::as_str) {
+        return Some(t!("rune.automations.when.command", command = command));
+    }
+    let pulls = when.get("pullRequest")?.as_array()?;
+    let has = |name: &str| pulls.iter().any(|own| own == name);
+    Some(match (has("opened"), has("failed")) {
+        (true, true) => t!("rune.automations.when.both").to_owned(),
+        (true, false) => t!("rune.automations.when.opened").to_owned(),
+        _ => t!("rune.automations.when.failed").to_owned(),
+    })
 }
 
 fn status_pill(dot_color: rune::Color, show_dot: bool, label: El) -> El {
