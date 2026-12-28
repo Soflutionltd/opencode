@@ -2,6 +2,10 @@
 
 Release notes for OpenCode V2, newest first.
 
+## Soflution Desktop 0.0.144 (2026-12-28)
+
+- The service can ask several models the same question, read-only, and go on with the answer you keep. The screen for it comes next.
+
 ## Soflution Desktop 0.0.143 (2026-12-28)
 
 - A steered message is answered at once, while the commands under way go on in the background. Waiting messages fold into one line. Questions are answered with A, B, C. The conversation says when it is being compacted.

@@ -34,7 +34,7 @@ pub async fn fork(
     let feed = host.feed.clone();
     let made = host.persist(move |db| {
         require_session(db, &sid)?;
-        match db.fork_native(&sid, input.before.as_deref()).map_err(|_| unavailable())? {
+        match db.fork_native(&sid, input.before.as_deref(), None).map_err(|_| unavailable())? {
             Fork::Made { row, recorded, body } => {
                 if let Some(child) = row["id"].as_str() {
                     feed.committed(child, recorded, body);

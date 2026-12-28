@@ -86,6 +86,8 @@ pub struct StateMap {
     naming: BTreeMap<String, AbortHandle>,
     /// Goals that wait for work in the background.
     waiting: BTreeMap<String, AbortHandle>,
+    /// Answers the user already has, for the next run of a session.
+    answers: BTreeMap<String, String>,
 }
 
 impl StateMap {
@@ -99,6 +101,14 @@ impl StateMap {
 
     pub fn working(&self) -> Vec<String> {
         self.running.keys().cloned().collect()
+    }
+
+    /// Gives the next run of a session its answer, in place of its model.
+    pub fn answer(&mut self, sid: &str, text: Option<String>) {
+        match text {
+            Some(text) => self.answers.insert(sid.to_owned(), text),
+            None => self.answers.remove(sid),
+        };
     }
 
     /// Watches over a goal, instead of what did so before.
@@ -1248,6 +1258,7 @@ async fn run(
     let mut known = None;
     let mut number = from.unwrap_or_default();
     let mut too_long = None;
+    let mut given = host.live()?.lock().await.answers.remove(sid);
     // Since the last whole reply.
     let mut again = Reconnect::default();
     let mut beside = Beside::default();
@@ -1323,7 +1334,9 @@ async fn run(
                     }
                 })
             };
-            let turn = {
+            let turn = if let Some(text) = given.take() {
+                Ok(Turn::said(text, vec![], Usage::default()))
+            } else {
                 let slot = host.models.slots.acquire().await;
                 let _slot = slot.map_err(|_| unavailable())?;
                 let emit = |piece| live.hear(piece);

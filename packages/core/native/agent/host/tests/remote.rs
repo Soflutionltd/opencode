@@ -1754,7 +1754,8 @@ async fn configuration_files_set_agents_rules_servers_and_instructions() {
             "title",
             "plan",
             "coordinator",
-            "arccode-review"
+            "arccode-review",
+            "arccode-compare"
         ]
     );
     assert_eq!(agents[0]["steps"], 2);
@@ -6269,4 +6270,118 @@ async fn what_waits_stays_when_a_reply_fails_or_the_service_restarts() {
         said.collect::<Vec<_>>(),
         ["start", "msg_b", "msg_a", "msg_c"]
     );
+}
+
+#[tokio::test]
+async fn several_models_answer_and_the_chosen_answer_goes_on() {
+    let mut set = scripted_project().await;
+    let mut models = set.config["localModels"].clone();
+    for name in ["claude-two", "claude-three"] {
+        let mut own = models[0].clone();
+        own["id"] = json!(name);
+        models.as_array_mut().unwrap().push(own);
+    }
+    set.config["localModels"] = models;
+    let server = Server::open(&set.home, &set.config);
+    let route = "experimental/session/ses_main/compare";
+    let state = async || server.send("GET", route, json!({})).await.1["data"].clone();
+    server.prompt("ses_main", "remember the blue key").await;
+    server.settle("ses_main").await;
+    assert!(state().await.is_null());
+    for models in [
+        json!(["anthropic/claude-two"]),
+        json!(["anthropic/claude-two", "anthropic/claude-two"]),
+        json!(["anthropic/claude-two", "anthropic/nobody"]),
+    ] {
+        let wish = json!({"text":"Which key?","models":models});
+        let (status, _) = server.send("POST", route, wish).await;
+        assert_eq!(status, StatusCode::CONFLICT);
+    }
+    assert!(state().await.is_null());
+
+    set.log.lock().unwrap().clear();
+    set.run(vec![
+        ("write", json!({"path":"made.txt","content":"x"})),
+        ("say", json!("The blue one")),
+        ("say", json!("The blue one")),
+    ]);
+    let wish =
+        json!({"text":"Which key?","models":["anthropic/claude-two","anthropic/claude-three"]});
+    let (status, started) = server.send("POST", route, wish).await;
+    assert_eq!(status, StatusCode::OK, "{started}");
+    let rivals = started["data"]["rivals"].as_array().unwrap().clone();
+    assert_eq!(rivals.len(), 2);
+    for rival in &rivals {
+        server.settle(rival["session"].as_str().unwrap()).await;
+    }
+    let found = state().await;
+    assert_eq!(found["running"], false, "{found}");
+    for rival in found["rivals"].as_array().unwrap() {
+        assert_eq!(rival["text"], "The blue one", "{found}");
+        assert_eq!(rival["outcome"], "succeeded");
+    }
+    // Each knows the conversation, has nothing to change files with, and tells it nothing.
+    let asked = set.log.lock().unwrap().clone();
+    let mut names = asked
+        .iter()
+        .map(|body| body["model"].as_str().unwrap())
+        .collect::<Vec<_>>();
+    names.sort_unstable();
+    names.dedup();
+    assert_eq!(names, ["claude-three", "claude-two"]);
+    for body in &asked {
+        assert!(body["messages"].to_string().contains("the blue key"));
+        let tools = body["tools"].as_array().unwrap().iter();
+        let mut tools = tools.map(|own| own["name"].as_str().unwrap());
+        assert!(!tools.any(|own| matches!(own, "write" | "edit" | "shell" | "question")));
+    }
+    assert!(!set.project.join("made.txt").exists());
+    let before = server.settle("ses_main").await;
+    assert!(!before.to_string().contains("Which key?"), "{before}");
+
+    // The answer is that of the conversation, without asking the model again.
+    let calls = asked.len();
+    let kept = &rivals[0];
+    let (status, item) = server
+        .send(
+            "POST",
+            &format!("{route}/keep"),
+            json!({"session":kept["session"]}),
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK, "{item}");
+    let messages = server.settle("ses_main").await;
+    let asked = set.log.lock().unwrap().len();
+    assert_eq!(asked, calls);
+    let list = messages.as_array().unwrap();
+    let place = list.iter().position(|own| own["text"] == "Which key?");
+    let reply = list[place.unwrap()..].iter();
+    let mut reply = reply.filter(|own| own["type"] == "assistant");
+    let reply = reply.next().unwrap();
+    assert_eq!(reply["content"][0]["text"], "The blue one", "{messages}");
+    assert_eq!(reply["model"]["id"], kept["model"]["id"]);
+    assert!(state().await.is_null());
+    // The model reads it as its own words afterwards.
+    server.prompt("ses_main", "and then").await;
+    server.settle("ses_main").await;
+    let last = set.log.lock().unwrap().last().unwrap().clone();
+    assert_eq!(last["model"], kept["model"]["id"]);
+    assert!(last["messages"].to_string().contains("The blue one"));
+
+    // A conversation that starts, and one that is cleared.
+    server.post("session", json!({"id":"ses_new"})).await;
+    let route = "experimental/session/ses_new/compare";
+    set.run(vec![("hang", json!({})), ("hang", json!({}))]);
+    let wish = json!({"text":"Hi","models":["anthropic/claude-two","anthropic/claude-three"]});
+    let (status, started) = server.send("POST", route, wish).await;
+    assert_eq!(status, StatusCode::OK, "{started}");
+    let child = started["data"]["rivals"][0]["session"].clone();
+    let early = json!({"session":child});
+    let (status, _) = server.send("POST", &format!("{route}/keep"), early).await;
+    assert_eq!(status, StatusCode::CONFLICT);
+    let (status, _) = server.send("DELETE", route, json!({})).await;
+    assert_eq!(status, StatusCode::NO_CONTENT);
+    let messages = server.settle(child.as_str().unwrap()).await;
+    assert_eq!(messages[0]["text"], "Hi");
+    assert_eq!(server.reports_waiting("ses_new").await, 0);
 }

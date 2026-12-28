@@ -21,6 +21,7 @@ mod cloud;
 mod codemode;
 mod commands;
 mod compaction;
+mod compare;
 mod config;
 mod connect;
 mod copilot;
@@ -629,6 +630,17 @@ fn router(host: Shared) -> Router {
             .route(
                 "/api/experimental/session/{session}/tasks",
                 get(tasks::state).delete(tasks::clear),
+            )
+            .route(
+                "/api/experimental/session/{session}/compare",
+                get(compare::state)
+                    .post(compare::start)
+                    .delete(compare::clear)
+                    .layer(DefaultBodyLimit::max(attach::BODY)),
+            )
+            .route(
+                "/api/experimental/session/{session}/compare/keep",
+                post(compare::choose),
             )
             .route(
                 "/api/experimental/session/{session}/review",

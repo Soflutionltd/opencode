@@ -289,6 +289,14 @@ impl Agents {
                 ..Agent::new(super::remarks::AGENT)
             },
         ];
+        list.push(Agent {
+            name: "Comparison".into(),
+            only: Some(&["read", "grep", "glob", "webfetch", "websearch"]),
+            told: Some([super::compare::PROMPT.trim_end().into(), String::new()]),
+            mode: Mode::Subagent,
+            hidden: true,
+            ..Agent::new(super::compare::AGENT)
+        });
         for (id, entry) in entries {
             if INTERNAL.contains(&id.as_str()) {
                 continue;
@@ -619,6 +627,10 @@ pub async fn report(
     }
     if sid.starts_with(super::remarks::CHILD) {
         super::remarks::ended(host, sid).await?;
+        return Ok(None);
+    }
+    if sid.starts_with(super::compare::CHILD) {
+        super::compare::ended(host, sid).await?;
         return Ok(None);
     }
     let owner = sid.to_owned();

@@ -1,12 +1,20 @@
 //! What a client does to a conversation besides writing to it: change what waits, copy it, and
 //! record the commands the user runs in it.
 use super::{
-    Store, attached, claude,
+    Store, attached, claude, compare,
     conversation::{Recorded, event, event_as, id, message, now},
     goals, instructions, plans, remarks, tasks,
 };
 use rusqlite::{Connection, OptionalExtension, Result, params};
 use serde_json::{Value, json};
+
+/// A copy that works for the conversation it comes from.
+pub struct Branch {
+    pub key: String,
+    pub title: String,
+    pub agent: String,
+    pub model: Value,
+}
 
 pub enum Fork {
     Made {
@@ -113,6 +121,7 @@ impl Store {
             tx.execute("DELETE FROM session_v2 WHERE id=?", [&kin.id])?;
             tx.execute("DELETE FROM event_sequence WHERE aggregate_id=?", [&kin.id])?;
             claude::forget(&tx, &kin.id)?;
+            compare::forget(&tx, &kin.id)?;
             goals::forget(&tx, &kin.id)?;
             plans::forget(&tx, &kin.id)?;
             remarks::forget(&tx, &kin.id)?;
@@ -168,7 +177,12 @@ impl Store {
     }
 
     /// Copies a conversation up to a message, or whole. Work under way stays with the original.
-    pub fn fork_native(&mut self, sid: &str, before: Option<&str>) -> Result<Fork> {
+    pub fn fork_native(
+        &mut self,
+        sid: &str,
+        before: Option<&str>,
+        branch: Option<&Branch>,
+    ) -> Result<Fork> {
         let tx = self.0.transaction()?;
         let boundary = tx
             .prepare_cached("SELECT id,seq FROM session_message WHERE session_id=?1 AND (?2 IS NULL OR id=?2) ORDER BY seq DESC LIMIT 1")?
@@ -193,11 +207,12 @@ impl Store {
             |row| row.get::<_, String>(0),
         )?;
         // Without a name, it gets its own with its next prompt.
-        let title = match title.as_str() {
-            "" => title,
-            title => copied_title(title),
+        let title = match (branch, title.as_str()) {
+            (Some(branch), _) => branch.title.clone(),
+            (None, "") => title,
+            (None, title) => copied_title(title),
         };
-        let child = id("ses")?;
+        let child = branch.map_or_else(|| id("ses"), |branch| Ok(branch.key.clone()))?;
         let kind = if before.is_some() {
             "before"
         } else {
@@ -211,6 +226,12 @@ impl Store {
         let at = now();
         let recorded = event(&tx, &child, "session.forked", at, &body)?;
         tx.execute("INSERT INTO session_v2(id,fork_session_id,fork_boundary,project_id,workspace_id,slug,directory,path,title,agent,model,metadata,permission,version,time_created,time_updated) SELECT ?1,id,?2,project_id,workspace_id,?1,directory,path,?3,agent,model,metadata,permission,version,?4,?4 FROM session_v2 WHERE id=?5",params![child,boundary.to_string(),title,at,sid])?;
+        if let Some(branch) = branch {
+            tx.execute(
+                "UPDATE session_v2 SET parent_id=?,agent=?,model=? WHERE id=?",
+                params![sid, branch.agent, branch.model.to_string(), child],
+            )?;
+        }
         // What the account said before may only be shown to the same account.
         tx.execute("INSERT INTO native_session_identity(session_id,provider,signature) SELECT ?,provider,signature FROM native_session_identity WHERE session_id=?",[&*child,sid])?;
         // Clients that follow the events name the copies this way.
@@ -319,7 +340,7 @@ mod tests {
         ] {
             message(&store.0, "ses_1", mid, kind, seq, 1, row).unwrap();
         }
-        let Fork::Made { row, .. } = store.fork_native("ses_1", None).unwrap() else {
+        let Fork::Made { row, .. } = store.fork_native("ses_1", None, None).unwrap() else {
             panic!("not copied");
         };
         assert_eq!(row["title"], "");
@@ -330,12 +351,13 @@ mod tests {
         let step = store.next_native(child, None).unwrap().unwrap();
         assert_eq!(step.messages.len(), 2);
         assert_eq!(step.checkpoint.unwrap().recent, "[User]: beta");
-        let Fork::Made { row, .. } = store.fork_native("ses_1", Some("msg_a")).unwrap() else {
+        let Fork::Made { row, .. } = store.fork_native("ses_1", Some("msg_a"), None).unwrap()
+        else {
             panic!("not copied");
         };
         let child = row["id"].as_str().unwrap();
         assert!(store.next_native(child, None).unwrap().is_none());
-        let stranger = store.fork_native(child, Some("msg_a")).unwrap();
+        let stranger = store.fork_native(child, Some("msg_a"), None).unwrap();
         assert!(matches!(stranger, Fork::Unknown));
     }
 

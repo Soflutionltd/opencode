@@ -633,6 +633,16 @@ conversations: a small one of the same provider first. It is given the last 8,00
 answers `null` when nothing clearly follows, while a reply is under way or when the last word is the user's. Nothing is
 kept but the usage. The app only asks once the user turned it on.
 
+### Comparison of models
+
+`POST /api/experimental/session/{session}/compare` with `text`, `models` (two to four `provider/model#variant`), and
+optionally `files` and `skills` asks each model the same question. The conversation must be idle. Each model answers in
+a session of its own, `ses_cmp_*`, a copy of the conversation whose agent `arccode-compare` has only `read`, `grep`,
+`glob`, `webfetch` and `websearch`. `GET` answers with the text, cost, times and outcome of each. `DELETE` stops them and
+forgets the comparison. `/compare/keep` with the `session` of one answer writes the question and that answer in the
+conversation, which goes on with its model; no model is asked again. `compare.changed` is sent at each step. What the
+other models cost stays counted with the conversation.
+
 ### Review of the changes
 
 `POST /api/experimental/session/{session}/review` starts a session of its own, `ses_rev_*`, whose agent
