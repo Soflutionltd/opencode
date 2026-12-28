@@ -85,12 +85,15 @@ async fn follow(host: &Weak<super::Host>, way: &Way, mut wire: Wire) {
             continue;
         };
         let known = |own: char| own.is_ascii_hexdigit() || own == '-';
-        let Some(host) = host.upgrade().filter(|_| link.chars().all(known)) else {
+        if !link.chars().all(known) {
             continue;
-        };
-        let (way, link) = (way.clone(), format!("/{link}"));
+        }
+        let (host, way, link) = (host.clone(), way.clone(), format!("/{link}"));
         tokio::spawn(async move {
-            if let Some(wire) = way.open(&link).await {
+            // The service may end while this opens.
+            if let Some(wire) = way.open(&link).await
+                && let Some(host) = host.upgrade()
+            {
                 carry(host, wire).await;
             }
         });

@@ -321,6 +321,14 @@ async fn a_phone_is_known_until_it_is_removed() {
         service.ask("GET", "experimental/phone").await["data"],
         json!([])
     );
+    // Who says nothing does not hold the service up.
+    let port = u16::try_from(shown["port"].as_u64().unwrap()).unwrap();
+    let silent = tokio::net::TcpStream::connect(("127.0.0.1", port)).await;
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    let mut service = service;
+    drop(service.process.stdin.take());
+    assert!(service.process.wait().unwrap().success());
+    drop(silent);
 }
 
 type Wire<S> = tokio_tungstenite::WebSocketStream<S>;

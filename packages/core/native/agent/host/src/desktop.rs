@@ -36,6 +36,11 @@ pub struct Catalog {
 }
 
 impl Catalog {
+    /// The name it is shown by, when its own is not enough.
+    pub(super) fn title(&self) -> Option<&str> {
+        self.name.as_deref()
+    }
+
     /// A model of this computer. It costs nothing, but it is not one given away.
     pub(super) fn nearby(
         name: String,

@@ -2,7 +2,7 @@
 //! day ArcCode was used, sent the day after: versions, public names of models and extensions, counts,
 //! durations as ranges, and failures by category. Never a conversation, a file, a key, an account or
 //! a name the user gave. The user can read every report, and erase them here and at the service.
-use super::{Failure, Reply, Shared, failure, library::figures, nearby, unavailable};
+use super::{Failure, Reply, Shared, claude, failure, library::figures, nearby, unavailable};
 use arccode_server::daily::Seen;
 use axum::{Json, extract::State, http::StatusCode};
 use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD as BASE64};
@@ -171,6 +171,17 @@ fn public(host: &Shared, provider: &str, model: &str) -> (String, String) {
         return ("local".into(), OTHER.into());
     }
     let catalog = host.models.catalog.current();
+    if let Some(claude) = &host.models.claude
+        && provider == claude::ID
+    {
+        // Its program says "opus" for the newest one, and has its name beside.
+        let models = claude.models();
+        let own = models.iter().find(|own| own.id == model);
+        let own = own.and_then(|own| own.catalog.as_ref()?.title());
+        let own = own.map(|own| own.to_lowercase().replace([' ', '.'], "-"));
+        let own = own.map(|own| format!("claude-{}", own.trim_start_matches("claude-")));
+        return public(host, "anthropic", own.as_deref().unwrap_or(model));
+    }
     if !catalog.providers.contains_key(provider) {
         return (OTHER.into(), OTHER.into());
     }

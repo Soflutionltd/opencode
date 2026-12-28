@@ -35,8 +35,8 @@ impl Store {
             "SELECT m.type='idle',json_extract(m.data,'$.outcome'),
                 json_extract(m.data,'$.model.providerID'),json_extract(m.data,'$.model.id'),
                 json_extract(m.data,'$.finish') NOT IN ('tool-calls','error') AND s.parent_id IS NULL,
-                json_extract(m.data,'$.time.firstToken')-m.time_created,
-                json_extract(m.data,'$.time.completed')-m.time_created
+                json_extract(m.data,'$.time.firstToken')-json_extract(m.data,'$.time.created'),
+                json_extract(m.data,'$.time.completed')-json_extract(m.data,'$.time.created')
             FROM session_message m JOIN session_v2 s ON s.id=m.session_id
             WHERE m.rowid>?1 AND m.rowid<=?2 AND m.time_created>=?3 AND m.time_created<?4
                 AND (s.fork_session_id IS NULL OR m.time_created>=s.time_created)

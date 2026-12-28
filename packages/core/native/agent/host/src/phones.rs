@@ -381,9 +381,11 @@ where
     S: AsyncRead + AsyncWrite + Unpin + Send + 'static,
 {
     let mut cut = host.phones.cut.subscribe();
-    let Ok(Ok(stream)) = tokio::time::timeout(PATIENCE, acceptor.accept(stream)).await else {
-        return;
+    let accepted = tokio::select! {
+        accepted = tokio::time::timeout(PATIENCE, acceptor.accept(stream)) => accepted,
+        _ = cut.changed() => return,
     };
+    let Ok(Ok(stream)) = accepted else { return };
     let app = router(host);
     let serving = hyper::server::conn::http1::Builder::new()
         .timer(hyper_util::rt::TokioTimer::new())
