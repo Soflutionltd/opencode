@@ -1,0 +1,8 @@
+#:schema ./plugin.schema.json
+id = "plugin-name"
+name = "Plugin Name"
+version = "0.1.0"
+description = "Plugin Name plugin for OpenCode (Rune)"
+contract = "CONTRACT"
+entry = "ENTRY"
+capabilities = []

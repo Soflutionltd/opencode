@@ -46,7 +46,7 @@ trained on (commit, Rune rev, rustc, processes, functions that ran).
   flags must go through `RUSTFLAGS`, which is not in that hash (`release.ps1` does: the profile
   itself, and the line tables of a `symbols` build).
 - **After a Rune pin bump, move the counts instead of training again:**
-  `node scripts/pgo-rekey.mjs --counts <this profile> --names <an instrumented exe of the new code>`
+  `cargo run -p opencode-dev-tools -- pgo-rekey --counts <this profile> --names <an instrumented exe of the new code>`
   `--out <this profile> --stamp <target>.txt --commit <sha> --rune <rev>`. It rewrites the crate hash
   inside each symbol name, reads the new build's functions from the exe file (no run), and keeps a
   function's counts when the new build has it with the same control-flow hash. On the 23 Nov bump
@@ -88,7 +88,7 @@ time what it is worth.
   `pgo-train/order-train-<sha>`: that one pull request builds both training exes (`release.ps1` looks
   for `pgo-train/` at the start, `build-app.sh` for "order-train" anywhere). Take
   `Contents/MacOS/opencode-desktop` out of the `build-opencode-rune-pr-macos-arm64` artifact's zip and
-  run `node scripts/pgo-rekey.mjs --counts apps/desktop/pgo/aarch64-apple-darwin.profdata --names <that exe>`
+  run `cargo run -p opencode-dev-tools -- pgo-rekey --counts apps/desktop/pgo/aarch64-apple-darwin.profdata --names <that exe>`
   `--out apps/desktop/pgo/aarch64-apple-darwin.profdata --stamp apps/desktop/pgo/aarch64-apple-darwin.txt`
   `--commit <sha> --rune <rev> --min-kept 90`. The tool reads the names and control-flow hashes from
   the Mach-O file (`__llvm_prf_names`, `__llvm_prf_data`): no Mac and no run are needed.

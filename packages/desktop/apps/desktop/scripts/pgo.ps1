@@ -191,35 +191,32 @@ if ($appFunctionsShown -le 0) {
     throw "profile contains no opencode_desktop functions: $instrumentedBinary did not flush counts into $raw"
 }
 
-# Compute exact matched/total function coverage against the instrumented PE binary when bun or node
-# is available (`scripts/pgo-rekey.mjs` dispatches by PE magic, so it reads `.dll` and `.exe`).
+# Compute exact matched/total function coverage against the instrumented PE binary
+# (`dev-tools pgo-rekey` dispatches by PE magic, so it reads `.dll` and `.exe`).
 $coverage = $null
 $reportPath = if ($CoverageReport) {
     if ([IO.Path]::IsPathRooted($CoverageReport)) { $CoverageReport } else { Join-Path (Get-Location).Path $CoverageReport }
 } else {
     Join-Path $runRoot 'coverage.json'
 }
-$js = (Get-Command bun -CommandType Application -ErrorAction SilentlyContinue | Select-Object -First 1).Source
-if (-not $js) { $js = (Get-Command node -CommandType Application -ErrorAction SilentlyContinue | Select-Object -First 1).Source }
-$rekeyScript = Join-Path $root 'scripts/pgo-rekey.mjs'
-if ($js -and (Test-Path -LiteralPath $rekeyScript -PathType Leaf)) {
-    New-Item -ItemType Directory -Force (Split-Path -Parent $reportPath) | Out-Null
-    $verifyOut = Join-Path $runRoot 'verify-rekey.profdata'
-    $prevLlvmTool = $env:LLVM_PROFDATA
-    $env:LLVM_PROFDATA = $profdata
-    try {
-        & $js $rekeyScript --counts $out --names $instrumentedBinary --out $verifyOut --report $reportPath --min-kept 0 | Out-Null
-        if ($LASTEXITCODE -eq 0 -and (Test-Path -LiteralPath $reportPath -PathType Leaf)) {
-            $coverage = Get-Content -Raw -LiteralPath $reportPath | ConvertFrom-Json
-        }
-    } finally {
-        if ($null -eq $prevLlvmTool) {
-            Remove-Item Env:LLVM_PROFDATA -ErrorAction SilentlyContinue
-        } else {
-            $env:LLVM_PROFDATA = $prevLlvmTool
-        }
-        Remove-Item -Force $verifyOut -ErrorAction SilentlyContinue
+New-Item -ItemType Directory -Force (Split-Path -Parent $reportPath) | Out-Null
+$verifyOut = Join-Path $runRoot 'verify-rekey.profdata'
+$prevLlvmTool = $env:LLVM_PROFDATA
+$env:LLVM_PROFDATA = $profdata
+Push-Location $root
+try {
+    & cargo run -q -p opencode-dev-tools -- pgo-rekey --counts $out --names $instrumentedBinary --out $verifyOut --report $reportPath --min-kept 0 | Out-Null
+    if ($LASTEXITCODE -eq 0 -and (Test-Path -LiteralPath $reportPath -PathType Leaf)) {
+        $coverage = Get-Content -Raw -LiteralPath $reportPath | ConvertFrom-Json
     }
+} finally {
+    Pop-Location
+    if ($null -eq $prevLlvmTool) {
+        Remove-Item Env:LLVM_PROFDATA -ErrorAction SilentlyContinue
+    } else {
+        $env:LLVM_PROFDATA = $prevLlvmTool
+    }
+    Remove-Item -Force $verifyOut -ErrorAction SilentlyContinue
 }
 
 $runeLock = @([regex]::Matches((Get-Content (Join-Path $root 'Cargo.lock') -Raw), 'anomalyco/rune\?rev=([0-9a-f]{40})') | ForEach-Object { $_.Groups[1].Value } | Sort-Object -Unique)

@@ -11,6 +11,8 @@ name = "dev-tools"
 path = "src/main.rs"
 
 [dependencies]
+md-5 = "0.10"
+miniz_oxide = "0.8"
 regex = "1"
 serde_json.workspace = true
 

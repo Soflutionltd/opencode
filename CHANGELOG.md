@@ -2,6 +2,10 @@
 
 Release notes for OpenCode V2, newest first.
 
+## Soflution Desktop 0.0.146 (2026-12-28)
+
+- Creating a plugin and moving an optimisation profile to a new build are Rust commands: neither needs Bun nor Node.js.
+
 ## Soflution Desktop 0.0.145 (2026-12-28)
 
 - The checks that guard the source are written in Rust: contributing needs neither Bun nor Node.js for them. The empty panels of the plan and of the tasks are centered, and the plugins added lately start from prepared records in English.

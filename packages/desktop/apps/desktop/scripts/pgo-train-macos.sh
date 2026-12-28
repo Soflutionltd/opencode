@@ -19,7 +19,7 @@
 #                                     profile outside apps/desktop/pgo/ for A/B comparison
 #   OPENCODE_RUNE_UPDATE_ORDER        1 updates apps/desktop/pgo/startup-order.txt (default: 1 when
 #                                     writing into apps/desktop/pgo/, 0 when OPENCODE_RUNE_PGO_OUT is set)
-#   OPENCODE_RUNE_PGO_COVERAGE_REPORT optional JSON path for scripts/pgo-rekey.mjs coverage diagnostics
+#   OPENCODE_RUNE_PGO_COVERAGE_REPORT optional JSON path for the coverage diagnostics of `dev-tools pgo-rekey`
 #   OPENCODE_RUNE_TRAIN_LAUNCH        optional launcher replacing `open`:
 #                                       <command> <app> <K=V> ... -- <app arguments>
 #   OPENCODE_RUNE_TRAIN_RAW           keeps the raw .profraw files in this folder (default: temp dir)
@@ -172,29 +172,18 @@ app_shown=$("$profdata" show --function=opencode_desktop "$out.profdata" | sed -
 [ "${app_shown:-0}" -gt 0 ] || { echo "merged profile contains no opencode_desktop functions" >&2; exit 1; }
 
 coverage_line=""
-js_bin=""
-if command -v bun >/dev/null 2>&1; then
-  js_bin=bun
-elif command -v node >/dev/null 2>&1; then
-  js_bin=node
-fi
-if [ -n "$js_bin" ] && [ -f "$ROOT/scripts/pgo-rekey.mjs" ]; then
-  report_path=${OPENCODE_RUNE_PGO_COVERAGE_REPORT:-$work/coverage.json}
-  mkdir -p "$(dirname "$report_path")"
-  if LLVM_PROFDATA="$profdata" "$js_bin" "$ROOT/scripts/pgo-rekey.mjs" \
-      --counts "$out.profdata" --names "$EXE" --out "$work/verify-rekey.profdata" \
-      --report "$report_path" --min-kept 0 >/dev/null 2>&1; then
-    coverage_line=$("$js_bin" -e '
-      const fs = require("fs");
-      const r = JSON.parse(fs.readFileSync(process.argv[1], "utf8"));
-      if (r.new_build_functions > 0) {
-        const pct = ((r.kept / r.new_build_functions) * 100).toFixed(2);
-        console.log(`matched_functions ${r.kept} / ${r.new_build_functions} (${pct}%, app_functions=${process.argv[2]}, renamed=${r.renamed}, code_changed=${r.code_changed}, missing=${r.no_such_function})`);
-      }
-    ' "$report_path" "$app_shown" 2>/dev/null || true)
+report_path=${OPENCODE_RUNE_PGO_COVERAGE_REPORT:-$work/coverage.json}
+mkdir -p "$(dirname "$report_path")"
+if (cd "$ROOT" && LLVM_PROFDATA="$profdata" cargo run -q -p opencode-dev-tools -- pgo-rekey \
+    --counts "$out.profdata" --names "$EXE" --out "$work/verify-rekey.profdata" \
+    --report "$report_path" --min-kept 0 >/dev/null 2>&1); then
+  field() { sed -n "s/^ *\"$1\": \([0-9][0-9]*\),*\$/\1/p" "$report_path"; }
+  if [ "$(field new_build_functions)" -gt 0 ]; then
+    pct=$(awk -v kept="$(field kept)" -v all="$(field new_build_functions)" 'BEGIN { printf "%.2f", kept / all * 100 }')
+    coverage_line="matched_functions $(field kept) / $(field new_build_functions) (${pct}%, app_functions=$app_shown, renamed=$(field renamed), code_changed=$(field code_changed), missing=$(field no_such_function))"
   fi
-  rm -f "$work/verify-rekey.profdata"
 fi
+rm -f "$work/verify-rekey.profdata"
 
 rune_rev=$(sed -n 's/^rune = .*rev = "\([0-9a-f]*\)".*/\1/p' "$ROOT/Cargo.toml" | head -n 1)
 {
