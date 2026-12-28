@@ -93,6 +93,7 @@ const fn sound_row(
     .section(SOUNDS)
     .keywords(keywords)
     .preview(preview_sound)
+    .visible(|settings, _| settings.sounds.on)
 }
 
 pub(crate) const NOTIFY_PREFERENCES: &[PreferenceRow] = &[
@@ -145,6 +146,23 @@ pub(crate) const NOTIFY_PREFERENCES: &[PreferenceRow] = &[
 ];
 
 pub(crate) const SOUND_PREFERENCES: &[PreferenceRow] = &[
+    PreferenceRow::switch_host(
+        PreferencePage::Notifications,
+        PreferenceKey::new("settings-sounds", "sounds-switch"),
+        key!("rune.settings.sounds.title"),
+        key!("rune.settings.sounds.description"),
+        |s| s.sounds.on,
+        |s, on| {
+            let enabling = on && !s.settings().sounds.on;
+            change_settings(s, |x| x.sounds.on = on);
+            // What a finished task will sound like.
+            if enabling && let Some(id) = s.settings().sounds.agent.clone() {
+                s.play_sound(&id);
+            }
+        },
+    )
+    .section(SOUNDS)
+    .keywords("sound audio mute noise all"),
     sound_row("settings-sounds-agent", "settings-sounds-agent-select", key!("settings.general.sounds.agent.title"), key!("settings.general.sounds.agent.description"), agent_sound, |s, id, _| set_sound(s, |x| &mut x.agent, id), "sound audio agent"),
     sound_row("settings-sounds-permissions", "settings-sounds-permissions-select", key!("settings.general.sounds.permissions.title"), key!("settings.general.sounds.permissions.description"), permissions_sound, |s, id, _| set_sound(s, |x| &mut x.permissions, id), "sound audio permissions"),
     sound_row("settings-sounds-questions", "settings-sounds-questions-select", key!("settings.general.sounds.questions.title"), key!("settings.general.sounds.questions.description"), questions_sound, |s, id, _| set_sound(s, |x| &mut x.questions, id), "sound audio questions mcp elicitation input"),

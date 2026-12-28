@@ -291,7 +291,7 @@ impl NotificationsHost for App {
     }
 
     fn has_pending_request(&self, request_id: &str) -> bool {
-        self.pending.iter().any(|p| p.id() == request_id)
+        crate::permission::waits_for_user(self, request_id)
     }
 
     fn has_pending_request_on(&self, server: &ServerKey, request_id: &str) -> bool {

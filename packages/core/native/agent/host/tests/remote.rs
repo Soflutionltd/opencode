@@ -6270,6 +6270,15 @@ async fn what_waits_stays_when_a_reply_fails_or_the_service_restarts() {
         said.collect::<Vec<_>>(),
         ["start", "msg_b", "msg_a", "msg_c"]
     );
+
+    // Writing another one adds it after those that wait.
+    send(&server, "ses_off", "msg_e", "steer").await;
+    let messages = server.settle("ses_off").await;
+    assert_eq!(waiting(&server, "ses_off").await, []);
+    let said = messages.as_array().unwrap().iter();
+    let said = said.filter(|own| own["type"] == "user");
+    let said = said.map(|own| own["text"].as_str().unwrap());
+    assert_eq!(said.collect::<Vec<_>>(), ["start", "msg_d", "msg_e"]);
 }
 
 #[tokio::test]

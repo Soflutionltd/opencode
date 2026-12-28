@@ -2,6 +2,10 @@
 
 Release notes for OpenCode V2, newest first.
 
+## Soflution Desktop 0.0.150 (2026-12-28)
+
+- What an agent explains before a question is shown in the conversation, and the card keeps the question over its answers. A message sent while others wait after an interruption joins them, and the oldest leaves first. The permission sound no longer plays for each command approved by itself. One switch turns the sounds for a finished task, an approval and a question on or off.
+
 ## Soflution Desktop 0.0.149 (2026-12-28)
 
 - Use Mac apps: once you turn it on in Settings › Permissions, an agent can look at an app, click and type in it while you keep working in another. You accept each app, for the conversation or always, a strip shows what it does, and Stop or ⌃⌥Esc ends it. Password managers, terminals and System Settings are never available. macOS and the Dock now call the app ArcCode.

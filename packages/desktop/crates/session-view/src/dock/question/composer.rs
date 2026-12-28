@@ -258,7 +258,9 @@ fn face_inner(s: &dyn face_ops::FaceOps, p: &Pal, f: &Form, bound: std::rc::Rc<B
     let active = s.active_option(f, tab, n, editing_here);
     let header_tint = s.header_tint(&f.id, live);
 
-    let text_of = field_prompt(field);
+    // The conversation shows what comes before the question.
+    let (_, asked) = crate::question_text::split(field_prompt(field));
+    let text_of = asked.as_str();
     let markdown_el = prompt_has_markdown(minimized, text_of).then(|| {
         let scope = format!("q-{}-md-{tab}", f.id);
         let width = composer_fold::prompt_width(f.fields.len(), minimized);

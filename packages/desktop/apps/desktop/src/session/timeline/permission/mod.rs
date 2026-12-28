@@ -234,6 +234,13 @@ impl PermissionHost for App {
     }
 }
 
+/// Whether a request is still the user's to answer: one the access settings approved by themselves
+/// is answered before anything says it arrived.
+pub(crate) fn waits_for_user(s: &App, request: &str) -> bool {
+    let sent = s.kernel.slots.get(&PERMISSION_SENT).for_server(crate::servers::runtime::active(s));
+    !sent.busy(request) && s.pending.iter().any(|p| p.id() == request)
+}
+
 impl App {
     pub fn permission_asked(&self) -> Option<Pending> {
         opencode_feature_timeline_extras::permission::permission_asked(self)

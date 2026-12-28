@@ -187,7 +187,9 @@ fn claim_and_decide_resync_with<'a>(
                     (kind, session.as_str(), id.as_str(), form_kind_sound(sounds, kind)?)
                 }
             };
-            if req_id.is_empty()
+            if !sounds.on
+                || req_id.is_empty()
+                || !crate::permission::waits_for_user(app, req_id)
                 || crate::session_menu::preferences::silenced(app, server, asker)
                 || !(app.session_alert_title(asker).is_some()
                     || app.session_alert_title(app.root_of(asker)).is_some())
@@ -230,16 +232,11 @@ pub fn pick_resync_alert<'a>(
     best
 }
 
-/// Claims dedup keys for every settled candidate and plays at most one audio clip.
-#[allow(dead_code)]
-pub fn play_resync_alert(app: &App, candidates: &[ResyncSoundKind<'_>]) -> bool {
-    let Some((_, clip)) = pick_resync_alert(app, candidates) else { return false };
-    play(clip);
-    true
-}
-
 fn decide<'a>(app: &'a App, ty: &str, data: &serde_json::Value, sid: &str, running_child: bool) -> Option<(&'a str, Option<String>)> {
     let sounds = &app.settings.sounds;
+    if !sounds.on {
+        return None;
+    }
     // A tab (or listed session in list-based navigation layouts) on the event's server: the window is checked out
     // on it while it reacts.
     let server = crate::servers::runtime::active(app);
@@ -301,7 +298,7 @@ fn decide<'a>(app: &'a App, ty: &str, data: &serde_json::Value, sid: &str, runni
             if request_id.is_empty()
                 || silenced(asker)
                 || !(eligible(asker) || eligible(app.root_of(asker)))
-                || !app.pending.iter().any(|p| p.id() == request_id)
+                || !crate::permission::waits_for_user(app, request_id)
             {
                 return None;
             }

@@ -112,6 +112,8 @@ pub(super) struct QuestionVerInputs<'a> {
     pub(super) action_ver: u64,
     pub(super) session_dir: Option<&'a str>,
     pub(super) copied: u64,
+    /// When the explanation has a code block to open.
+    pub(super) code_blocks: Option<u64>,
 }
 
 #[inline(never)]
@@ -122,7 +124,7 @@ pub(super) fn hash_question_ver(v: QuestionVerInputs<'_>) -> u64 {
         v.at,
         ([v.open_shutting.0, v.open_shutting.1], v.tool_stamp),
         v.pt.to_bits(),
-        (v.action_ver, v.session_dir, v.copied),
+        (v.action_ver, v.session_dir, v.copied, v.code_blocks),
     );
     stamp_cache::hash_content_ver(stamp_cache::TAG_QUESTION, ver)
 }

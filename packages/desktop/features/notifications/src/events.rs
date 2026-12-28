@@ -114,7 +114,7 @@ fn form_kind_notice(kind: &str) -> Option<(Kind, &'static str)> {
     match kind {
         "question" => Some((Kind::Question, Kind::Question.title())),
         "mcp-elicitation" => Some((Kind::Question, opencode_i18n::t!("notification.elicitation.title"))),
-        "websearch.provider" => Some((Kind::Permission, Kind::Permission.title())),
+        "websearch.provider" | "mac-app" => Some((Kind::Permission, Kind::Permission.title())),
         _ => None,
     }
 }

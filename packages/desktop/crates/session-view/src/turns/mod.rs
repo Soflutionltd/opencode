@@ -173,7 +173,7 @@ pub enum Block<'a> {
     /// One subagent event, a call or a report, on a row of its own (`groupContent`'s
     /// `subagent`, anomalyco/opencode#64017); `at` locates its step directly inside the turn.
     Subagent { key: String, step: Step<'a>, at: Loc },
-    /// A question call, once answered, dismissed or failed (`question_row`).
+    /// A question call (`question_row`), before its answer only when it explains something.
     Question { id: &'a str, status: &'a ToolStatus, payload: &'a ToolPayload, at: Loc },
     /// Thoughts on a row of their own, one after another with nothing between (`groupContent`'s
     /// `thought`): Thinking separately, or (`live`) the row that stands at the end of a running
@@ -586,7 +586,8 @@ pub(crate) fn fold_turn<'a>(
                     }
                     ends_on_thought = false;
                     if rule.alone {
-                        if !matches!(status, ToolStatus::Pending | ToolStatus::Running) {
+                        // While the card asks, only what explains the question.
+                        if !matches!(status, ToolStatus::Pending | ToolStatus::Running) || crate::question_text::explains(payload) {
                             acc.flush();
                             acc.out.push(Block::Question { id, status, payload, at: Loc { entry: mi as u32, part: pi as u32, kind: LocKind::Direct } });
                         }

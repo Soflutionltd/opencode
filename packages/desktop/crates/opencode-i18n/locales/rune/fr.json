@@ -511,6 +511,8 @@
   "rune.sidebar.unsentDraft": "Brouillon non envoyé",
   "rune.settings.appearance.row.screenReader.title": "Lecteur d’écran",
   "rune.settings.appearance.row.screenReader.description": "Annoncer l’état du chat et activer la prise en charge du lecteur d’écran, ou détecter automatiquement",
+  "rune.settings.sounds.description": "Vous prévient quand une tâche est finie et quand l’agent attend votre accord ou une réponse.",
+  "rune.settings.sounds.title": "Sons",
   "rune.permission.allFiles": "Tous les fichiers (*)",
   "rune.permission.allResources": "Toutes les ressources (*)",
   "rune.permission.allowAutomation": "Autoriser l’automatisation",

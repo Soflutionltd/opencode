@@ -550,12 +550,13 @@ fn spec_sig_inner(
                 }
                 TurnRowKind::Question { loc } => {
                     let hi = (*start + loc.entry as usize + 1).min(t.messages.len());
-                    let Some(Step::Tool { id, .. }) =
+                    let Some(Step::Tool { id, payload, .. }) =
                         loc.step(t.messages.get(*start..hi)?, ctx.script_diffs)
                     else {
                         return None;
                     };
                     let expanded = (host.expanded)();
+                    let blocks = crate::question_text::explains(payload).then(|| (host.code_blocks_version)());
                     let open_shutting = expanded.open_and_shutting_prefixed("question-", id, true);
                     (
                         TAG_QUESTION,
@@ -565,6 +566,7 @@ fn spec_sig_inner(
                         open_shutting,
                         (open_shutting.0 || open_shutting.1).then_some(ctx.springing),
                         expanded.stamp_parts("tool:", id, ""),
+                        blocks,
                     )
                         .hash(&mut h);
                 }

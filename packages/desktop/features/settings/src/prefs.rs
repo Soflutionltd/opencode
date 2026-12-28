@@ -274,6 +274,8 @@ pub const SOUNDS: &[(&str, opencode_i18n::Key)] = &[
 /// What each event plays (`sounds`): a sound id, or `None` for none.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Sounds {
+    /// Whether the events below sound at all; each keeps its choice meanwhile.
+    pub on: bool,
     pub agent: Option<String>,
     pub permissions: Option<String>,
     pub questions: Option<String>,
@@ -286,6 +288,7 @@ impl Default for Sounds {
     fn default() -> Self {
         let on = |id: &str| Some(id.to_owned());
         Sounds {
+            on: true,
             agent: on("staplebops-01"),
             permissions: on("staplebops-02"),
             questions: on("staplebops-05"),
@@ -304,7 +307,7 @@ impl Sounds {
         let (qe, q) = pair(&self.questions, d.questions.as_deref().unwrap_or_default());
         let (ee, e) = pair(&self.errors, d.errors.as_deref().unwrap_or_default());
         serde_json::json!({
-            "agentEnabled": ae, "agent": a, "permissionsEnabled": pe, "permissions": p,
+            "enabled": self.on, "agentEnabled": ae, "agent": a, "permissionsEnabled": pe, "permissions": p,
             "questionsEnabled": qe, "questions": q, "errorsEnabled": ee, "errors": e, "interfaceEnabled": self.interface,
         })
     }
@@ -317,6 +320,7 @@ impl Sounds {
             on.then(|| v[kind].as_str().filter(|id| SOUNDS.iter().any(|(s, _)| s == id)).map(str::to_owned).or_else(|| d.clone())).flatten()
         };
         Sounds {
+            on: v["enabled"].as_bool().unwrap_or(true),
             agent: read("agent", &d.agent),
             permissions: read("permissions", &d.permissions),
             questions: read("questions", &d.questions),

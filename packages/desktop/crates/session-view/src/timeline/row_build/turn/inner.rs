@@ -444,6 +444,7 @@ fn memo_question_row(
         action_ver: s.tool_row_action_version(id),
         session_dir: s.session_directory(&c.t.session),
         copied: s.copied_stamp(),
+        code_blocks: crate::question_text::explains(payload).then(|| s.code_blocks_version()),
     });
     if let Some(write) = c.cache
         && !live

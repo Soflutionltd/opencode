@@ -33,6 +33,7 @@ pub mod knobs;
 pub mod line_reveal;
 pub mod popover;
 pub mod question_row;
+pub mod question_text;
 pub mod recall;
 pub mod returning;
 pub mod run_state;

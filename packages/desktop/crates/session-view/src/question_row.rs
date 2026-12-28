@@ -2,7 +2,7 @@
 //! ("question") shows it. Answered, a "Questions  N answered" disclosure that starts open and
 //! lists each question over its answer, multiple picks joined with commas and typed answers as
 //! typed, everything wrapping. Dismissed, a quiet "Questions dismissed" at the right. Failed
-//! another way, the error. While the dock asks, nothing: the dock is the question.
+//! another way, the error. What explains the question stays above, also while the dock asks.
 
 use opencode_kit::model::{ToolPayload, ToolStatus};
 use opencode_ui::virtual_key::with_u64_key;
@@ -25,7 +25,7 @@ pub use split_bridge::{
 
 /// Each question's text, and its answer once the call has them (`None` before).
 pub fn answers(input: &Value, metadata: &Value) -> (Vec<String>, Option<Vec<String>>) {
-    let questions: Vec<String> = input["questions"].as_array().into_iter().flatten().filter_map(|q| q["question"].as_str().map(str::to_owned)).collect();
+    let questions: Vec<String> = input["questions"].as_array().into_iter().flatten().filter_map(|q| q["question"].as_str().map(|text| crate::question_text::split(text).1)).collect();
     let got: Vec<Vec<String>> = metadata["answers"]
         .as_array()
         .into_iter()
@@ -59,6 +59,7 @@ mod ops {
         fn default_open(&self, call: &Call<'_>) -> bool;
         fn error_card(&self, p: &Pal, session: &str, call: &Call<'_>) -> El;
         fn knobs(&self) -> &Knobs;
+        fn markdown(&self, p: &Pal, session: &str, key: &str, text: &str) -> El;
         fn bind_toggle(&self, trigger: El, key: String, hold: String) -> El;
     }
 
@@ -70,6 +71,9 @@ mod ops {
         fn default_open(&self, call: &Call<'_>) -> bool { crate::tools::default_open(self, call) }
         fn error_card(&self, p: &Pal, session: &str, call: &Call<'_>) -> El { crate::tools::error::card(self, p, session, call) }
         fn knobs(&self) -> &Knobs { <S as TimelineHost>::knobs(self) }
+        fn markdown(&self, p: &Pal, session: &str, key: &str, text: &str) -> El {
+            crate::timeline::parts::markdown_view_find_in(self, p, session, key, text, 1.0, false, None, None)
+        }
         fn bind_toggle(&self, trigger: El, key: String, hold: String) -> El {
             trigger.on_press(crate::disclosure::set::<S>(key, true, hold))
         }
@@ -78,6 +82,9 @@ mod ops {
 
 #[inline(never)]
 fn is_open_inner(s: &dyn ops::QuestionOps, id: &str, status: &ToolStatus, payload: &ToolPayload) -> bool {
+    if crate::question_text::explains(payload) {
+        return true;
+    }
     match error(status, payload) {
         Some(e) if e.contains("dismissed this question") => false,
         Some(_) => {
@@ -109,6 +116,25 @@ pub(crate) fn is_open_impl<S: TimelineHost>(s: &S, id: &str, status: &ToolStatus
 
 #[inline(never)]
 fn view_inner(s: &dyn ops::QuestionOps, p: &Pal, session: &str, id: &str, status: &ToolStatus, payload: &ToolPayload) -> El {
+    let parts = crate::question_text::of(payload);
+    let leads = parts.iter().enumerate().filter(|(_, (lead, _))| !lead.is_empty());
+    let mut leads = leads
+        .map(|(i, (lead, _))| {
+            let key = format!("question-{id}-lead-{i}");
+            readable(p, col().w_full().child(s.markdown(p, session, &key, lead)).key(key))
+        })
+        .collect::<Vec<_>>();
+    let asking = matches!(status, ToolStatus::Pending | ToolStatus::Running);
+    if !asking {
+        leads.push(outcome(s, p, session, id, status, payload));
+    }
+    if leads.len() == 1 && !asking {
+        return leads.remove(0);
+    }
+    col().key(format!("question-{id}-row")).w_full().gap(8.0).children(leads)
+}
+
+fn outcome(s: &dyn ops::QuestionOps, p: &Pal, session: &str, id: &str, status: &ToolStatus, payload: &ToolPayload) -> El {
     let key = format!("question-{id}");
     match error(status, payload) {
         Some(e) if e.contains("dismissed this question") => row()

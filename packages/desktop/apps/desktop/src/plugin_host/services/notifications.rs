@@ -194,7 +194,7 @@ pub fn deliver(app: &mut App, plugin: &Rc<str>, req: NotifyRequest) {
     {
         return;
     }
-    if req.sound && app.persists() {
+    if req.sound && app.persists() && app.settings.sounds.on {
         let clip = if is_error {
             app.settings.sounds.errors.as_deref()
         } else {

@@ -455,7 +455,7 @@ fn form_kind_enabled(kind: &str, prefs: NotifyKinds) -> bool {
 }
 fn request_eligible(s: &App, req_id: &str, asker: &str, check_auto: bool) -> bool {
     !req_id.is_empty()
-        && Tracked::untracked(&s.pending).iter().any(|p| p.id() == req_id)
+        && crate::permission::waits_for_user(s, req_id)
         && !(check_auto && s.auto_accepts(asker))
         && !is_hidden_or_silenced(s, asker)
         && (s.session_alert_title(asker).is_some() || s.session_alert_title(s.root_of(asker)).is_some())

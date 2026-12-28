@@ -20,7 +20,7 @@ pub const REPLACED: &str =
     "The user dismissed this question and sent a message instead. Read it and go on from there.";
 const ABOUT: &str = r#"Ask the user one or more questions and wait for the answers. The user sees a form with selectable options and a text field.
 
-Always use this tool when you need the user to choose, confirm or clarify something before you can continue, including at the end of your work. Never write the options (such as A, B or C) in your reply and wait for the user to type one: they can't select them there. Write any context the user needs in your reply first, then call this tool with short options.
+Always use this tool when you need the user to choose, confirm or clarify something before you can continue, including at the end of your work. Never write the options (such as A, B or C) in your reply and wait for the user to type one: they can't select them there. What the user needs to know to choose goes in "question", as Markdown, before the question itself and separated from it by an empty line: the app shows that explanation in the conversation and keeps only the last paragraph, the question, in the form with its options. Do not count on text written before the call: the user may not see it.
 
 Don't use it for decisions you can make yourself, or for optional next steps that block nothing.
 
@@ -57,7 +57,7 @@ pub fn definition() -> Value {
         "label":text("Display text (1-5 words, concise)"),
         "description":text("Explanation of choice")}});
     let question = json!({"type":"object","required":["question","header","options"],"additionalProperties":false,"properties":{
-        "question":text("Complete question"),
+        "question":text("What explains the choice if needed, an empty line, then the question in one or two sentences"),
         "header":text("Very short label (max 30 chars)"),
         "options":{"type":"array","description":"Available choices","items":choice},
         "multiple":{"type":"boolean","description":"Allow selecting multiple choices"}}});
