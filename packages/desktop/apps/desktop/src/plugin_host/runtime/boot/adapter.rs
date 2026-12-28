@@ -130,6 +130,7 @@ pub(in crate::plugin_host::runtime) fn save_record(
 pub(in crate::plugin_host::runtime) fn background(id: &str) -> bool {
     (id == "updater" && crate::updater::needs_whats_new())
         || (id == "suggestion" && crate::storage::text("plugin.suggestion", "on").as_deref() == Some("true"))
+        || (id == "privacy" && crate::attended() && crate::storage::text("plugin.privacy", "asked").as_deref() != Some("true"))
 }
 
 fn plugins(app: &App, mode: ReadMode) -> &PluginHost {

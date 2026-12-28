@@ -1,6 +1,7 @@
 //! How the extensions do: how often each is called, how often it fails, and why. Counted from the
-//! conversations of this computer when it is looked at, and never sent anywhere.
-use super::super::{Reply, Shared, unavailable};
+//! conversations of this computer when it is looked at. Only the counts of public ones are sent, and
+//! only when the user agreed to it (`statistics.rs`).
+use super::super::{Failure, Reply, Shared, unavailable};
 use super::{hub::Hub, installed};
 use arccode_server::calls::Call;
 use axum::{
@@ -367,6 +368,49 @@ impl Figures {
         own.sort_by_key(|own| std::cmp::Reverse((own.count, own.last)));
         own
     }
+}
+
+/// How the extensions that are in the public library did in ArcCode, by their name there.
+pub async fn public(host: &Shared, from: Timestamp, to: Timestamp) -> Result<Vec<Value>, Failure> {
+    let known = installed::everything(host).await?;
+    let list = |kind: &str| known[kind].as_array().into_iter().flatten();
+    let named = |own: &Value| own["key"].as_str().map(str::to_owned);
+    let gateway = list("servers").find(|own| own["gateway"] == true);
+    let gateway = gateway.and_then(named);
+    let servers = list("servers").filter_map(named).collect::<Vec<_>>();
+    let mut counted = Counted::new(from, to, TimeZone::system());
+    let mut after = Some(0);
+    while let Some(at) = after {
+        let since = from.as_millisecond();
+        let read = host.read(move |db| db.calls(since, None, at).map_err(|_| unavailable()));
+        let (calls, next) = read.await?;
+        for call in calls.iter().filter(|own| own.at < to.as_millisecond()) {
+            count(&mut counted, call, &servers, gateway.as_deref(), false);
+        }
+        after = next;
+    }
+    let mut sums = BTreeMap::<(Of, String), (u64, u64, BTreeMap<&str, u64>)>::new();
+    for ((of, name), own) in &counted.all {
+        let rows = match of {
+            Of::Mcp => "servers",
+            Of::Skill => "skills",
+        };
+        let mut rows = list(rows).filter(|own| own["key"] == name.as_str());
+        let Some(name) = rows.find_map(|own| own["item"]["name"].as_str()) else {
+            continue;
+        };
+        let sum = sums.entry((*of, name.to_owned())).or_default();
+        sum.0 += own.calls;
+        sum.1 += own.failures;
+        for reason in own.reasons.values() {
+            *sum.2.entry(reason.kind).or_default() += reason.count;
+        }
+    }
+    let sums = sums.into_iter().map(|((of, name), own)| {
+        json!({"kind":match of { Of::Mcp => "mcp", Of::Skill => "skill" },"name":name,
+            "calls":own.0,"failures":own.1,"reasons":own.2})
+    });
+    Ok(sums.collect())
 }
 
 pub async fn show(State(main): State<Shared>, Query(asked): Query<Asked>) -> Reply {

@@ -71,6 +71,7 @@ mod service;
 mod shell;
 mod skills;
 mod snapshots;
+mod statistics;
 mod studio;
 mod suggestion;
 mod tasks;
@@ -114,6 +115,7 @@ type Task = Box<dyn FnOnce(&mut Store) + Send>;
 struct Host {
     auth: Arc<Auth>,
     phones: Arc<phones::Phones>,
+    statistics: Arc<statistics::Statistics>,
     project: String,
     /// Where the folder is in its project, when any folder can be opened.
     checkout: Option<projects::Checkout>,
@@ -440,6 +442,12 @@ fn routes(host: &Shared) -> Router<Shared> {
             .route(
                 "/api/experimental/phone/{id}",
                 axum::routing::delete(phones::remove),
+            )
+            .route(
+                "/api/experimental/statistics",
+                get(statistics::show)
+                    .put(statistics::choose)
+                    .delete(statistics::erase),
             )
             .route("/api/plugin", get(extensions::list))
             .route("/api/plugin/gui", get(extensions::gui))
@@ -1135,6 +1143,7 @@ async fn run() -> Result<(), &'static str> {
         surroundings: Default::default(),
         auth: Arc::new(auth),
         phones: Arc::new(phones::Phones::new(&start.data_dir)),
+        statistics: Arc::new(statistics::Statistics::new(&start.data_dir)),
         accounts: Arc::new(connect::Accounts::new(chatgpt::Issuer(start.sign_in_port))),
         models: Arc::new(models),
         epoch: format!("{:032x}", u128::from_be_bytes(epoch)),
@@ -1205,6 +1214,7 @@ async fn run() -> Result<(), &'static str> {
     }
     if live && !inspect {
         phones::begin(&host);
+        following.push(tokio::spawn(statistics::follow(Arc::downgrade(&host))));
     }
     let app = router(host.clone());
     let mut registered = None;

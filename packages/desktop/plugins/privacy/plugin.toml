@@ -1,0 +1,11 @@
+#:schema ../plugin.schema.json
+id = "privacy"
+name = "Privacy"
+version = "1.0.0"
+contract = "1.22"
+description = "Settings > Privacy: anonymous usage statistics, what they said, and erasing them. Asks once, at the first launch"
+entry = "init.js"
+
+[[stores]]
+name = "asked"
+scope = "global"

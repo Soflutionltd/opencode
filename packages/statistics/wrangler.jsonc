@@ -1,0 +1,15 @@
+{
+  "name": "arccode-stats",
+  "main": "src/index.js",
+  "compatibility_date": "2026-12-01",
+  "workers_dev": false,
+  "preview_urls": false,
+  "routes": [{ "pattern": "arccode-stats.soflution.com", "custom_domain": true }],
+  "d1_databases": [{ "binding": "DB", "database_name": "arccode-stats", "database_id": "a3791dfe-2d7a-4f2c-b98d-8559d353f747" }],
+  "ratelimits": [
+    { "name": "REPORTS", "namespace_id": "4101", "simple": { "limit": 20, "period": 60 } },
+    { "name": "SIGN_INS", "namespace_id": "4102", "simple": { "limit": 10, "period": 60 } }
+  ],
+  "triggers": { "crons": ["17 3 * * *"] },
+  "observability": { "enabled": false }
+}

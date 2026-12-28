@@ -769,6 +769,18 @@ async fn drain(first: &Shared, sid: &str, mut stop: watch::Receiver<bool>) -> Re
             }
             _ => None,
         };
+        if let Some(Err(refused)) = &answer
+            && !*stop.borrow()
+            && !declined(refused)
+        {
+            let own = |name: &str| refused.1[name].as_str();
+            let category = match blocked {
+                true => "authentication",
+                false => own("reason").unwrap_or("internal"),
+            };
+            host.statistics
+                .failed(own("providerID").unwrap_or_default(), category);
+        }
         let (outcome, text) = match answer {
             Some(Ok(answer)) if !*stop.borrow() => ("succeeded", answer),
             Some(Err(failure)) if !*stop.borrow() && !declined(&failure) => ("failed", left),
@@ -1953,6 +1965,9 @@ mod tests {
         let host = Host {
             auth: Arc::new(Auth::new(&"a".repeat(32))),
             phones: Arc::new(crate::phones::Phones::new(std::path::Path::new("none"))),
+            statistics: Arc::new(crate::statistics::Statistics::new(std::path::Path::new(
+                "none",
+            ))),
             accounts: Default::default(),
             project: "global".into(),
             places: Default::default(),

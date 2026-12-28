@@ -299,11 +299,13 @@ pub async fn terminals(input: String) -> Result<()> {
     let mut terminals = terminal::Terminals::default();
     terminals.enabled = true;
     let phones = super::phones::Phones::new(&config.directory);
+    let statistics = super::statistics::Statistics::new(&config.directory);
     let feed = events::Feed::new(config.directory);
     let host = Arc::new(Host {
         accounts: Default::default(),
         auth: Arc::new(Auth::new(&config.password)),
         phones: Arc::new(phones),
+        statistics: Arc::new(statistics),
         project: "global".into(),
         places: Default::default(),
         checkout: None,

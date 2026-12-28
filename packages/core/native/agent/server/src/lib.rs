@@ -11,6 +11,7 @@ pub mod compaction;
 pub mod compare;
 pub mod conversation;
 pub mod credentials;
+pub mod daily;
 pub mod goals;
 pub mod import;
 pub mod instructions;

@@ -4,7 +4,7 @@
 /// Desktop-only built-in plugins omitted from `wasm32` builds because their host engines
 /// (CEF sidecar, local process tunnels, OS self-updater, QR pairing service, WSL) do not exist
 /// in a browser.
-const WASM_EXCLUDED_PLUGINS: &[&str] = &["browser", "pairing", "ssh", "updater", "wsl"];
+const WASM_EXCLUDED_PLUGINS: &[&str] = &["browser", "pairing", "privacy", "ssh", "updater", "wsl"];
 
 const FNV1A_64_OFFSET: u64 = 0xcbf2_9ce4_8422_2325;
 const FNV1A_64_PRIME: u64 = 0x0100_0000_01b3;

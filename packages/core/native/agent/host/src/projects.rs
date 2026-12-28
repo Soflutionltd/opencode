@@ -266,6 +266,7 @@ impl Host {
             checkout,
             auth: self.auth.clone(),
             phones: self.phones.clone(),
+            statistics: self.statistics.clone(),
             accounts: self.accounts.clone(),
             feed,
             forms,
