@@ -484,7 +484,7 @@ async fn a_phone_comes_from_another_network() {
     assert_eq!(phone.ask("PUT", "/push", bad).await.0, 400);
     let made = json!({"id":"ses_far","location":{"directory":home.path().canonicalize().unwrap()}});
     let made = phone.ask("POST", "/api/session", made).await.1;
-    let sid = made["data"]["id"].as_str().expect(&made.to_string());
+    let sid = made["data"]["id"].as_str().unwrap();
     service.question(sid).await;
     tokio::time::sleep(Duration::from_secs(10)).await;
     assert_eq!(told.lock().unwrap().len(), 0, "too early");
