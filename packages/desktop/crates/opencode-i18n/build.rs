@@ -65,7 +65,7 @@ fn arc_message(key: &str) -> bool {
         "error.page.", "plugin.browser.", "plugin.details.", "plugin.terminal.", "plugin.updater.",
         "project.settings.", "provider.connect.apiKey.", "provider.connect.chatgpt", "provider.connect.oauth.",
         "provider.connect.remote.", "settings.about.description", "settings.about.notices.",
-        "settings.general.", "settings.workspaces.", "voice.assistant",
+        "settings.general.", "settings.workspaces.", "tips.browse.", "voice.assistant",
     ].iter().any(|prefix| key.starts_with(prefix))
 }
 

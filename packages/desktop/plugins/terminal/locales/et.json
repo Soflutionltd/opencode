@@ -15,7 +15,7 @@
   "create.failed": "Terminali ei õnnestunud luua",
   "create.unsupported": "See server on terminalide jaoks liiga vana. Uuenda selles serveris OpenCode.",
   "rename.failed": "Terminali ei õnnestunud ümber nimetada",
-  "rename.unsupported": "Terminali ümbernimetamine on saadaval pärast OpenCode'i terminaliteenuse taaskäivitamist",
+  "rename.unsupported": "Terminali ümbernimetamine on saadaval pärast ArcCode'i terminaliteenuse taaskäivitamist",
   "disconnected": "Terminali ühendus katkes",
   "connectionFailed": "Terminali ühendus ebaõnnestus",
   "serverOutdated": "See server on terminalide jaoks liiga vana; uuenda selles OpenCode",

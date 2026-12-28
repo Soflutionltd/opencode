@@ -15,7 +15,7 @@
   "create.failed": "Terminal döredip bolmady",
   "create.unsupported": "Bu serwer terminallar üçin gaty köne. Bu serwerde OpenCode-y täzeläň.",
   "rename.failed": "Terminalyň adyny üýtgedip bolmady",
-  "rename.unsupported": "Terminalyň adyny üýtgetmek OpenCode-yň terminal hyzmaty gaýtadan başlanandan soň elýeterli bolar",
+  "rename.unsupported": "Terminalyň adyny üýtgetmek ArcCode-yň terminal hyzmaty gaýtadan başlanandan soň elýeterli bolar",
   "disconnected": "Terminal kesildi",
   "connectionFailed": "Terminal birikmesi şowsuz",
   "serverOutdated": "Bu serwer terminallar üçin gaty köne; onda OpenCode-y täzeläň",

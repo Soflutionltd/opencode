@@ -15,7 +15,7 @@
   "create.failed": "Nu s-a putut crea un terminal",
   "create.unsupported": "Acest server este prea vechi pentru terminale. Actualizează OpenCode pe acest server.",
   "rename.failed": "Nu s-a putut redenumi terminalul",
-  "rename.unsupported": "Redenumirea terminalelor va fi disponibilă după repornirea serviciului de terminal OpenCode",
+  "rename.unsupported": "Redenumirea terminalelor va fi disponibilă după repornirea serviciului de terminal ArcCode",
   "disconnected": "Terminal deconectat",
   "connectionFailed": "Conexiunea la terminal a eșuat",
   "serverOutdated": "Acest server este prea vechi pentru terminale; actualizează OpenCode pe el",

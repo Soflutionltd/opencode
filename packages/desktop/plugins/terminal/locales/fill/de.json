@@ -13,7 +13,7 @@
   "quote.label": "Terminal",
   "quote.tooLong": "Auswahl zu lang",
   "rename.failed": "Das Terminal konnte nicht umbenannt werden",
-  "rename.unsupported": "Das Umbenennen von Terminals ist verfügbar, nachdem der Terminaldienst von OpenCode neu gestartet wurde",
+  "rename.unsupported": "Das Umbenennen von Terminals ist verfügbar, nachdem der Terminaldienst von ArcCode neu gestartet wurde",
   "request.timedOut": "Der Server hat zu lange nicht geantwortet",
   "serverOutdated": "Dieser Server ist zu alt für Terminals; aktualisieren Sie OpenCode darauf",
   "unavailable": "Auf diesem Server sind keine Terminals verfügbar"

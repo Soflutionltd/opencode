@@ -15,7 +15,7 @@
   "create.failed": "Kan geen terminal maken",
   "create.unsupported": "Deze server is te oud voor terminals. Werk OpenCode op deze server bij.",
   "rename.failed": "Kan de terminal niet hernoemen",
-  "rename.unsupported": "Terminals hernoemen is beschikbaar nadat de terminalservice van OpenCode opnieuw is gestart",
+  "rename.unsupported": "Terminals hernoemen is beschikbaar nadat de terminalservice van ArcCode opnieuw is gestart",
   "disconnected": "Terminalverbinding verbroken",
   "connectionFailed": "Terminalverbinding mislukt",
   "serverOutdated": "Deze server is te oud voor terminals; werk OpenCode erop bij",

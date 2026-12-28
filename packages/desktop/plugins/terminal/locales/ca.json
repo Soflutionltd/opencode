@@ -15,7 +15,7 @@
   "create.failed": "No s'ha pogut crear un terminal",
   "create.unsupported": "Aquest servidor és massa antic per als terminals. Actualitzeu OpenCode en aquest servidor.",
   "rename.failed": "No s'ha pogut canviar el nom del terminal",
-  "rename.unsupported": "Es podrà canviar el nom dels terminals quan es reiniciï el servei de terminals d'OpenCode",
+  "rename.unsupported": "Es podrà canviar el nom dels terminals quan es reiniciï el servei de terminals d'ArcCode",
   "disconnected": "Terminal desconnectat",
   "connectionFailed": "La connexió del terminal ha fallat",
   "serverOutdated": "Aquest servidor és massa antic per als terminals; actualitzeu-hi OpenCode",

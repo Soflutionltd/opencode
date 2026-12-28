@@ -37,7 +37,7 @@ use fit::{
 const HUB_MARK_WIDTH: f32 = 18.0;
 
 fn mark_width(clause: &Clause) -> f32 {
-    if clause.id == "tool-MCP Hub" { HUB_MARK_WIDTH } else { 0.0 }
+    if clause.id.strip_prefix("tool-") == Some(crate::turns::HUB_TITLE) { HUB_MARK_WIDTH } else { 0.0 }
 }
 
 const CAR_FEATHER: f32 = 14.0;

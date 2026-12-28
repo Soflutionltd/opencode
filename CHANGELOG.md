@@ -2,6 +2,10 @@
 
 Release notes for OpenCode V2, newest first.
 
+## Soflution Desktop 0.0.159 (2026-12-28)
+
+- Settings and conversations say MCP, never the name of the internal component behind it. Updates, the browser and the terminal now call the app ArcCode in every language, and the browser page has its French name.
+
 ## Soflution Desktop 0.0.158 (2026-12-28)
 
 - The suggested next message now shows after every reply once it is turned on. The app no longer lets it sleep, reads its switch at launch, and the service offers it even when it is asked for just as the reply ends.

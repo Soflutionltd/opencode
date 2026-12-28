@@ -15,7 +15,7 @@
   "create.failed": "Terminal yaratib bo‘lmadi",
   "create.unsupported": "Bu server terminallar uchun juda eski. Ushbu serverda OpenCode’ni yangilang.",
   "rename.failed": "Terminal nomini o‘zgartirib bo‘lmadi",
-  "rename.unsupported": "Terminal nomini o‘zgartirish OpenCode terminal xizmati qayta ishga tushgandan keyin mavjud bo‘ladi",
+  "rename.unsupported": "Terminal nomini o‘zgartirish ArcCode terminal xizmati qayta ishga tushgandan keyin mavjud bo‘ladi",
   "disconnected": "Terminal uzildi",
   "connectionFailed": "Terminalga ulanib bo‘lmadi",
   "serverOutdated": "Bu server terminallar uchun juda eski; unda OpenCode’ni yangilang",

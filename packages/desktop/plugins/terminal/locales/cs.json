@@ -15,7 +15,7 @@
   "create.failed": "Terminál se nepodařilo vytvořit",
   "create.unsupported": "Tento server je pro terminály příliš starý. Aktualizujte na něm OpenCode.",
   "rename.failed": "Terminál se nepodařilo přejmenovat",
-  "rename.unsupported": "Přejmenování terminálů bude dostupné po restartu terminálové služby OpenCode",
+  "rename.unsupported": "Přejmenování terminálů bude dostupné po restartu terminálové služby ArcCode",
   "disconnected": "Terminál odpojen",
   "connectionFailed": "Připojení terminálu se nezdařilo",
   "serverOutdated": "Tento server je pro terminály příliš starý; aktualizujte na něm OpenCode",

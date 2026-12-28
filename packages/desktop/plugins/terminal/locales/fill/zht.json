@@ -13,7 +13,7 @@
   "quote.label": "終端機",
   "quote.tooLong": "選取內容過長",
   "rename.failed": "無法重新命名終端機",
-  "rename.unsupported": "OpenCode 的終端機服務重新啟動後，即可重新命名終端機",
+  "rename.unsupported": "ArcCode 的終端機服務重新啟動後，即可重新命名終端機",
   "request.timedOut": "伺服器回應逾時",
   "serverOutdated": "此伺服器版本太舊，不支援終端機；請更新其上的 OpenCode",
   "unavailable": "此伺服器上沒有可用的終端機"

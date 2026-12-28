@@ -15,7 +15,7 @@
   "create.failed": "Tidak dapat mencipta terminal",
   "create.unsupported": "Pelayan ini terlalu lama untuk terminal. Kemas kini OpenCode pada pelayan ini.",
   "rename.failed": "Tidak dapat menukar nama terminal",
-  "rename.unsupported": "Penukaran nama terminal akan tersedia selepas perkhidmatan terminal OpenCode dimulakan semula",
+  "rename.unsupported": "Penukaran nama terminal akan tersedia selepas perkhidmatan terminal ArcCode dimulakan semula",
   "disconnected": "Terminal terputus",
   "connectionFailed": "Sambungan terminal gagal",
   "serverOutdated": "Pelayan ini terlalu lama untuk terminal; kemas kini OpenCode padanya",

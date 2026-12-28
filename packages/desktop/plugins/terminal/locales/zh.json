@@ -15,7 +15,7 @@
   "create.failed": "无法创建终端",
   "create.unsupported": "此服务器版本过旧，不支持终端。请更新此服务器上的 OpenCode。",
   "rename.failed": "无法重命名终端",
-  "rename.unsupported": "OpenCode 的终端服务重启后即可重命名终端",
+  "rename.unsupported": "ArcCode 的终端服务重启后即可重命名终端",
   "disconnected": "终端已断开连接",
   "connectionFailed": "终端连接失败",
   "serverOutdated": "此服务器版本过旧，不支持终端；请更新其上的 OpenCode",

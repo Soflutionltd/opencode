@@ -13,7 +13,7 @@
   "quote.label": "מסוף",
   "quote.tooLong": "הבחירה ארוכה מדי",
   "rename.failed": "לא ניתן היה לשנות את שם המסוף",
-  "rename.unsupported": "שינוי שם מסופים יהיה זמין לאחר הפעלה מחדש של שירות המסוף של OpenCode",
+  "rename.unsupported": "שינוי שם מסופים יהיה זמין לאחר הפעלה מחדש של שירות המסוף של ArcCode",
   "request.timedOut": "השרת לא הגיב בזמן",
   "serverOutdated": "שרת זה ישן מדי לתמיכה במסופים; עדכן בו את OpenCode",
   "unavailable": "מסופים אינם זמינים בשרת זה"
