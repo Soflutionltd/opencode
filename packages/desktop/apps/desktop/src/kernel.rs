@@ -413,6 +413,8 @@ fn register_core_systems(b: &mut KernelBuilder<App>) {
     crate::view::arc::capture::register(b);
     #[cfg(target_os = "macos")]
     crate::view::arc::mac_apps::register(b);
+    #[cfg(target_os = "macos")]
+    crate::view::arc::simulator::register(b);
     b.schedule(stage::REACT_SHELL, "arc.restore_policy", |s, _, _| crate::view::arc::access::restore(s));
     b.schedule(stage::REACT_SHELL, "arc.resume", |s, _, tx| crate::view::arc::resume::load(s, tx));
     b.register_slot(&WORKING_STAMP);

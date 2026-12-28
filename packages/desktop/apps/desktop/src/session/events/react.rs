@@ -438,6 +438,7 @@ impl App {
         #[cfg(target_os = "macos")]
         {
             changed |= crate::view::arc::mac_apps::on_event(self, ty, data);
+            crate::view::arc::simulator::on_event(self, ty, sid, data);
         }
         if !sid.is_empty() {
             match ty {

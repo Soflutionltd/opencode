@@ -18,6 +18,8 @@ pub(crate) mod guide;
 pub(crate) mod capture;
 #[cfg(target_os = "macos")]
 pub(crate) mod mac_apps;
+#[cfg(target_os = "macos")]
+pub(crate) mod simulator;
 pub(crate) mod system;
 
 /// The composer's hint under a question.

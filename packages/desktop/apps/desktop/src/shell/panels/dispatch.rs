@@ -9,6 +9,8 @@ use rune::{El, Tx};
 use session_view::palette::Pal;
 
 use crate::App;
+#[cfg(target_os = "macos")]
+use crate::view::arc::simulator;
 
 pub(super) fn providers(app: &App) -> Vec<PanelRegistration> {
     #[allow(unused_mut)]
@@ -27,10 +29,16 @@ pub(super) fn providers(app: &App) -> Vec<PanelRegistration> {
         }
         out.push(crate::surfaces::mcp_apps::panel_registration());
     }
+    #[cfg(target_os = "macos")]
+    out.push(simulator::registration());
     out
 }
 
 pub(super) fn list(app: &App, ctx: &PanelSessionCtx<'_>) -> Vec<PanelTabDesc> {
+    #[cfg(target_os = "macos")]
+    if ctx.plugin == simulator::PLUGIN {
+        return simulator::list(ctx);
+    }
     #[cfg(not(target_arch = "wasm32"))]
     {
         if ctx.plugin == crate::surfaces::mcp_apps::PLUGIN {
@@ -44,6 +52,10 @@ pub(super) fn list(app: &App, ctx: &PanelSessionCtx<'_>) -> Vec<PanelTabDesc> {
 }
 
 pub(super) fn render(app: &App, p: &Pal, ctx: &PanelViewCtx<'_>) -> El {
+    #[cfg(target_os = "macos")]
+    if ctx.plugin == simulator::PLUGIN {
+        return simulator::render(app, p, ctx);
+    }
     #[cfg(not(target_arch = "wasm32"))]
     {
         if ctx.plugin == crate::surfaces::mcp_apps::PLUGIN {
@@ -57,6 +69,10 @@ pub(super) fn render(app: &App, p: &Pal, ctx: &PanelViewCtx<'_>) -> El {
 }
 
 pub(super) fn wide(app: &App, plugin: &str) -> bool {
+    #[cfg(target_os = "macos")]
+    if plugin == simulator::PLUGIN {
+        return false;
+    }
     #[cfg(not(target_arch = "wasm32"))]
     {
         if plugin == crate::surfaces::mcp_apps::PLUGIN {
@@ -70,6 +86,10 @@ pub(super) fn wide(app: &App, plugin: &str) -> bool {
 }
 
 pub(super) fn launchers(app: &App, ctx: &PanelSessionCtx<'_>) -> Vec<PanelLauncherDesc> {
+    #[cfg(target_os = "macos")]
+    if ctx.plugin == simulator::PLUGIN {
+        return simulator::launchers(ctx);
+    }
     #[cfg(not(target_arch = "wasm32"))]
     if ctx.plugin == crate::surfaces::mcp_apps::PLUGIN {
         return Vec::new();
@@ -78,6 +98,10 @@ pub(super) fn launchers(app: &App, ctx: &PanelSessionCtx<'_>) -> Vec<PanelLaunch
 }
 
 pub(super) fn closed(app: &mut App, plugin: &str, session: &str, tab: &str, tx: &mut Tx) {
+    #[cfg(target_os = "macos")]
+    if plugin == simulator::PLUGIN {
+        return simulator::closed(app, session);
+    }
     #[cfg(not(target_arch = "wasm32"))]
     {
         if plugin == crate::surfaces::mcp_apps::PLUGIN {
@@ -97,6 +121,10 @@ pub(super) fn closed(app: &mut App, plugin: &str, session: &str, tab: &str, tx: 
 }
 
 pub(super) fn closed_info(app: &App, plugin: &str, session: &str, tab: &PanelTabDesc) -> ClosedTabInfo {
+    #[cfg(target_os = "macos")]
+    if plugin == simulator::PLUGIN {
+        return ClosedTabInfo::Deny;
+    }
     #[cfg(not(target_arch = "wasm32"))]
     {
         if plugin == crate::surfaces::mcp_apps::PLUGIN {
@@ -117,6 +145,10 @@ pub(super) fn restore(
     data: Option<&str>,
     tx: &mut Tx,
 ) -> bool {
+    #[cfg(target_os = "macos")]
+    if plugin == simulator::PLUGIN {
+        return false;
+    }
     #[cfg(not(target_arch = "wasm32"))]
     if plugin == crate::surfaces::mcp_apps::PLUGIN {
         return false;
@@ -125,6 +157,10 @@ pub(super) fn restore(
 }
 
 pub(super) fn home_pane(app: &App, plugin: &str) -> Option<SessionPane> {
+    #[cfg(target_os = "macos")]
+    if plugin == simulator::PLUGIN {
+        return Some(SessionPane::Side);
+    }
     #[cfg(not(target_arch = "wasm32"))]
     {
         if plugin == crate::surfaces::mcp_apps::PLUGIN {
@@ -135,4 +171,21 @@ pub(super) fn home_pane(app: &App, plugin: &str) -> Option<SessionPane> {
         }
     }
     crate::plugin_host::panels::home_pane(app, plugin)
+}
+
+/// Changes with what the panels drawn here show.
+pub(super) fn version(app: &App) -> u64 {
+    let own = crate::surfaces::mcp_apps::panel_version(app).rotate_left(29);
+    #[cfg(target_os = "macos")]
+    let own = own ^ simulator::version(app).rotate_left(41);
+    own
+}
+
+/// Drawn here: no plugin runs for it.
+pub(crate) fn native(plugin: &str) -> bool {
+    #[cfg(target_os = "macos")]
+    if plugin == simulator::PLUGIN {
+        return true;
+    }
+    plugin == crate::surfaces::mcp_apps::PLUGIN
 }

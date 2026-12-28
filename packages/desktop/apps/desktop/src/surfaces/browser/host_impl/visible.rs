@@ -105,7 +105,7 @@ fn classify_listed_key(
         }
         return live_browser_tab_id(app, host, key).map(ListedKeyKind::Browser);
     }
-    if plugin == crate::surfaces::mcp_apps::PLUGIN {
+    if crate::shell::panels::dispatch::native(plugin) {
         return Some(ListedKeyKind::StaticNonBrowser);
     }
     let (plugin_idx, owner) = plugins

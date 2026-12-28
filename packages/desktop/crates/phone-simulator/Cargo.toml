@@ -1,0 +1,17 @@
+[package]
+name = "phone-simulator"
+version = "0.0.1"
+description = "Shows and touches the iOS simulator of a project, through the PhoneSimulator program installed on this Mac"
+edition.workspace = true
+license.workspace = true
+publish = false
+
+[target.'cfg(not(target_arch = "wasm32"))'.dependencies]
+net-trust = { path = "../net-trust" }
+rune-jpeg.workspace = true
+serde_json.workspace = true
+tungstenite = { version = "0.28", default-features = false, features = ["handshake"] }
+ureq.workspace = true
+
+[lints]
+workspace = true

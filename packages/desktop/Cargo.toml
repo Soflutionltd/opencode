@@ -69,6 +69,7 @@ members = [
     "crates/opencode-storage",
     "crates/opencode-ui",
     "crates/otlp-lite",
+    "crates/phone-simulator",
     "crates/project-icon",
     "crates/rune-drive",
     "crates/rune-parts",

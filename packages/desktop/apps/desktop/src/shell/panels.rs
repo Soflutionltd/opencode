@@ -1,6 +1,6 @@
 //! Desktop host adapter for `opencode-feature-panels` (`features/panels`).
 
-mod dispatch;
+pub(crate) mod dispatch;
 mod fast_keys;
 mod focus;
 mod root_cache;
@@ -240,11 +240,10 @@ impl PanelsHost for App {
                     self.kernel.slots.version(&SIDE),
                 )
             {
-                return sv ^ crate::surfaces::mcp_apps::panel_version(self).rotate_left(29);
+                return sv ^ dispatch::version(self);
             }
         }
-        crate::plugin_host::surfaces_version(self)
-            ^ crate::surfaces::mcp_apps::panel_version(self).rotate_left(29)
+        crate::plugin_host::surfaces_version(self) ^ dispatch::version(self)
     }
 
     fn plugin_tooltip_version(&self) -> u64 {
@@ -261,7 +260,7 @@ impl PanelsHost for App {
     fn panel_new_list_slots(&self, p: &Pal, sid: &str, pane: SessionPane, w: f32) -> Vec<El> { crate::plugin_host::panel_new_list_slots(self, p, sid, pane, w) }
 
     fn ensure_panel_plugin(&mut self, plugin: &str) {
-        if plugin == crate::surfaces::mcp_apps::PLUGIN {
+        if dispatch::native(plugin) {
             return;
         }
         crate::plugin_host::ensure_plugin_running(self, plugin);

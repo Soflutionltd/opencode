@@ -2,6 +2,10 @@
 
 Release notes for OpenCode V2, newest first.
 
+## Soflution Desktop 0.0.151 (2026-12-28)
+
+- iPhone simulator: beside the conversation, see the simulator of the project live and touch it with the mouse, the wheel and the keyboard. It opens by itself when an agent uses one, and shows where the agent touches. Switch between light and dark, attach the screen to the message, turn it on or off, or choose another iPhone. It needs Xcode and PhoneSimulator on the Mac.
+
 ## Soflution Desktop 0.0.150 (2026-12-28)
 
 - What an agent explains before a question is shown in the conversation, and the card keeps the question over its answers. A message sent while others wait after an interruption joins them, and the oldest leaves first. The permission sound no longer plays for each command approved by itself. One switch turns the sounds for a finished task, an approval and a question on or off.

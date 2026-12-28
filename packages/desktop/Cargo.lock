@@ -1088,7 +1088,7 @@ dependencies = [
 
 [[package]]
 name = "opencode-desktop"
-version = "0.0.150"
+version = "0.0.151"
 dependencies = [
  "arc-settings-macos",
  "base64",
@@ -1155,6 +1155,7 @@ dependencies = [
  "opencode-servers",
  "opencode-storage",
  "opencode-ui",
+ "phone-simulator",
  "procwatch",
  "project-icon",
  "rqrr",
@@ -2351,6 +2352,17 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "c6fd9027e2d9319be6349febd1db4e8d02aa544921200c9b777720ac34a3aa89"
 dependencies = [
  "siphasher",
+]
+
+[[package]]
+name = "phone-simulator"
+version = "0.0.1"
+dependencies = [
+ "net-trust",
+ "rune-jpeg",
+ "serde_json",
+ "tungstenite",
+ "ureq",
 ]
 
 [[package]]
