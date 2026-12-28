@@ -2,7 +2,7 @@
 // here instead of the network, and an open with no network still starts the app, which then says
 // it can't reach the server. Only this build's files under the page's folder are answered; the
 // server's API (on the same origin when the page is mounted beside it) always goes to the network.
-// `scripts/web-page.mjs` writes the build's id, shell list, and SHA-256 digests below.
+// `dev-tools web page` writes the build's id, shell list, and SHA-256 digests below.
 const BUILD = '__BUILD__';
 // Fetched when the worker installs: what the first frame needs.
 const SHELL = __SHELL__;

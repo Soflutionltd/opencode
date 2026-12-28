@@ -333,7 +333,7 @@ pwsh scripts/guardrails.ps1   # Windows PowerShell
 
 - **`scripts/clippy.sh`:** runs `cargo clippy --no-deps --all-targets -- -D warnings` over the workspace and over each feature set that compiles code the default build does not (`opencode-desktop` with `--no-default-features --features knobs` and with `--features alloc-sites`, `session-view --features open-bench`, `browser-pane` with `--no-default-features` and with `--features faults`, `win-install --features resources`). The lints it enforces are the `[workspace.lints]` tables in the workspace root `Cargo.toml` (`packages/desktop/Cargo.toml`) plus `clippy.toml` (`disallowed-methods` pointing feature/UI code at `opencode_platform` and `opencode_kernel::AppEnv`). Extra arguments pass through to cargo.
 - **`cargo check -p session-view --examples`:** keeps `session-view`'s standalone embedder examples building.
-- **`pwsh scripts/web.ps1 -Check`:** runs `cargo check -p opencode-web --lib --target wasm32-unknown-unknown` and `bun scripts/web-clock.ts` (verifies `std::time::Instant` and `SystemTime::now` do not enter the browser build).
+- **`pwsh scripts/web.ps1 -Check`:** runs `cargo check -p opencode-web --lib --target wasm32-unknown-unknown` and `dev-tools web clock` (verifies `std::time::Instant` and `SystemTime::now` do not enter the browser build).
 
 ### Architectural conventions (enforced by review, not scripts)
 

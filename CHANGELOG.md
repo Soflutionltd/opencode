@@ -2,6 +2,10 @@
 
 Release notes for OpenCode V2, newest first.
 
+## Soflution Desktop 0.0.147 (2026-12-28)
+
+- Building the browser version, and what a developer runs beside it, needs neither Bun nor Node.js: every step is a Rust command. The browser and Linux versions build again.
+
 ## Soflution Desktop 0.0.146 (2026-12-28)
 
 - Creating a plugin and moving an optimisation profile to a new build are Rust commands: neither needs Bun nor Node.js.

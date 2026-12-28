@@ -11,15 +11,14 @@
   http://127.0.0.1:<any> always is. A page anywhere else needs `opencode serve --cors <origin>`.
 
   Needs: rustup's wasm32-unknown-unknown target, wasm-bindgen-cli at the Cargo.lock version
-  (cargo install wasm-bindgen-cli --version <v> --locked), Bun or Node.js 18+ for the build's steps
-  (scripts/web-*.mjs; a CI runner has Node), optional Binaryen wasm-opt (on PATH, WASM_OPT, or
-  auto-downloaded into ~/.cache/binaryen on Linux x86_64) for the release -Oz size pass, and Bun
-  for -Check and for the server.
+  (cargo install wasm-bindgen-cli --version <v> --locked), and optionally Binaryen wasm-opt (on
+  PATH, WASM_OPT, or auto-downloaded into ~/.cache/binaryen on Linux x86_64) for the release -Oz
+  size pass. The build's own steps and the server are `dev-tools web` (tools/dev), which this builds.
 
 .EXAMPLE
   pwsh scripts/web.ps1                      # release build, serve on 8790
   pwsh scripts/web.ps1 -Playground          # opt-in zero-backend WebGPU playground (target/web-playground on 8791)
-  pwsh scripts/web.ps1 -Playground -Check   # cargo check the playground feature for wasm32 + web-clock
+  pwsh scripts/web.ps1 -Playground -Check   # cargo check the playground feature for wasm32 and its clocks
   pwsh scripts/web.ps1 -Dev -Port 8791      # quicker build, bigger and slower page
   pwsh scripts/web.ps1 -NoServe             # build only (CI)
   pwsh scripts/web.ps1 -NoBuild             # serve the last build
@@ -50,10 +49,41 @@ $fastRelease = [bool]$FastRelease -or $env:OPENCODE_WEB_FAST -eq '1'
 $splitEnabled = -not $Dev
 $buildProfile = if ($Dev) { 'debug' } else { 'release' }
 
+# A wrapper script runs through pwsh; anything else is cargo itself.
+$runCargo = if (-not $Cargo) { 'cargo' } elseif ($Cargo -like '*.ps1') { 'pwsh' } else { $Cargo }
+$wrap = if ($Cargo -like '*.ps1') { @('-NoProfile', '-File', $Cargo) } else { @() }
+
+# The build's own steps (warming table, catalogs, icons, page, Brotli) and the server, built once for
+# this computer, without the flags meant for the browser. A failure stops here, before the long build.
+function Get-DevTools {
+  $kept = @{}
+  foreach ($name in @('RUSTFLAGS', 'CARGO_ENCODED_RUSTFLAGS', 'CARGO_BUILD_TARGET')) {
+    if (Test-Path "Env:$name") {
+      $kept[$name] = (Get-Item "Env:$name").Value
+      Remove-Item "Env:$name"
+    }
+  }
+  $built = $null
+  Push-Location $root
+  try {
+    & $runCargo @wrap build -p opencode-dev-tools --message-format=json-render-diagnostics | ForEach-Object {
+      $line = [string]$_
+      if ($line.StartsWith('{') -and $line.Contains('"compiler-artifact"') -and $line.Contains('dev-tools')) {
+        $msg = $line | ConvertFrom-Json
+        if ($msg.target.name -eq 'dev-tools' -and $msg.executable) { $built = [string]$msg.executable }
+      }
+    }
+    if ($LASTEXITCODE) { throw "cargo build of tools/dev failed ($LASTEXITCODE)" }
+  } finally {
+    Pop-Location
+    foreach ($name in $kept.Keys) { Set-Item "Env:$name" $kept[$name] }
+  }
+  if (-not $built) { throw 'cargo build of tools/dev named no program' }
+  return $built
+}
+$tools = $null
+
 if (-not $NoBuild) {
-  # A wrapper script runs through pwsh; anything else is cargo itself.
-  $runCargo = if (-not $Cargo) { 'cargo' } elseif ($Cargo -like '*.ps1') { 'pwsh' } else { $Cargo }
-  $wrap = if ($Cargo -like '*.ps1') { @('-NoProfile', '-File', $Cargo) } else { @() }
 
   # Shared wasm32 rustflags builder used by both -Check and the main build: always seeds
   # .cargo/config.toml's required wasm32 flags first, then appends any caller flags (preserving
@@ -187,20 +217,11 @@ if (-not $NoBuild) {
       Invoke-WebCargo -CargoArgs $checkArgs -SplitWasm
       if ($script:webCargoExit) { exit $script:webCargoExit }
       # std::time::Instant panics in a browser; clippy can't ban it natively, where rune's is std's.
-      & bun (Join-Path $PSScriptRoot 'web-clock.ts')
+      & (Get-DevTools) web clock
       exit $LASTEXITCODE
     } finally { Pop-Location }
   }
-  # The build's own steps (warming table, catalogs, Brotli, page) are plain JavaScript that Bun and
-  # Node both run: a CI runner has Node and no Bun. With neither, stop here, before the long build,
-  # rather than ship a page without its steps.
-  $js = (Get-Command bun -CommandType Application -ErrorAction SilentlyContinue | Select-Object -First 1).Source
-  if (-not $js) {
-    $js = (Get-Command node -CommandType Application -ErrorAction SilentlyContinue | Select-Object -First 1).Source
-    if ($js -and [int]((& $js --version) -replace '^v(\d+).*', '$1') -lt 18) { throw "scripts/web.ps1 needs Bun or Node.js 18 or newer for its build steps; this Node is $(& $js --version)." }
-  }
-  if (-not $js) { throw 'scripts/web.ps1 needs Bun or Node.js 18 or newer on PATH for its build steps (scripts/web-*.mjs); neither is there.' }
-  Write-Host "Build steps run with $js"
+  $tools = Get-DevTools
   $cargoArgs = @('build', '-p', 'opencode-web', '--lib', '--target', 'wasm32-unknown-unknown')
   if ($Playground) { $cargoArgs += @('--features', 'playground') }
   if (-not $Dev) {
@@ -480,7 +501,7 @@ if (-not $NoBuild) {
     if (-not $Dev -and -not $fastRelease) {
       # Binaryen -Oz pass scoped to baseline Wasm features (no tail-call or exception-handling so
       # output runs on Chrome/Edge 114+, Firefox 112+, Safari/iOS 17.4+), keeping the `name` section
-      # (-g) so `web-warm.mjs` can resolve warming function names and `__stack_pointer` before stripping.
+      # (-g) so `dev-tools web warm` can resolve warming function names and `__stack_pointer` before stripping.
       $wasmOpt = if (-not [string]::IsNullOrWhiteSpace($env:WASM_OPT)) {
         $cmd = Get-Command $env:WASM_OPT -CommandType Application -ErrorAction SilentlyContinue | Select-Object -First 1
         if (-not $cmd) { throw "WASM_OPT '$env:WASM_OPT' not found." }
@@ -608,7 +629,7 @@ if (-not $NoBuild) {
       & wasm-bindgen @bindgen $mainStagePath
       if ($LASTEXITCODE) { throw "wasm-bindgen failed ($LASTEXITCODE)" }
 
-      # 3. Optimize `app_bg.wasm` (keeping `-g` for `web-warm.mjs`) and each split chunk independently.
+      # 3. Optimize `app_bg.wasm` (keeping `-g` for `dev-tools web warm`) and each split chunk independently.
       if (-not $fastRelease -and $wasmOpt) {
         $wasmOptTmp = Join-Path $next 'app_bg.opt.wasm'
         $beforeBytes = (Get-Item -LiteralPath $wasmOut).Length
@@ -639,48 +660,8 @@ if (-not $NoBuild) {
       #    so `--pre-opt` symbol names do not bloat fast-release chunks (preserving `rune_build_id`
       #    and `target_features`).
       if (-not $Names -and (-not $wasmOpt -or $fastRelease) -and $chunkRels.Count -gt 0) {
-        $stripChunkScript = @'
-const fs = require('node:fs');
-const readU32 = (buf, at) => {
-  let v = 0, shift = 0, p = at;
-  for (;;) {
-    if (p >= buf.length) throw new Error('truncated uleb128');
-    const b = buf[p++];
-    if (shift > 28 || (shift === 28 && (b & 0xf0) !== 0)) throw new Error('uleb128 overflow');
-    v |= (b & 0x7f) << shift;
-    if ((b & 0x80) === 0) return [v >>> 0, p];
-    shift += 7;
-  }
-};
-for (const file of process.argv.slice(1)) {
-  const buf = fs.readFileSync(file);
-  if (buf.length < 8 || buf[0] !== 0 || buf[1] !== 0x61 || buf[2] !== 0x73 || buf[3] !== 0x6d) {
-    throw new Error('not a wasm module: ' + file);
-  }
-  const kept = [buf.subarray(0, 8)];
-  let p = 8, stripped = false;
-  while (p < buf.length) {
-    const head = p;
-    const id = buf[p++];
-    const [size, bodyStart] = readU32(buf, p);
-    const end = bodyStart + size;
-    if (end > buf.length) throw new Error('truncated wasm section in ' + file);
-    let drop = false;
-    if (id === 0) {
-      const [nlen, nstart] = readU32(buf, bodyStart);
-      if (nstart + nlen > end) throw new Error('truncated custom section name in ' + file);
-      const name = buf.subarray(nstart, nstart + nlen).toString('utf8');
-      if (name === 'name' || name === 'producers') drop = true;
-    }
-    if (drop) stripped = true;
-    else kept.push(buf.subarray(head, end));
-    p = end;
-  }
-  if (stripped) fs.writeFileSync(file, Buffer.concat(kept));
-}
-'@
         $chunkPaths = @($chunkRels | ForEach-Object { Join-Path $splitStage $_ })
-        & $js -e $stripChunkScript @chunkPaths
+        & $tools web strip @chunkPaths
         if ($LASTEXITCODE) { throw "strip split chunk sections failed ($LASTEXITCODE)" }
       }
 
@@ -688,7 +669,7 @@ for (const file of process.argv.slice(1)) {
       #    `__stack_pointer`, then drops `name`/`producers` unless `--keep-names`).
       $warm = @($wasmOut, (Join-Path $root 'apps/web/warm.txt'))
       if ($Names) { $warm += '--keep-names' }
-      & $js (Join-Path $PSScriptRoot 'web-warm.mjs') @warm
+      & $tools web warm @warm
       if ($LASTEXITCODE) { throw "web-warm failed ($LASTEXITCODE)" }
 
       # 6. Finalize content hashes and stamp `rune_build_id` into `main.wasm`, then publish chunks,
@@ -735,28 +716,7 @@ for (const file of process.argv.slice(1)) {
         }
         Copy-Item -Force -LiteralPath $srcChunk -Destination (Join-Path $next $rel)
       }
-      $publishManifestScript = @'
-const fs = require('node:fs'), path = require('node:path'), crypto = require('node:crypto');
-const [srcManifest, nextDir] = process.argv.slice(1);
-const manifest = JSON.parse(fs.readFileSync(srcManifest, 'utf8'));
-const sha256 = (buf) => crypto.createHash('sha256').update(buf).digest('hex');
-if (manifest.main && typeof manifest.main === 'object') {
-  manifest.main.file = 'app_bg.wasm';
-  const mainBytes = fs.readFileSync(path.join(nextDir, 'app_bg.wasm'));
-  manifest.main.raw_bytes = mainBytes.length;
-  manifest.main.sha256 = sha256(mainBytes);
-}
-const refresh = (entry) => {
-  if (!entry || typeof entry !== 'object' || typeof entry.file !== 'string') return;
-  const data = fs.readFileSync(path.join(nextDir, entry.file));
-  entry.raw_bytes = data.length;
-  entry.sha256 = sha256(data);
-};
-refresh(manifest.shared);
-for (const chunk of manifest.chunks ?? []) refresh(chunk);
-fs.writeFileSync(path.join(nextDir, 'split-manifest.json'), JSON.stringify(manifest, null, 2) + '\n', 'utf8');
-'@
-      & $js -e $publishManifestScript $stageManifestPath $next
+      & $tools web manifest $stageManifestPath $next
       if ($LASTEXITCODE) { throw "publish split-manifest.json failed ($LASTEXITCODE)" }
       $chunkLoaderSrc = Join-Path $runeRoot 'scripts/web-chunk-loader.mjs'
       if (-not (Test-Path -LiteralPath $chunkLoaderSrc -PathType Leaf)) {
@@ -780,11 +740,11 @@ fs.writeFileSync(path.join(nextDir, 'split-manifest.json'), JSON.stringify(manif
         $savedPct = if ($beforeBytes -gt 0) { 100.0 * $savedBytes / $beforeBytes } else { 0.0 }
         Write-Host ("wasm-opt -Oz --converge: {0:N0} -> {1:N0} bytes ({2:N0} bytes, {3:N2} MB / {4:N1}% saved)" -f $beforeBytes, $afterBytes, $savedBytes, ($savedBytes / 1MB), $savedPct)
       }
-      # The functions the page's warming workers compile ahead of it (`web-warm.mjs`, boot.js, warm.js), found
+      # The functions the page's warming workers compile ahead of it (`dev-tools web warm`, boot.js, warm.js), found
       # by the module's names, which a release then drops.
       $warm = @($wasmOut, (Join-Path $root 'apps/web/warm.txt'))
       if ($Dev -or $Names) { $warm += '--keep-names' }
-      & $js (Join-Path $PSScriptRoot 'web-warm.mjs') @warm
+      & $tools web warm @warm
       if ($LASTEXITCODE) { throw "web-warm failed ($LASTEXITCODE)" }
     }
     # The fonts the page fetches before Frame 0 (EAGER_FONT_URLS), after Frame 1 or on demand
@@ -802,7 +762,7 @@ fs.writeFileSync(path.join(nextDir, 'split-manifest.json'), JSON.stringify(manif
     New-Item -ItemType Directory -Force (Join-Path $next 'assets') | Out-Null
     Copy-Item (Join-Path $root 'features/settings/assets/anomaly-brush.svg.body') (Join-Path $next 'assets')
     # Every locale's messages but English, which the module carries; the page fetches the one it shows.
-    & $js (Join-Path $PSScriptRoot 'web-i18n.mjs') (Join-Path $next 'i18n')
+    & $tools web i18n (Join-Path $next 'i18n')
     if ($LASTEXITCODE) { throw "web-i18n failed ($LASTEXITCODE)" }
     # Lazy-fetched browser assets from upstream Rune (`rune-kit-core` math engine + KaTeX fonts,
     # and `rune-highlights` native WebAssembly syntax lexers).
@@ -949,7 +909,7 @@ fs.writeFileSync(path.join(nextDir, 'split-manifest.json'), JSON.stringify(manif
   $runeThemePkg = $meta.packages | Where-Object { $_.name -eq 'rune-theme-opencode' } | Select-Object -First 1
   if (-not $runeThemePkg) { throw 'cargo metadata did not resolve rune-theme-opencode for icon pack staging.' }
   $runeThemeDir = Split-Path $runeThemePkg.manifest_path -Parent
-  & $js (Join-Path $PSScriptRoot 'web-icons.mjs') $runeThemeDir (Join-Path $next 'icons')
+  & $tools web icons $runeThemeDir (Join-Path $next 'icons')
   if ($LASTEXITCODE) { throw "web-icons failed ($LASTEXITCODE)" }
   # Lazy-fetched built-in plugin `.psbcpack` bytecode bundles emitted by `apps/desktop/build.rs`.
   # Normal builds require the exact `OUT_DIR` emitted by Cargo's JSON stream and persist a
@@ -1004,149 +964,21 @@ fs.writeFileSync(path.join(nextDir, 'split-manifest.json'), JSON.stringify(manif
     }
     Copy-Item -LiteralPath $packSrc -Destination (Join-Path $pluginsOut $packFile)
   }
-  $verifyPacksScript = @'
-const fs = require('node:fs'), p = require('node:path');
-const [stagedDir, indexPath, builtinsPath, mode, sidecarPath, wasmSha256, outDir] = process.argv.slice(1);
-const MAX_PACK_BYTES = 4 * 1024 * 1024;
-const MAX_PACK_MODULES = 1024;
-const FNV_OFFSET = 0xcbf29ce484222325n;
-const FNV_PRIME = 0x0100000001b3n;
-const MASK64 = 0xffffffffffffffffn;
-const ID_RE = /^[a-z][a-z0-9-]{0,63}$/;
-const fail = (msg) => { console.error('web plugin packs verify failed: ' + msg); process.exit(1); };
-const fnv64 = (buf) => {
-  let h = FNV_OFFSET;
-  for (let i = 0; i < buf.length; i++) h = ((h ^ BigInt(buf[i])) * FNV_PRIME) & MASK64;
-  return h.toString(16).padStart(16, '0');
-};
-const index = JSON.parse(fs.readFileSync(indexPath, 'utf8'));
-if (!Array.isArray(index) || index.length === 0) fail('index.json must be a non-empty array');
-const builtins = fs.readFileSync(builtinsPath, 'utf8');
-const blockMatch = builtins.match(/pub static PSBC_PACKS:\s*&\[\(&str,\s*&str\)\]\s*=\s*&\[([\s\S]*?)\r?\n\];/);
-if (!blockMatch) fail('PSBC_PACKS not found in ' + builtinsPath);
-const embedded = new Map();
-for (const m of blockMatch[1].matchAll(/\("([^"]+)",\s*"([0-9a-f]{16})"\)/g)) {
-  if (embedded.has(m[1])) fail('duplicate PSBC_PACKS entry: ' + m[1]);
-  embedded.set(m[1], m[2]);
-}
-const expectedFiles = new Set();
-const seenIds = new Set();
-const verified = new Map();
-for (const entry of index) {
-  if (!entry || typeof entry.id !== 'string' || typeof entry.file !== 'string' || typeof entry.hash !== 'string') {
-    fail('malformed index.json entry');
-  }
-  if (!ID_RE.test(entry.id)) fail('invalid plugin id: ' + entry.id);
-  if (!/^[0-9a-f]{16}$/.test(entry.hash)) fail('invalid hash for ' + entry.id + ': ' + entry.hash);
-  if (entry.file !== `${entry.id}.psbcpack`) {
-    fail('invalid file name for ' + entry.id + ': expected ' + entry.id + '.psbcpack, got ' + entry.file);
-  }
-  if (seenIds.has(entry.id)) fail('duplicate index.json id: ' + entry.id);
-  seenIds.add(entry.id);
-  if (expectedFiles.has(entry.file)) fail('duplicate index.json file: ' + entry.file);
-  if (embedded.get(entry.id) !== entry.hash) {
-    fail('index.json hash mismatch vs PSBC_PACKS for ' + entry.id + ' (index=' + entry.hash + ', psbc_packs=' + embedded.get(entry.id) + ')');
-  }
-  expectedFiles.add(entry.file);
-  const full = p.join(stagedDir, entry.file);
-  if (!fs.existsSync(full)) fail('missing staged pack: ' + entry.file);
-  const buf = fs.readFileSync(full);
-  if (buf.length < 12 || buf.length > MAX_PACK_BYTES) fail(entry.file + ' size out of bounds: ' + buf.length);
-  if (buf.subarray(0, 4).toString('ascii') !== 'PSBP') fail(entry.file + ' bad magic');
-  const version = buf.readUInt32LE(4);
-  if (version !== 1) fail(entry.file + ' unsupported version ' + version);
-  const count = buf.readUInt32LE(8);
-  if (count > MAX_PACK_MODULES) fail(entry.file + ' module count exceeds ' + MAX_PACK_MODULES + ': ' + count);
-  let pos = 12;
-  for (let i = 0; i < count; i++) {
-    if (pos + 4 > buf.length) fail(entry.file + ' truncated path_len');
-    const plen = buf.readUInt32LE(pos); pos += 4;
-    if (pos + plen > buf.length) fail(entry.file + ' truncated path');
-    pos += plen;
-    if (pos + 4 > buf.length) fail(entry.file + ' truncated psbc_len');
-    const blen = buf.readUInt32LE(pos); pos += 4;
-    if (pos + blen > buf.length) fail(entry.file + ' truncated psbc');
-    pos += blen;
-  }
-  if (pos !== buf.length) fail(entry.file + ' has trailing bytes');
-  const actual = fnv64(buf);
-  if (actual !== entry.hash) fail(entry.file + ' FNV-1a mismatch (expected=' + entry.hash + ', actual=' + actual + ')');
-  verified.set(entry.id, actual);
-}
-if (embedded.size !== seenIds.size) {
-  fail('PSBC_PACKS count (' + embedded.size + ') != index.json count (' + seenIds.size + ')');
-}
-const actualFiles = fs.readdirSync(stagedDir).sort();
-for (const f of actualFiles) {
-  if (!expectedFiles.has(f)) fail('unexpected extra file in staged plugins/: ' + f);
-}
-if (actualFiles.length !== expectedFiles.size) fail('staged file count mismatch');
-const packsObj = {};
-for (const id of [...verified.keys()].sort()) packsObj[id] = verified.get(id);
-if (mode === 'check') {
-  if (!fs.existsSync(sidecarPath)) fail('missing build sidecar: ' + sidecarPath);
-  const sidecar = JSON.parse(fs.readFileSync(sidecarPath, 'utf8'));
-  if (!sidecar || sidecar.wasm_sha256 !== wasmSha256) {
-    fail('sidecar wasm_sha256 mismatch (rebuild without -SkipCargo)');
-  }
-  const pinned = sidecar.packs;
-  if (!pinned || typeof pinned !== 'object' || Array.isArray(pinned)) {
-    fail('sidecar missing pinned packs map (rebuild without -SkipCargo)');
-  }
-  const pinnedKeys = Object.keys(pinned).sort();
-  const actualKeys = Object.keys(packsObj);
-  if (pinnedKeys.length !== actualKeys.length || pinnedKeys.some((k, i) => k !== actualKeys[i])) {
-    fail('OUT_DIR plugin pack set drifted from -SkipCargo sidecar (rebuild without -SkipCargo)');
-  }
-  for (const id of actualKeys) {
-    if (pinned[id] !== packsObj[id]) {
-      fail('OUT_DIR pack ' + id + ' hash drifted from -SkipCargo sidecar (pinned=' + pinned[id] + ', actual=' + packsObj[id] + '; rebuild without -SkipCargo)');
-    }
-  }
-} else if (mode === 'write') {
-  const payload = JSON.stringify({ wasm_sha256: wasmSha256, out_dir: outDir, packs: packsObj }) + '\n';
-  const tmp = sidecarPath + '.' + process.pid + '.tmp';
-  fs.writeFileSync(tmp, payload, 'utf8');
-  fs.renameSync(tmp, sidecarPath);
-} else {
-  fail('unknown verify mode: ' + mode);
-}
-console.log('web plugin packs: verified ' + actualFiles.length + ' files against index.json, PSBC_PACKS, and sidecar');
-'@
   $sidecarMode = if ($SkipCargo) { 'check' } else { 'write' }
-  & $js -e $verifyPacksScript $pluginsOut $pluginIndexPath $jsBuiltinsPath $sidecarMode $wasmSidecar $wasmSha256 $resolvedDesktopOutDir
+  & $tools web packs $pluginsOut $pluginIndexPath $jsBuiltinsPath $sidecarMode $wasmSidecar $wasmSha256 $resolvedDesktopOutDir
   if ($LASTEXITCODE) { throw "web plugin packs verification failed ($LASTEXITCODE)" }
   # The page (with its external CSP scripts, the build's id and English messages) and its service worker.
   $pageArgs = @($next)
   if ($Playground) { $pageArgs += '--playground' }
-  & $js (Join-Path $PSScriptRoot 'web-page.mjs') @pageArgs
+  & $tools web page @pageArgs
   if ($LASTEXITCODE) { throw "web-page failed ($LASTEXITCODE)" }
   # A release ships every compressible emitted asset (Wasm, JS bundles + snippets, HTML, manifest,
   # locales, fonts, and dictionaries) Brotli-11 precompressed beside itself after final page
-  # generation, as a static host serves them (`web-serve.ts` sends `.br` with `Vary: Accept-Encoding`).
+  # generation, as a static host serves them (`dev-tools web serve` sends `.br` with `Vary: Accept-Encoding`).
   # Fast-release builds (`-FastRelease` / `OPENCODE_WEB_FAST=1`) skip `.br` precompression while
   # still reporting bundle sizes and validating the raw Wasm budget below.
   if ($emitBrotli) {
-    $brotliScript = @'
-const z = require('node:zlib'), fs = require('node:fs'), p = require('node:path');
-const exts = new Set(['.wasm', '.js', '.html', '.json', '.webmanifest', '.otf', '.ttf', '.dic', '.aff', '.md', '.body', '.psbcpack']);
-const text = new Set(['.js', '.html', '.json', '.webmanifest', '.dic', '.aff', '.md', '.body']);
-const walk = d => fs.readdirSync(d, { withFileTypes: true }).flatMap(e => e.isDirectory() ? walk(p.join(d, e.name)) : [p.join(d, e.name)]);
-let count = 0, raw = 0, packed = 0;
-for (const f of walk(process.argv[1]).sort()) {
-  const ext = p.extname(f).toLowerCase();
-  if (!exts.has(ext)) continue;
-  const b = fs.readFileSync(f);
-  const mode = text.has(ext) ? z.constants.BROTLI_MODE_TEXT : z.constants.BROTLI_MODE_GENERIC;
-  const out = z.brotliCompressSync(b, { params: { [z.constants.BROTLI_PARAM_MODE]: mode, [z.constants.BROTLI_PARAM_QUALITY]: 11, [z.constants.BROTLI_PARAM_SIZE_HINT]: b.length } });
-  if (out.length < b.length) {
-    fs.writeFileSync(f + '.br', out);
-    count++; raw += b.length; packed += out.length;
-  }
-}
-console.log(`web brotli: ${count} files, ${raw} -> ${packed} bytes`);
-'@
-    & $js -e $brotliScript $next
+    & $tools web brotli $next
     if ($LASTEXITCODE) { throw "brotli failed ($LASTEXITCODE)" }
   }
 
@@ -1352,5 +1184,6 @@ if (-not $NoServe) {
   } else {
     Write-Host "Serving $Out on http://127.0.0.1:$Port/ (Ctrl+C stops it)"
   }
-  & bun (Join-Path $PSScriptRoot 'web-serve.ts') $Out $Port
+  if (-not $tools) { $tools = Get-DevTools }
+  & $tools web serve $Out $Port
 }

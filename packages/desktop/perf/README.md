@@ -195,7 +195,7 @@ To measure how many functions in the current `opencode-desktop-library` PE DLL m
 ```powershell
 pwsh -NoProfile -File apps/desktop/scripts/release.ps1 -Target x86_64-pc-windows-msvc -Package opencode-desktop-library -Instrument
 $dll = "$env:CARGO_TARGET_DIR\x86_64-pc-windows-msvc\release\opencode_desktop_app.dll"
-bun scripts/pgo-rekey.mjs --counts apps/desktop/pgo/x86_64-pc-windows-msvc.profdata --names $dll `
+cargo run -p opencode-dev-tools -- pgo-rekey --counts apps/desktop/pgo/x86_64-pc-windows-msvc.profdata --names $dll `
     --out "$work\diag.profdata" --report "$work\coverage.json" --min-kept 0
 Get-Content "$work\coverage.json"
 ```

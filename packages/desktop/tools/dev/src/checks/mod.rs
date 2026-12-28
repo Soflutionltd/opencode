@@ -13,6 +13,8 @@ mod sizes;
 mod tables;
 mod texts;
 
+pub use prebaked::hash as fnv;
+
 use crate::repo::{Failed, Repo};
 use std::{process::ExitCode, time::Instant};
 

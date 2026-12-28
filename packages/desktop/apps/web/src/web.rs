@@ -112,7 +112,7 @@ mod preview {
     }
 }
 
-/// Build-mode marker inspected by `scripts/web-page.mjs` so `-SkipCargo` and `-NoBuild`
+/// Build-mode marker inspected by `dev-tools web page` so `-SkipCargo` and `-NoBuild`
 /// cannot pair a default production wasm with a playground HTML shell or vice versa.
 #[cfg(feature = "playground")]
 #[wasm_bindgen]

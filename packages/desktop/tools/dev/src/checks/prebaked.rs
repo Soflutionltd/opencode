@@ -16,7 +16,7 @@ const SEED: &str = "apps/desktop/src/plugin_host/runtime/prebaked.rs";
 const WEB: &str = "apps/desktop/assets/web-plugin-records-en.json";
 
 /// 64-bit FNV-1a, as `dormant.rs` has it.
-fn hash<'a>(parts: impl Iterator<Item = &'a [u8]>) -> String {
+pub fn hash<'a>(parts: impl Iterator<Item = &'a [u8]>) -> String {
     let bytes = parts.flatten();
     let state = bytes.fold(0xcbf2_9ce4_8422_2325_u64, |state, byte| {
         (state ^ u64::from(*byte)).wrapping_mul(0x100_0000_01b3)

@@ -24,7 +24,7 @@ The fixture had no projects, so it never entered that path. Adding a project wit
 worktrees and a usage update on each switch reproduces an 80 ms / 174 MB frame.
 
 ```sh
-bun perf/tab-switch.mjs /tmp/tab-switch.json 2016 300
+cargo run -p opencode-dev-tools -- tab-fixture /tmp/tab-switch.json 2016 300
 cargo run --profile perf --features frame-profile --bin opencode-desktop -- \
   --profile-tabs --profile-plugins --profile-events --snap unused.png \
   --fixture /tmp/tab-switch.json --tab-layout horizontal

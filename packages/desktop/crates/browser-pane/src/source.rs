@@ -78,7 +78,7 @@ const RELEASE_SOURCE: &str = match option_env!("OPENCODE_RUNE_BUILD_CHANNEL") {
 };
 const _: &str = RELEASE_SOURCE;
 
-/// Windows, a debug build: `bun apps/browser-engine/scripts/serve.ts` serves a local package here.
+/// Windows, a debug build: `dev-tools serve` serves a local package here.
 #[cfg(all(windows, debug_assertions))]
 const DEV_SOURCE: &str = "http://127.0.0.1:47981/index.json";
 #[cfg(all(windows, debug_assertions))]

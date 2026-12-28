@@ -1,6 +1,6 @@
 // Chromium compiles each Wasm function the first time it runs, on the thread that runs it.
 // Workers given the same compiled module share its code with the page, so each calls a lane
-// of startup functions in order (`scripts/web-warm.mjs`), trapping at once on a low stack pointer.
+// of startup functions in order (`dev-tools web warm`), trapping at once on a low stack pointer.
 Error.stackTraceLimit = 0;
 onmessage = ({ data: { module, lane, count, after } }) => {
   const imports = {};

@@ -4,8 +4,7 @@
 
 .DESCRIPTION
   Dot-sourced by `dev-fast.ps1` and `patch-local-rune.ps1`. Reads the active user Cargo config
-  file (`$CARGO_HOME/config` before `config.toml`) via `bun` (`Bun.TOML.parse`) or `python3`
-  (`tomllib`), merges `SCCACHE_BASEDIRS` and `SCCACHE_BASEDIRS_VERBATIM_ENV_DEPS`, and builds
+  file (`$CARGO_HOME/config` before `config.toml`) with `dev-tools cargo-config`, merges `SCCACHE_BASEDIRS` and `SCCACHE_BASEDIRS_VERBATIM_ENV_DEPS`, and builds
   `--remap-path-prefix` flags only when they cannot clobber caller or user-config rustflags.
 #>
 
@@ -28,74 +27,11 @@ function Read-CargoUserConfig {
   $cfgPath = if (Test-Path -LiteralPath $legacyPath) { $legacyPath } elseif (Test-Path -LiteralPath $tomlPath) { $tomlPath } else { $null }
   if (-not $cfgPath) { return $res }
 
-  $jsonOut = $null
-  $exitCode = 1
-  if (Get-Command bun -ErrorAction SilentlyContinue) {
-    $js = @'
-const fs = require("fs");
-const cfg = Bun.TOML.parse(fs.readFileSync(process.argv[1], "utf8"));
-const env = (cfg && typeof cfg.env === "object" && cfg.env !== null) ? cfg.env : {};
-const readEnv = (k) => {
-  if (!Object.prototype.hasOwnProperty.call(env, k)) return { has: false, val: "", ok: true };
-  const v = env[k];
-  if (typeof v === "string") return { has: true, val: v, ok: true };
-  if (v && typeof v === "object" && typeof v.value === "string" && !v.force && !v.relative) return { has: true, val: v.value, ok: true };
-  return { has: true, val: "", ok: false };
-};
-const bd = readEnv("SCCACHE_BASEDIRS");
-const vb = readEnv("SCCACHE_BASEDIRS_VERBATIM_ENV_DEPS");
-const aiRaw = env["SCCACHE_ALLOW_INCREMENTAL"];
-const hasAi = (typeof aiRaw === "string" && aiRaw.trim().length > 0) ||
-  !!(aiRaw && typeof aiRaw === "object" && typeof aiRaw.value === "string" && aiRaw.value.trim().length > 0);
-const hasBuildRf = !!(cfg && typeof cfg.build === "object" && cfg.build !== null && Object.prototype.hasOwnProperty.call(cfg.build, "rustflags"));
-console.log(JSON.stringify({
-  HasBuildRustflags: hasBuildRf,
-  HasBasedirs: bd.has,
-  Basedirs: bd.val,
-  HasVerbatim: vb.has,
-  Verbatim: vb.val,
-  HasAllowIncremental: hasAi,
-  Unparseable: !(bd.ok && vb.ok),
-}));
-'@
-    $jsonOut = (& bun -e $js $cfgPath 2>$null) -join "`n"
+  Push-Location (Split-Path $PSScriptRoot -Parent)
+  try {
+    $jsonOut = (& cargo run -q -p opencode-dev-tools -- cargo-config $cfgPath) -join "`n"
     $exitCode = $LASTEXITCODE
-  } elseif (Get-Command python3 -ErrorAction SilentlyContinue) {
-    $py = @'
-import json, sys, tomllib
-with open(sys.argv[1], "rb") as f:
-    cfg = tomllib.load(f)
-env = cfg.get("env") if isinstance(cfg.get("env"), dict) else {}
-def read_env(k):
-    if k not in env:
-        return (False, "", True)
-    v = env[k]
-    if isinstance(v, str):
-        return (True, v, True)
-    if isinstance(v, dict) and isinstance(v.get("value"), str) and not v.get("force") and not v.get("relative"):
-        return (True, v["value"], True)
-    return (True, "", False)
-bd = read_env("SCCACHE_BASEDIRS")
-vb = read_env("SCCACHE_BASEDIRS_VERBATIM_ENV_DEPS")
-ai_raw = env.get("SCCACHE_ALLOW_INCREMENTAL")
-has_ai = (isinstance(ai_raw, str) and bool(ai_raw.strip())) or (
-    isinstance(ai_raw, dict) and isinstance(ai_raw.get("value"), str) and bool(ai_raw["value"].strip())
-)
-build = cfg.get("build")
-has_brf = isinstance(build, dict) and "rustflags" in build
-print(json.dumps({
-    "HasBuildRustflags": has_brf,
-    "HasBasedirs": bd[0],
-    "Basedirs": bd[1],
-    "HasVerbatim": vb[0],
-    "Verbatim": vb[1],
-    "HasAllowIncremental": has_ai,
-    "Unparseable": not (bd[2] and vb[2]),
-}))
-'@
-    $jsonOut = (& python3 -c $py $cfgPath 2>$null) -join "`n"
-    $exitCode = $LASTEXITCODE
-  }
+  } finally { Pop-Location }
 
   if ($exitCode -ne 0 -or [string]::IsNullOrWhiteSpace($jsonOut)) {
     $res.Unparseable = $true
@@ -109,7 +45,6 @@ print(json.dumps({
     $res.HasVerbatim         = [bool]$obj.HasVerbatim
     $res.Verbatim            = [string]$obj.Verbatim
     $res.HasAllowIncremental = [bool]$obj.HasAllowIncremental
-    $res.Unparseable         = [bool]$obj.Unparseable
   } catch {
     $res.Unparseable = $true
   }
@@ -139,7 +74,7 @@ function Resolve-CargoSccache {
   $explicitEmptyBasedirs = ($hadBasedirs -and $prevBasedirs.Length -eq 0) -or
                            (-not $hadBasedirs -and $cfg.HasBasedirs -and $cfg.Basedirs.Length -eq 0)
   if ($cfg.Unparseable) {
-    Write-Warning "${Caller}: user Cargo config cannot be safely merged (unsupported/forced [env] entry or missing bun/python3 >= 3.11); skipping -Sccache injection to preserve settings."
+    Write-Warning "${Caller}: user Cargo config cannot be safely merged (unsupported/forced [env] entry); skipping -Sccache injection to preserve settings."
     return $res
   }
   if ($explicitEmptyBasedirs) {

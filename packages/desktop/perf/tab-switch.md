@@ -6,7 +6,7 @@ For the later 80 ms / 174 MB project-inventory spike and its paired measurements
 Generate the deterministic workload, then run the real desktop keyboard handler and frame loop:
 
 ```sh
-bun perf/tab-switch.mjs /tmp/tab-switch.json
+cargo run -p opencode-dev-tools -- tab-fixture /tmp/tab-switch.json
 cargo run --profile perf --features frame-profile --bin opencode-desktop -- \
   --profile-tabs --snap unused.png --fixture /tmp/tab-switch.json --tab-layout horizontal
 ```

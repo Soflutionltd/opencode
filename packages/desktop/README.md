@@ -62,7 +62,7 @@ No Electron, no DOM, no Chromium at startup. Download the latest `dev` build:
 
 ## Run from source
 
-Run all `cargo` and `scripts/*` commands below with `packages/desktop` as the working directory (`cd packages/desktop`), or run `bun run dev:desktop` from the monorepo root:
+Run all `cargo` and `scripts/*` commands below with `packages/desktop` as the working directory (`cd packages/desktop`):
 
 ```sh
 cd packages/desktop

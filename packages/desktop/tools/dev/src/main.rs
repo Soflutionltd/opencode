@@ -3,12 +3,16 @@
 
 #![forbid(unsafe_code)]
 
+mod cargo_config;
 mod checks;
+mod fixture;
 mod plugin;
 mod rekey;
 mod repo;
 mod scan;
+mod serve;
 mod symbols;
+mod web;
 
 use std::{path::PathBuf, process::ExitCode};
 
@@ -28,6 +32,20 @@ fn home() -> PathBuf {
     own.ancestors().nth(2).unwrap_or(own).to_path_buf()
 }
 
+const USAGE: &str = "usage: dev-tools <command>
+  check [name] [options]          checks the source of the repository
+  records <kept.json>             writes the records of the plugins
+  new-plugin <name>               starts a plugin
+  pgo-rekey <options>             moves a profile to other names
+  web <step>                      a step of the browser build
+  serve <folder> <port>           serves the packages of an engine on 127.0.0.1
+  cargo-config <file> [--lines]   what a Cargo configuration says of sccache
+  tab-fixture <file> [messages] [worktrees]  the conversations of perf/tab-switch.md";
+
+fn done(own: Result<(), repo::Failed>) -> Result<ExitCode, repo::Failed> {
+    own.map(|()| ExitCode::SUCCESS)
+}
+
 fn main() -> ExitCode {
     let args = std::env::args().skip(1).collect::<Vec<_>>();
     let done = match args.split_first() {
@@ -35,7 +53,19 @@ fn main() -> ExitCode {
         Some((name, [from])) if name == "records" => checks::records(from),
         Some((name, rest)) if name == "new-plugin" => plugin::run(rest),
         Some((name, rest)) if name == "pgo-rekey" => rekey::run(rest),
-        _ => Err("usage: dev-tools check [name] [options] | records <kept.json> | new-plugin <name> | pgo-rekey <options>".into()),
+        Some((name, rest)) if name == "web" => web::run(rest),
+        Some((name, [root, port])) if name == "serve" => done(serve::packages(root.as_ref(), port)),
+        Some((name, [config])) if name == "cargo-config" => {
+            done(cargo_config::run(config.as_ref(), false))
+        }
+        Some((name, [config, lines])) if name == "cargo-config" && lines == "--lines" => {
+            done(cargo_config::run(config.as_ref(), true))
+        }
+        Some((name, [out, rest @ ..])) if name == "tab-fixture" && rest.len() < 3 => {
+            let or = |at: usize, own: &'static str| rest.get(at).map_or(own, String::as_str);
+            done(fixture::run(out.as_ref(), or(0, "480"), or(1, "0")))
+        }
+        _ => Err(USAGE.into()),
     };
     done.unwrap_or_else(|error| {
         eprintln!("{error}");

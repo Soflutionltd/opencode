@@ -1,13 +1,12 @@
 # Written by `scripts/guardrails.sh office-engine-revision --write`: what the engine is built from.
 # Inputs: apps/office-engine, crates/office-preview, crates/office-protocol
-# same-revision: Only the lint table of a manifest changed: the bytes of the engine stay the same.
+# same-revision: the local server of packages is now dev-tools serve; nothing the engine ships changed
 revision 15
 a636fd393d36e0d1415273c641696a56df0564c5 apps/office-engine/Cargo.lock
 fa56a51f6f5fe8afd0558132b7e1445c4ca6df9f apps/office-engine/Cargo.toml
 1152e1908cd379381eb22eb29bdf8757a4ee9ae7 apps/office-engine/scripts/package-linux.sh
 7314e3bbd4b93447933705191c23e8a0d5afc2c8 apps/office-engine/scripts/package-macos.sh
 827df3223276ae1ccfa81a294e774884d7e4251f apps/office-engine/scripts/package-windows.ps1
-facc3a61d3d7bc2978a332d519028b9fe79e44da apps/office-engine/scripts/serve.ts
 cbe2a3c0ccb0c16aa4042d6584193542452962ed apps/office-engine/src/d3d_lane/dx12.rs
 2650db315fbd9ca1be6c450e5136012f8c2876b9 apps/office-engine/src/d3d_lane/iosurface.rs
 20371f2df179e2af5a76db83eb0d122a8b9b589b apps/office-engine/src/d3d_lane/mac.rs

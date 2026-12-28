@@ -1,5 +1,5 @@
 //! Zero-dependency RFC 8259 parser for schema-hashed dense web locale catalogs emitted by
-//! `scripts/web-i18n.mjs`: `["<fnv1a64_hex16>", <bootMap>, [<string|null|run>, ...]]`.
+//! `dev-tools web i18n`: `["<fnv1a64_hex16>", <bootMap>, [<string|null|run>, ...]]`.
 
 const FNV_OFFSET_BASIS: u64 = 0xcbf2_9ce4_8422_2325;
 const FNV_PRIME: u64 = 0x0100_0000_01b3;
@@ -38,7 +38,7 @@ const fn keys_hash_hex(keys: &[&str]) -> [u8; 16] {
 const KEYS_HASH_BYTES: [u8; 16] = keys_hash_hex(crate::KEYS);
 
 /// Lowercase 16-hex-digit FNV-1a-64 digest of `crate::KEYS` (each key followed by `0xff`), matching
-/// the schema tag emitted by `scripts/web-i18n.mjs`.
+/// the schema tag emitted by `dev-tools web i18n`.
 pub(crate) const KEYS_HASH_HEX: &str = match core::str::from_utf8(&KEYS_HASH_BYTES) {
     Ok(s) => s,
     Err(_) => panic!("hex digits are valid ASCII"),

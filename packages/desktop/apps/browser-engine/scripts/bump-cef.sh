@@ -224,7 +224,7 @@ need gh
 need curl
 need tar
 need python3
-[ "$MODE" = bump ] && need node
+[ "$MODE" = bump ] && need cargo
 mkdir -p "$CACHE_DIR"
 info "bump-cef: $([ "$MODE" = check ] && echo 'checking' || echo 'bumping') CEF pin via $REPO tag $TAG"
 info "cache: $CACHE_DIR"

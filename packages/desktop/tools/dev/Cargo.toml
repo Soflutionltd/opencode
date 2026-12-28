@@ -11,10 +11,15 @@ name = "dev-tools"
 path = "src/main.rs"
 
 [dependencies]
+brotli = "9"
 md-5 = "0.10"
 miniz_oxide = "0.8"
 regex = "1"
 serde_json.workspace = true
+sha2 = "0.10"
+syn = { version = "2", features = ["full"] }
+tiny_http = "0.12"
+toml = "1"
 
 [lints]
 workspace = true
