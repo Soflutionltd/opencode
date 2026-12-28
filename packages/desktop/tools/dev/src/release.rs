@@ -180,7 +180,7 @@ mod tests {
 
     #[test]
     fn a_later_version_is_always_further() {
-        assert!(order("0.0.159") < order("0.1.0") && order("0.9999.1") < order("1.0.0"));
+        assert!(order("0.0.160") < order("0.1.0") && order("0.9999.1") < order("1.0.0"));
         assert!(order("1.0").is_none() && order("1.0.0-beta").is_none());
     }
 }

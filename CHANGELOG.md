@@ -2,6 +2,10 @@
 
 Release notes for OpenCode V2, newest first.
 
+## Soflution Desktop 0.0.160 (2026-12-28)
+
+- Extensions is now a store. Each tab shows what you already have on top, MCP and skills sorted in folders you can rearrange, and what you can add below, with a search. Statistics tell which ones the agents use, which fail and why, and hand a failure over to the agent; they stay on this Mac. The microphone button dictates with the recogniser of the Mac, with no other app: words appear as you speak, and you send. In a voice call the answer comes sooner, your first words are no longer lost, and the call shows where macOS has a better voice. The iPhone app can also reach its Mac through a relay and be notified, once that relay is opened.
+
 ## Soflution Desktop 0.0.159 (2026-12-28)
 
 - Settings and conversations say MCP, never the name of the internal component behind it. Updates, the browser and the terminal now call the app ArcCode in every language, and the browser page has its French name.
