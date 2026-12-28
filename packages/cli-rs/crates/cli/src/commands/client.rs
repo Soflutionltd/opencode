@@ -120,20 +120,14 @@ pub fn pretty(value: &Value) -> error::Result<String> {
     Ok(serde_json::to_string_pretty(value)? + "\n")
 }
 
+#[cfg(all(test, unix))]
+#[path = "../../../service/tests/fixture/built.rs"]
+mod built;
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::args::ServerFlags;
-
-    // A standalone server: it prints its ready line, answers `/api/info`, and exits when its stdin
-    // lease closes.
-    #[cfg(unix)]
-    const STANDALONE: &str = r#"
-const server = Bun.serve({ port: 0, fetch: () => Response.json({ version: "test", pid: process.pid, urls: [], paths: { tmp: "/tmp" } }) })
-console.log(JSON.stringify({ url: server.url.toString() }))
-for await (const _ of Bun.stdin.stream()) {}
-process.exit(0)
-"#;
 
     /// Answers `/api/info` on port 5000, and on 4096 only for the first request: the service then restarts.
     #[derive(Default)]
@@ -231,20 +225,12 @@ process.exit(0)
     #[cfg(unix)]
     #[tokio::test]
     async fn a_standalone_server_lives_as_long_as_the_connection() {
-        if std::process::Command::new("bun").arg("--version").output().is_err() {
-            assert!(
-                std::env::var_os("OPENCODE_RS_REQUIRE_TS").is_none(),
-                "OPENCODE_RS_REQUIRE_TS is set, but skipped: bun is not on PATH"
-            );
-            eprintln!("skipped: bun is not on PATH");
-            return;
-        }
         let dir = opencode_util::temp::tempdir().unwrap();
-        let script = dir.path().join("standalone.ts");
-        std::fs::write(&script, STANDALONE).unwrap();
         // `OPENCODE_TS_BIN` names one executable.
         let program = dir.path().join("opencode-ts");
-        opencode_service::ts_command::write_script(&program, &format!("#!/bin/sh\nexec bun {}\n", script.display()));
+        let fake = super::built::built("opencode-cli", "fake-server");
+        let script = format!("#!/bin/sh\nexec {} standalone\n", fake.display());
+        opencode_service::ts_command::write_script(&program, &script);
         let root = dir.path().to_owned();
         let paths = Paths::from_vars(|name| match name {
             "HOME" => Some(root.clone().into()),

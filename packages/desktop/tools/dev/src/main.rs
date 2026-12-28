@@ -6,6 +6,7 @@
 mod cargo_config;
 mod checks;
 mod fixture;
+mod measure;
 mod plugin;
 mod rekey;
 mod repo;
@@ -40,6 +41,7 @@ const USAGE: &str = "usage: dev-tools <command>
   web <step>                      a step of the browser build
   serve <folder> <port>           serves the packages of an engine on 127.0.0.1
   cargo-config <file> [--lines]   what a Cargo configuration says of sccache
+  measure launch|size <build> [other build]  times launches, or weighs the files
   tab-fixture <file> [messages] [worktrees]  the conversations of perf/tab-switch.md";
 
 fn done(own: Result<(), repo::Failed>) -> Result<ExitCode, repo::Failed> {
@@ -54,6 +56,7 @@ fn main() -> ExitCode {
         Some((name, rest)) if name == "new-plugin" => plugin::run(rest),
         Some((name, rest)) if name == "pgo-rekey" => rekey::run(rest),
         Some((name, rest)) if name == "web" => web::run(rest),
+        Some((name, rest)) if name == "measure" => done(measure::run(rest)),
         Some((name, [root, port])) if name == "serve" => done(serve::packages(root.as_ref(), port)),
         Some((name, [config])) if name == "cargo-config" => {
             done(cargo_config::run(config.as_ref(), false))

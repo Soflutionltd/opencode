@@ -64,3 +64,8 @@ arccode = ["opencode-util/arccode"]
 
 [dev-dependencies]
 serde_json.workspace = true
+
+# The service that tests/service.rs starts.
+[[example]]
+name = "fake-server"
+path = "tests/fixture/program.rs"

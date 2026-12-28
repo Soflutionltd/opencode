@@ -38,7 +38,7 @@ const SHOW: Duration = Duration::from_secs(5);
 /// The same for a relaunch (Restart, an update's) on macOS, which Rune held up to 10 s for its old copy.
 const SHOW_RELAUNCH: Duration = Duration::from_secs(2);
 /// The same where the instance claim admits one launch (not macOS): the holder is a copy closing,
-/// which lets go of the profile ~1 ms after its last save (`harness/perf/relaunch-wait.ts`). One
+/// which lets go of the profile ~1 ms after its last save. One
 /// that hasn't in this time is hung: the window shows rather than stay hidden for `WAIT`.
 const SHOW_CLOSING: Duration = Duration::from_secs(1);
 

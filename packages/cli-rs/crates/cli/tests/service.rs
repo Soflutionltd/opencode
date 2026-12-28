@@ -1,61 +1,33 @@
 //! Runs service and pairing commands with an isolated home, channel and fake server binary.
 #![cfg(unix)]
 
+#[path = "../../service/tests/fixture/built.rs"]
+mod built;
+
 use std::path::PathBuf;
 use std::process::{Command, Output};
 
 use opencode_service::ts_command::write_script;
 
-const SERVICE: &str = r#"
-import { appendFile, rename, writeFile } from "node:fs/promises"
-const [registration, log] = process.argv.slice(2)
-const urls = (process.env.FAKE_URLS ?? "").split(",").filter(Boolean)
-const server = Bun.serve({
-  hostname: "127.0.0.1",
-  port: 0,
-  async fetch(request) {
-    const path = new URL(request.url).pathname
-    await appendFile(log, `${process.pid} ${request.method} ${path}\n`)
-    if (path === "/api/info")
-      return Response.json({ version: "fake", pid: process.pid, urls: [...urls, server.url.origin], paths: { tmp: "/tmp" } })
-    if (path === "/api/experimental/persistent-pty/shutdown") return new Response(null, { status: 204 })
-    if (path === "/api/pair") return Response.json({ code: "CODE7", expires_in: 300 })
-    if (path === "/api/config") return Response.json([])
-    return new Response(null, { status: 404 })
-  },
-})
-process.on("SIGTERM", async () => {
-  await appendFile(log, `${process.pid} SIGTERM\n`)
-  process.exit(0)
-})
-await writeFile(registration + ".tmp", JSON.stringify({ id: crypto.randomUUID(), version: "fake", url: server.url.origin, pid: process.pid, password: "private" }))
-await rename(registration + ".tmp", registration)
-"#;
+fn fake() -> PathBuf {
+    built::built("opencode-cli", "fake-server")
+}
 
 struct Sandbox {
     root: opencode_util::temp::TempDir,
 }
 
 impl Sandbox {
-    fn new() -> Option<Self> {
-        if Command::new("bun").arg("--version").output().is_err() {
-            assert!(
-                std::env::var_os("OPENCODE_RS_REQUIRE_TS").is_none(),
-                "OPENCODE_RS_REQUIRE_TS is set, but skipped: bun is not on PATH"
-            );
-            eprintln!("skipped: bun is not on PATH");
-            return None;
-        }
+    fn new() -> Self {
         let sandbox = Self { root: opencode_util::temp::tempdir().unwrap() };
         for dir in ["home", "state/opencode", "config/opencode", "data", "cache", "work"] {
             std::fs::create_dir_all(sandbox.path(dir)).unwrap();
         }
-        std::fs::write(sandbox.path("service.ts"), SERVICE).unwrap();
         let script = format!(
             r#"#!/bin/sh
 echo "$*" >> '{log}'
 case "$*" in
-  "serve --service") exec bun '{service}' '{registration}' '{log}' ;;
+  "serve --service") exec '{service}' '{registration}' '{log}' ;;
   "service set remote true")
     mkdir -p '{data}/opentunnel/default'
     printf '{{"hostname":"t1.tunnel.test","id":"t","certificateExpiry":"2099-01-01T00:00:00.000Z"}}' > '{data}/opentunnel/default/tunnel.json'
@@ -70,13 +42,13 @@ case "$*" in
 esac
 "#,
             log = sandbox.path("log").display(),
-            service = sandbox.path("service.ts").display(),
+            service = fake().display(),
             registration = sandbox.path("state/opencode/service-local.json").display(),
             data = sandbox.path("data").display(),
             config = sandbox.path("config/opencode/service-local.json").display(),
         );
         write_script(&sandbox.path("opencode-ts"), &script);
-        Some(sandbox)
+        sandbox
     }
 
     fn path(&self, part: &str) -> PathBuf {
@@ -133,12 +105,12 @@ esac
 
 impl Drop for Sandbox {
     fn drop(&mut self) {
-        let needle = self.root.path().as_os_str().as_encoded_bytes().to_vec();
-        for entry in std::fs::read_dir("/proc").into_iter().flatten().flatten() {
-            let Some(pid) = entry.file_name().to_str().and_then(|pid| pid.parse::<i32>().ok()) else { continue };
-            let named = std::fs::read(entry.path().join("cmdline"))
-                .is_ok_and(|cmdline| cmdline.windows(needle.len()).any(|window| window == needle.as_slice()));
-            if named && let Some(pid) = rustix::process::Pid::from_raw(pid) {
+        let needle = self.root.path().to_string_lossy().into_owned();
+        // `ps` and not `/proc`, which macOS lacks.
+        let listed = Command::new("ps").args(["-axww", "-o", "pid=,command="]).output().unwrap();
+        for line in String::from_utf8_lossy(&listed.stdout).lines().filter(|line| line.contains(&needle)) {
+            let pid = line.split_whitespace().next().and_then(|pid| pid.parse().ok());
+            if let Some(pid) = pid.and_then(rustix::process::Pid::from_raw) {
                 let _ = rustix::process::kill_process(pid, rustix::process::Signal::KILL);
             }
         }
@@ -155,7 +127,7 @@ fn pid(registration: &serde_json::Value) -> u64 {
 
 #[test]
 fn start_status_stop_and_restart() {
-    let Some(sandbox) = Sandbox::new() else { return };
+    let sandbox = Sandbox::new();
     let status = sandbox.run(&["service", "status"], &[]);
     assert_eq!(text(&status.stdout), "stopped\n");
 
@@ -187,7 +159,7 @@ fn start_status_stop_and_restart() {
 
 #[test]
 fn invalid_service_config_is_not_overwritten_while_status_and_stop_still_work() {
-    let Some(sandbox) = Sandbox::new() else { return };
+    let sandbox = Sandbox::new();
     let start = sandbox.run(&["service", "start"], &[]);
     assert!(start.status.success(), "{}", text(&start.stderr));
     let url = text(&start.stdout);
@@ -234,7 +206,7 @@ fn invalid_service_config_is_not_overwritten_while_status_and_stop_still_work() 
 
 #[test]
 fn set_stops_the_service_without_ending_terminals() {
-    let Some(sandbox) = Sandbox::new() else { return };
+    let sandbox = Sandbox::new();
     assert!(sandbox.run(&["service", "start"], &[]).status.success());
     let first = sandbox.registration().unwrap();
     // `set disabled false` does not stop the service.
@@ -249,7 +221,7 @@ fn set_stops_the_service_without_ending_terminals() {
 
 #[test]
 fn set_remote_true_runs_the_typescript_command() {
-    let Some(sandbox) = Sandbox::new() else { return };
+    let sandbox = Sandbox::new();
     let set = sandbox.run(&["service", "set", "remote", "true"], &[]);
     assert!(set.status.success(), "{}", text(&set.stderr));
     assert_eq!(sandbox.log(), "service set remote true\n");
@@ -263,7 +235,7 @@ fn set_remote_true_runs_the_typescript_command() {
 
 #[test]
 fn pair_remote_enables_remote_access_and_waits_for_the_tunnel() {
-    let Some(sandbox) = Sandbox::new() else { return };
+    let sandbox = Sandbox::new();
     let pair = sandbox.run(&["pair", "--remote", "--yes"], &[("FAKE_URLS", "https://r0ute.t1.tunnel.test")]);
     assert!(pair.status.success(), "{}", text(&pair.stderr));
     let stdout = text(&pair.stdout);
@@ -288,7 +260,7 @@ fn pair_remote_enables_remote_access_and_waits_for_the_tunnel() {
 
 #[test]
 fn pair_prints_links_and_the_ssh_hint() {
-    let Some(sandbox) = Sandbox::new() else { return };
+    let sandbox = Sandbox::new();
     let pair = sandbox.run(&["pair"], &[]);
     assert!(pair.status.success(), "{}", text(&pair.stderr));
     let url = sandbox.registration().unwrap()["url"].as_str().unwrap().to_owned();

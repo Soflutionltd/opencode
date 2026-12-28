@@ -546,7 +546,7 @@ cp "$BIN" "$APP_EXE"
 # The exe ships without its symbol names. macOS reads every byte of a new executable file before
 # its first run (XProtect: 5.6-5.9 ms per MiB on an M4), and the names are 27.5 MiB of a 180 MiB
 # thin-LTO exe and 9 MiB of a fat-LTO one. They go into a dSYM first (same UUID as the exe, so
-# crash reports, `atos -o`, `sample`, lldb and strobe resolve against it), zipped into SYMBOLS:
+# crash reports, `atos -o`, `sample` and lldb resolve against it), zipped into SYMBOLS:
 # the CI job's artifact folder when it exists, else OUT. Unzip it beside an exe to profile it.
 if [ "${OPENCODE_RUNE_KEEP_SYMBOLS:-0}" != "1" ]; then
   SYMBOLS=${OPENCODE_RUNE_SYMBOLS:-${RUNNER_TEMP:+$RUNNER_TEMP/macos}}

@@ -3,7 +3,7 @@
 //! process loads, with the thread, the time (ns since the process was created), how long the call
 //! took, and the first frames of the app's or Rune's code that made it (file:line, from the
 //! exe's line tables). The list goes into the `--launch-trace` line as `io`, for the boot and quit
-//! inventories (`harness\perf\launch-bench.ts inventory`).
+//! inventories.
 //!
 //! It records by pointing this exe's import table at wrappers, so it sees what the app and every
 //! crate linked into it call, not what system DLLs do on their own (DirectWrite, Direct3D and the

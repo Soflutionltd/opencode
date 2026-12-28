@@ -1,4 +1,4 @@
-//! `--launch-trace-shifts`: the layout shifts of a launch, for `perf/content.bench.ts`. From the
+//! `--launch-trace-shifts`: the layout shifts of a launch. From the
 //! first frame on, an element a person could see in one frame that stands somewhere else in the
 //! next has shifted: its place or size changed while it stayed on screen. Elements that appear
 //! or leave are not shifts; the ones they push are. The trace's line gets `shifts` (frames with

@@ -26,7 +26,7 @@ cargo deny --workspace --locked check --hide-inclusion-graph
 
 `opencode-tui` and `opencode-tui-ui` link the static OpenTUI library, so each has one integration test binary,
 `tests/all/main.rs`, with a module for each area and shared helpers in `tests/all/support`. Add a module there, not a
-new `tests/*.rs`. A few tests run a helper with Bun and skip without it; `OPENCODE_RS_REQUIRE_TS=1` makes them fail
+new `tests/*.rs`. A few tests of TypeScript plugins run Bun and skip without it; `OPENCODE_RS_REQUIRE_TS=1` makes them fail
 instead. `sh script/check-windows.sh` and `sh script/check-target.sh <target>` check that the workspace compiles for
 another system.
 

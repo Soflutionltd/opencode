@@ -134,8 +134,7 @@ pub fn updates() -> Option<PathBuf> {
 /// - `stable` release: strictly production (`ai.opencode.desktop`) — never cross-imports beta/dev.
 /// - `beta` release: strictly Beta (`ai.opencode.desktop.beta`).
 /// - `dev` / PR / debug / `RUNE_DIRS_ROOT`: Dev first (`ai.opencode.desktop.dev`), falling back
-///   to production (`ai.opencode.desktop`) only when Dev is confirmed absent (also matches
-///   `perf/launch.bench.ts`, which places its fixture under `config/ai.opencode.desktop`).
+///   to production (`ai.opencode.desktop`) only when Dev is confirmed absent.
 pub fn official() -> Vec<PathBuf> {
     let Some(app) = app() else { return Vec::new() };
     let names: &[&str] = if app.is_rooted() || cfg!(debug_assertions) {

@@ -28,4 +28,9 @@ rustix.workspace = true
 [dev-dependencies]
 bytes.workspace = true
 reqwest.workspace = true
-tokio = { workspace = true, features = ["macros", "rt-multi-thread", "test-util"] }
+tokio = { workspace = true, features = ["macros", "net", "rt-multi-thread", "signal", "test-util"] }
+
+# The service that tests/lifecycle.rs starts.
+[[example]]
+name = "fake-service"
+path = "tests/fixture/program.rs"

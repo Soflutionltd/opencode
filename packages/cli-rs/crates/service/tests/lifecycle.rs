@@ -1,5 +1,8 @@
-//! Service lifecycle tests share the TypeScript client's fake service and accelerated clock.
+//! Service lifecycle tests, with a fake service (`fixture/service.rs`) and an accelerated clock.
 #![cfg(unix)]
+
+#[path = "fixture/built.rs"]
+mod built;
 
 use opencode_api::transport::{Reqwest, Transport};
 use opencode_local::paths::Paths;
@@ -16,21 +19,8 @@ use std::process::{Command, Stdio};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-fn fixture_script() -> PathBuf {
-    Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixture/service.ts")
-}
-
-fn bun() -> bool {
-    let found =
-        Command::new("bun").arg("--version").stdout(Stdio::null()).status().is_ok_and(|status| status.success());
-    if !found {
-        assert!(
-            std::env::var_os("OPENCODE_RS_REQUIRE_TS").is_none(),
-            "OPENCODE_RS_REQUIRE_TS is set, but skipped: bun is not on PATH"
-        );
-        eprintln!("skipped: bun is not on PATH");
-    }
-    found
+fn fake() -> PathBuf {
+    built::built("opencode-service", "fake-service")
 }
 
 fn fast() -> Timing {
@@ -49,7 +39,7 @@ type Exit = Arc<Mutex<Option<Option<i32>>>>;
 struct Fixture {
     dir: opencode_util::temp::TempDir,
     registration: PathBuf,
-    // Reaped by a thread each, as Bun reaps its children: the exit code once it exited.
+    // Reaped by a thread each, so that none stays a zombie: the exit code once it exited.
     children: Vec<(u32, Exit)>,
     pids: Vec<u32>,
 }
@@ -62,10 +52,7 @@ impl Fixture {
     }
 
     fn command_for(&self, registration: &Path, mode: &str, args: &[&str]) -> Vec<OsString> {
-        [OsString::from("bun"), fixture_script().into(), registration.into(), mode.into()]
-            .into_iter()
-            .chain(args.iter().map(OsString::from))
-            .collect()
+        [fake().into(), registration.into(), mode.into()].into_iter().chain(args.iter().map(OsString::from)).collect()
     }
 
     fn command(&self, mode: &str, args: &[&str]) -> Vec<OsString> {
@@ -196,17 +183,12 @@ impl Drop for Fixture {
 
 // Processes whose command line names `dir`: contenders `ensure` started that no file recorded.
 fn named(dir: &Path) -> Vec<u32> {
-    let needle = dir.as_os_str().as_encoded_bytes();
-    std::fs::read_dir("/proc")
-        .into_iter()
-        .flatten()
-        .filter_map(Result::ok)
-        .filter_map(|entry| {
-            let pid: u32 = entry.file_name().to_str()?.parse().ok()?;
-            let cmdline = std::fs::read(entry.path().join("cmdline")).ok()?;
-            cmdline.windows(needle.len()).any(|window| window == needle).then_some(pid)
-        })
-        .collect()
+    let needle = dir.to_string_lossy().into_owned();
+    // `ps` and not `/proc`, which macOS lacks.
+    let listed = Command::new("ps").args(["-axww", "-o", "pid=,command="]).output().unwrap();
+    let listed = String::from_utf8_lossy(&listed.stdout).into_owned();
+    let named = listed.lines().filter(|line| line.contains(&needle));
+    named.filter_map(|line| line.split_whitespace().next()?.parse().ok()).collect()
 }
 
 fn signal(pid: u32, signal: Signal) {
@@ -256,17 +238,8 @@ async fn status(url: &str) -> serde_json::Value {
     opencode_api::transport::fetch(request).await.unwrap().json().await.unwrap()
 }
 
-macro_rules! needs_bun {
-    () => {
-        if !bun() {
-            return;
-        }
-    };
-}
-
 #[tokio::test(flavor = "multi_thread")]
 async fn a_concurrent_start_cannot_invalidate_a_resolved_endpoint() {
-    needs_bun!();
     let mut fixture = Fixture::new();
     fixture.spawn("modern", &[]);
     fixture.wait_for_file(&fixture.registration).await;
@@ -285,7 +258,6 @@ async fn a_concurrent_start_cannot_invalidate_a_resolved_endpoint() {
 
 #[tokio::test(flavor = "multi_thread")]
 async fn reuses_a_registered_service() {
-    needs_bun!();
     let mut fixture = Fixture::new();
     let existing = fixture.spawn("compatible", &[]);
     fixture.wait_for_file(&fixture.registration).await;
@@ -297,7 +269,6 @@ async fn reuses_a_registered_service() {
 
 #[tokio::test(flavor = "multi_thread")]
 async fn replaces_a_service_of_another_version_when_a_version_is_required() {
-    needs_bun!();
     let mut fixture = Fixture::new();
     let existing = fixture.spawn("incompatible", &[]);
     fixture.wait_for_file(&fixture.registration).await;
@@ -314,7 +285,6 @@ async fn replaces_a_service_of_another_version_when_a_version_is_required() {
 
 #[tokio::test(flavor = "multi_thread")]
 async fn a_required_version_reuses_its_service_and_takes_what_it_started() {
-    needs_bun!();
     let mut fixture = Fixture::new();
     let existing = fixture.spawn("compatible", &[]);
     fixture.wait_for_file(&fixture.registration).await;
@@ -336,7 +306,6 @@ async fn a_required_version_reuses_its_service_and_takes_what_it_started() {
 // An open window of an older client starts its own service before this call's is up.
 #[tokio::test(flavor = "multi_thread")]
 async fn replaces_an_older_service_that_registers_first() {
-    needs_bun!();
     let mut fixture = Fixture::new();
     fixture.spawn("incompatible", &[]);
     fixture.wait_for_file(&fixture.registration).await;
@@ -355,7 +324,6 @@ async fn replaces_an_older_service_that_registers_first() {
 // `signals an incompatible service before starting its replacement`). Without a required version, Rust uses it.
 #[tokio::test(flavor = "multi_thread")]
 async fn uses_a_service_of_another_version_and_leaves_it_running() {
-    needs_bun!();
     let mut fixture = Fixture::new();
     let existing = fixture.spawn("incompatible", &[]);
     fixture.wait_for_file(&fixture.registration).await;
@@ -369,7 +337,6 @@ async fn uses_a_service_of_another_version_and_leaves_it_running() {
 
 #[tokio::test(flavor = "multi_thread")]
 async fn adds_configured_environment_variables_when_starting_a_service() {
-    needs_bun!();
     let mut fixture = Fixture::new();
     let mut options = fixture.options(fixture.command("environment", &[]));
     options.env = vec![("OPENCODE_SERVICE_ENV_TEST".to_owned(), "configured".to_owned())];
@@ -382,7 +349,6 @@ async fn adds_configured_environment_variables_when_starting_a_service() {
 
 #[tokio::test(flavor = "multi_thread")]
 async fn waits_for_a_registered_service_to_finish_starting() {
-    needs_bun!();
     let mut fixture = Fixture::new();
     let process = fixture.spawn("starting", &[]);
     fixture.wait_for_file(&fixture.registration).await;
@@ -396,7 +362,6 @@ async fn waits_for_a_registered_service_to_finish_starting() {
 
 #[tokio::test(flavor = "multi_thread")]
 async fn recovers_when_the_starting_service_it_waits_for_is_stopped() {
-    needs_bun!();
     let mut fixture = Fixture::new();
     let starting = fixture.spawn("starting", &[]);
     fixture.wait_for_file(&fixture.registration).await;
@@ -414,7 +379,6 @@ async fn recovers_when_the_starting_service_it_waits_for_is_stopped() {
 
 #[tokio::test(flavor = "multi_thread")]
 async fn starts_a_service_when_the_registration_names_a_dead_process() {
-    needs_bun!();
     let mut fixture = Fixture::new();
     let crashed = fixture.spawn("graceful", &[]);
     fixture.wait_for_file(&fixture.registration).await;
@@ -430,7 +394,6 @@ async fn starts_a_service_when_the_registration_names_a_dead_process() {
 
 #[tokio::test(flavor = "multi_thread")]
 async fn reports_a_failed_registered_service_without_spawning() {
-    needs_bun!();
     let mut fixture = Fixture::new();
     let process = fixture.spawn("failed-owner", &[]);
     fixture.wait_for_file(&fixture.registration).await;
@@ -444,7 +407,6 @@ async fn reports_a_failed_registered_service_without_spawning() {
 // start it, so it leaves it running and says so.
 #[tokio::test(flavor = "multi_thread")]
 async fn leaves_an_unresponsive_service_it_did_not_start_running() {
-    needs_bun!();
     let mut fixture = Fixture::new();
     let existing = fixture.spawn("hanging", &[]);
     fixture.wait_for_file(&fixture.registration).await;
@@ -462,7 +424,6 @@ async fn leaves_an_unresponsive_service_it_did_not_start_running() {
 
 #[tokio::test(flavor = "multi_thread")]
 async fn stop_signals_an_unresponsive_registered_service() {
-    needs_bun!();
     let mut fixture = Fixture::new();
     let process = fixture.spawn("hanging", &[]);
     fixture.wait_for_file(&fixture.registration).await;
@@ -474,7 +435,6 @@ async fn stop_signals_an_unresponsive_registered_service() {
 
 #[tokio::test(flavor = "multi_thread")]
 async fn stop_escalates_when_the_registration_disappears_before_the_process_exits() {
-    needs_bun!();
     let mut fixture = Fixture::new();
     let existing = fixture.spawn("lingering", &["5000"]);
     fixture.wait_for_file(&fixture.registration).await;
@@ -488,7 +448,6 @@ async fn stop_escalates_when_the_registration_disappears_before_the_process_exit
 
 #[tokio::test(flavor = "multi_thread")]
 async fn stop_fails_when_the_process_survives_sigkill() {
-    needs_bun!();
     let mut fixture = Fixture::new();
     fixture.spawn_unreaped("lingering", &["60000"]);
     fixture.wait_for_file(&fixture.registration).await;
@@ -500,7 +459,6 @@ async fn stop_fails_when_the_process_survives_sigkill() {
 
 #[tokio::test(flavor = "multi_thread")]
 async fn stop_waits_for_the_original_process_while_preserving_a_newly_registered_successor() {
-    needs_bun!();
     let mut fixture = Fixture::new();
     let existing = fixture.spawn("lingering", &["15000"]);
     fixture.wait_for_file(&fixture.registration).await;
@@ -540,7 +498,6 @@ async fn stop_refuses_a_registered_pid_that_another_process_reused() {
 
 #[tokio::test(flavor = "multi_thread")]
 async fn waits_for_a_slow_winner_while_bounding_lock_probes() {
-    needs_bun!();
     let mut fixture = Fixture::new();
     let ensured = run(&fixture.options(fixture.command("coordinated", &[]))).await.unwrap();
     fixture.pids.push(fixture.pid());
@@ -550,7 +507,6 @@ async fn waits_for_a_slow_winner_while_bounding_lock_probes() {
 
 #[tokio::test(flavor = "multi_thread")]
 async fn waits_for_a_live_contender_when_another_contender_fails() {
-    needs_bun!();
     let mut fixture = Fixture::new();
     let ensured = run(&fixture.options(fixture.command("coordinated-failed-loser", &["300"]))).await.unwrap();
     fixture.pids.push(fixture.pid());
@@ -559,7 +515,6 @@ async fn waits_for_a_live_contender_when_another_contender_fails() {
 
 #[tokio::test(flavor = "multi_thread")]
 async fn reports_a_contender_that_fails_to_start() {
-    needs_bun!();
     let fixture = Fixture::new();
     let error = run(&fixture.options(fixture.command("failed", &[]))).await.unwrap_err().to_string();
     assert!(error.contains("Server process exited with code 1"), "{error}");
@@ -575,7 +530,6 @@ async fn reports_a_missing_typescript_binary_at_once() {
 
 #[tokio::test(flavor = "multi_thread")]
 async fn reports_overlapping_contender_failures_without_recruiting_replacements() {
-    needs_bun!();
     let fixture = Fixture::new();
     let started = Instant::now();
     let options = fixture.options(fixture.command("controlled", &[]));
@@ -595,7 +549,6 @@ async fn reports_overlapping_contender_failures_without_recruiting_replacements(
 
 #[tokio::test(flavor = "multi_thread")]
 async fn retains_a_contender_failure_until_the_deadline_while_its_survivor_stalls() {
-    needs_bun!();
     let fixture = Fixture::new();
     let started = Instant::now();
     let options = fixture.options(fixture.command("controlled", &[]));
@@ -612,7 +565,6 @@ async fn retains_a_contender_failure_until_the_deadline_while_its_survivor_stall
 
 #[tokio::test(flavor = "multi_thread")]
 async fn accepts_a_surviving_contender_after_a_failure_without_recruiting_replacements() {
-    needs_bun!();
     let fixture = Fixture::new();
     let options = fixture.options(fixture.command("controlled", &[]));
     let pending = tokio::spawn(async move { run(&options).await });
@@ -629,7 +581,6 @@ async fn accepts_a_surviving_contender_after_a_failure_without_recruiting_replac
 // The one service Rust stops on its own: an unresponsive contender this call started.
 #[tokio::test(flavor = "multi_thread")]
 async fn recovers_when_its_own_unresponsive_contender_is_evicted_after_a_prior_failure() {
-    needs_bun!();
     let fixture = Fixture::new();
     let options = fixture.options(fixture.command("controlled", &[]));
     let pending = tokio::spawn(async move { run(&options).await });
@@ -647,7 +598,6 @@ async fn recovers_when_its_own_unresponsive_contender_is_evicted_after_a_prior_f
 
 #[tokio::test(flavor = "multi_thread")]
 async fn reports_a_bounded_contender_stderr_tail() {
-    needs_bun!();
     let fixture = Fixture::new();
     let error = run(&fixture.options(fixture.command("stderr-failed", &[]))).await.unwrap_err().to_string();
     assert!(error.contains("actionable startup failure"), "{error}");
@@ -656,7 +606,6 @@ async fn reports_a_bounded_contender_stderr_tail() {
 
 #[tokio::test(flavor = "multi_thread")]
 async fn reports_a_contender_terminated_by_a_signal() {
-    needs_bun!();
     let fixture = Fixture::new();
     let error = run(&fixture.options(fixture.command("signal", &[]))).await.unwrap_err().to_string();
     assert!(
@@ -670,7 +619,6 @@ async fn reports_a_contender_terminated_by_a_signal() {
 #[tokio::test(flavor = "multi_thread")]
 async fn points_an_illegal_instruction_at_the_cpu_requirements() {
     let fixture = Fixture::new();
-    // A shell, not the Bun fixture: Bun's crash handler intercepts SIGILL.
     let command = ["sh", "-c", "kill -ILL $$"].map(OsString::from).to_vec();
     let error = run(&fixture.options(command)).await.unwrap_err().to_string();
     assert!(error.starts_with("Server process terminated by SIGILL. "), "{error}");
@@ -679,7 +627,6 @@ async fn points_an_illegal_instruction_at_the_cpu_requirements() {
 
 #[tokio::test(flavor = "multi_thread")]
 async fn reports_a_slow_contender_that_eventually_fails() {
-    needs_bun!();
     let fixture = Fixture::new();
     let error = run(&fixture.options(fixture.command("delayed-failed", &["500"]))).await.unwrap_err().to_string();
     assert!(error.contains("Server process exited with code 1"), "{error}");
@@ -688,7 +635,6 @@ async fn reports_a_slow_contender_that_eventually_fails() {
 // TS replaces an incompatible owner that appears during startup. Rust uses it.
 #[tokio::test(flavor = "multi_thread")]
 async fn uses_an_owner_of_another_version_that_appears_during_startup() {
-    needs_bun!();
     let mut fixture = Fixture::new();
     let options = fixture.options(fixture.command("delayed", &["500"]));
     let starting = tokio::spawn(async move { run(&options).await });
@@ -705,7 +651,6 @@ async fn uses_an_owner_of_another_version_that_appears_during_startup() {
 // the state directory is found there.
 #[tokio::test(flavor = "multi_thread")]
 async fn finds_a_started_service_registered_under_another_channel() {
-    needs_bun!();
     let mut fixture = Fixture::new();
     let other = fixture.dir.path().join("service-other.json");
     let options =
@@ -725,12 +670,7 @@ fn channel_build(fixture: &Fixture, mode: &str) -> (Options, PathBuf, PathBuf) {
     let program = root.join("opencode-ts");
     write_script(
         &program,
-        &format!(
-            "#!/bin/sh\necho $$ >> {}\nexec bun {} {} {mode}\n",
-            spawns.display(),
-            fixture_script().display(),
-            other.display()
-        ),
+        &format!("#!/bin/sh\necho $$ >> {}\nexec {} {} {mode}\n", spawns.display(), fake().display(), other.display()),
     );
     let ts = TsCommand::from_vars(|name| (name == TsCommand::VAR).then(|| program.clone().into()));
     let mut options = Options::new(fixture.registration.clone(), root.to_owned(), &ts);
@@ -755,7 +695,6 @@ fn spawned(spawns: &Path) -> usize {
 
 #[tokio::test(flavor = "multi_thread")]
 async fn waits_for_its_starting_service_registered_under_another_channel() {
-    needs_bun!();
     let fixture = Fixture::new();
     let (options, other, spawns) = channel_build(&fixture, "starting");
     let spawn = options.timing.delays.spawn;
@@ -772,7 +711,6 @@ async fn waits_for_its_starting_service_registered_under_another_channel() {
 
 #[tokio::test(flavor = "multi_thread")]
 async fn reports_its_failed_service_registered_under_another_channel_at_once() {
-    needs_bun!();
     let fixture = Fixture::new();
     let (options, other, spawns) = channel_build(&fixture, "failed-owner");
     let started = Instant::now();
@@ -786,7 +724,6 @@ async fn reports_its_failed_service_registered_under_another_channel_at_once() {
 
 #[tokio::test(flavor = "multi_thread")]
 async fn a_restart_hands_persistent_terminals_to_the_next_service() {
-    needs_bun!();
     let mut fixture = Fixture::new();
     let old = fixture.spawn("handoff", &[]);
     fixture.wait_for_file(&fixture.registration).await;
@@ -806,7 +743,6 @@ async fn a_restart_hands_persistent_terminals_to_the_next_service() {
 
 #[tokio::test(flavor = "multi_thread")]
 async fn a_slow_handoff_that_suspends_code_mode_scripts_is_published() {
-    needs_bun!();
     let mut fixture = Fixture::new();
     let old = fixture.spawn("slow-handoff", &[]);
     fixture.wait_for_file(&fixture.registration).await;
@@ -819,20 +755,11 @@ async fn a_slow_handoff_that_suspends_code_mode_scripts_is_published() {
     assert_eq!(published["handoff"], prepared);
 }
 
-const STANDALONE: &str = r#"
-const server = Bun.serve({ port: 0, fetch: () => new Response("ok") })
-await Bun.write(process.argv[1], process.env.OPENCODE_PASSWORD ?? "")
-console.log(JSON.stringify({ url: server.url.toString() }))
-for await (const _ of process.stdin.stream()) {}
-process.exit(0)
-"#;
-
 #[tokio::test(flavor = "multi_thread")]
 async fn a_standalone_server_reports_its_url_and_ends_with_its_lease() {
-    needs_bun!();
     let dir = opencode_util::temp::tempdir().unwrap();
     let record = dir.path().join("password");
-    let command: Vec<OsString> = vec!["bun".into(), "-e".into(), STANDALONE.into(), record.clone().into()];
+    let command: Vec<OsString> = vec![fake().into(), record.clone().into(), "standalone".into()];
     let server = standalone::start(&command, dir.path(), false).await.unwrap();
     assert!(server.endpoint.url.starts_with("http://"), "{:?}", server.endpoint);
     let password = std::fs::read_to_string(&record).unwrap();
@@ -883,9 +810,9 @@ fn restarting(channel: &Channel, binary: &str, mode: &str) -> (Env, PathBuf) {
     write_script(
         &program,
         &format!(
-            "#!/bin/sh\nif [ \"$1\" = --version ]; then echo opencode v{binary}; exit 0; fi\necho $$ >> {}\nexec bun {} {} {mode}\n",
+            "#!/bin/sh\nif [ \"$1\" = --version ]; then echo opencode v{binary}; exit 0; fi\necho $$ >> {}\nexec {} {} {mode}\n",
             spawns.display(),
-            fixture_script().display(),
+            fake().display(),
             channel.fixture.registration.display()
         ),
     );
@@ -906,7 +833,6 @@ async fn resolve_replacing(channel: &Channel, env: &Env) -> Result<Connection, c
 
 #[tokio::test(flavor = "multi_thread")]
 async fn connect_restarts_an_older_service_and_attaches_to_the_new_one() {
-    needs_bun!();
     let mut channel = Channel::new();
     let old = channel.fixture.spawn("incompatible", &[]);
     channel.fixture.wait_for_file(&channel.fixture.registration).await;
@@ -922,7 +848,6 @@ async fn connect_restarts_an_older_service_and_attaches_to_the_new_one() {
 
 #[tokio::test(flavor = "multi_thread")]
 async fn connect_restarts_nothing_else() {
-    needs_bun!();
     let mut channel = Channel::new();
     let same = channel.fixture.spawn("compatible", &[]);
     channel.fixture.wait_for_file(&channel.fixture.registration).await;
@@ -956,19 +881,10 @@ async fn connect_restarts_nothing_else() {
 #[cfg(target_os = "linux")]
 #[tokio::test(flavor = "multi_thread")]
 async fn connect_never_restarts_through_the_binary_the_service_runs() {
-    needs_bun!();
     let mut channel = Channel::new();
     let root = channel.fixture.dir.path().to_owned();
-    let wrapper = root.join("opencode.ts");
-    let script = format!(
-        "if (process.argv[2] === \"--version\") await new Promise(() => {{}})\nawait import({:?})\n",
-        fixture_script()
-    );
-    std::fs::write(&wrapper, script).unwrap();
     let binary = root.join("opencode-ts");
-    let mut build = Command::new("bun");
-    build.arg("build").arg("--compile").arg(&wrapper).arg("--outfile").arg(&binary).stdout(Stdio::null());
-    assert!(build.status().unwrap().success());
+    std::fs::copy(fake(), &binary).unwrap();
     let registration = channel.fixture.registration.clone();
     let old = channel.fixture.start(Command::new(&binary).arg(&registration).arg("incompatible"));
     channel.fixture.wait_for_file(&registration).await;
@@ -984,7 +900,6 @@ async fn connect_never_restarts_through_the_binary_the_service_runs() {
 // shared service of another version, whatever the binary's version, and restarts as TS's does in channel `local`.
 #[tokio::test(flavor = "multi_thread")]
 async fn connect_restarts_for_a_local_build_only_in_channel_local() {
-    needs_bun!();
     let mut channel = Channel::new();
     let local = connect::Options { client_version: "local".to_owned(), replace: true, ..connect::Options::default() };
     channel.fixture.registration = channel.paths.state.join("service.json");
@@ -1013,7 +928,6 @@ async fn connect_restarts_for_a_local_build_only_in_channel_local() {
 
 #[tokio::test(flavor = "multi_thread")]
 async fn connect_fails_with_the_start_error_when_the_restart_fails() {
-    needs_bun!();
     let mut channel = Channel::new();
     let old = channel.fixture.spawn("incompatible", &[]);
     channel.fixture.wait_for_file(&channel.fixture.registration).await;

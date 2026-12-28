@@ -1,13 +1,13 @@
 //! `--launch-trace <file>`: one JSON line per run with the launch's and quit's marks, for
-//! `harness\launch-bench.ts` and `perf\launch.bench.ts`. Every mark is nanoseconds since the
+//! `dev-tools measure launch`. Every mark is nanoseconds since the
 //! process was created (the OS's creation time, so the time before `main` counts too), from the
 //! monotonic clock. Rune's own steps (`rune::marks`: window, GPU, renderer, fonts, first frame,
 //! input ready, quit hooks, windows dropped) and the app's (`main.entered`, `state.restored`,
 //! `plugins.started`, `server.answered`, `content.live`, `quit.saved`, `storage.flushed`, …)
 //! share one list.
 //!
-//! The file's run also records Rune's startup spans (`begin`): `perf/launch-spans.ts` pairs
-//! each step's `.begin` and `.end` marks and summarises them across launches.
+//! The file's run also records Rune's startup spans (`begin`), each step as a
+//! `.begin` and an `.end` mark.
 //!
 //! `pixels.stable` is the last frame after `content.live` that changed what the window shows, once
 //! nothing has changed for `STILL`: a fade still running keeps it back. "What it shows" is every
@@ -208,8 +208,8 @@ mod native {
     }
 
     /// `--launch-marks`: each launch milestone printed as a line once the app sees it
-    /// (`launch-mark <name> <ns since creation> at=<epoch ms, to the microsecond>`), for strobe's
-    /// `launch: { milestones }`. A line carries its mark's own time, so the marks from before the
+    /// (`launch-mark <name> <ns since creation> at=<epoch ms, to the microsecond>`), for a
+    /// program that times the launch from outside. A line carries its mark's own time, so the marks from before the
     /// first frame, which go out with it, are timed where they happened.
     fn echoes() -> bool {
         static ECHO: OnceLock<bool> = OnceLock::new();
@@ -263,8 +263,7 @@ mod native {
                 .or_else(|| if *name == "pixels.stable" { STABLE.get().map(|t| (*name, *t)) } else { None });
             let Some((name, t)) = found else { continue };
             let at = ns(t);
-            // Epoch microseconds of the mark, printed as ms with three decimals for strobe's milestone
-            // `at` group: FILETIME is 100 ns since 1601.
+            // Epoch microseconds of the mark, printed as ms with three decimals: FILETIME is 100 ns since 1601.
             let epoch_us = BOOT.get().map_or(0, |b| (b.created.saturating_sub(116_444_736_000_000_000) / 10).saturating_add(at / 1_000));
             lines.push_str(&format!("launch-mark {name} {at} at={}.{:03}\n", epoch_us / 1_000, epoch_us % 1_000));
             printed |= 1 << i;

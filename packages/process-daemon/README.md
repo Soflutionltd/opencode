@@ -287,56 +287,6 @@ cargo +nightly-2026-09-02 miri test --locked --manifest-path tests/ghostty-effec
 MIRIFLAGS=-Zmiri-tree-borrows cargo +nightly-2026-09-02 miri test --locked --manifest-path tests/ghostty-effects/Cargo.toml
 ```
 
-### Windows CI
-
-The Windows jobs in the monorepo's
-`.github/workflows/check-process-daemon.yml` build for Windows x64 and ARM64 and execute
-tests natively on `windows-2025` and `windows-11-arm`, respectively. The ARM64
-job uses x64-hosted compilers targeting ARM64 because native ARM64 Zig 0.16
-crashes while building Ghostty; the tests themselves remain native ARM64.
-The job also applies a guarded one-line alignment fix to Zig 0.16's Windows
-stack-trace helper, which otherwise fails to compile for ARM64.
-The workflow runs on pull requests and pushes to `dev` that touch
-`packages/process-daemon`, independently of the release workflow.
-It checks formatting, builds the executable, runs all enabled tests, and checks
-`opencode-pty.exe --version`. It also copies the library test executable out of
-the build tree and runs it without Cargo's DLL search paths, verifying that
-libghostty is statically linked. It does not publish packages or releases.
-
-`tests/runtime.rs` exercises `TerminalService` directly on both Unix and Windows,
-using real self-spawned Rust console children. It covers input/output, Unicode,
-cwd/environment/argument and executable-path handling, OS console resize,
-snapshots, bounded replay, terminal replies, and independent terminals. ConPTY
-can consume application terminal queries itself; the tests also check its
-cursor-inheritance query reaches our reader and Ghostty parser.
-
-The reusable fixture in `tests/support/terminal_fixture.rs` returns a
-`CreatePty` request and uses a separate control/observation channel, so
-daemon tests can reuse it without a shell or Rust client. Include it as
-`terminal_fixture`, call `Fixture::request`, create the terminal, then call
-`Fixture::connect`. `Command::Output` writes real console stdout; `Command::Read`
-observes actual console stdin without echo; `Size` and `Context` inspect the
-child's OS console and process context. The ignored `child` test is only its
-subprocess entry point, not skipped runtime coverage.
-
-The original service, ownership, playground, and rows integration suites remain
-Unix-only. Windows library tests exercise real named-pipe roundtrips, multiple
-connections, namespace ownership, cancellation, final-frame completion, and
-private atomic registration. `tests/windows-daemon.rs` exercises authenticated
-ownership/handoff, locking/stale registration, partial requests, blocked
-subscribers, and live ConPTY create/input/output/resize/shutdown through the real
-daemon. Natural child-exit/ConPTY EOF and runtime cleanup are checked by the
-direct runtime suite; the basic daemon tests do not establish complete lifecycle
-coverage on their own.
-
-On Windows, normal root-child exit hands the ConPTY master to the existing
-child-wait worker for closing. The actor and reader continue draining until the
-real output-pipe EOF; only then is the final exit event published. The worker
-checks the root's wait handle at 25 ms intervals. After the master is handed
-off, Windows input and resize requests fail with a child-exited error; final
-snapshots, rows, and replay remain readable until the terminal is removed.
-Unix post-exit PTY operations retain their existing behavior.
-
 ### Known Linux cleanup limitation
 
 A child that exits without consuming a large queued PTY write can leave the
@@ -346,61 +296,14 @@ indefinitely for the writer thread. This pre-existing Unix I/O limitation is
 not repaired by the Windows cleanup work. A test watchdog or the daemon's
 forced-exit deadline does not prove that those worker threads were joined.
 
-The workflow can also be run manually against a branch:
-
-```sh
-gh workflow run check-process-daemon.yml --repo anomalyco/opencode --ref BRANCH
-gh run list --repo anomalyco/opencode --workflow check-process-daemon.yml --branch BRANCH
-gh run view RUN_ID --repo anomalyco/opencode --log-failed
-```
-
 ## Releases
 
-Releases are built by
-[`.github/workflows/release-process-daemon.yml`](../../.github/workflows/release-process-daemon.yml)
-in anomalyco/opencode. To release version `X.Y.Z`:
-
-1. Bump `version` in `Cargo.toml` (and `Cargo.lock`), and `version` plus every
-   `optionalDependencies` entry in `npm/package.json`, to `X.Y.Z`. The workflow
-   fails if any of them disagree.
-2. Merge the bump to `dev`.
-3. Push a `process-daemon-vX.Y.Z` tag at the merged commit:
-
-```sh
-git tag process-daemon-vX.Y.Z
-git push origin process-daemon-vX.Y.Z
-```
-
-The tag creates an unsigned GitHub release titled `process-daemon vX.Y.Z`. It
-is never marked Latest, because the monorepo's Latest release drives
-OpenCode's own update paths. The release contains x86-64 and arm64 binaries
-for Linux GNU, Linux musl, macOS, and Windows (MSVC, statically linked C
-runtime), plus `SHA256SUMS`, a machine-readable `release-manifest.json`, and
-GitHub build-provenance attestations. Release builds force Ghostty's Zig code
-generation to its baseline CPU target so artifacts do not inherit
-instruction-set extensions from CI runners (Windows builds set
-`OPENCODE_ZIG_CPU=baseline`, since the Unix Zig wrapper is a shell script).
-Linux GNU artifacts support glibc 2.30 and newer.
-
-Tagged releases also publish `@opencode/pty` to npm with optional,
-platform-specific binary packages. Installing the npm package selects the native
-binary for the current platform (`opencode-pty.exe` on Windows) and exposes
-its path as `binaryPath`:
-
-```js
-import { binaryPath } from "@opencode/pty"
-```
-
-npm publishing uses trusted publishing with provenance. Each of the nine
-packages (`@opencode/pty` and the eight `@opencode/pty-<platform>`
-packages) must list anomalyco/opencode with workflow
-`release-process-daemon.yml` as its trusted publisher, with no environment
-(the release job does not use one).
-
-Pull requests that change the release pipeline run the same build and npm
-packing without publishing anything.
-
-Platform signing will be added later.
+ArcCode does not release this program. Its application carries the binary that
+OpenCode publishes for macOS, downloaded and checked against a pinned SHA-512 by
+`packages/desktop/apps/desktop/scripts/build-app.sh`. This folder is its source.
+A portable build pins Ghostty's Zig code generation to its
+baseline CPU target (`script/release-bin/zig` first in `PATH` on Unix,
+`OPENCODE_ZIG_CPU=baseline` on Windows).
 
 ## Current Limits
 

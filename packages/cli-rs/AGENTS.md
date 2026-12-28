@@ -17,7 +17,7 @@ say "native"; crates, this directory, and `OPENCODE_RS_*` variables say "rs".
 - `cargo clippy --locked --workspace --all-targets -- -D warnings`
 - `cargo test --locked --workspace --no-fail-fast`
 
-A few tests run a small helper with Bun, or an `opencode` binary, and skip without it;
+A few tests of TypeScript plugins run Bun, or an `opencode` binary, and skip without it;
 `OPENCODE_RS_REQUIRE_TS=1` makes them fail instead.
 
 Each of `opencode-tui` and `opencode-tui-ui` has one integration test binary, `tests/all/main.rs`, with one module per
