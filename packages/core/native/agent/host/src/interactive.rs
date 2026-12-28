@@ -775,13 +775,15 @@ async fn drain(first: &Shared, sid: &str, mut stop: watch::Receiver<bool>) -> Re
             true => None,
             false => super::agents::report(host, &state, sid, outcome, &said).await?,
         };
+        // The next message would fail the same way, or start as the service stops.
+        let cut = outcome == "failed" || (outcome == "interrupted" && state.stopping);
         let (owner, resume) = (
             sid.to_owned(),
             report.as_ref().is_some_and(|told| told.resume),
         );
         let finished = host
             .persist(move |db| {
-                db.finish_native(&owner, outcome, text, report.as_ref())
+                db.finish_native(&owner, outcome, text, report.as_ref(), cut)
                     .map_err(|_| unavailable())
             })
             .await?;
@@ -1927,7 +1929,7 @@ mod tests {
     use arccode_server::Store;
 
     #[tokio::test]
-    async fn completed_work_waits_for_storage_capacity() {
+    async fn work_waits_for_storage_capacity() {
         let (jobs, mut queue) = tokio::sync::mpsc::channel::<Task>(1);
         let host = Host {
             auth: Arc::new(Auth::new(&"a".repeat(32))),
@@ -1968,7 +1970,11 @@ mod tests {
         )
         .unwrap();
         let permit = host.jobs.reserve().await.unwrap();
-        assert!(host.read(|_| Ok(())).await.is_err());
+        {
+            let read = host.read(|_| Ok(()));
+            tokio::pin!(read);
+            assert!(futures_util::poll!(&mut read).is_pending());
+        }
         let write = host.persist(|db| {
             db.create_native("ses_a", "", &json!({"id":"local","providerID":"local"}))
                 .map_err(|_| unavailable())

@@ -164,8 +164,10 @@ Each prompt is delivered in a separate transaction. A steered prompt joins a run
 under way after its current tool step. Otherwise steered prompts precede queued
 prompts between runs. Read messages after
 `POST /api/experimental/session/{session}/wait`, or interrupt with
-`POST /api/session/{session}/interrupt`. On restart, pending prompts resume
-and in-flight work is marked interrupted to avoid duplicate calls.
+`POST /api/session/{session}/interrupt`. On restart, in-flight work
+is marked interrupted to avoid duplicate calls. When a run fails, or the service stops or dies during one,
+the prompts that wait behind it stay in the inbox: each would otherwise leave and fail in turn. They go on
+after the next one the user sends, which `PATCH …/inbox/{message}` with `steer` does for one of them.
 
 For tool-capable loopback models, `extensions` accepts up to eight absolute
 local `.js` or `.mjs` paths, including `.arc.js` and `.arc.mjs`. Workers
@@ -688,7 +690,9 @@ not offered to the model.
 `control: { folder, internal? }` adds the access settings the user manages in
 ArcCode, read again for each decision: `settings.json` for everything and under
 `folders/` for one project, and the access chosen for a conversation under
-`approvals/`. They ask for changes, commands and paths outside the project, protect
+`approvals/`. Until the user chooses, a conversation approves ordinary work for them (`review`):
+edits of the project and usual commands, never what is sensitive, unusual or cannot be read, nor
+what a rule asks about. They ask for changes, commands and paths outside the project, protect
 files that usually hold secrets, and are never weakened by a project. A
 conversation's choice never allows anything by itself: its request carries
 `metadata.arcReview`, and the window that holds the choice answers. Settings that

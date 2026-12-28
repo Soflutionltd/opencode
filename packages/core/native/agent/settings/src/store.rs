@@ -37,6 +37,18 @@ pub struct Choice {
     pub rules: [String; 4],
 }
 
+impl Choice {
+    /// What applies until the user chooses: ArcCode approves ordinary work for them. The window
+    /// knows it by the same revision.
+    pub fn standard() -> Self {
+        Self {
+            revision: Some(1),
+            mode: "review".into(),
+            rules: ["ask"; 4].map(Into::into),
+        }
+    }
+}
+
 /// Where a project's own settings are.
 pub fn folder(root: &Path, project: &Path) -> PathBuf {
     let key = Sha256::digest(project.as_os_str().as_encoded_bytes());

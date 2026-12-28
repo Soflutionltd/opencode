@@ -1271,7 +1271,29 @@ async fn access_settings_decide_as_in_the_main_server() {
     );
     assert!(result(&messages[3]).contains("edit (protected)"));
 
-    // Without a choice the user answers, and nothing can be saved.
+    // Without a choice ordinary work is approved by the window, and the rest by the user.
+    fixture.run(vec![
+        shell("printf 1"),
+        ("write", json!({"path":"kept","content":"k"})),
+        shell("rm kept"),
+    ]);
+    server.prompt("ses_new", "go").await;
+    for (review, required) in [
+        (json!("1:shell"), Value::Null),
+        (json!("1:edit"), Value::Null),
+        (Value::Null, json!(true)),
+    ] {
+        let request = server.answer("ses_new", json!({"decision":"once"})).await;
+        let about = &request["metadata"];
+        assert_eq!(
+            (&about["arcReview"], &about["required"]),
+            (&review, &required)
+        );
+    }
+    server.settle("ses_new").await;
+
+    // With the choice to be asked the user answers, and nothing can be saved.
+    choose("ses_ask", "ask");
     fixture.run(vec![shell("printf 2")]);
     server.prompt("ses_ask", "go").await;
     let request = server.answer("ses_ask", json!({"decision":"always"})).await;
@@ -1283,7 +1305,11 @@ async fn access_settings_decide_as_in_the_main_server() {
 
     // A subagent works under the full access of the conversation that started it, and no other.
     choose("ses_custom", "ask");
-    for (sid, review) in [("ses_full", json!("5:shell")), ("ses_custom", Value::Null)] {
+    for (sid, review) in [
+        ("ses_full", json!("5:shell")),
+        ("ses_new", json!("1:shell")),
+        ("ses_custom", Value::Null),
+    ] {
         let agent = json!({"agent":"general","description":"Look","prompt":"go"});
         fixture.run(vec![
             ("subagent", agent),
@@ -1326,7 +1352,12 @@ async fn access_settings_decide_as_in_the_main_server() {
             "ask conversation",
             "deny global",
             "deny protected",
+            "ask conversation",
+            "ask conversation",
+            "ask sensitive",
             "ask builtin",
+            "allow engine",
+            "ask conversation",
             "allow engine",
             "ask conversation",
             "allow engine",
@@ -3316,6 +3347,12 @@ async fn any_folder_can_be_opened_while_the_service_runs() {
     git(&plain, &["commit", "-q", "--allow-empty", "-m", "own"]);
     std::fs::remove_dir_all(&sub).unwrap();
     let server = Server::open(&fixture.home, &fixture.config);
+    // What waited still does, until the user sends it.
+    let path = "session/ses_linked/inbox/msg_later";
+    let (status, _) = server
+        .send("PATCH", path, json!({"delivery":"steer"}))
+        .await;
+    assert_eq!(status, StatusCode::NO_CONTENT);
     tokio::time::timeout(Duration::from_secs(10), async {
         loop {
             let messages = server.settle("ses_linked").await;
@@ -6133,4 +6170,63 @@ async fn the_next_message_is_offered_only_when_asked() {
     // The conversation does not hold any of it.
     let messages = server.get("session/ses_next/message?order=asc").await;
     assert_eq!(messages, held);
+}
+
+#[tokio::test]
+async fn what_waits_stays_when_a_reply_fails_or_the_service_restarts() {
+    let fixture = scripted_project().await;
+    let server = Server::open(&fixture.home, &fixture.config);
+    let waiting = async |server: &Server, sid: &str| {
+        let items = server.get(&format!("session/{sid}/inbox")).await;
+        let items = items.as_array().unwrap().iter();
+        let items = items.map(|own| (own["id"].clone(), own["delivery"].clone()));
+        items.collect::<Vec<_>>()
+    };
+    let queue = |id: &str| (json!(id), json!("queue"));
+    let send = async |server: &Server, sid: &str, id: &str, delivery: &str| {
+        let body = json!({"id":id,"text":id,"delivery":delivery});
+        let path = format!("session/{sid}/prompt");
+        assert_eq!(server.send("POST", &path, body).await.0, StatusCode::OK);
+    };
+
+    // The reply fails while three messages wait.
+    fixture.run(vec![("late", json!(null))]);
+    server.prompt("ses_cut", "start").await;
+    send(&server, "ses_cut", "msg_a", "queue").await;
+    send(&server, "ses_cut", "msg_b", "queue").await;
+    send(&server, "ses_cut", "msg_c", "steer").await;
+    fixture.run(vec![("refuse", json!("no"))]);
+    server.settle("ses_cut").await;
+    let held = [queue("msg_a"), queue("msg_b"), queue("msg_c")];
+    assert_eq!(waiting(&server, "ses_cut").await, held);
+
+    // They also wait after a restart, whether the reply had failed or was under way.
+    let asked = || fixture.log.lock().unwrap().len();
+    let before = asked();
+    fixture.run(vec![("hang", json!({}))]);
+    server.prompt("ses_off", "start").await;
+    send(&server, "ses_off", "msg_d", "queue").await;
+    while asked() == before {
+        tokio::time::sleep(Duration::from_millis(5)).await;
+    }
+    drop(server);
+    let server = Server::open(&fixture.home, &fixture.config);
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    assert_eq!(waiting(&server, "ses_cut").await, held);
+    assert_eq!(waiting(&server, "ses_off").await, [queue("msg_d")]);
+
+    // Sending one lets the others follow.
+    let path = "session/ses_cut/inbox/msg_b";
+    let steer = json!({"delivery":"steer"});
+    let (status, _) = server.send("PATCH", path, steer).await;
+    assert_eq!(status, StatusCode::NO_CONTENT);
+    let messages = server.settle("ses_cut").await;
+    assert_eq!(waiting(&server, "ses_cut").await, []);
+    let said = messages.as_array().unwrap().iter();
+    let said = said.filter(|own| own["type"] == "user");
+    let said = said.map(|own| own["text"].as_str().unwrap());
+    assert_eq!(
+        said.collect::<Vec<_>>(),
+        ["start", "msg_b", "msg_a", "msg_c"]
+    );
 }

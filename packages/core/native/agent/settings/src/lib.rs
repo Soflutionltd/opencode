@@ -23,6 +23,13 @@ static SECRET: LazyLock<Regex> = LazyLock::new(|| {
 static SENSITIVE: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(r"(?i)(?:^|[;&|\s])(?:sudo|rm|rmdir|mkfs|diskutil|git\s+(?:push|clean|reset)|curl|wget)(?:\s|$)").expect("sensitive command pattern")
 });
+/// What ordinary work rarely needs, so that approving for the user stops there.
+static UNUSUAL: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r#"(?i)(?:^|[;&|\s(`"'/\\])(?:sudo|doas|su|rm|rmdir|unlink|shred|dd|mkfs\S*|diskutil|truncate|curl|wget|nc|ncat|ssh|scp|sftp|rsync|ftp|gh|glab|eval|osascript|launchctl|crontab|defaults|security|kill|killall|pkill|shutdown|reboot|chown|git\b[^;&|]*\s(?:push|clean|reset|restore|checkout|rebase|filter-branch|config|remote|branch\s+-\S*d\S*|stash\s+(?:drop|clear))|\S+\s+(?:publish|deploy))(?:[\s;&|)`"']|$)|\s-(?:delete|exec(?:dir)?)\b"#).expect("unusual command pattern")
+});
+/// Files that make Git run commands.
+static GIT: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r"(?i)(?:^|[/\\])\.git(?:[/\\]|$)").expect("git folder pattern"));
 const DEFAULTS: [(&str, &str); 7] = [
     ("read", "allow"),
     ("edit", "ask"),
@@ -181,6 +188,17 @@ pub fn review(input: Review) -> &'static str {
     if custom == Some("allow") || (mode == Some("protected") && action == "edit") {
         return "delegate";
     }
+    // What a rule of the user asks about stays with them.
+    if mode == Some("review") && input.base == "allow" && !input.resources.is_empty() {
+        let held = match action {
+            "edit" => Some(&*GIT),
+            "shell" => Some(&*UNUSUAL),
+            _ => None,
+        };
+        if held.is_some_and(|held| !input.resources.iter().any(|s| held.is_match(s))) {
+            return "delegate";
+        }
+    }
     static DOC: LazyLock<Regex> = LazyLock::new(|| {
         Regex::new(r"(?i)^(README|LICENSE|CHANGELOG)(\.md|\.txt)?$").expect("document name")
     });
@@ -226,6 +244,48 @@ mod tests {
         });
         assert_eq!(value["effect"], "deny");
         assert_eq!(value["origin"], "protected");
+    }
+
+    #[test]
+    fn approving_for_the_user_covers_ordinary_work_only() {
+        let choose = |action: &str, resource: &str, base: &str| {
+            review(Review {
+                action: action.into(),
+                resources: vec![resource.into()],
+                mode: Some("review".into()),
+                rules: None,
+                effect: Some("ask".into()),
+                origin: "builtin".into(),
+                base: base.into(),
+                mandatory: false,
+            })
+        };
+        for (action, resource) in [
+            ("edit", "src/main.rs"),
+            ("edit", ".gitignore"),
+            ("shell", "cargo test --workspace"),
+            ("shell", "git status"),
+            ("shell", "git commit -m 'form'"),
+            ("shell", "ls src/rm-old"),
+        ] {
+            assert_eq!(choose(action, resource, "allow"), "delegate", "{resource}");
+            assert_eq!(choose(action, resource, "ask"), "ask", "{resource}");
+        }
+        for (action, resource) in [
+            ("edit", ".git/hooks/pre-commit"),
+            ("external_directory", "/tmp/*"),
+            ("mcp.github.push", "*"),
+            ("shell", "/bin/rm -r src"),
+            ("shell", "echo $(rm a)"),
+            ("shell", "sh -c 'rm a'"),
+            ("shell", "find . -name a -delete"),
+            ("shell", "git -C sub push origin"),
+            ("shell", "git branch -D main"),
+            ("shell", "npm publish"),
+            ("shell", "ssh host ls"),
+        ] {
+            assert_eq!(choose(action, resource, "allow"), "ask", "{resource}");
+        }
     }
 
     #[test]

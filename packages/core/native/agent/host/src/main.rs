@@ -203,12 +203,14 @@ impl Host {
         action: impl FnOnce(&mut Store) -> Result<T, Failure> + Send + 'static,
     ) -> Result<T, Failure> {
         let (reply, rx) = oneshot::channel();
+        // A busy disk makes the queue long for a moment, which must not end a reply under way.
         self.jobs
-            .try_send(Box::new(move |store| {
+            .send(Box::new(move |store| {
                 if !reply.is_closed() {
                     let _ = reply.send(action(store));
                 }
             }))
+            .await
             .map_err(|_| unavailable())?;
         rx.await.map_err(|_| unavailable())?
     }

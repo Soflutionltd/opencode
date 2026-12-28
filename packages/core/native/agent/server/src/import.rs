@@ -480,6 +480,8 @@ mod tests {
         };
         assert_eq!((ends("ses_a"), ends("ses_b")), (1, 0));
         assert_eq!(store.credentials().unwrap().len(), 1);
+        assert!(store.next_native("ses_a", None).unwrap().is_none());
+        store.redeliver_native("ses_a", "msg_w", true).unwrap();
         let step = store.next_native("ses_a", None).unwrap().unwrap();
         let told = step.messages.iter().map(|message| {
             let role = message["role"].as_str().unwrap();

@@ -155,7 +155,7 @@ impl Store {
         };
         let tx = self.0.transaction()?;
         if tx.execute(
-            "UPDATE session_inbox SET delivery=?1,wake_on_restart=max(wake_on_restart,?2) WHERE session_id=?3 AND id=?4 AND delivery=?5",
+            "UPDATE session_inbox SET delivery=?1,wake_on_restart=CASE WHEN ?2 THEN 1 ELSE wake_on_restart END WHERE session_id=?3 AND id=?4 AND delivery=?5",
             params![delivery, steer, sid, mid, was],
         )? == 0
         {

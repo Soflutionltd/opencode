@@ -419,7 +419,39 @@ fn deliver(
         params![recorded.seq, sid, mid],
     )?;
     db.execute("DELETE FROM session_inbox WHERE id=?", [&mid])?;
+    if kind == "user" {
+        db.execute(
+            "UPDATE session_inbox SET wake_on_restart=1 WHERE session_id=? AND wake_on_restart=?",
+            params![sid, HELD],
+        )?;
+    }
     Ok((recorded, mid))
+}
+
+/// The `wake_on_restart` of a message that waits for the user rather than for the work before it.
+const HELD: i64 = 2;
+
+/// Keeps what the user wrote waiting once the work it followed was cut short: each message would
+/// otherwise leave and fail in turn. They go on after the next one the user sends.
+fn hold(db: &Connection, sid: &str, at: i64) -> Result<Vec<(Recorded, Value)>> {
+    // Subagents are written to by the conversation they work for, which decides what comes next.
+    let steered = db
+        .prepare_cached("SELECT i.id FROM session_inbox i JOIN session_v2 s ON s.id=i.session_id WHERE i.session_id=? AND i.type='user' AND i.delivery='steer' AND s.parent_id IS NULL ORDER BY i.enqueued_seq")?
+        .query_map([sid], |row| row.get::<_, String>(0))?
+        .collect::<Result<Vec<_>>>()?;
+    let mut noted = Vec::new();
+    for mid in steered {
+        let body = json!({"sessionID":sid,"inboxID":mid,"delivery":"queue"});
+        noted.push((
+            event(db, sid, "session.inbox.delivery.changed", at, &body)?,
+            body,
+        ));
+    }
+    db.execute(
+        "UPDATE session_inbox SET delivery='queue',wake_on_restart=?2 WHERE session_id=?1 AND type='user' AND EXISTS (SELECT 1 FROM session_v2 WHERE id=?1 AND parent_id IS NULL)",
+        params![sid, HELD],
+    )?;
+    Ok(noted)
 }
 
 fn waiting(db: &Connection, query: &str, sid: &str) -> Result<Vec<(String, String, i64, String)>> {
@@ -540,6 +572,7 @@ impl Store {
         // A crashed request may already have reached a provider. Don't spend or act twice.
         for sid in interrupted {
             compaction::abandon(&tx, &sid)?;
+            hold(&tx, &sid, now())?;
             idle(&tx, &sid, "interrupted", now())?;
             subagents::report(&tx, &sid, &Report::stopped())?;
         }
@@ -817,7 +850,7 @@ impl Store {
         // Notices come with the prompt that follows them, instead of costing a model call each.
         let before = moves::BEFORE;
         let ordering = format!(
-            "SELECT id,payload,time_created,type FROM session_inbox WHERE session_id=?1 AND type<>'compaction' AND {before} ORDER BY type='synthetic' DESC,delivery='steer' DESC,enqueued_seq"
+            "SELECT id,payload,time_created,type FROM session_inbox WHERE session_id=?1 AND type<>'compaction' AND wake_on_restart<>{HELD} AND {before} ORDER BY type='synthetic' DESC,delivery='steer' DESC,enqueued_seq"
         );
         let asked = compaction::due(&tx, sid, true)?;
         let waiting = match &asked {
@@ -1118,6 +1151,7 @@ impl Store {
         outcome: &str,
         answer: Option<Answer>,
         report: Option<&Report>,
+        cut: bool,
     ) -> Result<Finished> {
         let tx = self.0.transaction()?;
         let at = now();
@@ -1128,6 +1162,9 @@ impl Store {
             spent = Some(totals);
         }
         noted.extend(compaction::abandon(&tx, sid)?);
+        if cut {
+            noted.extend(hold(&tx, sid, at)?);
+        }
         let ended = idle(&tx, sid, outcome, at)?;
         let told = match report {
             Some(report) => subagents::report(&tx, sid, report)?,
@@ -1174,7 +1211,16 @@ mod tests {
         let other = tempfile::tempdir().unwrap();
         assert!(Store::interactive(&path, dir, other.path()).is_err());
         let mut reopened = Store::interactive(&path, dir, dir).unwrap();
-        assert_eq!(reopened.recover_native().unwrap(), [sid]);
+        // What waited behind the lost work stays there, until the user sends one of them.
+        assert!(reopened.recover_native().unwrap().is_empty());
+        assert!(reopened.next_native(sid, None).unwrap().is_none());
+        assert_eq!(reopened.inbox(sid).unwrap().len(), 2);
+        assert!(
+            reopened
+                .redeliver_native(sid, "msg_c", true)
+                .unwrap()
+                .is_some()
+        );
         assert_eq!(
             reopened.session(sid).unwrap().unwrap()["idle_outcome"],
             "interrupted"
@@ -1200,6 +1246,7 @@ mod tests {
                     },
                 }),
                 None,
+                false,
             )
             .unwrap();
         let step = reopened.next_native(sid, None).unwrap().unwrap();

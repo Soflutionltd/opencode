@@ -136,12 +136,12 @@ impl Controlled {
     /// `line` is the session and those it works for, the closest first.
     fn read(control: Control, project: PathBuf, line: &[String]) -> io::Result<Self> {
         let folder = store::folder(&control.folder, &project);
-        let mut choice = None;
+        let mut choice = Some(Choice::standard());
         for (distance, session) in line.iter().enumerate() {
             if let Some(found) = store::choice(&control.folder, session)? {
-                // A subagent has no choice of its own. It only shares the full access or the protected
-                // commands given to the conversation that started it.
-                let shared = matches!(&*found.mode, "full" | PROTECTED);
+                // A subagent has no choice of its own. It shares what the conversation that started it
+                // approves without asking, except a custom choice.
+                let shared = matches!(&*found.mode, "full" | "review" | PROTECTED);
                 choice = (distance == 0 || shared).then_some(found);
                 break;
             }
@@ -521,7 +521,8 @@ impl Access {
             effect: asked.map(str::to_owned),
             origin: origin.into(),
             base: base.name().into(),
-            mandatory: required,
+            // A command that cannot be read is not approved for the user.
+            mandatory: required || (opaque && choice.is_some_and(|choice| choice.mode == "review")),
         });
         let effect = match outcome {
             "deny" | "reject" => "deny",

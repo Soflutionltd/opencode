@@ -20,9 +20,9 @@ static PANEL_STATE: Slot<Option<Panel>> = Slot::new();
 #[derive(Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 enum Mode {
-    #[default]
     Ask,
     Protected,
+    #[default]
     Review,
     Full,
     Custom,
@@ -37,12 +37,21 @@ enum Rule {
     Deny,
 }
 
-#[derive(Clone, Copy, Default, Serialize, Deserialize)]
+#[derive(Clone, Copy, Serialize, Deserialize)]
 struct Policy {
     #[serde(default)]
     revision: u64,
     mode: Mode,
     rules: [Rule; 4],
+}
+
+/// The revision of what applies until the user chooses, which the service knows too.
+const STANDARD: u64 = 1;
+
+impl Default for Policy {
+    fn default() -> Self {
+        Self { revision: STANDARD, mode: Mode::default(), rules: Default::default() }
+    }
 }
 
 struct Panel {
@@ -73,8 +82,8 @@ impl Mode {
                 "Commandes et modifications sans demander, dans ce projet uniquement et sans réseau. ArcCode demande pour tout le reste.",
             ),
             Self::Review => tr(
-                "Approve recognized low-risk requests. Ask in case of doubt.",
-                "ArcCode approuve les demandes reconnues comme sûres. Dans le doute, vous décidez.",
+                "Edits of the project and usual commands run without asking. You decide on sensitive commands and anything outside the project.",
+                "Modifications du projet et commandes courantes sans demander. Vous décidez pour les commandes sensibles et ce qui sort du projet.",
             ),
             Self::Full => tr(
                 "Allow commands, network access and work outside the project.",
@@ -187,8 +196,10 @@ fn load(s: &mut App, id: &str) -> bool {
         Err(err) => {
             if err.kind() != std::io::ErrorKind::NotFound {
                 failure(s);
+                Policy { revision: 0, mode: Mode::Ask, ..Policy::default() }
+            } else {
+                Policy::default()
             }
-            Policy::default()
         }
     };
     s.kernel
@@ -214,7 +225,7 @@ pub(crate) fn promote(s: &mut App, session: &str) -> bool {
         return true;
     }
     let policy = current(s);
-    if policy.mode == Mode::Ask {
+    if policy.revision == STANDARD {
         return true;
     }
     if s.persists() && persist(session, policy).is_err() {
@@ -249,11 +260,11 @@ pub(crate) fn answer(s: &mut App, id: &str) {
     let Some((revision, action)) = review.split_once(':') else {
         return;
     };
-    // A subagent's request falls under the full access of the chat that started it.
+    // A subagent's request falls under what the chat that started it approves without asking.
     let modes = s.kernel.slots.untracked(&MODES);
-    let own = modes.get(session).filter(|policy| policy.revision != 0);
+    let own = modes.get(session).filter(|policy| policy.revision > STANDARD);
     let Some(policy) = own.or_else(|| {
-        modes.get(s.root_of(session)).filter(|policy| matches!(policy.mode, Mode::Full | Mode::Protected))
+        modes.get(s.root_of(session)).filter(|policy| matches!(policy.mode, Mode::Full | Mode::Protected | Mode::Review) || s.root_of(session) == session)
     }) else {
         return;
     };
@@ -266,7 +277,8 @@ pub(crate) fn answer(s: &mut App, id: &str) {
         // The service holds commands back itself. Edits of the project are what they could do anyway.
         Mode::Protected => action == "edit",
         Mode::Review => {
-            action == "mcp.discovery"
+            // The service only sends ordinary edits and commands here.
+            matches!(action, "edit" | "shell" | "mcp.discovery")
                 || (action == "read"
                     && !resources.is_empty()
                     && resources.iter().all(|file| {

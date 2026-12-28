@@ -142,7 +142,7 @@ impl Store {
     /// Whether something the model has to read waits.
     pub fn input_waits(&self, sid: &str) -> Result<bool> {
         self.0
-            .prepare_cached("SELECT 1 FROM session_inbox WHERE session_id=? AND type IN ('user','synthetic','compaction')")?
+            .prepare_cached("SELECT 1 FROM session_inbox WHERE session_id=? AND type IN ('user','synthetic','compaction') AND wake_on_restart<>2")?
             .exists([sid])
     }
 
