@@ -17,6 +17,7 @@ pub(crate) mod compare;
 pub(crate) mod call;
 pub(crate) mod guide;
 pub(crate) mod todo;
+pub(crate) mod pages;
 pub(crate) mod decide;
 #[cfg(target_os = "macos")]
 pub(crate) mod capture;
@@ -306,13 +307,20 @@ pub(super) fn brand(s: &App, p: &Pal) -> El {
         .child(divider(p).key("arc-divider"))
 }
 
+fn tasks() -> &'static str {
+    match opencode_i18n::locale().id() {
+        "en" | "fr" => t!("rune.arc.scheduled"),
+        _ => t!("automations.title"),
+    }
+}
+
 fn shortcuts(s: &App, p: &Pal) -> El {
     use crate::keymap::Bind;
     use sidebar::action_row;
 
-    let (new_chat, tasks, review) = match opencode_i18n::locale().id() {
-        "en" | "fr" => (t!("rune.arc.new"), t!("rune.arc.scheduled"), t!("rune.arc.review")),
-        _ => (t!("command.session.new"), t!("automations.title"), t!("plugin.review.tab.title")),
+    let (new_chat, review) = match opencode_i18n::locale().id() {
+        "en" | "fr" => (t!("rune.arc.new"), t!("rune.arc.review")),
+        _ => (t!("command.session.new"), t!("plugin.review.tab.title")),
     };
     let scheduled = matches!(rune::Tracked::untracked(&s.route), Route::Automations) && !s.settings_open() && !todo::shown(s);
     let library = Page::Plugin(opencode_feature_settings::LIBRARY.to_owned());
@@ -328,7 +336,7 @@ fn shortcuts(s: &App, p: &Pal) -> El {
         )
         .children(todo::offered(s).then(|| todo::entry(s, p)))
         .child(
-            action_row(p, "arc-scheduled", &crate::automations::CLOCK, tasks, vec![], scheduled)
+            action_row(p, "arc-scheduled", &crate::automations::CLOCK, tasks(), vec![], scheduled)
                 .on_press(crate::automations::toggle),
         )
         .child(

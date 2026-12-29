@@ -178,12 +178,16 @@ pub(super) fn titlebar(s: &App, p: &Pal, cx: &mut Cx<App>) -> Option<El> {
     // real width (or crowds `+` / trailing controls) and most resize ticks stay relayout-only;
     // reject negative widths, and keep width 0 as `Some(0.0)` so tabs shrink instead of jumping to full width.
     // A divider takes its point and one more gap of the row.
-    let fits = full_strip_w(visible_indices.len()) + sections.breaks.len() as f32 * 7.0;
+    let fits = full_strip_w(visible_indices.len()) + sections.breaks.len() as f32 * 7.0 + super::arc::pages::width(s, false);
     let viewport = cx.layout_with(STRIP, move |r| {
         let w = r[2];
         (w.is_finite() && w >= 0.0 && w < fits).then(|| if w >= STRIP_BUCKET_PT { (w / STRIP_BUCKET_PT).floor() * STRIP_BUCKET_PT } else { 0.0 })
     }).flatten();
-    let add = (!super::arc::enabled() || !s.shows_sidebar()).then(|| new_button(p));
+    let add = adds(s).then(|| new_button(p));
+    let add = match (super::arc::pages::tabs(s, p, viewport.is_some()), add) {
+        (Some(pages), Some(add)) => Some(row().gap(6.0).center_y().child(pages).child(add)),
+        (pages, add) => pages.or(add),
+    };
     let strip = super::tab_strip::tab_strip_filtered(s, p, STRIP, TabOrientation::Horizontal, viewport, add, (&visible_indices, sections));
     let bar = bar.leading(nav);
     let mut bar = match pinned_bar {
@@ -198,6 +202,21 @@ pub(super) fn titlebar(s: &App, p: &Pal, cx: &mut Cx<App>) -> Option<El> {
         bar = bar.trailing(items);
     }
     Some(bar.tabs(strip).build(&crate::palette::kit(p)).role("group").window_drag_thresholded())
+}
+
+/// Whether the strip ends with `+`: the sidebar has its own.
+fn adds(s: &App) -> bool {
+    !super::arc::enabled() || !s.shows_sidebar()
+}
+
+/// How wide what follows the tabs is.
+pub(super) fn after_w(s: &App, short: bool) -> f32 {
+    let pages = super::arc::pages::width(s, short);
+    match (pages > 0.0, adds(s)) {
+        (true, true) => pages + 34.0,
+        (true, false) => pages,
+        (false, _) => 28.0,
+    }
 }
 
 /// Points before the row's first control: `ps-3.5` on Windows, `ps-[sidebar-inset - 2]` beside

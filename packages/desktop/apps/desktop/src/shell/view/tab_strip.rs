@@ -315,7 +315,7 @@ fn strip(
     let touch_controls = session_view::style::touch_controls();
     let hover_none = session_view::style::hover_none();
     let has_trailing = trailing.is_some();
-    let keymap_ver = has_trailing.then(crate::keymap::overrides::version);
+    let keymap_ver = has_trailing.then(|| crate::keymap::overrides::version() ^ super::arc::pages::stamp(s));
     let has_labels = vertical && sections.labels.iter().any(|l| l.as_deref().is_some_and(|x| !x.is_empty()));
     let sidebar_w_bits = has_labels.then(|| {
         match *s.gestures.sidebar_drag {
@@ -534,7 +534,7 @@ fn strip(
                 .on_tear_out(|s: &mut App, t, tx| s.tear_release(t, tx));
         }
         if let Some(t) = trailing {
-            strip = strip.trailing_action(t);
+            strip = strip.trailing_action(t).trailing_width(super::titlebar::after_w(s, viewport.is_some()));
         }
         let el = strip
             .build(&crate::palette::kit(p))

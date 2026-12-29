@@ -2,6 +2,10 @@
 
 Release notes for OpenCode V2, newest first.
 
+## Soflution Desktop 0.0.169 (2026-12-29)
+
+- Settings, Extensions, Scheduled tasks, To do and Workspace open in a tab beside your conversations. Go back and forth between them: Settings comes back on the page you left. Closing the tab, or pressing Command W, leaves the page. When there is no room, these tabs shrink to their icon.
+
 ## Soflution Desktop 0.0.168 (2026-12-29)
 
 - Steer is now read at once. The agent stops thinking or writing, keeps what it had said, answers you first, then goes on with the work that was under way. A connected service or a file change ends first, so nothing is left half done, and the message says so instead of Pending.

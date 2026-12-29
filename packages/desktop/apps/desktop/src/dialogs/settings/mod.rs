@@ -9,6 +9,7 @@ mod updater_fallback;
 mod stories;
 
 pub use feature::SettingsFeature;
+pub(crate) use split::back_to_app_app as leave;
 pub(crate) use split::{
     SETTINGS_SPLIT, SettingsInvalidation, on_invalidate, open_settings_on_server,
     render_page_lazy, reveal_of_app, reveal_setting, reveal_stamp_app, revealed_target_app,
@@ -671,6 +672,7 @@ pub(super) fn before_settings_open_app(s: &mut App) {
 }
 
 pub(super) fn restore_focus_after_settings_close_app(s: &mut App, tx: &mut Tx) {
+    crate::view::arc::pages::settings_left(s);
     if s.window.focused {
         crate::notifications::seen_routed(s);
     }

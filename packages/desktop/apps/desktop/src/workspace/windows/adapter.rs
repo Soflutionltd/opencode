@@ -526,6 +526,9 @@ impl App {
 
     /// ⌘W / Ctrl+W and File › Close Tab.
     pub(crate) fn close_tab_key(&mut self, tx: &mut Tx) {
+        if crate::view::arc::pages::close_shown(self, tx) {
+            return;
+        }
         ensure_env();
         close::close_tab_key(self, tx);
     }

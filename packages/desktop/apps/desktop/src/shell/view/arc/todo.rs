@@ -26,7 +26,7 @@ const COMMAND: TextStyle = TextStyle::new(12.0, 440.0).mono().lh(18.0);
 
 static SPACE: Slot<Space> = Slot::new();
 
-static TRAY: Icon = Icon {
+pub(super) static TRAY: Icon = Icon {
     name: "arc-todo",
     view: 16.0,
     body: r#"<path d="M1.75 9h3.5l1 2h3.5l1-2h3.500M1.750 9l1.900-5.750h8.700L14.250 9v3.750H1.750z" fill="none" stroke="currentColor" stroke-linejoin="round"/>"#,
@@ -91,6 +91,10 @@ fn open(s: &mut App, tx: &mut Tx) {
         crate::automations::toggle(s, tx);
         return;
     }
+    show(s, tx);
+}
+
+pub(super) fn show(s: &mut App, tx: &mut Tx) {
     crate::automations::open(s, tx);
     s.kernel.slots.get_mut(&SPACE).on = true;
     tx.instant();
@@ -126,12 +130,16 @@ fn since(item: &Item) -> i64 {
     }
 }
 
+pub(super) fn name() -> &'static str {
+    tr("To do", "À traiter")
+}
+
 /// Its row in the sidebar, with how many conversations wait.
 pub(super) fn entry(s: &App, p: &Pal) -> El {
     let (input, _) = navigation::cached_view(s);
     let count = items(s, &input).len() + decide::count(s);
     let open_now = shown(s) && !s.settings_open();
-    let name = tr("To do", "À traiter");
+    let name = name();
     let row = sidebar::action_row(p, "arc-todo", &TRAY, name, vec![], open_now).on_press(open);
     if count == 0 {
         return row;
