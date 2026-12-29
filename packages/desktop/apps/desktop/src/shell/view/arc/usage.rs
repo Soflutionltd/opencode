@@ -520,17 +520,12 @@ pub(in crate::shell::view) fn footer(s: &App, p: &Pal) -> El {
     };
     let mut trigger = button(p, "arc-quota", &summary)
         .h(32.0)
-        .gap(7.0)
-        .px(6.0)
+        .px(7.0)
         .expanded(open)
         .on_press(toggle);
     trigger = match &quota {
-        Ok(info) => {
-            let used = info.limit.used;
-            trigger
-                .child(ring(p, used))
-                .child(text(percent(used)).font(UI).color(p.text))
-        }
+        // The figure is in what a press opens.
+        Ok(info) => trigger.child(ring(p, info.limit.used)),
         Err(reason) => trigger
             .help(title)
             .child(quota_status(reason))

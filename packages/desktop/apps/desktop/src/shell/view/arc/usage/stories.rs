@@ -46,10 +46,8 @@ fn view(s: &App, p: &Pal) -> El {
     };
     let mut trigger = button(p, "arc-quota", t!("rune.arc.quota"))
         .h(32.0)
-        .gap(7.0)
-        .px(6.0)
+        .px(7.0)
         .child(ring(p, usage.windows[0].used))
-        .child(text(percent(usage.windows[0].used)).font(UI).color(p.text))
         .on_press(toggle);
     if matches!(s.kernel.slots.get(&DETAILS), Details::Open) {
         trigger = overlay(s, trigger, details(s, p, quota));

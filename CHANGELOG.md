@@ -2,6 +2,10 @@
 
 Release notes for OpenCode V2, newest first.
 
+## Soflution Desktop 0.0.164 (2026-12-29)
+
+- The plan usage at the bottom of the sidebar is now the ring alone, at the edge. A click on it shows the percentage and the limits.
+
 ## Soflution Desktop 0.0.163 (2026-12-29)
 
 - To do now keeps what you have to decide. When a reply leaves a decision open, the agent puts it there as one question with a sentence of context, or you ask it to. Answer on the spot with a button or your own words: the answer goes to the conversation that asked, and the agent goes on. A point stays until you answer it, put it aside with Later or give it up, even once the reply is read, and the agent removes those you settle in the conversation.
