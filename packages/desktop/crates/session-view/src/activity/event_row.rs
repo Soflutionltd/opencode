@@ -341,7 +341,7 @@ fn mark_frame(word: &str) -> El {
 
 /// An interactive event row's hover: a quiet fill that comes and goes at once, 6 past its words
 /// each side with a 4 radius, and the shared ring 2 outside it while the keyboard has it. No underline.
-pub(super) fn hoverable(p: &Pal, row: El) -> El {
+pub(crate) fn hoverable(p: &Pal, row: El) -> El {
     row.ml(-6.0).mr(-6.0).px(6.0).radius(4.0).hover(p.hover).hover_group_focus()
         .focus_default(p)
 }

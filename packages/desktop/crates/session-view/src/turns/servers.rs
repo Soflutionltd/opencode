@@ -79,7 +79,7 @@ pub(crate) fn find(name: &str) -> Option<Found<'_>> {
     let shown = SHOWN.read().unwrap_or_else(PoisonError::into_inner);
     shown.iter().find_map(|own| {
         let tool = own.tool(name)?;
-        let id = if own.is_hub() { hub() } else { format!("{CLAUSE}{}", own.key) };
+        let id = if own.is_hub() { hub() } else { clause_id(&own.key) };
         Some(Found { id, title: own.name(), tool: Some(tool) })
     })
 }
@@ -90,6 +90,11 @@ pub(crate) fn owns(name: &str) -> bool {
     is_hub_tool(name)
         || split_tool_namespace(name).is_some()
         || SHOWN.read().unwrap_or_else(PoisonError::into_inner).iter().any(known)
+}
+
+/// What the clause of the server whose tools start with `key` is known by.
+pub(crate) fn clause_id(key: &str) -> String {
+    format!("{CLAUSE}{key}")
 }
 
 /// The name of the server whose tools start with `key`.

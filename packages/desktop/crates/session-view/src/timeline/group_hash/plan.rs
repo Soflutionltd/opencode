@@ -424,7 +424,11 @@ impl Dependencies {
                     if let Some(sid) = sum.source_call_id() {
                         push_view_code(&mut view_code, &mut view_code_seen, sid, is_execute && sum.script_error());
                     }
-                    if !mcp_overflow && crate::turns::servers::owns(t.name)
+                    let served = crate::turns::servers::owns(t.name);
+                    if served {
+                        exact.push(crate::turns::server_runs::key(t.id).into_boxed_str());
+                    }
+                    if !mcp_overflow && served
                         && let Some(need) = crate::tools::codemode::mcp_min_width(sum, t.name, sum.repeat_count())
                         && need.is_finite() && need > 0.0 && !mcp.contains(&need)
                     {
@@ -627,6 +631,9 @@ fn generation(t: &Transcript, start: usize, loc: &Loc) -> Option<NonZeroU64> {
 
 impl Entry {
     fn prefix(&self, t: &Transcript, start: usize, group: &GroupLocs) -> usize {
+        if self.plan.order.is_some() {
+            return 0;
+        }
         let same = self.plan.at.iter().zip(group.iter()).enumerate().take_while(|&(i, (prev, loc))| {
             prev == loc && (start + (loc.entry as usize) < self.clean_end
                 || self.generations.get(i).copied().flatten().is_some_and(|g| Some(g) == generation(t, start, loc)))
@@ -704,7 +711,7 @@ fn resolve_in<'a>(
             let ck = CacheKey { source_id: s.transcript_source_id(), version, edits, script_diffs: scripts, flatten_cm: flatten };
             with_entry(cache, t, ck, &|since| s.transcript_change_since(session, since), |entry| {
                 let e = entry.plans.0.get_mut(&id)?;
-                if end <= e.clean_end && (Rc::ptr_eq(group, &e.plan.at) || (group.digest == e.plan.at.digest && **group == *e.plan.at)) {
+                if end <= e.clean_end && (Rc::ptr_eq(group, &e.plan.source) || (group.digest == e.plan.source.digest && **group == *e.plan.source)) {
                     return Some((e.geometry, e.plan.clone()));
                 }
                 if build {
@@ -718,7 +725,8 @@ fn resolve_in<'a>(
             if !build || geometry == plan.deps.geometry_in(s, session, key) {
                 return Some(Prepared { plan, fresh: None });
             }
-            prefix = Some((plan.clone(), plan.runs.len()));
+            let kept = if plan.order.is_some() { 0 } else { plan.runs.len() };
+            prefix = Some((plan, kept));
         }
     }
     if !build { return None; }

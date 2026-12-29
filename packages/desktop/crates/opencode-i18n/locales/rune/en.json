@@ -927,6 +927,8 @@
   "rune.renderer.restart": "Restart to apply",
   "rune.renderer.restartUnavailable.title": "Restart unavailable in preview",
   "rune.renderer.restartUnavailable.description": "Renderer changes aren't saved in fixture or demo sessions.",
+  "rune.activity.actions.one": "{{count}} action",
+  "rune.activity.actions.other": "{{count}} actions",
   "rune.activity.read": "Read",
   "rune.outbox.retryNow": "Retry now",
   "rune.outbox.editInComposer": "Edit in composer",

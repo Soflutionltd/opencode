@@ -168,6 +168,7 @@ mod ops {
         fn file_runs(&self, p: &Pal, cx: Ctx<'_>, steps: &[Step<'_>], output_after: &HashMap<String, ScriptOutputMeta>) -> El;
         fn cached_skills(&self, p: &Pal, cx: Ctx<'_>, calls: &[Call<'_>]) -> El;
         fn tool_view(&self, p: &Pal, cx: Ctx<'_>, c: &Call<'_>, after_changes: bool) -> El;
+        fn server_run(&self, p: &Pal, cx: Ctx<'_>, steps: &[Step<'_>], after: &std::collections::HashSet<String>) -> El;
     }
 
     const _: Option<&dyn GroupOps> = None;
@@ -307,6 +308,9 @@ mod ops {
         }
         fn tool_view(&self, p: &Pal, cx: Ctx<'_>, c: &Call<'_>, after_changes: bool) -> El {
             crate::tools::view_in(self, p, cx, c, after_changes, STEP_INSET)
+        }
+        fn server_run(&self, p: &Pal, cx: Ctx<'_>, steps: &[Step<'_>], after: &std::collections::HashSet<String>) -> El {
+            crate::turns::server_runs::view(self, p, cx, steps, after)
         }
     }
 }
@@ -616,7 +620,10 @@ pub fn group_disclosure_key(key: &str, steps: &[Step]) -> String {
 /// Length of the planned row run starting at `steps[i]`: consecutive work reports, thoughts,
 /// plain reads (from the same source call), file edits, or named skills (from the same source
 /// call) share one row.
-fn next_run(steps: &[Step], i: usize) -> usize {
+fn next_run(steps: &[Step], served: &[Option<usize>], i: usize) -> usize {
+    if let Some(&own @ Some(_)) = served.get(i) {
+        return served[i..].iter().take_while(|next| **next == own).count();
+    }
     let run = |f: fn(&Step) -> bool| steps[i..].iter().take_while(|st| f(st)).count();
     let src = source_call_id(&steps[i]);
     let same_src_run = |f: fn(&Step) -> bool| {
@@ -636,12 +643,13 @@ fn next_run(steps: &[Step], i: usize) -> usize {
 }
 
 /// An open group's rows: each the step at its first index and how many steps it draws (plain
-/// reads, file edits, named skills and work running on in a row share one).
-pub(super) fn plan(steps: &[Step], prefix: &[(usize, usize)]) -> Vec<(usize, usize)> {
+/// reads, file edits, named skills, work running on in a row and the calls of a server in `served`
+/// share one).
+pub(super) fn plan(steps: &[Step], served: &[Option<usize>], prefix: &[(usize, usize)]) -> Vec<(usize, usize)> {
     let mut out = prefix.to_vec();
     let mut i = prefix.last().map_or(0, |&(start, n)| start + n);
     while i < steps.len() {
-        let n = next_run(steps, i);
+        let n = next_run(steps, served, i);
         out.push((i, n));
         i += n;
     }
@@ -739,6 +747,7 @@ fn step_item(s: &dyn ops::GroupOps, p: &Pal, a: StepItemCall<'_, '_>) -> El {
             files: &|| s.file_runs(p, cx, steps, output_after),
             skills: &|calls| s.cached_skills(p, cx, calls),
             tool: &|c, after_changes| s.tool_view(p, cx, c, after_changes),
+            server: &|| s.server_run(p, cx, steps, after_ids),
         },
     )
 }

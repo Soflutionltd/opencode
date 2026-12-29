@@ -9,7 +9,7 @@ use rune::{El, col, el, row};
 
 use super::super::blocks::with_key;
 use super::super::plan::{self, GroupPlan};
-use super::super::{LocKind, Step, file_like};
+use super::super::{LocKind, Step, file_like, server_runs};
 use super::{GROUP_GAP, HEADER_PAD, STEP_INSET, StepMemoCtx, StepMemoHost, TRIGGER_INSET, is_work, lazy_cell};
 use crate::disclosure::{Disclosure, Disclosures};
 use crate::focus::FocusExt;
@@ -88,8 +88,9 @@ pub(super) fn apply_open_trigger_chrome(
 }
 
 #[inline(never)]
-pub(super) fn finish_group_trigger(p: &Pal, trigger: El, words: El, open: bool) -> El {
-    // The arrow shows while the pointer is over the label, and always while open.
+pub(super) fn finish_group_trigger(p: &Pal, trigger: El, words: El, shown: bool, open: bool) -> El {
+    // The arrow shows while the pointer is over the label, and always while open or where the label
+    // stands for more than it says.
     let a = el()
         .key("arrow")
         .w(16.0)
@@ -98,7 +99,7 @@ pub(super) fn finish_group_trigger(p: &Pal, trigger: El, words: El, open: bool) 
         .center()
         .child(arrow(p, open));
     trigger.child(words).child(a.group_opacity(
-        if open || crate::style::hover_none() {
+        if open || shown || crate::style::hover_none() {
             1.0
         } else {
             0.0
@@ -282,7 +283,10 @@ pub(super) fn build_planned_step_in_transcript(
         .is_some_and(|tool| tool.summary().input.empty_input);
     Some((
         build_step(cx, &steps, step_fade),
-        closing_step(expanded, group_key, &steps, &items.output),
+        match items.keys[index].as_str() {
+            row if server_runs::is_row(row) => is_shutting_in(expanded, row),
+            _ => closing_step(expanded, group_key, &steps, &items.output),
+        },
         placeholder,
     ))
 }
@@ -701,7 +705,7 @@ pub(super) fn draw_group_inner(p: &Pal, a: DrawGroupArgs<'_>, h: &DrawGroupHooks
         let spring = (h.springing)().then(|| crate::disclosure::fold((h.knobs)()));
         (h.ends)().recall.marks(session).group_header(hk, sticky, el, p.bg_base, spring)
     });
-    let trigger = finish_group_trigger(p, trigger, (h.build_words)(), open);
+    let trigger = finish_group_trigger(p, trigger, (h.build_words)(), heading.hides_servers(), open);
     let mut c = super::wrap_group_root(trigger_anchor, trigger);
     if let Some(plan) = plan.filter(|_| open || shutting) {
         let top = crate::style::sticky_top();

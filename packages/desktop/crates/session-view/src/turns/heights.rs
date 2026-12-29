@@ -184,10 +184,13 @@ fn press_group_tail_in<'t>(
         // Only resolve rows the backward walk actually measures.
         return crate::disclosure::tail_skip_by(params.vh, rows, |idx| {
             let (i, n) = plan.runs[idx];
-            if let Some(steps) = &prepared.fresh {
+            if super::server_runs::is_row(&plan.keys[idx]) {
+                return ROW_MIN_H;
+            }
+            if let Some(steps) = prepared.fresh.as_ref().filter(|_| plan.order.is_none()) {
                 return (hooks.measure)(&steps[i..i + n], live, &plan);
             }
-            let locs = &group[i..i + n];
+            let locs = &plan.at[i..i + n];
             if let [loc] = locs {
                 return loc
                     .step(slice, params.script_diffs)
@@ -231,7 +234,16 @@ fn press_group_tail_in<'t>(
     let rows = plan.runs.len();
     crate::disclosure::tail_skip_by(params.vh, rows, |idx| {
         let (i, n) = plan.runs[idx];
-        (hooks.measure)(&steps[i..i + n], live, &plan)
+        if super::server_runs::is_row(&plan.keys[idx]) {
+            return ROW_MIN_H;
+        }
+        match &plan.order {
+            Some(order) => {
+                let own: Vec<Step> = order[i..i + n].iter().map(|&at| steps[at].clone()).collect();
+                (hooks.measure)(&own, live, &plan)
+            }
+            None => (hooks.measure)(&steps[i..i + n], live, &plan),
+        }
     })
     .map(|skip| (skip, rows))
 }

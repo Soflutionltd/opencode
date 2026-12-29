@@ -8,7 +8,7 @@ use opencode_kit::model::{NoticeKind, Outcome, ToolStatus};
 
 use super::blocks::{has_open_thought, with_key};
 use super::view::{is_work, item_key, plan, step_foot, step_head};
-use super::{Label, Step, file_tool, label};
+use super::{Label, Step, file_tool, label, server_runs};
 use crate::TimelineHost;
 use crate::activity::label as activity;
 use crate::activity::notice_glyph::NoticeHeading;
@@ -51,6 +51,12 @@ impl Heading {
         }
     }
 
+    /// Whether the label only counts some of the servers.
+    pub(super) fn hides_servers(&self) -> bool {
+        matches!(self, Self::Activity { activity, .. }
+            if activity.cars.iter().flat_map(|own| &own.clauses).any(|own| own.id == activity::MORE_SERVERS))
+    }
+
     fn bytes(&self) -> usize {
         let strings = |v: &Vec<String>| v.capacity() * size_of::<String>() + v.iter().map(String::capacity).sum::<usize>();
         let clauses = |v: &Vec<activity::Clause>| v.capacity() * size_of::<activity::Clause>()
@@ -83,7 +89,12 @@ pub(super) const RUN_OUTPUT_AFTER: u16 = 1 << 12;
 
 pub(crate) struct GroupPlan {
     pub(super) heading: Heading,
+    /// The steps of the rows, in the order of the rows.
     pub(crate) at: Rc<GroupLocs>,
+    /// The steps as they happened: `at` itself unless `order` moved some.
+    pub(crate) source: Rc<GroupLocs>,
+    /// Where each step of `at` stands in `source`, once the calls of a server are together.
+    pub(crate) order: Option<Box<[usize]>>,
     pub(crate) runs: Box<[(usize, usize)]>,
     pub(super) run_flags: Box<[u16]>,
     pub(super) keys: Box<[String]>,
@@ -156,18 +167,37 @@ impl GroupPlan {
         let heading = Heading::new(steps, activity::activity_with(steps, scripts));
         let mut placement = super::script_output_for_steps(steps, scripts && !s.flatten_code_mode());
         placement.after_changes.extend(extra.iter().copied());
-        let runs = plan(steps, prefix).into_boxed_slice();
-        let keys = runs.iter().map(|&(i, _)| item_key(steps, &at, i)).collect();
+        let gathered = server_runs::gather(steps);
+        let source = Rc::clone(&at);
+        let (moved, at, served, prefix) = match &gathered {
+            Some(own) => {
+                let locs = own.order.iter().filter_map(|&i| source.get(i).copied()).collect();
+                let moved: Vec<Step<'_>> = own.order.iter().map(|&i| steps[i].clone()).collect();
+                (Some(moved), Rc::new(GroupLocs::new(locs)), own.served.as_slice(), &[][..])
+            }
+            None => (None, at, &[][..], prefix),
+        };
+        let steps = moved.as_deref().unwrap_or(steps);
+        let is_served = |i: usize| served.get(i).is_some_and(Option::is_some);
+        let runs = plan(steps, served, prefix).into_boxed_slice();
+        let keys = runs.iter().map(|&(i, _)| match steps[i].tool_ref() {
+            Some(t) if is_served(i) => server_runs::key(t.id),
+            _ => item_key(steps, &at, i),
+        }).collect();
         let edges = runs.iter().map(|&(i, n)| {
+            if is_served(i) {
+                return (crate::style::TRIGGER_INSET, crate::style::TRIGGER_INSET);
+            }
             let slice = &steps[i..i + n];
             (step_head(slice), s.step_foot(session, live, slice, &placement.after_changes, &placement.output_after))
         }).collect();
         let files = steps.iter().any(|st| file_tool(st) || matches!(st, Step::Change { msg, file, .. }
             if s.is_expandable(session, msg, file)));
         let deps = Rc::new(s.dependencies(session, steps));
-        let run_flags = runs.iter().map(|&(i, n)| compute_run_flags(&steps[i..i + n], &placement.after_changes, &placement.output_after, deps.fallback, &|sl| s.has_open_fallback(session, sl))).collect();
+        let run_flags = runs.iter().map(|&(i, n)| if is_served(i) { RUN_SKIP_MEMO } else { compute_run_flags(&steps[i..i + n], &placement.after_changes, &placement.output_after, deps.fallback, &|sl| s.has_open_fallback(session, sl)) }).collect();
+        let open_thought = s.has_open_thought(steps);
         Self {
-            heading, at, runs, run_flags, keys, edges, files, open_thought: s.has_open_thought(steps),
+            heading, at, source, order: gathered.map(|own| own.order), runs, run_flags, keys, edges, files, open_thought,
             after: placement.after_changes.into_iter().map(str::to_owned).collect(),
             output: placement.output_after.into_iter().map(|(k, m)| (k, m.into_owned())).collect(),
             deps,
@@ -184,6 +214,7 @@ impl GroupPlan {
 
     pub(crate) fn bytes(&self) -> usize {
         size_of::<Self>() + self.heading.bytes() + self.deps.bytes() + size_of_val(&self.at[..]) + size_of::<GroupLocs>()
+            + self.order.as_ref().map_or(0, |own| size_of_val(&**own) + size_of_val(&self.source[..]) + size_of::<GroupLocs>())
             + size_of_val(&*self.runs) + size_of_val(&*self.run_flags) + size_of_val(&*self.edges) + size_of_val(&*self.keys)
             + self.keys.iter().map(String::capacity).sum::<usize>()
             + self.after.capacity() * (size_of::<String>() + 1) + self.after.iter().map(String::capacity).sum::<usize>()

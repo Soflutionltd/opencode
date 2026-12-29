@@ -2,6 +2,10 @@
 
 Release notes for OpenCode V2, newest first.
 
+## Soflution Desktop 0.0.175 (2026-12-29)
+
+- Several MCP servers take one short line in a conversation: the first by its name, then the number of the others, with an arrow. Opened, each server has a single line with its actions and failures, and its calls are shown on click.
+
 ## Soflution Desktop 0.0.174 (2026-12-29)
 
 - Conversations name each MCP server they use, with its own icon, and list them all when there are several. MCP Hub is called by its name again. The icon comes from the server itself or from the library, and past conversations keep it once the server is removed. A server without an icon gets a neutral one.

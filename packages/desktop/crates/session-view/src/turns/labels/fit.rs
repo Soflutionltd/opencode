@@ -267,6 +267,11 @@ fn capped_slice(car: &Car, cap: usize) -> CarSlice<'_> {
     }
 }
 
+/// How many things a clause stands for in ` · +N`.
+fn weight(clause: &Clause) -> usize {
+    clause.count.filter(|_| clause.id == activity::MORE_SERVERS).unwrap_or(1)
+}
+
 #[inline(never)]
 pub(super) fn fit_track_for_avail<'a>(
     a: &'a activity::Activity,
@@ -302,7 +307,7 @@ pub(super) fn fit_track_for_avail<'a>(
     // boundary that fits. Multi-chip cars stay capped at 1 chip so narrowing across Step 1 ->
     // Step 2 never re-expands collapsed chips (`[s1] [+K]` when clauses/cars after `car`'s chips
     // are kept; folded into `[+N]` or ` · +N` when stopping at `s1` with 0 clauses kept).
-    let total_items: usize = a.cars.iter().map(|c| c.chips.len() + c.clauses.len()).sum();
+    let total_items: usize = a.cars.iter().map(|c| c.chips.len() + c.clauses.iter().map(weight).sum::<usize>()).sum();
     if total_items == 0 {
         return TrackFit::Full;
     }
@@ -365,7 +370,7 @@ pub(super) fn fit_track_for_avail<'a>(
                 .clause_ws
                 .get(mc.clause_start..mc.clause_start + mc.clause_len)
                 .unwrap_or(&[]);
-            for &cw in clause_ws {
+            for (&cw, clause) in clause_ws.iter().zip(&car.clauses) {
                 let pin_w = if pending_extra > 0 {
                     4.0 + more_chip_w(pending_extra)
                 } else {
@@ -379,7 +384,7 @@ pub(super) fn fit_track_for_avail<'a>(
                     } else {
                         comma_w + cw
                     };
-                let next_accounted = accounted_items + pending_extra + 1;
+                let next_accounted = accounted_items + pending_extra + weight(clause);
                 let remaining = total_items - next_accounted;
                 let reserve_w = if remaining == 0 {
                     0.0

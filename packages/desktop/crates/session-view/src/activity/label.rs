@@ -311,6 +311,19 @@ fn car(id: impl Into<String>, verb: &str, chips: Vec<String>, clauses: Vec<Claus
     Car { id: id.into(), verb: verb.to_owned(), chips, clauses }
 }
 
+/// The number of servers after the first one, whose names an opened group gives.
+pub(crate) const MORE_SERVERS: &str = "more-servers";
+
+/// `used` with a single server by its name, and `+N` for the others.
+fn first_server(used: &[Clause]) -> Vec<Clause> {
+    let is_server = |c: &Clause| crate::turns::servers::is_clause(&c.id);
+    let others = used.iter().filter(|c| is_server(c)).count().saturating_sub(1);
+    let Some(first) = used.iter().position(is_server).filter(|_| others > 0) else { return used.to_vec() };
+    let mut out: Vec<Clause> = used.iter().enumerate().filter(|&(i, c)| i == first || !is_server(c)).map(|(_, c)| c.clone()).collect();
+    out.insert(first + 1, clause(MORE_SERVERS, Some(others), format!("+{others}")));
+    out
+}
+
 /// A shell bucket's clause, reading `text`.
 fn shell_clause(b: &events::Bucket, text: String) -> Clause {
     clause(format!("shell-{:?}", b.verb), Some(b.count), text)
@@ -495,7 +508,7 @@ pub fn activity_with_work<'s>(steps: &[Step<'s>], work: &[Event], script_steps: 
     }
     let ns_chips = if mode == Mode::Tool { chips.clone() } else { other_chips.clone() };
     if !used.is_empty() || !ns_chips.is_empty() {
-        cars.push(car("tool", mode_verb(Mode::Tool), ns_chips, used.clone()));
+        cars.push(car("tool", mode_verb(Mode::Tool), ns_chips, first_server(&used)));
     }
     let explore_clauses = explore(true);
     if !explore_clauses.is_empty() {

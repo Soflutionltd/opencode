@@ -21,6 +21,7 @@ mod label_settle;
 mod labels;
 mod names;
 pub mod servers;
+pub(crate) mod server_runs;
 pub mod codemode;
 mod view;
 pub(crate) mod plan;
@@ -72,7 +73,7 @@ impl<'a> ToolRef<'a> {
 }
 
 /// One step inside a group, or on its own row.
-#[derive(Debug)]
+#[derive(Clone, Debug)]
 pub enum Step<'a> {
     Thought { msg: &'a str, index: usize, body: &'a ReasoningText, took_ms: Option<i64>, started: i64 },
     Tool { id: &'a str, name: &'a str, status: &'a ToolStatus, files: &'a [Attachment], payload: &'a ToolPayload },

@@ -86,7 +86,8 @@ fn render_clause(
     animate_tail: bool,
     animate: bool,
 ) -> El {
-    let (count_el, noun_text) = if let Some(count) = c.count {
+    let more = c.id == activity::MORE_SERVERS;
+    let (count_el, noun_text) = if let Some(count) = c.count.filter(|_| !more) {
         let num_end = c.text.find(char::is_whitespace).unwrap_or(c.text.len());
         let num_str = &c.text[..num_end];
         if num_str.parse::<usize>().is_ok() {
@@ -120,7 +121,9 @@ fn render_clause(
         r = r.motion(SLIDE).animated_changes();
     }
 
-    if comma {
+    if more {
+        r = r.pl(5.0);
+    } else if comma {
         r = r.child(text(", ").key("comma").font(UI).color(p.text));
     }
     if mark_width(c) > 0.0 {
@@ -130,17 +133,18 @@ fn render_clause(
         r = r.child(num);
     }
     if !noun_text.is_empty() {
+        let ink = if more { p.muted } else { p.text };
         let noun = if !animate {
             with_stack_key_parts(&["noun-", group_key, "-", c.id.as_str()], |k| {
                 text(noun_text.to_owned()).key(k)
             })
             .font(UI)
-            .color(p.text)
+            .color(ink)
             .transition(Transition::none())
             .child_exit(Transition::none())
         } else {
             with_stack_key_parts(&["noun-", group_key, "-", c.id.as_str()], |k| {
-                InlineSwap::new(k, noun_text, UI, p.text)
+                InlineSwap::new(k, noun_text, UI, ink)
                     .extend(true)
                     .build()
             })

@@ -247,6 +247,7 @@ pub(in super::super) struct StepItemHooks<'a> {
     pub(in super::super) files: &'a dyn Fn() -> El,
     pub(in super::super) skills: &'a dyn Fn(&[Call<'_>]) -> El,
     pub(in super::super) tool: &'a dyn Fn(&Call<'_>, bool) -> El,
+    pub(in super::super) server: &'a dyn Fn() -> El,
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -265,6 +266,7 @@ pub(in super::super) fn step_item_in(
         return col();
     };
     match first {
+        _ if crate::turns::server_runs::is_row(row_key) => (hooks.server)(),
         st if is_work(st) => {
             let nid = work_notice_id(st);
             let mut key = String::with_capacity(
