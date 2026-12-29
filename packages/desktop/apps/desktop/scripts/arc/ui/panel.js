@@ -8,8 +8,6 @@ let fr = false,
   local = false,
   db,
   tab = "mcp",
-  library = false,
-  browserOnly = false,
   busy = false
 const t = (en, french) => (fr ? french : en)
 const node = (tag, cls = "", label = "") => {
@@ -141,7 +139,8 @@ function label(action) {
   return action
 }
 const pages = () => ({
-  extensions: "MCP",
+  // What is left of the first extensions page: the others are in the library.
+  extensions: t("Browser", "Navigateur"),
   memory: t("Memory", "Mémoire"),
   rules: t("Rules", "Règles"),
 })
@@ -151,23 +150,19 @@ const kinds = () => ({
   plugin: "Plugins",
 })
 const tabs = () =>
-  page === "extensions"
-    ? kinds()
-    : page === "rules"
-      ? {
-          permissions: t("Permissions", "Autorisations"),
-          instructions: t("Rules", "Règles"),
-          guards: t("Hooks", "Hooks"),
-          history: t("History", "Historique"),
-        }
-      : {}
+  page === "rules"
+    ? {
+        permissions: t("Permissions", "Autorisations"),
+        instructions: t("Rules", "Règles"),
+        guards: t("Hooks", "Hooks"),
+        history: t("History", "Historique"),
+      }
+    : {}
 const isProject = () => local && !!db.folder
 function switchPage(key) {
-  browserOnly = false
   page = key
-  tab = Object.keys(tabs())[0]
-  library = false
-  search.value = ""
+  tab = key === "extensions" ? "mcp" : Object.keys(tabs())[0]
+  search.value = key === "extensions" ? pages()[key] : ""
   notice()
   render()
 }
@@ -231,48 +226,20 @@ function render() {
   })
   scope.setAttribute("aria-label", t("Scope", "Portée"))
   header.replaceChildren(node("h1", "", pages()[page]), scope)
-  if (page === "extensions" && !db.internal) {
-    header.append(
-      button(
-        library ? t("Installed", "Installées") : t("Library", "Bibliothèque"),
-        () => {
-          library = !library
-          render()
-        },
-        "outline",
-      ),
-    )
-    header.append(button(t("＋ Add", "＋ Ajouter"), custom, "primary"))
-  }
   if (page === "rules") header.append(button("＋ " + addRuleLabel(), newRule, "primary"))
-  search.placeholder =
-    page === "rules"
-      ? t("Search for an action or a rule", "Rechercher une action ou une règle")
-      : t("Search MCP connectors, skills and plugins", "Rechercher un connecteur MCP, un skill ou un plugin")
+  search.placeholder = t("Search for an action or a rule", "Rechercher une action ou une règle")
   search.setAttribute("aria-label", search.placeholder)
-  get("#filter").hidden = page === "memory" || tab === "instructions"
+  get("#filter").hidden = page !== "rules" || tab === "instructions"
   nav.replaceChildren()
   for (const [key, name] of Object.entries(tabs())) {
     const el = button(
       name,
       () => {
-        if (browserOnly) search.value = ""
-        browserOnly = false
         tab = key
         render()
       },
       key === tab ? "current" : "",
     )
-    if (page === "extensions")
-      el.append(
-        node(
-          "span",
-          "",
-          db.catalogError && key === "skill"
-            ? "!"
-            : (db.internal ? db.managed : db.state.items).filter((i) => i.kind === key).length,
-        ),
-      )
     nav.append(el)
   }
   draw()
@@ -370,17 +337,8 @@ function extensions() {
         ),
       ),
     )
-  if (db.catalogError && (tab === "skill" || search.value)) {
-    const warning = paragraph(
-      t("The skill catalog could not be loaded.", "Impossible de charger le catalogue de skills."),
-    )
-    warning.className = "error"
-    warning.append(button(t("Retry", "Réessayer"), reload, "outline"))
-    body.append(warning)
-  }
   const available = catalog()
-  const kindsToShow = search.value && !browserOnly ? [tab, ...Object.keys(kinds()).filter((k) => k !== tab)] : [tab]
-  for (const kind of kindsToShow) {
+  for (const kind of [tab]) {
     const filtered = available.filter((i) => i.kind === kind && matches(i.name, i.label, i.en, i.fr, kinds()[kind]))
     const items = (db.internal ? db.managed : db.state.items).filter((i) => i.kind === kind)
     const installed = items.filter(
@@ -388,18 +346,15 @@ function extensions() {
         matches(i.name, i.source, kinds()[kind], skillOrigin(i)) ||
         filtered.some((j) => (db.internal ? j.name === i.name : j.source === i.source)),
     )
-    if (!library && installed.length) {
+    if (installed.length) {
       title(kinds()[kind])
       for (const item of installed) body.append(db.internal ? managedRow(item) : card(item, true))
     }
     const suggestions = filtered.filter((i) => !items.some((j) => j.source === i.source || j.name === i.name))
     if (suggestions.length && !db.internal) {
-      title(
-        (library ? kinds()[kind] : t("Recommended", "Recommandés")) +
-          (search.value && !library ? " · " + kinds()[kind] : ""),
-      )
+      title(t("Recommended", "Recommandés"))
       const grid = node("div", "grid")
-      for (const item of suggestions.slice(0, library || search.value ? undefined : 4)) grid.append(card(item, false))
+      for (const item of suggestions) grid.append(card(item, false))
       body.append(grid)
     }
   }
@@ -432,40 +387,6 @@ function card(item, installed) {
       : node("span", "plus", "＋"),
   )
   return el
-}
-function custom() {
-  sheet(t("Add", "Ajouter") + " · " + kinds()[tab])
-  const name = field(t("Short name", "Nom court"))
-  const source = field(
-    {
-      skill: t("Skill folder", "Dossier du skill"),
-      plugin: t("npm package with exact version", "Paquet npm avec version exacte"),
-      mcp: "URL HTTPS",
-    }[tab],
-  )
-  let access
-  if (tab === "skill") {
-    source.readOnly = true
-    modal.append(
-      button(
-        t("Choose a folder", "Choisir un dossier"),
-        async () => {
-          source.value = await call("skill")
-        },
-        "outline",
-      ),
-    )
-  }
-  if (tab === "mcp") {
-    access = options({ open: t("Public endpoint", "Serveur public"), oauth: "OAuth" }, "open")
-    access.setAttribute("aria-label", t("Authentication", "Authentification"))
-    modal.append(access)
-  }
-  footer(t("Review", "Vérifier"), () => {
-    const item = { kind: tab, name: name.value.trim(), source: source.value.trim(), access: access?.value }
-    modal.close()
-    details(item, false)
-  })
 }
 function details(item, installed) {
   const info = catalog().find((i) => i.source === item.source) ?? item
@@ -902,7 +823,6 @@ document.addEventListener("keydown", (event) => {
   }
 })
 search.oninput = () => {
-  browserOnly = false
   draw()
 }
 run(async () => {
@@ -919,9 +839,6 @@ run(async () => {
   }
   switchPage(browser ? "extensions" : initial.page)
   if (browser) {
-    browserOnly = true
-    search.value = t("Browser", "Navigateur")
-    draw()
     if (db.internal || (db.folder && db.state.items.some((i) => isBrowser(i) && i.source === "builtin:rocketwright")))
       await verifyBrowser()
   }

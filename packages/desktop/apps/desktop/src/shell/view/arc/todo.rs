@@ -219,7 +219,7 @@ pub(crate) fn page(s: &App, p: &Pal) -> El {
     let (waiting, aside) = decide::groups(s, p, &input);
     if !waiting.is_empty() {
         let title = row().w_full().px(14.0).child(heading(tr("To decide", "À décider")));
-        body = body.child(col().key("todo-decide").w_full().gap(8.0).child(title).child(list(waiting)));
+        body = body.child(col().key("todo-decide").w_full().gap(8.0).child(title).child(col().w_full().gap(12.0).children(waiting)));
     }
     if !done.is_empty() {
         let keys: Vec<(ServerKey, SharedStr)> = done.iter().map(|item| (item.session.server.clone(), item.session.id.clone())).collect();
@@ -231,7 +231,7 @@ pub(crate) fn page(s: &App, p: &Pal) -> El {
     }
     if !aside.is_empty() {
         let title = row().w_full().px(14.0).child(heading(tr("Later", "Plus tard")));
-        body = body.child(col().key("todo-aside").w_full().gap(8.0).child(title).child(list(aside)));
+        body = body.child(col().key("todo-aside").w_full().gap(8.0).child(title).child(col().w_full().gap(12.0).children(aside)));
     }
     let content = row().w_full().px(24.0).justify_center().child(body);
     col().key("todo-page").grow(1.0).shrink().min_h(0.0).w_full().child(content.scroll_bar_hover("todo-scroll"))

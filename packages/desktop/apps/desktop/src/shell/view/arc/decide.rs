@@ -15,6 +15,12 @@ const PATIENCE: Duration = Duration::from_secs(15);
 
 static SPACE: Slot<Space> = Slot::new();
 
+static BUBBLE: Icon = Icon {
+    name: "arc-decide",
+    view: 16.0,
+    body: r#"<path d="M2.250 3.250h11.500v8H7.500L4.750 13.500v-2.250h-2.500z" fill="none" stroke="currentColor" stroke-linejoin="round"/>"#,
+};
+
 struct Space {
     points: Vec<Point>,
     /// Whether the service may know better.
@@ -141,29 +147,82 @@ fn submit(s: &mut App, tx: &mut Tx) {
     }
 }
 
-/// The two groups of the page: what waits, then what was put aside.
+/// The two groups of the page: what waits, then what was put aside. One card for each conversation,
+/// the one with the newest point first.
 pub(super) fn groups(s: &App, p: &Pal, input: &ViewInput) -> (Vec<El>, Vec<El>) {
     let points = &s.kernel.slots.get(&SPACE).points;
-    let of = |later: bool| points.iter().filter(|own| own.later == later).map(|own| line(s, p, input, own)).collect();
+    let of = |later: bool| {
+        let mut cards: Vec<Vec<&Point>> = vec![];
+        for own in points.iter().filter(|own| own.later == later) {
+            match cards.iter_mut().find(|card| card.iter().any(|known| known.session == own.session)) {
+                Some(card) => card.push(own),
+                None => cards.push(vec![own]),
+            }
+        }
+        cards.iter().filter_map(|card| Some(conversation(s, p, input, card.first()?, card))).collect()
+    };
     (of(false), of(true))
 }
 
-fn line(s: &App, p: &Pal, input: &ViewInput, own: &Point) -> El {
+/// A conversation, named at the top of what it left to decide. A press on its name opens it.
+fn conversation(s: &App, p: &Pal, input: &ViewInput, newest: &Point, points: &[&Point]) -> El {
+    let here = crate::servers::runtime::active(s);
+    // The sidebar follows a new name at once.
+    let known = input.sessions.iter().find(|own| own.server == *here && *own.id == *newest.session);
+    let title = known.map_or_else(|| newest.title.clone(), |own| own.title.to_string());
+    let directory = known.map_or(newest.directory.as_str(), |own| &*own.directory);
+    let project = projects::find(&input.groups, directory).map(|group| group.name.as_str());
+    let project = project.or_else(|| known.filter(|own| own.project_id.is_some()).map(|own| &*own.project_name));
+    let project = project.or_else(|| directory.rsplit('/').next()).unwrap_or_default().to_owned();
+    let (server, session) = (crate::servers::runtime::active(s).clone(), newest.session.clone());
+    let side = if newest.later { "later" } else { "now" };
+    let named = row()
+        .grow(1.0)
+        .shrink()
+        .min_w(0.0)
+        .gap(7.0)
+        .child(text(title.clone()).font(UI_MED).color(p.text).truncate_fade().shrink().min_w(0.0))
+        .child(text(project).font(UI).color(p.faint).nowrap());
+    let heading = row()
+        .key(format!("decide-open-{side}-{}", newest.session))
+        .role("button")
+        .label(format!("{}, {}", tr("Open the conversation", "Ouvrir la conversation"), title))
+        .w_full()
+        .px(14.0)
+        .py(9.0)
+        .gap(9.0)
+        .center_y()
+        .fill(p.layer1)
+        .focus_inset(p)
+        .hover(p.hover)
+        .press(p.pressed)
+        .on_press(move |s: &mut App, tx: &mut Tx| s.open_session(&server, &session, tx))
+        .child(icon(&BUBBLE, 16.0).color(p.icon_muted))
+        .child(named)
+        .child(text(todo::ago(s, newest.created)).font(UI).color(p.faint).nowrap())
+        .child(icon(&ic::CHEVRON_RIGHT, 14.0).color(p.icon_muted).mirror_in_rtl());
+    let lines = points.iter().map(|own| {
+        col().key(format!("decide-line-{}", own.id)).w_full().child(rune::hairline(p.border_muted)).child(line(s, p, own))
+    });
+    col()
+        .key(format!("decide-card-{side}-{}", newest.session))
+        .w_full()
+        .radius(10.0)
+        .box_shadow(Pal::ring_in(p.border))
+        .clip_corners([10.0; 4])
+        .child(heading)
+        .children(lines)
+}
+
+fn line(s: &App, p: &Pal, own: &Point) -> El {
     let kit = &opencode_ui::palette::kit(p);
     let space = s.kernel.slots.get(&SPACE);
     let sent = space.sent.contains(&own.id);
-    let project = projects::find(&input.groups, &own.directory).map(|group| group.name.as_str());
-    let project = project.or_else(|| own.directory.rsplit('/').next()).unwrap_or_default();
-    let heading = row()
-        .w_full()
-        .gap(12.0)
-        .child(text(own.question.clone()).font(UI_MED).color(p.text).wrap().grow(1.0).shrink().min_w(0.0))
-        .child(text(todo::ago(s, own.created)).font(UI).color(p.faint).nowrap());
+    let heading = text(own.question.clone()).font(UI_MED).color(p.text).w_full().wrap();
     let mut body = col().key(format!("decide-{}", own.id)).w_full().px(14.0).py(12.0).gap(4.0).child(heading);
     if !own.context.is_empty() {
         body = body.child(text(own.context.clone()).font(UI).color(p.muted).w_full().wrap());
     }
-    body = body.child(text(format!("{project} · {}", own.title)).font(UI).color(p.faint).w_full().truncate_fade());
 
     let quiet = |key: &str, name: &'static str| todo::action(p, format!("decide-{key}-{}", own.id), name).disabled(sent);
     let mut answers = row().grow(1.0).shrink().min_w(0.0).gap(8.0).flex_wrap().center_y();
@@ -187,9 +246,6 @@ fn line(s: &App, p: &Pal, input: &ViewInput, own: &Point) -> El {
         });
         answers = answers.child(write.build(kit).key(format!("decide-write-{}", own.id)));
     }
-    let (server, session) = (crate::servers::runtime::active(s).clone(), own.session.clone());
-    let open = quiet("open", tr("See the conversation", "Voir la conversation"))
-        .on_press(move |s: &mut App, tx: &mut Tx| s.open_session(&server, &session, tx));
     let (id, later) = (own.id.clone(), !own.later);
     let name = if own.later { tr("Bring back", "Remettre") } else { tr("Later", "Plus tard") };
     let aside = quiet("later", name).on_press(move |s: &mut App, tx: &mut Tx| send(s, &id, "PUT", "", Some(json!({"later":later})), tx));
@@ -213,8 +269,8 @@ fn line(s: &App, p: &Pal, input: &ViewInput, own: &Point) -> El {
             .on_press(submit)
             .build(kit)
             .key(format!("decide-send-{}", own.id));
-        body = body.child(row().w_full().pt(6.0).gap(8.0).center_y().child(field.grow(1.0).shrink().min_w(0.0)).child(button));
+        body = body.child(row().key("decide-writing").w_full().pt(6.0).gap(8.0).center_y().child(field.grow(1.0).shrink().min_w(0.0)).child(button));
     }
-    let quiet = row().center_y().child(open).child(aside).child(drop);
-    body.child(row().w_full().pt(6.0).gap(12.0).center_y().child(answers).child(quiet))
+    let quiet = row().center_y().child(aside).child(drop);
+    body.child(row().key("decide-answers").w_full().pt(6.0).gap(12.0).center_y().child(answers).child(quiet))
 }

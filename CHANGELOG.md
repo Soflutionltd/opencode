@@ -2,6 +2,10 @@
 
 Release notes for OpenCode V2, newest first.
 
+## Soflution Desktop 0.0.166 (2026-12-29)
+
+- What you have to decide is now grouped by conversation: its name and project stand at the top of the card, and a click on them opens it. The first MCP list has left the settings menu: Extensions shows your MCP, skills and plugins in folders, with the store below.
+
 ## Soflution Desktop 0.0.165 (2026-12-29)
 
 - The right arrow takes the suggested message, as Tab does: the gray text becomes yours, and Enter sends it. Once something is written, both keys keep their usual work.

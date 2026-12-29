@@ -98,7 +98,7 @@ exports.create = (model, base) => {
                     words(title(row), 13, { weight: "semibold", ...line }),
                     ...(origin == null ? [] : [ui.badge({ text: origin, variant: "subtle" })]),
                 ]),
-                quiet(about, line),
+                ...(about === "" ? [] : [quiet(about, line)]),
             ]),
             ...(wide ? [ui.row({ w: 128, shrink: false }, [quiet(own == null || own.calls === 0 ? "" : t(kind === "skill" ? "calls.skill" : "calls", { count: I18n.Number(own.calls) }), { tabular: true, ...line })])] : []),
             ui.row({ w: wide ? 190 : 110, shrink: false, minW: 0 }, [told(row, wrong, own)]),

@@ -25,7 +25,6 @@ pub(super) fn links<H: SettingsHost + 'static>(p: &Pal) -> El {
     let fr = opencode_i18n::locale().id() == "fr";
     let items = [
         (LIBRARY, &ic::EXTENSIONS, "Extensions"),
-        ("extensions", &ic::MCP, "MCP"),
         ("memory", &ic::FOLDER, if fr { "Mémoire" } else { "Memory" }),
         ("rules", &ic::LOCK, if fr { "Règles" } else { "Rules" }),
     ];
