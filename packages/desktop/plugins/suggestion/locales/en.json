@@ -1,6 +1,6 @@
 {
   "section": "Composer",
   "title": "Suggest the next message",
-  "about": "After a reply, a message is offered in gray in the empty composer. Tab takes it. Each one asks a small model of the same provider, which uses a little of your quota.",
+  "about": "After a reply, a message is offered in gray in the empty composer. The right arrow or Tab takes it, then Enter sends it. Each one asks a small model of the same provider, which uses a little of your quota.",
   "take": "Take the suggested message"
 }

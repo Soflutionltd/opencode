@@ -2,6 +2,10 @@
 
 Release notes for OpenCode V2, newest first.
 
+## Soflution Desktop 0.0.165 (2026-12-29)
+
+- The right arrow takes the suggested message, as Tab does: the gray text becomes yours, and Enter sends it. Once something is written, both keys keep their usual work.
+
 ## Soflution Desktop 0.0.164 (2026-12-29)
 
 - The plan usage at the bottom of the sidebar is now the ring alone, at the edge. A click on it shows the percentage and the limits.

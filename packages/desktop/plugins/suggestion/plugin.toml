@@ -1,9 +1,9 @@
 #:schema ../plugin.schema.json
 id = "suggestion"
 name = "Suggested message"
-version = "1.0.1"
+version = "1.0.2"
 contract = "1.22"
-description = "After a reply, offers the next message in the empty composer: Tab takes it. Off until the user turns it on"
+description = "After a reply, offers the next message in the empty composer: the right arrow or Tab takes it. Off until the user turns it on"
 entry = "init.js"
 
 [[stores]]

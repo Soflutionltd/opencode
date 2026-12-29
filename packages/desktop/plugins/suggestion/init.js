@@ -1,5 +1,5 @@
 // The next message, offered in gray in the empty composer once a reply ends, or when the user comes
-// back to one that ended meanwhile: Tab takes it, typing makes it go. Off until the user turns it on
+// back to one that ended meanwhile: the right arrow or Tab takes it, typing makes it go. Off until the user turns it on
 // in Settings, as each one asks a small model.
 
 const plugin = require("@opencode/plugin");
@@ -37,7 +37,7 @@ module.exports = plugin.defineWindow((ctx) => {
     function show() {
         const text = current();
         if (text && Composer.IsEmpty()) {
-            Composer.SetGhostText(`${text}  ⇥`);
+            Composer.SetGhostText(`${text}  →`);
         } else {
             Composer.ClearGhostText();
         }
@@ -103,30 +103,29 @@ module.exports = plugin.defineWindow((ctx) => {
         ask();
     });
 
-    ctx.AddCommand({
-        id: "take",
-        title: I18n.T("take"),
-        section: "session",
-        bind: "tab",
-        editable: true,
-        hidden: true,
-        requiresSession: true,
-        run: () => {
-            const text = current();
-            if (!text || !Composer.Focused() || Composer.Composing() || !Composer.IsEmpty()) {
-                return false;
-            }
-            Composer.SetText(text);
-            Composer.Focus();
-            return true;
-        },
-    });
+    // Anywhere else, or once something is written, the key keeps its usual work.
+    function take() {
+        const text = current();
+        if (!text || !Composer.Focused() || Composer.Composing() || !Composer.IsEmpty()) {
+            return false;
+        }
+        Composer.SetText(text);
+        Composer.Focus();
+        return true;
+    }
+
+    for (const [id, bind] of [
+        ["take", "right"],
+        ["take-tab", "tab"],
+    ]) {
+        ctx.AddCommand({ id, title: I18n.T("take"), section: "session", bind, editable: true, hidden: true, requiresSession: true, run: take });
+    }
 
     ctx.AddSettingsPage({
         id: "suggestion",
         page: "general",
         title: I18n.T("section"),
-        entries: [{ id: "suggestion-on", title: I18n.T("title"), description: I18n.T("about"), keywords: "suggestion tab next message ghost" }],
+        entries: [{ id: "suggestion-on", title: I18n.T("title"), description: I18n.T("about"), keywords: "suggestion tab right arrow next message ghost" }],
         render: () =>
             ui.settingsList({ title: I18n.T("section") }, [
                 ui.settingsRow(
