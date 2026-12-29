@@ -55,6 +55,7 @@ mod permissions;
 mod persistent;
 mod phones;
 mod plans;
+mod points;
 mod policies;
 mod previews;
 mod projects;
@@ -648,6 +649,15 @@ fn routes(host: &Shared) -> Router<Shared> {
             )
             .route("/api/experimental/session/finished", get(read::finished))
             .route("/api/experimental/session/previews", get(previews::list))
+            .route("/api/experimental/point", get(points::list))
+            .route(
+                "/api/experimental/point/{point}",
+                axum::routing::put(points::put_aside).delete(points::dismiss),
+            )
+            .route(
+                "/api/experimental/point/{point}/answer",
+                post(points::answer),
+            )
             .route(
                 "/api/session/{session}",
                 axum::routing::patch(edits::update).delete(operations::remove),

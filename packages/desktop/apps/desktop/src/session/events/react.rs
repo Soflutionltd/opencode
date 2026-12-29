@@ -435,6 +435,7 @@ impl App {
         changed |=
             crate::go_limit::on_event(self, ty, sid, data, &done.deleted, done.selected.is_some());
         changed |= crate::view::arc::resume::on_event(self, ty, sid, data, &done.deleted);
+        crate::view::arc::decide::on_event(self, ty, &done.deleted);
         #[cfg(target_os = "macos")]
         {
             changed |= crate::view::arc::mac_apps::on_event(self, ty, data);

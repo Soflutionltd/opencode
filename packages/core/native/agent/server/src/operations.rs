@@ -3,7 +3,7 @@
 use super::{
     Store, attached, claude, compare,
     conversation::{Recorded, event, event_as, id, message, now},
-    goals, instructions, plans, remarks, tasks,
+    goals, instructions, plans, points, remarks, tasks,
 };
 use rusqlite::{Connection, OptionalExtension, Result, params};
 use serde_json::{Value, json};
@@ -126,6 +126,7 @@ impl Store {
             plans::forget(&tx, &kin.id)?;
             remarks::forget(&tx, &kin.id)?;
             tasks::forget(&tx, &kin.id)?;
+            points::forget(&tx, &kin.id)?;
         }
         tx.commit()?;
         attached::discard(self.1.as_deref(), &unused);

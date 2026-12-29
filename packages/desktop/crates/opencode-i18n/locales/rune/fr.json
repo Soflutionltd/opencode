@@ -85,6 +85,7 @@
   "rune.arc.capture": "Joindre la fenêtre d’une autre app",
   "rune.arc.captureAbout": "Ajoute à votre message la fenêtre au premier plan, avec son image et son texte",
   "rune.arc.ask": "Demander l’approbation",
+  "rune.arc.toDecide": "À décider",
   "rune.arc.auto": "Approbation automatique",
   "rune.arc.access": "Autorisations",
   "command.tab.closeSession": "Fermer l’onglet de session",

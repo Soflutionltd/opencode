@@ -46,6 +46,7 @@ pub fn taken() -> Vec<&'static str> {
     let own = [
         NAME,
         super::question::NAME,
+        super::points::NAME,
         super::skills::NAME,
         super::agents::NAME,
         super::websearch::NAME,

@@ -85,6 +85,7 @@
   "rune.arc.capture": "Attach another app’s window",
   "rune.arc.captureAbout": "Adds the window in front to your message, with its image and text",
   "rune.arc.ask": "Ask for approval",
+  "rune.arc.toDecide": "To decide",
   "rune.arc.auto": "Auto-approve",
   "rune.arc.access": "Approvals",
   "command.quickOpen": "Open project or session",

@@ -1105,6 +1105,7 @@ async fn basics(host: &Shared, endpoint: &generate::Endpoint) -> Result<Vec<Valu
     let mut tools = own.collect::<Vec<_>>();
     tools.push(arccode_tools::shell::definition());
     tools.push(super::question::definition());
+    tools.push(super::points::definition());
     if host.setup.automations {
         tools.extend(super::automations::definitions());
     }
@@ -1825,6 +1826,9 @@ pub async fn perform(
         }
         if call.name == super::question::NAME {
             return super::question::execute(host, sid, mid, call).await;
+        }
+        if call.name == super::points::NAME {
+            return super::points::execute(host, sid, call).await;
         }
         if call.name == super::remarks::NAME && agent == super::remarks::AGENT {
             return super::remarks::execute(host, sid, call).await;

@@ -17,6 +17,7 @@ pub(crate) mod compare;
 pub(crate) mod call;
 pub(crate) mod guide;
 pub(crate) mod todo;
+pub(crate) mod decide;
 #[cfg(target_os = "macos")]
 pub(crate) mod capture;
 #[cfg(target_os = "macos")]

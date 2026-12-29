@@ -701,6 +701,7 @@ async fn built_in_tools_ask_before_changes_and_survive_mistakes() {
             "edit",
             "shell",
             "question",
+            "to_decide",
             "execute",
             "skill",
             "websearch",
@@ -2103,6 +2104,74 @@ async fn the_agent_that_plans_only_writes_plans() {
             .to_string()
             .contains("copied up to the previous message")
     );
+}
+
+#[tokio::test]
+async fn what_is_left_to_decide_waits_until_it_is_answered() {
+    let fixture = scripted_project().await;
+    let server = Server::open(&fixture.home, &fixture.config);
+    let points = async || server.get("experimental/point").await;
+    let add = |question: &str| {
+        let point = json!({"question":question,"context":"Why.","options":["Go","No"]});
+        ("to_decide", json!({"add":[point]}))
+    };
+    fixture.run(vec![add("Ship it?"), add("Which icon?"), add("ship  IT?")]);
+    server.prompt("ses_left", "go").await;
+    server.settle("ses_left").await;
+    let waiting = points().await;
+    assert_eq!(waiting.as_array().unwrap().len(), 2, "{waiting}");
+    assert!(waiting.to_string().contains("Which icon?"));
+    let find = |all: &Value, question: &str| {
+        let mut all = all.as_array().unwrap().iter();
+        all.find(|own| own["question"] == question).unwrap()["id"]
+            .as_str()
+            .unwrap()
+            .to_owned()
+    };
+    let (ship, which) = (find(&waiting, "ship  IT?"), find(&waiting, "Which icon?"));
+    assert_eq!(waiting[0]["sessionID"], "ses_left");
+
+    // Put aside, it still waits.
+    let path = format!("experimental/point/{which}");
+    let (status, _) = server.send("PUT", &path, json!({"later":true})).await;
+    assert_eq!(status, StatusCode::OK);
+    let all = points().await;
+    let aside = all.as_array().unwrap().iter();
+    assert_eq!(aside.filter(|own| own["later"] == true).count(), 1);
+
+    // The answer is a message of the user, and the agent is told what still waits.
+    fixture.log.lock().unwrap().clear();
+    let path = format!("experimental/point/{ship}/answer");
+    let (status, _) = server.send("POST", &path, json!({"text":" "})).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    let (status, sent) = server.send("POST", &path, json!({"text":"Go"})).await;
+    assert_eq!(status, StatusCode::OK, "{sent}");
+    let messages = server.settle("ses_left").await;
+    assert!(
+        messages.to_string().contains(r"> ship  IT?\n\nGo"),
+        "{messages}"
+    );
+    let log = fixture.log.lock().unwrap()[0].to_string();
+    assert!(log.contains("left the user to decide") && log.contains(&which));
+    let (status, _) = server.send("POST", &path, json!({"text":"Go"})).await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+
+    // The agent takes away what was settled in the conversation.
+    fixture.run(vec![("to_decide", json!({"done":[which]}))]);
+    server.prompt("ses_left", "keep the icon").await;
+    server.settle("ses_left").await;
+    assert_eq!(points().await, json!([]));
+
+    // A deleted conversation leaves nothing.
+    fixture.run(vec![add("Later?"), add("Never?")]);
+    server.prompt("ses_left", "go").await;
+    server.settle("ses_left").await;
+    let never = find(&points().await, "Never?");
+    let path = format!("experimental/point/{never}");
+    assert_eq!(server.send("DELETE", &path, json!({})).await.0, 200);
+    assert_eq!(points().await.as_array().unwrap().len(), 1);
+    server.send("DELETE", "session/ses_left", json!({})).await;
+    assert_eq!(points().await, json!([]));
 }
 
 #[tokio::test]

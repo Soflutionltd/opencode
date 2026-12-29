@@ -24,6 +24,7 @@ pub mod peers;
 pub mod permissions;
 pub mod places;
 pub mod plans;
+pub mod points;
 mod recovery;
 pub mod remarks;
 pub mod revert;

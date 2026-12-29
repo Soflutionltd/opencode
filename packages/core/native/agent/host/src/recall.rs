@@ -122,10 +122,11 @@ async fn gather(host: &Shared, sid: &str, mid: &str) -> Result<Option<String>, F
             Some(scope) if !db.foreign(&sid, &mid)? => db.decisions(&sid, &scope)?,
             _ => vec![],
         };
-        Ok((db.team(&sid, TEAM)?, db.receipts(&sid)?, noted))
+        let points = db.points(&sid)?;
+        Ok((db.team(&sid, TEAM)?, db.receipts(&sid)?, noted, points))
     };
     let found = host.read(move |db| read(db).map_err(|_| unavailable()));
-    let (team, sent, noted) = found.await?;
+    let (team, sent, noted, points) = found.await?;
     let active = team.iter().map(|own| {
         let title = own["title"].as_str().unwrap_or_default();
         let title = title.chars().take(TITLE).collect::<String>();
@@ -147,6 +148,7 @@ async fn gather(host: &Shared, sid: &str, mid: &str) -> Result<Option<String>, F
         let sent = serde_json::to_string(&sent).map_err(|_| unavailable())?;
         parts.push(format!("{SENT}{sent}"));
     }
+    parts.extend(super::points::reminder(&points));
     Ok((!parts.is_empty()).then(|| parts.join("\n\n")))
 }
 

@@ -238,11 +238,13 @@ impl Agents {
             },
             Agent {
                 // It reports to the conversation that started it, not to the user.
-                base: vec![Rule {
-                    action: super::question::NAME.into(),
-                    resource: "*".into(),
-                    effect: Effect::Deny,
-                }],
+                base: [super::question::NAME, super::points::NAME]
+                    .map(|action| Rule {
+                        action: action.into(),
+                        resource: "*".into(),
+                        effect: Effect::Deny,
+                    })
+                    .into(),
                 ..own(
                     "general",
                     "General",

@@ -298,7 +298,10 @@ impl Access {
             return Effect::Ask;
         }
         let open = self.control.is_some()
-            || matches!(action, "read" | "glob" | "grep" | "question" | "skill");
+            || matches!(
+                action,
+                "read" | "glob" | "grep" | "question" | "skill" | super::points::NAME
+            );
         if open && !(action == "read" && secret) {
             Effect::Allow
         } else {

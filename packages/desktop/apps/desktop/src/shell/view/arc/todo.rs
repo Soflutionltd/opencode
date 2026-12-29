@@ -1,4 +1,5 @@
-//! What waits for the user in every project: what holds an agent back, then the replies not read yet.
+//! What waits for the user in every project: what they have to decide, what holds an agent back, then
+//! the replies not read yet.
 //!
 //! The page shares `Route::Automations`, so that history, tabs and shortcuts treat it as any page
 //! without a conversation. `shown` tells which of the two is there.
@@ -128,7 +129,7 @@ fn since(item: &Item) -> i64 {
 /// Its row in the sidebar, with how many conversations wait.
 pub(super) fn entry(s: &App, p: &Pal) -> El {
     let (input, _) = navigation::cached_view(s);
-    let count = items(s, &input).len();
+    let count = items(s, &input).len() + decide::count(s);
     let open_now = shown(s) && !s.settings_open();
     let name = tr("To do", "À traiter");
     let row = sidebar::action_row(p, "arc-todo", &TRAY, name, vec![], open_now).on_press(open);
@@ -199,7 +200,7 @@ pub(crate) fn page(s: &App, p: &Pal) -> El {
         .py(26.0)
         .gap(26.0)
         .child(text(tr("To do", "À traiter")).key("todo-title").role("heading").font(TITLE).color(p.text));
-    if asked.is_empty() && done.is_empty() {
+    if asked.is_empty() && done.is_empty() && !decide::any(s) {
         let empty = col()
             .key("todo-empty")
             .w_full()
@@ -207,13 +208,18 @@ pub(crate) fn page(s: &App, p: &Pal) -> El {
             .gap(4.0)
             .center()
             .child(text(tr("Nothing is waiting for you", "Rien ne vous attend")).font(TextStyle::new(15.0, 600.0).lh(24.0)).color(p.text))
-            .child(text(tr("Finished replies and questions from agents arrive here.", "Les réponses finies et les questions des agents arrivent ici.")).font(UI).color(p.muted));
+            .child(text(tr("Decisions, questions from agents and finished replies arrive here.", "Les décisions à prendre, les questions des agents et les réponses finies arrivent ici.")).font(UI).color(p.muted));
         body = body.child(empty);
     }
     if !asked.is_empty() {
         let rows = asked.iter().map(|item| line(s, p, item)).collect();
         let title = row().w_full().px(14.0).child(heading(tr("Waiting for you", "Vous attend")));
         body = body.child(col().key("todo-asked").w_full().gap(8.0).child(title).child(list(rows)));
+    }
+    let (waiting, aside) = decide::groups(s, p, &input);
+    if !waiting.is_empty() {
+        let title = row().w_full().px(14.0).child(heading(tr("To decide", "À décider")));
+        body = body.child(col().key("todo-decide").w_full().gap(8.0).child(title).child(list(waiting)));
     }
     if !done.is_empty() {
         let keys: Vec<(ServerKey, SharedStr)> = done.iter().map(|item| (item.session.server.clone(), item.session.id.clone())).collect();
@@ -222,6 +228,10 @@ pub(crate) fn page(s: &App, p: &Pal) -> El {
             .on_press(move |s: &mut App, tx: &mut Tx| seen(s, &keys, tx));
         let title = row().w_full().pl(14.0).pr(6.0).center_y().child(heading(tr("Finished, not read yet", "Terminé, pas encore lu"))).child(spacer()).child(all);
         body = body.child(col().key("todo-done").w_full().gap(8.0).child(title).child(list(rows)));
+    }
+    if !aside.is_empty() {
+        let title = row().w_full().px(14.0).child(heading(tr("Later", "Plus tard")));
+        body = body.child(col().key("todo-aside").w_full().gap(8.0).child(title).child(list(aside)));
     }
     let content = row().w_full().px(24.0).justify_center().child(body);
     col().key("todo-page").grow(1.0).shrink().min_h(0.0).w_full().child(content.scroll_bar_hover("todo-scroll"))
@@ -232,7 +242,7 @@ fn seen(s: &mut App, keys: &[(ServerKey, SharedStr)], tx: &mut Tx) {
     tx.instant();
 }
 
-fn action(p: &Pal, key: String, name: &'static str) -> El {
+pub(super) fn action(p: &Pal, key: String, name: &'static str) -> El {
     el().key(key)
         .role("button")
         .label_static(name)
@@ -246,6 +256,15 @@ fn action(p: &Pal, key: String, name: &'static str) -> El {
         .child(text(name).font(UI).color(p.muted).nowrap())
 }
 
+pub(super) fn ago(s: &App, at: i64) -> String {
+    // The clock moves by the minute: what just happened is later than it.
+    let now = s.now_minute_ms();
+    if now - at < 60_000 {
+        return tr("just now", "à l’instant").to_owned();
+    }
+    opencode_feature_automations::format::relative_time(at, now)
+}
+
 fn line(s: &App, p: &Pal, item: &Item) -> El {
     let own = item.session;
     let (server, id) = (own.server.clone(), own.id.clone());
@@ -256,13 +275,7 @@ fn line(s: &App, p: &Pal, item: &Item) -> El {
         (Need::Read, Status::Failed) => Dot::Failed,
         (Need::Read, _) => Dot::Unread,
     };
-    // The clock moves by the minute: what just happened is later than it.
-    let (at, now) = (since(item), s.now_minute_ms());
-    let when = if now - at < 60_000 {
-        tr("just now", "à l’instant").to_owned()
-    } else {
-        opencode_feature_automations::format::relative_time(at, now)
-    };
+    let when = ago(s, since(item));
     let title = row()
         .grow(1.0)
         .shrink()
