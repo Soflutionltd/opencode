@@ -4,8 +4,6 @@ import 'dart:io';
 import 'package:cupertino_ui/cupertino_ui.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:flutter/services.dart';
-import 'package:flutter_markdown_plus/flutter_markdown_plus.dart';
-import 'package:url_launcher/url_launcher.dart';
 
 import 'approve.dart';
 import 'composer.dart';
@@ -14,7 +12,9 @@ import 'form.dart';
 import 'look.dart';
 import 'mac.dart';
 import 'models.dart';
+import 'review.dart';
 import 'rows.dart';
+import 'said.dart';
 import 'voice.dart';
 import 'words.dart';
 
@@ -52,6 +52,10 @@ class _ChatPageState extends State<ChatPage> {
   /// What the agent has not read yet.
   List<Json> _pending = const [];
 
+  /// The files its last work changed, and the message that work answers.
+  List<Change> _changes = const [];
+  String? _changed;
+
   /// The model the user just took, until the Mac says it too.
   Choice? _taken;
   Json? _asked;
@@ -73,27 +77,29 @@ class _ChatPageState extends State<ChatPage> {
         _load();
       });
     });
-    _desk.addListener(_changed);
+    _desk.addListener(_follow);
     _load();
-    _changed();
+    _follow();
     unawaited(_desk.learn(_own?.directory));
   }
 
   @override
   void dispose() {
     _touched.cancel();
-    _desk.removeListener(_changed);
+    _desk.removeListener(_follow);
     _soon?.cancel();
     _draft.dispose();
     unawaited(Voice.hush());
     super.dispose();
   }
 
-  void _changed() {
+  void _follow() {
     final own = _own;
     if (own != null && own.unread) {
       unawaited(_desk.seen(own).then((_) {}, onError: (_) {}));
     }
+    if (own?.running == true) _changed = '';
+    if (own?.running == false) unawaited(_count());
     if (Choice.of(own?.model) == _taken) _taken = null;
     final waits = own?.waiting.firstOrNull;
     final key = waits == null
@@ -140,6 +146,7 @@ class _ChatPageState extends State<ChatPage> {
         _pending = pending;
         _sent.removeWhere((own) => known.contains(own.id));
       });
+      unawaited(_count());
     } on Refused catch (error) {
       if (mounted && error.status == 404) setState(() => _gone = true);
     } on Unreachable {
@@ -152,6 +159,91 @@ class _ChatPageState extends State<ChatPage> {
       await _load();
     }
   }
+
+  /// The messages that were not taken back.
+  List<Json> get _shown {
+    final all = _messages ?? const <Json>[];
+    final at = all.indexWhere((own) => own['id'] == _own?.revert);
+    return at < 0 ? all : all.sublist(0, at);
+  }
+
+  /// Asks for the files once the agent is done, and once for each answer.
+  Future<void> _count() async {
+    final own = _own;
+    if (own == null || own.chat || own.running) return;
+    final last = _shown.lastOrNull;
+    // The Mac still tells what was taken back.
+    final none = own.revert != null || last?['type'] == 'user';
+    final key = none ? null : last?['id'] as String?;
+    if (key == _changed) return;
+    _changed = key;
+    if (key == null) return setState(() => _changes = const []);
+    try {
+      final found = await _desk.changes(widget.id);
+      if (mounted && _changed == key) setState(() => _changes = [...found.map(Change.new)]);
+    } on Refused {
+      // Without a history of the files, there is nothing to show.
+      if (mounted) setState(() => _changes = const []);
+    } on Unreachable {
+      _changed = null;
+    }
+  }
+
+  /// The first message the last work answers.
+  String? get _asking {
+    final all = _shown;
+    final last = all.lastIndexWhere((own) => own['type'] == 'user');
+    if (last < 0) return null;
+    final idle = all.sublist(0, last).lastIndexWhere((own) => own['type'] == 'idle');
+    return all.skip(idle + 1).firstWhere((own) => own['type'] == 'user')['id'] as String;
+  }
+
+  Future<void> _undo() async {
+    final from = _asking;
+    if (from == null) return;
+    final sure = await agree(
+      context,
+      tr('Undo these changes?', 'Annuler ces modifications ?'),
+      tr(
+        'The files go back to what they were before your last message. You can bring the changes back.',
+        'Les fichiers reviennent à leur état d’avant votre dernier message. Vous pourrez les rétablir.',
+      ),
+      tr('Undo', 'Annuler les modifications'),
+    );
+    if (!sure) return;
+    final text = _shown.firstWhere((own) => own['id'] == from)['text'] as String? ?? '';
+    await _do(() async {
+      await _desk.takeBack(widget.id, from);
+      // To be written another way.
+      if (mounted && _draft.empty) _draft.text.text = _undone = text;
+    });
+  }
+
+  /// The message that was taken back, as it was put in the text field.
+  String? _undone;
+
+  Future<void> _redo() => _do(() async {
+    await _desk.giveBack(widget.id);
+    if (mounted && _draft.text.text == _undone) _draft.clear();
+  });
+
+  Future<void> _do(Future<void> Function() work) async {
+    try {
+      await work();
+    } on Refused catch (error) {
+      if (mounted) tell(context, error.message);
+    } on Unreachable {
+      if (mounted) tell(context, tr('Your Mac did not answer.', 'Votre Mac n’a pas répondu.'));
+    }
+  }
+
+  void _review([int at = 0]) => unawaited(
+    Navigator.of(context).push(
+      CupertinoPageRoute<void>(
+        builder: (_) => ReviewPage(desk: _desk, id: widget.id, changes: _changes, at: at),
+      ),
+    ),
+  );
 
   Future<void> _send([_Sent? again]) async {
     await _draft.mic.stop();
@@ -303,7 +395,7 @@ class _ChatPageState extends State<ChatPage> {
 
   Widget _talk(Conversation? own, Json? asked) {
     final look = Look.of(context);
-    final messages = _messages;
+    final messages = _messages == null ? null : _shown;
     if (_gone) {
       return Center(
         child: Text(
@@ -354,7 +446,7 @@ class _ChatPageState extends State<ChatPage> {
             }
             if (part['type'] == 'text' && (part['text'] as String).trim().isNotEmpty) {
               fold();
-              parts.add(_Said(part['text'] as String, key: ValueKey('$id $at')));
+              parts.add(Said(part['text'] as String, key: ValueKey('$id $at')));
             }
           }
           final error = message['error'];
@@ -369,6 +461,24 @@ class _ChatPageState extends State<ChatPage> {
       final last = messages.lastWhere((own) => own['type'] == 'assistant', orElse: () => const {});
       final text = said(last);
       if (text.isNotEmpty) parts.add(_Actions('${last['id']}', text));
+      if (_changes.isNotEmpty && own != null) {
+        parts.add(Changed(_changes, onOpen: _review, onUndo: _asking == null ? null : _undo));
+      }
+    }
+    if (own?.revert != null) {
+      parts.add(
+        Row(
+          children: [
+            Expanded(
+              child: Text(
+                tr('Changes undone', 'Modifications annulées'),
+                style: TextStyle(fontSize: 15, color: look.soft),
+              ),
+            ),
+            _act(tr('Bring back', 'Rétablir'), _redo),
+          ],
+        ),
+      );
     }
     for (final own in _pending) {
       final payload = own['payload'] as Json;
@@ -381,7 +491,7 @@ class _ChatPageState extends State<ChatPage> {
     }
     if (asked != null && asked['permission'] != true) {
       final about = explanation(asked);
-      if (about != null) parts.add(_Said(about));
+      if (about != null) parts.add(Said(about));
     }
     if (own?.running == true && asked == null) {
       parts.add(
@@ -527,56 +637,6 @@ class _Actions extends StatelessWidget {
           ),
           one(CupertinoIcons.share, tr('Share', 'Partager'), () => unawaited(Voice.share(text))),
         ],
-      ),
-    );
-  }
-}
-
-class _Said extends StatelessWidget {
-  const _Said(this.text, {super.key});
-  final String text;
-
-  @override
-  Widget build(BuildContext context) {
-    final look = Look.of(context);
-    final base = TextStyle(fontSize: 17, height: 1.42, letterSpacing: -.3, color: look.ink);
-    final title = base.copyWith(fontWeight: FontWeight.w700, height: 1.3);
-    final code = TextStyle(fontFamily: 'Menlo', fontSize: 14, height: 1.5, color: look.ink);
-    return MarkdownBody(
-      data: text,
-      selectable: true,
-      onTapLink: (_, href, _) {
-        final link = Uri.tryParse(href ?? '');
-        if (link != null && (link.isScheme('https') || link.isScheme('http'))) {
-          unawaited(launchUrl(link, mode: LaunchMode.externalApplication));
-        }
-      },
-      // A picture in a reply would be asked from anywhere, which tells who reads it.
-      imageBuilder: (_, _, about) => Text(about ?? '', style: base.copyWith(color: look.soft)),
-      styleSheet: MarkdownStyleSheet(
-        p: base,
-        listBullet: base,
-        h1: title.copyWith(fontSize: 22),
-        h2: title.copyWith(fontSize: 20),
-        h3: title.copyWith(fontSize: 18),
-        h4: title,
-        a: base.copyWith(color: Look.blue),
-        code: code.copyWith(backgroundColor: look.fill),
-        codeblockPadding: const EdgeInsets.all(14),
-        codeblockDecoration: BoxDecoration(color: look.fill, borderRadius: BorderRadius.circular(14)),
-        blockquoteDecoration: BoxDecoration(
-          border: Border(left: BorderSide(color: look.line, width: 3)),
-        ),
-        blockquotePadding: const EdgeInsets.only(left: 14),
-        tableColumnWidth: const IntrinsicColumnWidth(flex: 1),
-        tableBorder: TableBorder.all(color: look.line),
-        tableHead: base.copyWith(fontSize: 15, fontWeight: FontWeight.w600),
-        tableBody: base.copyWith(fontSize: 15),
-        tableCellsPadding: const EdgeInsets.symmetric(horizontal: 10, vertical: 7),
-        horizontalRuleDecoration: BoxDecoration(
-          border: Border(top: BorderSide(color: look.line)),
-        ),
-        blockSpacing: 12,
       ),
     );
   }

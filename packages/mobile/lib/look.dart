@@ -205,6 +205,32 @@ class Pill extends StatelessWidget {
   }
 }
 
+/// Pages side by side, the one on the screen darker.
+class Pills extends StatelessWidget {
+  const Pills(this.names, this.now, this.onTap, {super.key});
+  final List<String> names;
+  final int now;
+  final ValueChanged<int> onTap;
+
+  @override
+  Widget build(BuildContext context) => Align(
+    alignment: Alignment.centerLeft,
+    child: SingleChildScrollView(
+      scrollDirection: Axis.horizontal,
+      padding: const EdgeInsets.fromLTRB(16, 6, 16, 10),
+      child: Row(
+        children: [
+          for (final (at, name) in names.indexed)
+            Padding(
+              padding: const EdgeInsets.only(right: 7),
+              child: Pill(name, on: at == now, onTap: () => onTap(at)),
+            ),
+        ],
+      ),
+    ),
+  );
+}
+
 /// Lines that belong together.
 class Block extends StatelessWidget {
   const Block({super.key, required this.children});
@@ -342,6 +368,29 @@ void tell(BuildContext context, String text, {(String, VoidCallback)? action}) {
             : SnackBarAction(label: action.$1, textColor: look.paper, onPressed: action.$2),
       ),
     );
+}
+
+/// Makes sure of something that takes away.
+Future<bool> agree(BuildContext context, String title, String about, String action) async {
+  final sure = await showCupertinoDialog<bool>(
+    context: context,
+    builder: (context) => CupertinoAlertDialog(
+      title: Text(title),
+      content: Text(about),
+      actions: [
+        CupertinoDialogAction(
+          onPressed: () => Navigator.of(context).pop(false),
+          child: Text(tr('Cancel', 'Annuler')),
+        ),
+        CupertinoDialogAction(
+          isDestructiveAction: true,
+          onPressed: () => Navigator.of(context).pop(true),
+          child: Text(action),
+        ),
+      ],
+    ),
+  );
+  return sure == true;
 }
 
 /// A sheet from the bottom, with the round corners of the phone.

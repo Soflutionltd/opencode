@@ -59,7 +59,8 @@ impl Service {
             .spawn()
             .unwrap();
         let config = json!({"database":home.join("interactive.sqlite"),"dataDir":home,
-            "password":PASSWORD,"localModels":[{"providerID":"local","id":"m","port":1}],"interactive":{"directory":home,"extensions":[],"open":true,"config":{"directory":home.join("config"),"system":home.join("system")}}});
+            "password":PASSWORD,"localModels":[{"providerID":"local","id":"m","port":1}],"interactive":{"directory":home,"extensions":[],"open":true,"config":{"directory":home.join("config"),"system":home.join("system")},
+                "control":{"folder":home.join("control")}}});
         writeln!(process.stdin.as_mut().unwrap(), "{config}").unwrap();
         let mut line = String::new();
         BufReader::new(process.stdout.take().unwrap())
@@ -333,6 +334,108 @@ async fn a_phone_chats_without_a_project_and_tidies() {
     assert_eq!(phone.ask("DELETE", point, json!({})).await.0, 404);
     let waiting = "/api/session/ses_chat/inbox/msg_1";
     assert_eq!(phone.ask("DELETE", waiting, json!({})).await.0, 204);
+}
+
+fn git(folder: &Path, asked: &[&str]) {
+    let own = ["-c", "user.name=a", "-c", "user.email=a@example.com"];
+    let done = Command::new("git")
+        .current_dir(folder)
+        .args(own)
+        .args(asked)
+        .output();
+    assert!(done.unwrap().status.success(), "{asked:?}");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_phone_works_in_a_project() {
+    let home = tempfile::tempdir().unwrap();
+    let shop = home.path().join("shop");
+    std::fs::create_dir_all(shop.join("src")).unwrap();
+    std::fs::write(home.path().join("secret.txt"), "secret").unwrap();
+    std::fs::write(shop.join("src/a.txt"), "hello").unwrap();
+    std::fs::write(shop.join("long.txt"), "é".repeat(200_000)).unwrap();
+    std::fs::write(shop.join("picture"), [0, 159, 146]).unwrap();
+    std::os::unix::fs::symlink("../secret.txt", shop.join("out")).unwrap();
+    git(&shop, &["init", "-q", "-b", "main"]);
+    git(&shop, &["add", "."]);
+    git(&shop, &["commit", "-qm", "one"]);
+    let service = Service::open(home.path());
+    let shown = service.shown().await;
+    let mut phone = Phone::new(&shown);
+    assert_eq!(phone.pair(&shown["code"]).await, 200);
+    let place = json!({"directory":shop});
+    let made = json!({"id":"ses_work","location":place});
+    assert_eq!(phone.ask("POST", "/api/session", made).await.0, 200);
+    let first = async || {
+        let path = "/api/experimental/phone/home";
+        phone.ask("GET", path, json!({})).await.1["data"].take()
+    };
+    let shown = first().await;
+    let project = shown["projects"].as_array().unwrap().iter();
+    let mut project = project.filter(|own| own["canonical"].as_str().unwrap().ends_with("/shop"));
+    let project = project.next().unwrap()["id"].as_str().unwrap().to_owned();
+    let base = format!("/api/experimental/phone/project/{project}");
+
+    let look = async |path: &str| {
+        let path = format!("{base}/files?path={path}");
+        phone.ask("GET", &path, json!({})).await
+    };
+    let names = json!([{"name":"src","folder":true},{"name":"long.txt","folder":false},{"name":"picture","folder":false}]);
+    assert_eq!(look("").await.1["data"]["entries"], names);
+    let text = json!({"text":"hello","size":5,"cut":false});
+    assert_eq!(look("src/a.txt").await.1["data"], text);
+    let long = look("long.txt").await.1["data"].take();
+    assert_eq!(
+        (&long["size"], &long["cut"]),
+        (&json!(400_000), &json!(true))
+    );
+    assert_eq!(long["text"].as_str().unwrap().chars().count(), 131_072);
+    assert_eq!(look("picture").await.1["data"]["text"], json!(null));
+    for outside in ["../secret.txt", "out", "/etc/hosts", ".git/config", "gone"] {
+        assert_eq!(look(outside).await.0, 404, "{outside}");
+    }
+    let branch = format!("{base}/branch");
+    let branch = phone.ask("GET", &branch, json!({})).await.1;
+    assert_eq!(branch["data"], json!({"git":true,"branch":"main"}));
+
+    let (status, copy) = phone.ask("POST", &format!("{base}/copy"), json!({})).await;
+    assert_eq!(status, 200, "{copy}");
+    let copied = Path::new(copy["directory"].as_str().unwrap());
+    assert!(copied.join("src/a.txt").is_file());
+    let apart = json!({"id":"ses_apart","location":copy});
+    assert_eq!(phone.ask("POST", "/api/session", apart).await.0, 200);
+    let shown = first().await;
+    let all = shown["sessions"].as_array().unwrap().iter();
+    let mut own = all.filter(|own| own["id"] == "ses_apart");
+    assert_eq!(own.next().unwrap()["projectID"], json!(project));
+
+    let own = "/api/experimental/phone/session/ses_apart";
+    let guard = format!("{own}/guard");
+    assert_eq!(phone.ask("POST", &guard, json!({})).await.0, 204);
+    let kept = home.path().join("control/approvals/ses_apart.json");
+    let kept: Value = serde_json::from_slice(&std::fs::read(kept).unwrap()).unwrap();
+    assert_eq!(kept["mode"], "ask");
+    let unknown = "/api/experimental/phone/session/ses_none/guard";
+    assert_eq!(phone.ask("POST", unknown, json!({})).await.0, 404);
+
+    let path = "/api/experimental/location/scratch";
+    let place = phone.ask("POST", path, json!({})).await.1;
+    let chat = json!({"id":"ses_chat","location":place});
+    assert_eq!(phone.ask("POST", "/api/session", chat).await.0, 200);
+    let moved = "/api/experimental/phone/session/ses_chat/project";
+    let there = json!({"projectID":"nowhere"});
+    assert_eq!(phone.ask("POST", moved, there).await.0, 404);
+    let there = json!({"projectID":project});
+    assert_eq!(phone.ask("POST", moved, there).await.0, 204);
+    let shown = first().await;
+    let mut all = shown["sessions"].as_array().unwrap().iter();
+    let own = all.find(|own| own["id"] == "ses_chat").unwrap();
+    assert_eq!(
+        (&own["projectID"], &own["chat"]),
+        (&json!(project), &json!(false))
+    );
+    let diff = "/api/session/ses_chat/diff?context=3";
+    assert_eq!(phone.ask("GET", diff, json!({})).await.1["data"], json!([]));
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

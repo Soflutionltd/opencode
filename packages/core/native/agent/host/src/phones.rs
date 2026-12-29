@@ -414,7 +414,12 @@ fn offered(method: &Method, path: &str) -> bool {
                 | ["model", "default"]
                 | ["permission", "request"]
                 | ["session", _]
-                | ["session", _, "message" | "inbox" | "permission" | "form"]
+                | [
+                    "session",
+                    _,
+                    "message" | "inbox" | "permission" | "form" | "diff"
+                ]
+                | ["experimental", "phone", "project", _, "files" | "branch"]
                 | ["experimental", "phone", "home"]
         ),
         Method::PATCH => matches!(
@@ -426,12 +431,18 @@ fn offered(method: &Method, path: &str) -> bool {
             ["session"]
                 | ["session", _, "prompt" | "interrupt" | "view" | "model"]
                 | ["session", _, "permission" | "form", _, "reply"]
+                | ["session", _, "revert", "stage"]
                 | ["experimental", "location", "scratch"]
+                | ["experimental", "phone", "session", _, "guard" | "project"]
+                | ["experimental", "phone", "project", _, "copy"]
                 | ["experimental", "point", _, "answer"]
         ),
         Method::DELETE => matches!(
             parts[..],
-            ["session", _] | ["session", _, "form" | "inbox", _] | ["experimental", "point", _]
+            ["session", _]
+                | ["session", _, "revert"]
+                | ["session", _, "form" | "inbox", _]
+                | ["experimental", "point", _]
         ),
         _ => false,
     }
@@ -584,7 +595,7 @@ pub async fn overview(host: &Shared, previewed: usize) -> Result<Value, Failure>
                 "chat":project.starts_with("scratch-"),"model":own["model"],
                 "directory":own["location"]["directory"],"updated":time["updated"],"idle":time["idle"],
                 "running":running.contains(sid),"unread":unread && !running.contains(sid),
-                "waiting":asked.remove(sid).unwrap_or_default(),"preview":preview.flatten()}));
+                "revert":own["revert"]["messageID"],"waiting":asked.remove(sid).unwrap_or_default(),"preview":preview.flatten()}));
         }
         let projects = db.projects(false).map_err(|_| unavailable())?;
         let projects = projects.into_iter().map(read::project).collect::<Vec<_>>();

@@ -56,6 +56,7 @@ mod permissions;
 mod persistent;
 mod phones;
 mod plans;
+mod pocket;
 mod points;
 mod policies;
 mod previews;
@@ -440,6 +441,26 @@ fn routes(host: &Shared) -> Router<Shared> {
             .route(
                 "/api/experimental/phone/session/{session}",
                 axum::routing::patch(edits::tidy),
+            )
+            .route(
+                "/api/experimental/phone/session/{session}/guard",
+                post(pocket::guard),
+            )
+            .route(
+                "/api/experimental/phone/session/{session}/project",
+                post(pocket::rehome),
+            )
+            .route(
+                "/api/experimental/phone/project/{project}/files",
+                get(pocket::files),
+            )
+            .route(
+                "/api/experimental/phone/project/{project}/branch",
+                get(pocket::branch),
+            )
+            .route(
+                "/api/experimental/phone/project/{project}/copy",
+                post(pocket::copy),
             )
             .route(
                 "/api/experimental/phone/away",

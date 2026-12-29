@@ -11,6 +11,9 @@ class DemoMac extends Mac {
   final _messages = <String, List<Json>>{};
   final _asked = <String, Json>{};
   final _inbox = <String, List<Json>>{};
+
+  /// What the last work of a conversation changed.
+  final _changes = <String, List<Json>>{};
   late final List<Json> _points;
   var _count = 0;
 
@@ -156,6 +159,15 @@ class DemoMac extends Mac {
         ),
       ]),
     ];
+    _changes['cart'] = [
+      _change('src/Cart.svelte', 4, 3, _patch),
+      _change(
+        'src/images.ts',
+        16,
+        61,
+        '@@ -0,0 +1,3 @@\n+export function lazy(at: number) {\n+  return at > 2;\n+}\n',
+      ),
+    ];
     _messages['welcome'] = [
       _user(tr('Draw the welcome screen.', 'Dessine l’écran d’accueil.')),
       _said([_text(cards)]),
@@ -241,6 +253,61 @@ class DemoMac extends Mac {
     _reply(id, tr('Noted, I take it into account.', 'C’est noté, j’en tiens compte.'));
   }
 
+  static Json _change(String file, int added, int deleted, String patch) => {
+    'file': file,
+    'additions': added,
+    'deletions': deleted,
+    'status': 'modified',
+    'patch': 'diff --git a/$file b/$file\n--- a/$file\n+++ b/$file\n$patch',
+  };
+
+  static const _patch = '''
+@@ -12,6 +12,7 @@
+ <ul class="cart">
+-  {#each lines as line}
+-    <img src={line.picture} />
++  {#each lines as line, at}
++    <img src={line.picture} loading={at > 2 ? "lazy" : "eager"} />
++    <Price {line} />
+   {/each}
+ </ul>
+ <Total {lines} />
+@@ -40,3 +41,3 @@
+ <style>
+-  .cart { gap: 8px; }
++  .cart { gap: 20px; }
+ </style>
+''';
+
+  /// The files of the shop.
+  static const _tree = {
+    '': ['src/', 'AGENTS.md', 'package.json'],
+    'src': ['Cart.svelte', 'images.ts'],
+  };
+
+  static Json _open(String path) {
+    final all = _tree[path];
+    if (all != null) {
+      return {
+        'entries': [
+          for (final name in all) {'name': name.replaceAll('/', ''), 'folder': name.endsWith('/')},
+        ],
+      };
+    }
+    final text = switch (path) {
+      'AGENTS.md' => tr(
+        '# The shop\n\n- Prices are in cents.\n- Run `npm test` before you finish.\n- Never touch the real orders.',
+        '# La boutique\n\n- Les prix sont en centimes.\n- Lance `npm test` avant de finir.\n- Ne touche jamais aux vraies commandes.',
+      ),
+      'package.json' => '{\n  "name": "shop",\n  "scripts": {\n    "test": "vitest"\n  }\n}',
+      'src/images.ts' => 'export function lazy(at: number) {\n  return at > 2;\n}',
+      'src/Cart.svelte' =>
+        '<ul class="cart">\n  {#each lines as line, at}\n    <Price {line} />\n  {/each}\n</ul>',
+      _ => throw Refused(404, 'Not found'),
+    };
+    return {'text': text, 'size': text.length, 'cut': false};
+  }
+
   /// Answers a few words at a time, as a model does.
   void _reply(String id, String text) {
     final own = _of(id)
@@ -310,6 +377,32 @@ class DemoMac extends Mac {
         };
       case ('POST', [_, 'experimental', 'location', 'scratch']):
         return {'directory': '/demo/$_none'};
+      case ('GET', [_, _, 'phone', 'project', _, 'branch']):
+        return {
+          'data': {'git': true, 'branch': 'main'},
+        };
+      case ('GET', [_, _, 'phone', 'project', _, 'files']):
+        return {'data': _open(Uri.parse(path).queryParameters['path'] ?? '')};
+      case ('POST', [_, _, 'phone', 'project', final own, 'copy']):
+        return {'directory': '/demo/$own'};
+      case ('POST', [_, _, 'phone', 'session', _, 'guard']):
+        return null;
+      case ('POST', [_, _, 'phone', 'session', final own, 'project']):
+        _of(own)
+          ..['projectID'] = said['projectID']
+          ..['chat'] = false;
+        _tell(own);
+        return null;
+      case ('GET', [_, 'session', _, 'diff']):
+        return {'data': _of(id)['revert'] == null ? _changes[id] ?? const <dynamic>[] : const <dynamic>[]};
+      case ('POST', [_, 'session', _, 'revert', 'stage']):
+        _of(id)['revert'] = said['messageID'];
+        _tell(id);
+        return null;
+      case ('DELETE', [_, 'session', _, 'revert']):
+        _of(id)['revert'] = null;
+        _tell(id);
+        return null;
       case ('POST', [_, 'session', _, 'model']):
         _of(id)['model'] = said['model'];
         _tell(id);
@@ -363,7 +456,12 @@ class DemoMac extends Mac {
           _tell(id);
           return null;
         }
-        _messages.putIfAbsent(id, () => []).add({..._user(text), 'id': said['id']});
+        final all = _messages.putIfAbsent(id, () => []);
+        final back = all.indexWhere((message) => message['id'] == own['revert']);
+        if (back >= 0) all.removeRange(back, all.length);
+        own['revert'] = null;
+        _changes.remove(id);
+        all.add({..._user(text), 'id': said['id']});
         if (own['title'] == '') {
           own['title'] = text.length > 40 ? '${text.substring(0, 40)}…' : text;
         }

@@ -2,6 +2,10 @@
 
 Release notes for OpenCode V2, newest first.
 
+## Soflution Desktop 0.0.181 (2026-12-29)
+
+- On the iPhone, a project shows its files and instructions, and a new task can work in a copy or ask before every action. The files an agent changed are under its reply: read them, comment a line, undo them or save them on GitHub. A conversation can move to a project.
+
 ## Soflution Desktop 0.0.180 (2026-12-29)
 
 - The iPhone app has four pages (chat, projects, code, to do) and a menu of your conversations. Chat without a project, choose the model, change a message that waits, listen to a reply or share it, rename, pin, archive or delete a conversation, and answer what waits from one list.

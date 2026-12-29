@@ -4,7 +4,9 @@ import 'package:arccode_mobile/demo.dart';
 import 'package:arccode_mobile/desk.dart';
 import 'package:arccode_mobile/home.dart';
 import 'package:arccode_mobile/look.dart';
+import 'package:arccode_mobile/review.dart';
 import 'package:arccode_mobile/voice.dart';
+import 'package:arccode_mobile/words.dart';
 import 'package:cupertino_ui/cupertino_ui.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -157,9 +159,34 @@ void main() {
     await snap(tester, '11-project');
     expect(find.text(desk.conversation('cart')!.title), findsOneWidget);
     expect(find.text(desk.conversation('welcome')!.title), findsNothing);
-    await tester.tap(icon(CupertinoIcons.plus));
+    await tester.tap(find.text(tr('Files', 'Fichiers')));
+    await rest(tester);
+    await snap(tester, '11-files');
+    await tester.tap(find.text('src'));
+    await rest(tester);
+    await tester.tap(find.text('images.ts'));
+    await rest(tester);
+    await snap(tester, '11-file');
+    expect(find.textContaining('export function'), findsOneWidget);
+    for (var at = 0; at < 2; at++) {
+      await tester.tap(icon(CupertinoIcons.chevron_back));
+      await rest(tester);
+    }
+    await tester.ensureVisible(find.text(tr('Instructions', 'Consignes')));
+    await rest(tester);
+    await tester.tap(find.text(tr('Instructions', 'Consignes')));
+    await rest(tester);
+    await snap(tester, '11-guide');
+    expect(find.textContaining('npm test'), findsOneWidget);
+    await tester.tap(icon(CupertinoIcons.square_pencil));
+    await rest(tester);
+    await tester.tap(find.text(tr('Work in', 'Travailler dans')));
+    await rest(tester);
+    await snap(tester, '6-where');
+    await tester.tap(find.text(tr('A copy', 'Une copie à part')));
     await rest(tester);
     await snap(tester, '6-task');
+    expect(find.text(tr('A copy', 'Une copie à part')), findsOneWidget);
     await tester.tap(icon(CupertinoIcons.xmark));
     await rest(tester);
     await tester.tap(icon(CupertinoIcons.chevron_back));
@@ -168,6 +195,39 @@ void main() {
     await rest(tester);
     await snap(tester, '5-code');
     expect(find.text(desk.conversation('trip')!.title), findsNothing);
+    await end(tester);
+  });
+
+  testWidgets('changes are read, commented, undone and brought back', (tester) async {
+    await start(tester);
+    await tester.tap(icon(CupertinoIcons.chevron_left_slash_chevron_right));
+    await rest(tester);
+    final cart = desk.conversation('cart')!.title;
+    await tester.tap(find.text(cart));
+    await rest(tester);
+    await snap(tester, '7-changed');
+    await tester.tap(find.text(tr('Undo', 'Annuler')));
+    await rest(tester);
+    await tester.tap(find.text(tr('Undo', 'Annuler les modifications')).last);
+    await rest(tester);
+    await snap(tester, '7-undone');
+    expect(desk.conversation('cart')!.revert, isNotNull);
+    expect(find.text(tr('Review', 'Relire')), findsNothing);
+    await tester.tap(find.text(tr('Bring back', 'Rétablir')));
+    await rest(tester);
+    await tester.tap(find.text(tr('Review', 'Relire')));
+    await rest(tester);
+    await tester.tap(find.text('16'));
+    await rest(tester);
+    await tester.enterText(find.byType(CupertinoTextField), 'Keep its height');
+    await tester.pump();
+    await snap(tester, '8-review');
+    await tester.tap(find.text(tr('Add', 'Ajouter')));
+    await rest(tester);
+    await tester.tap(find.text(tr('Send my comments (1)', 'Envoyer mes remarques (1)')));
+    await rest(tester);
+    final asked = (await desk.messages('cart')).lastWhere((own) => own['type'] == 'user');
+    expect(asked['text'], endsWith('- `src/Cart.svelte`, ${tr('line', 'ligne')} 16 : Keep its height'));
     await end(tester);
   });
 
@@ -187,6 +247,20 @@ void main() {
     await rest(tester);
     await snap(tester, 'dark-menu');
     await end(tester);
+  });
+
+  test('a patch is read with the numbers of its lines', () {
+    const patch =
+        'diff --git a/x b/x\n--- a/x\n+++ b/x\n@@ -3,2 +3,2 @@\n a\n-b\n+c\n@@ -9 +9,2 @@\n d\n+- e\n\\ No newline';
+    final lines = Change({'file': 'x', 'patch': patch}).lines;
+    expect(lines.map((own) => '${own.kind}${own.number} ${own.text}'), [
+      ' 3 a',
+      '-4 b',
+      '+4 c',
+      ' null ⋯',
+      ' 9 d',
+      '+10 - e',
+    ]);
   });
 
   test('what is read aloud has no marks', () {

@@ -27,6 +27,15 @@ pub struct Destination {
     delivery: Option<When>,
 }
 
+impl Destination {
+    pub fn of(directory: &Folder) -> Self {
+        Self {
+            directory: directory.to_string_lossy().into_owned(),
+            delivery: None,
+        }
+    }
+}
+
 fn refused(text: &str, directory: &Folder) -> Failure {
     let text = format!("{text}: {}", directory.display());
     failure(StatusCode::BAD_REQUEST, "InvalidRequestError", &text)

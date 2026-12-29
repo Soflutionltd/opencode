@@ -158,6 +158,13 @@ pub struct Scope {
     ticket: Option<String>,
 }
 impl Scope {
+    pub fn at(directory: PathBuf) -> Self {
+        Self {
+            directory: Some(directory),
+            cursor: None,
+            ticket: None,
+        }
+    }
     pub(super) async fn select(&self, host: &Shared) -> Result<Shared, Failure> {
         if self.cursor.is_some_and(|n| n < -1) {
             return Err(invalid());

@@ -62,7 +62,7 @@ fn real(directory: &Path) -> Option<PathBuf> {
 }
 
 /// The project, for a profile where folders can be opened.
-async fn owner(host: &Shared, project: &str) -> Result<Owner, Failure> {
+pub async fn owner(host: &Shared, project: &str) -> Result<Owner, Failure> {
     if host.places.open.is_none() {
         return Err(invalid());
     }
@@ -115,6 +115,19 @@ pub struct Wanted {
     branch: Option<String>,
     directory: Option<PathBuf>,
     name: Option<String>,
+}
+
+impl Wanted {
+    /// Of what is committed in the main checkout, with a name made up.
+    pub fn of(project: String) -> Self {
+        Self {
+            project,
+            from: None,
+            branch: None,
+            directory: None,
+            name: None,
+        }
+    }
 }
 
 pub async fn create(State(host): State<Shared>, Json(wanted): Json<Wanted>) -> Reply {

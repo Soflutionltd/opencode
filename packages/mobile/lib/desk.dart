@@ -36,6 +36,7 @@ class Conversation {
       model = own['model'] as Json?,
       updated = (own['updated'] as num? ?? 0).toInt(),
       idle = (own['idle'] as num?)?.toInt(),
+      revert = own['revert'] as String?,
       running = own['running'] == true,
       unread = own['unread'] == true,
       preview = (own['preview'] as Json?)?['text'] as String? ?? '',
@@ -43,6 +44,9 @@ class Conversation {
       waiting = [for (final item in own['waiting'] as List? ?? []) Waiting(item as Json)];
   final String id, title, project, directory, preview;
   final String? error;
+
+  /// The message it went back to: the ones from there on are taken back.
+  final String? revert;
 
   /// Whether it has no project.
   final bool chat;
@@ -237,6 +241,49 @@ class Desk extends ChangeNotifier {
   Future<String> scratch() async {
     final said = await mac.ask('POST', '/api/experimental/location/scratch', <String, dynamic>{});
     return (said as Json)['directory'] as String;
+  }
+
+  static String _project(String id, String what) =>
+      '/api/experimental/phone/project/${Uri.encodeComponent(id)}/$what';
+
+  /// What a folder of a project holds, or the text of a file.
+  Future<Json> files(String project, String path) async {
+    final at = _project(project, 'files?path=${Uri.encodeQueryComponent(path)}');
+    return (await mac.ask('GET', at) as Json)['data'] as Json;
+  }
+
+  /// Whether a project has a history, and the branch it is on.
+  Future<Json> branch(String project) async =>
+      (await mac.ask('GET', _project(project, 'branch')) as Json)['data'] as Json;
+
+  /// A copy of a project, to work apart.
+  Future<String> copy(String project) async =>
+      (await mac.ask('POST', _project(project, 'copy'), <String, dynamic>{}) as Json)['directory'] as String;
+
+  /// Has a conversation ask before every action.
+  Future<void> guard(String sid) =>
+      mac.ask('POST', '/api/experimental/phone/session/$sid/guard', <String, dynamic>{});
+
+  Future<void> rehome(String sid, String project) async {
+    await mac.ask('POST', '/api/experimental/phone/session/$sid/project', {'projectID': project});
+    await refresh();
+  }
+
+  /// The files its last work changed.
+  Future<List<Json>> changes(String sid) async {
+    final said = await mac.ask('GET', '/api/session/$sid/diff?context=3') as Json;
+    return (said['data'] as List).cast<Json>();
+  }
+
+  /// Goes back to a message, with the files as they were before it.
+  Future<void> takeBack(String sid, String message) async {
+    await mac.ask('POST', '/api/session/$sid/revert/stage', {'messageID': message, 'files': true});
+    await refresh();
+  }
+
+  Future<void> giveBack(String sid) async {
+    await mac.ask('DELETE', '/api/session/$sid/revert');
+    await refresh();
   }
 
   /// The models the Mac has told, for their names.

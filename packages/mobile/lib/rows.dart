@@ -9,6 +9,7 @@ import 'approve.dart';
 import 'desk.dart';
 import 'look.dart';
 import 'mac.dart';
+import 'new.dart';
 import 'voice.dart';
 import 'words.dart';
 
@@ -113,7 +114,7 @@ class Held extends StatelessWidget {
   );
 }
 
-enum _Act { pin, rename, share, archive, remove }
+enum _Act { pin, rename, move, share, archive, remove }
 
 /// What can be done with a conversation, beside its row or its button.
 Future<void> arrange(
@@ -140,6 +141,11 @@ Future<void> arrange(
       case _Act.rename:
         final name = await _rename(context, own.title);
         if (name != null && name != own.title) await desk.rename(own.id, name);
+      case _Act.move:
+        final to = await pickProject(context, desk, own.project);
+        if (to == null || to.id == own.project) return;
+        await desk.rehome(own.id, to.id);
+        if (context.mounted) tell(context, tr('Moved to ${to.name}.', 'Déplacée dans ${to.name}.'));
       case _Act.share:
         await Voice.share(written(await desk.messages(own.id), named(own)));
       case _Act.archive:
@@ -221,30 +227,16 @@ Future<String?> _rename(BuildContext context, String title) async {
 }
 
 Future<bool> _sure(BuildContext context, Conversation own) async {
-  final sure = await showCupertinoDialog<bool>(
-    context: context,
-    builder: (context) => CupertinoAlertDialog(
-      title: Text(tr('Delete “${named(own)}”?', 'Supprimer « ${named(own)} » ?')),
-      content: Text(
-        tr(
-          'It is deleted from your Mac too, and cannot be brought back.',
-          'Elle est aussi supprimée de votre Mac, sans retour possible.',
-        ),
-      ),
-      actions: [
-        CupertinoDialogAction(
-          onPressed: () => Navigator.of(context).pop(false),
-          child: Text(tr('Cancel', 'Annuler')),
-        ),
-        CupertinoDialogAction(
-          isDestructiveAction: true,
-          onPressed: () => Navigator.of(context).pop(true),
-          child: Text(tr('Delete', 'Supprimer')),
-        ),
-      ],
+  final sure = await agree(
+    context,
+    tr('Delete “${named(own)}”?', 'Supprimer « ${named(own)} » ?'),
+    tr(
+      'It is deleted from your Mac too, and cannot be brought back.',
+      'Elle est aussi supprimée de votre Mac, sans retour possible.',
     ),
+    tr('Delete', 'Supprimer'),
   );
-  return sure == true && await confirmed(tr('Delete a conversation', 'Supprimer une conversation'));
+  return sure && await confirmed(tr('Delete a conversation', 'Supprimer une conversation'));
 }
 
 class _Acts extends StatelessWidget {
@@ -266,6 +258,7 @@ class _Acts extends StatelessWidget {
         pinned ? tr('Unpin', 'Désépingler') : tr('Pin', 'Épingler'),
       ),
       (_Act.rename, CupertinoIcons.pencil, tr('Rename', 'Renommer')),
+      (_Act.move, CupertinoIcons.folder, tr('Move to a project', 'Déplacer vers un projet')),
       (_Act.share, CupertinoIcons.share, tr('Share the text', 'Partager le texte')),
       (_Act.archive, CupertinoIcons.archivebox, tr('Archive', 'Archiver')),
       (_Act.remove, CupertinoIcons.trash, tr('Delete', 'Supprimer')),

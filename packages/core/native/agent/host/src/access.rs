@@ -50,6 +50,11 @@ impl Control {
 }
 
 impl Settings {
+    /// Where the choices of the user are, when ArcCode manages them.
+    pub fn control(&self) -> Option<&Folder> {
+        self.control.as_ref().map(Control::folder)
+    }
+
     pub fn new(
         configured: Vec<Rule>,
         control: Option<Control>,
