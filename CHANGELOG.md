@@ -2,6 +2,10 @@
 
 Release notes for OpenCode V2, newest first.
 
+## Soflution Desktop 0.0.167 (2026-12-29)
+
+- A message is suggested after a long answer too. The small model now sees your question and the start of the answer, not only its last lines, and a plan that waits for your word always calls for a suggestion.
+
 ## Soflution Desktop 0.0.166 (2026-12-29)
 
 - What you have to decide is now grouped by conversation: its name and project stand at the top of the card, and a click on them opens it. The first MCP list has left the settings menu: Extensions shows your MCP, skills and plugins in folders, with the store below.

@@ -7,8 +7,11 @@ use axum::{
 use serde_json::json;
 use std::time::Duration;
 
-/// What the end of the conversation can take of the question.
-const RECENT: usize = 8_000;
+/// What each part of the conversation can take of the question. A long answer says at its start
+/// what it is about, and at its end what it waits for.
+const BEFORE: usize = 1_500;
+const ASKED: usize = 2_000;
+const ANSWER: usize = 8_000;
 const LONGEST: usize = 160;
 /// The event that ends a reply comes a little before its run is over.
 const ENDING: Duration = Duration::from_secs(2);
@@ -21,6 +24,41 @@ fn offered(reply: &str) -> Option<&str> {
         && !line.trim_end_matches('.').eq_ignore_ascii_case("none")
         && line.chars().count() <= LONGEST;
     useful.then_some(line)
+}
+
+/// A text without its middle when it is longer than `most`.
+fn shortened(text: &str, most: usize) -> String {
+    let count = text.chars().count();
+    if count <= most {
+        return text.to_owned();
+    }
+    let start = text.chars().take(most / 2).collect::<String>();
+    let end = text.chars().skip(count - most / 2).collect::<String>();
+    format!("{start}\n[…]\n{end}")
+}
+
+/// The last message of the user, what the agent answered, and a little of what came before.
+fn recent(first: &str, later: &[(&str, String)]) -> String {
+    let said = |own: &[(&str, String)]| {
+        let own = own
+            .iter()
+            .map(|(who, text)| format!("{who}: {}", text.trim()));
+        own.collect::<Vec<_>>().join("\n\n")
+    };
+    let last = later.iter().rposition(|(who, _)| *who == "User");
+    let Some((at, (_, asked))) = last.and_then(|at| later.get(at).map(|own| (at, own))) else {
+        let answer = shortened(&said(later), ANSWER);
+        return format!("User: {}\n\n{answer}", shortened(first.trim(), ASKED));
+    };
+    let before = format!("User: {}\n\n{}", first.trim(), said(&later[..at]));
+    let skipped = before.chars().count().saturating_sub(BEFORE);
+    let before = before.chars().skip(skipped).collect::<String>();
+    let answer = shortened(&said(&later[at + 1..]), ANSWER);
+    format!(
+        "{}\n\nUser: {}\n\n{answer}",
+        before.trim(),
+        shortened(asked.trim(), ASKED)
+    )
 }
 
 /// Asks a small model of the provider of the conversation. Nothing is kept.
@@ -42,15 +80,7 @@ pub async fn next(State(host): State<Shared>, Path(sid): Path<String>) -> Reply 
     if subject.later.last().is_none_or(|(who, _)| *who == "User") {
         return nothing();
     }
-    let later = subject.later.iter();
-    let later = later.map(|(who, text)| format!("{who}: {}", text.trim()));
-    let later = format!(
-        "User: {}\n\n{}",
-        subject.first.trim(),
-        later.collect::<Vec<_>>().join("\n\n")
-    );
-    let skipped = later.chars().count().saturating_sub(RECENT);
-    let recent = later.chars().skip(skipped).collect::<String>();
+    let recent = recent(&subject.first, &subject.later);
     let question = format!(
         "The end of the conversation:\n\n<conversation>\n{recent}\n</conversation>\n\nReply with only the next message of the user, or NONE."
     );
@@ -73,7 +103,27 @@ pub async fn next(State(host): State<Shared>, Path(sid): Path<String>) -> Reply 
 
 #[cfg(test)]
 mod tests {
-    use super::offered;
+    use super::{ANSWER, ASKED, BEFORE, offered, recent};
+
+    #[test]
+    fn a_long_answer_keeps_what_was_asked_its_start_and_its_end() {
+        let answer = format!(
+            "Here is my plan. {} Nothing is changed yet.",
+            "x ".repeat(9_000)
+        );
+        let later = [
+            ("Assistant", "Released.".to_owned()),
+            ("User", "Can we sell with it?".to_owned()),
+            ("Assistant", answer),
+        ];
+        let shown = recent("Release it", &later);
+        assert!(shown.starts_with("User: Release it\n\nAssistant: Released."));
+        assert!(shown.contains("User: Can we sell with it?\n\nAssistant: Here is my plan."));
+        assert!(shown.ends_with("Nothing is changed yet."));
+        assert!(shown.chars().count() < BEFORE + ASKED + ANSWER);
+        let short = recent("Hello", &[("Assistant", "Hi".to_owned())]);
+        assert_eq!(short, "User: Hello\n\nAssistant: Hi");
+    }
 
     #[test]
     fn only_a_short_message_is_offered() {
