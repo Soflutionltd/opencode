@@ -1,5 +1,6 @@
 //! The message the user may want to send next, offered in the composer when they asked for it.
 use super::{Reply, Shared, agents::Agent, interactive, titles, unavailable};
+use arccode_server::points::Point;
 use axum::{
     Json,
     extract::{Path, State},
@@ -61,6 +62,21 @@ fn recent(first: &str, later: &[(&str, String)]) -> String {
     )
 }
 
+/// The newest decision left to the user: the last answer may be about something else. Older ones
+/// would be offered as often as this one.
+fn undecided(points: &[Point]) -> String {
+    let open = points.iter().filter(|own| !own.later);
+    let Some(own) = open.max_by_key(|own| own.created) else {
+        return String::new();
+    };
+    // The first answer is the recommended one.
+    let answer = own.options.first().map_or("yes", String::as_str);
+    let (question, context) = (&own.question, &own.context);
+    format!(
+        "\n\nStill waiting for the user:\n\n<waiting>\n{question} {context} Answer: {answer}\n</waiting>"
+    )
+}
+
 /// Asks a small model of the provider of the conversation. Nothing is kept.
 pub async fn next(State(host): State<Shared>, Path(sid): Path<String>) -> Reply {
     let nothing = || Ok(Json(json!({"data":null})));
@@ -81,8 +97,11 @@ pub async fn next(State(host): State<Shared>, Path(sid): Path<String>) -> Reply 
         return nothing();
     }
     let recent = recent(&subject.first, &subject.later);
+    let owner = sid.clone();
+    let points = host.read(move |db| db.points(&owner).map_err(|_| unavailable()));
+    let waiting = undecided(&points.await?);
     let question = format!(
-        "The end of the conversation:\n\n<conversation>\n{recent}\n</conversation>\n\nReply with only the next message of the user, or NONE."
+        "The end of the conversation:\n\n<conversation>\n{recent}\n</conversation>{waiting}\n\nReply with only the next message of the user, or NONE."
     );
     let agent = Agent::beside(
         "suggestion",

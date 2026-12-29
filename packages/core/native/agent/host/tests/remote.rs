@@ -6422,6 +6422,29 @@ async fn the_next_message_is_offered_only_when_asked() {
 }
 
 #[tokio::test]
+async fn the_next_message_knows_what_still_waits_for_the_user() {
+    let fixture = scripted_project().await;
+    let server = Server::open(&fixture.home, &fixture.config);
+    let point = json!({"question":"Add the dark theme?","context":"I recommend it.","options":["Yes, add it","No"]});
+    fixture.run(vec![
+        ("to_decide", json!({"add":[point]})),
+        ("say", json!("The build is ready.")),
+        ("say", json!("Add the dark theme")),
+    ]);
+    server.prompt("ses_next", "build it").await;
+    server.settle("ses_next").await;
+    let path = "experimental/session/ses_next/suggestion";
+    let (_, said) = server.send("POST", path, json!({})).await;
+    assert_eq!(said["data"], "Add the dark theme");
+    let asked = fixture.log.lock().unwrap().last().unwrap().clone();
+    let words = asked["messages"].to_string();
+    assert!(
+        words.contains("Add the dark theme? I recommend it. Answer: Yes, add it"),
+        "{words}"
+    );
+}
+
+#[tokio::test]
 async fn the_next_message_is_offered_as_soon_as_a_reply_ends() {
     let fixture = scripted_project().await;
     let server = Server::open(&fixture.home, &fixture.config);

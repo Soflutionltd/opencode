@@ -2,6 +2,10 @@
 
 Release notes for OpenCode V2, newest first.
 
+## Soflution Desktop 0.0.171 (2026-12-29)
+
+- The suggested message knows what the conversation still waits for you to decide. After an answer that only reports progress, it offers the recommended answer to the newest decision, and it offers to build, install or publish work that is ready.
+
 ## Soflution Desktop 0.0.170 (2026-12-29)
 
 - The settings menu has a Statistics line: how often your MCP servers and skills are called, how often they fail and why. It shows the same figures as the Statistics tab of Extensions, which now says that nothing is sent unless you agree to it.
