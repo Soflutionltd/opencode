@@ -4,7 +4,6 @@ use super::*;
 use opencode_kernel::{AppOverlays as _, KernelBuilder, OverlayRegistration, Slot};
 use opencode_kit::model::Attachment;
 use rune::SurfaceFit;
-use rune_kit::ScrollBar as _;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 const PREVIEW: &str = "overlay.arc-capture";
@@ -260,9 +259,11 @@ fn preview(s: &App, cx: &mut Cx<App>) -> Vec<El> {
             .gap(6.0)
             .child(text(tr("Text read in the window", "Texte lu dans la fenêtre")).font(UI_MED).color(p.text).truncate_fade().w_full())
             .child(
-                col().w_full().grow(1.0).shrink().min_h(0.0).child(
+                opencode_ui::scroller::scroller("capture-scroll").build::<App>(
+                    p,
+                    col().w_full().grow(1.0).shrink().min_h(0.0),
                     text(shown).key("capture-read").font(UI_SMALL).color(p.muted).w_full().wrap(),
-                ).scroll_bar_hover("capture-scroll"),
+                ),
             )
     });
     let room = if side_text.is_some() && !stacked { width - words_w } else { width } - 24.0;

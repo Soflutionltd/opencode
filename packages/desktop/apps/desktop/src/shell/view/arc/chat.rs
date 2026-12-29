@@ -3,7 +3,7 @@ use super::*;
 use opencode_kernel::{AppOverlays, KernelBuilder, OverlayRegistration, Slot};
 use opencode_ui::widgets;
 use rune::TextEdit;
-use rune_kit::{ButtonVariant, ScrollBar, TextInput};
+use rune_kit::{ButtonVariant, TextInput};
 use serde::{Deserialize, Serialize};
 
 const CHAT: &str = "dialog.arc-chat";
@@ -538,7 +538,7 @@ fn sidebar(p: &Pal, space: &Space, width: f32) -> El {
         )
         .child(field)
         .child(divider(p))
-        .child(list.grow(1.0).min_h(0.0).scroll_bar_hover("arc-chat-list"))
+        .child(opencode_ui::scroller::scroller("arc-chat-list").build::<App>(p, col().w_full().grow(1.0).shrink().min_h(0.0), list))
 }
 
 fn bubble(p: &Pal, question: &str) -> El {

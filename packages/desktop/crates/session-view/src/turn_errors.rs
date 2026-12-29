@@ -127,6 +127,9 @@ pub fn limit_copy(kind: Limit, at: Option<i64>, now: i64) -> (String, Option<&'s
 
 /// Desktop's `unwrapErrorMessage`: a provider's JSON error envelope as `type: message`.
 pub fn unwrap_error(message: &str) -> String {
+    if let Some(plain) = crate::refusal::plain(message) {
+        return plain.to_owned();
+    }
     let text = message.strip_prefix("Error:").unwrap_or(message).trim();
     let read = |v: &str| -> Option<serde_json::Value> {
         let first: serde_json::Value = serde_json::from_str(v).ok()?;

@@ -5,7 +5,6 @@ use opencode_feature_panels::{PanelLauncherDesc, PanelRegistration, PanelSession
 use opencode_kernel::{KernelBuilder, Slot};
 use opencode_kit::model::Attachment;
 use phone_simulator::{Command, Input, Link, Phone, State};
-use rune_kit::ScrollBar as _;
 use rune::{Drag, Key, KeyEvent, Phase, Pixels, SurfaceFit, WheelEvent};
 use serde_json::Value;
 use std::cell::RefCell;
@@ -351,7 +350,7 @@ fn choices(p: &Pal, id: &str, phones: &[Phone]) -> El {
         .grow(1.0)
         .min_h(0.0)
         .child(text(title).font(UI_MED).color(p.text).px(16.0).pt(16.0).pb(8.0))
-        .child(col().w_full().grow(1.0).shrink().min_h(0.0).child(list).scroll_bar_hover("arc-simulator-list"))
+        .child(opencode_ui::scroller::scroller("arc-simulator-list").build::<App>(p, col().w_full().grow(1.0).shrink().min_h(0.0), list))
 }
 
 /// The screen, as large as the pane lets it be.

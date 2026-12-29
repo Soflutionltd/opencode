@@ -35,6 +35,7 @@ pub mod popover;
 pub mod question_row;
 pub mod question_text;
 pub mod recall;
+pub mod refusal;
 pub mod returning;
 pub mod run_state;
 pub mod session_chips;

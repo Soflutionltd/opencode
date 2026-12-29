@@ -6,7 +6,7 @@ use opencode_kernel::{AppOverlays, KernelBuilder, OverlayRegistration, Slot};
 use opencode_kit::{path, servers::ServerKey};
 use opencode_ui::widgets::{self, DialogKind, DialogSize, Fit};
 use rune::{FileDialogOptions, TextEdit};
-use rune_kit::{ButtonVariant, ScrollBar, TextInput};
+use rune_kit::{ButtonVariant, TextInput};
 use std::rc::Rc;
 
 const DIALOG: &str = "dialog.arc_project";
@@ -382,7 +382,7 @@ fn dialog(s: &App, cx: &mut Cx<App>) -> Vec<El> {
         .build(kit)
         .key("arc-project-name")
         .autofocus();
-    let mut list = col().w_full().gap(4.0).max_h(176.0);
+    let mut list = col().w_full().gap(4.0);
     for (index, dir) in form.folders.iter().enumerate() {
         let remove = widgets::button(t!("rune.arc.detach"), ButtonVariant::Ghost)
             .on_press(move |s: &mut App, tx: &mut Tx| {
@@ -437,7 +437,7 @@ fn dialog(s: &App, cx: &mut Cx<App>) -> Vec<El> {
         .child(text(title).font(opencode_ui::dialog::TITLE).color(p.text))
         .child(input)
         .child(text(t!("rune.arc.folders")).font(UI_MED).color(p.text))
-        .children((!form.folders.is_empty()).then(|| list.scroll_bar_hover("arc-source-folders")))
+        .children((!form.folders.is_empty()).then(|| opencode_ui::scroller::scroller("arc-source-folders").build::<App>(p, col().w_full().max_h(176.0), list)))
         .children(ungroup.then(|| {
             text(t!("rune.arc.ungroupHint"))
                 .font(UI)

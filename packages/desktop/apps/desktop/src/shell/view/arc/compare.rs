@@ -10,7 +10,7 @@ use opencode_kit::model::{ModelRef, SessionInfo};
 use opencode_kit::wire_error::WireError;
 use opencode_ui::widgets;
 use rune::time::Instant;
-use rune_kit::{ButtonVariant, ScrollBar};
+use rune_kit::ButtonVariant;
 use serde_json::{Value, json};
 use std::cell::{Cell, RefCell};
 use std::collections::{HashMap, HashSet};
@@ -666,7 +666,7 @@ pub(crate) fn page(s: &App, p: &Pal, session: &str) -> Option<El> {
     });
     let columns = if stacked {
         let list = col().w_full().gap(12.0).children(columns);
-        col().w_full().grow(1.0).shrink().min_h(0.0).child(list.scroll_bar_hover("compare-list"))
+        opencode_ui::scroller::scroller("compare-list").build::<App>(p, col().w_full().grow(1.0).shrink().min_h(0.0), list)
     } else {
         row().w_full().grow(1.0).shrink().min_h(0.0).gap(12.0).children(columns)
     };
@@ -745,7 +745,7 @@ fn column(s: &App, p: &Pal, session: &str, rival: &Rival) -> El {
         .box_shadow(Pal::ring_in(p.border))
         .child(heading)
         .child(rune::hairline(p.border_muted))
-        .child(col().w_full().grow(1.0).shrink().min_h(0.0).child(body.scroll_bar_hover(&key("scroll"))))
+        .child(opencode_ui::scroller::scroller(key("scroll")).build::<App>(p, col().w_full().grow(1.0).shrink().min_h(0.0), body))
         .child(rune::hairline(p.border_muted))
         .child(
             row()

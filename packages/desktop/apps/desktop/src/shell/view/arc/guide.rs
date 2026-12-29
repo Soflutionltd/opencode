@@ -3,7 +3,7 @@ use super::*;
 use opencode_kernel::{AppOverlays, KernelBuilder, OverlayRegistration, Slot};
 use opencode_ui::widgets;
 use rune::TextEdit;
-use rune_kit::{ButtonVariant, ScrollBar, TextInput};
+use rune_kit::{ButtonVariant, TextInput};
 
 const GUIDE: &str = "dialog.arc-guide";
 static READER: Slot<Option<Reader>> = Slot::new();
@@ -418,7 +418,7 @@ fn render(s: &App, cx: &mut Cx<App>) -> Vec<El> {
         .gap(8.0)
         .fill(p.layer1)
         .child(field)
-        .child(list.grow(1.0).min_h(0.0).scroll_bar_hover("guide-list"));
+        .child(opencode_ui::scroller::scroller("guide-list").build::<App>(p, col().w_full().grow(1.0).shrink().min_h(0.0), list));
     let header = row()
         .w_full()
         .center_y()
@@ -458,8 +458,11 @@ fn render(s: &App, cx: &mut Cx<App>) -> Vec<El> {
         .padding(if width < 650.0 { 14.0 } else { 32.0 })
         .items_center()
         .child(
-            body.min_h(0.0)
-                .scroll_bar_hover(&format!("guide-page-{}", reader.topic)),
+            opencode_ui::scroller::scroller(format!("guide-page-{}", reader.topic)).build::<App>(
+                p,
+                col().w_full().grow(1.0).shrink().min_h(0.0),
+                row().w_full().justify_center().child(body),
+            ),
         );
     vec![
         col()

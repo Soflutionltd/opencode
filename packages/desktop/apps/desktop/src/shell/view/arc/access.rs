@@ -5,7 +5,7 @@ use super::*;
 use opencode_kernel::{AppOverlays, KernelBuilder, OverlayRegistration, Slot};
 use opencode_kit::model::Pending;
 use opencode_ui::widgets::{self, DialogKind, DialogSize, Fit};
-use rune_kit::{ButtonVariant, ScrollBar};
+use rune_kit::ButtonVariant;
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 
@@ -554,6 +554,6 @@ fn dialog(s: &App, cx: &mut Cx<App>) -> Vec<El> {
         DialogSize::Normal,
         Fit::Content,
         widgets::dialog_window(cx, s.effective_zoom()),
-        card.child(content.scroll_bar_hover("arc-choices")),
+        card.child(opencode_ui::scroller::scroller("arc-choices").build::<App>(p, col().w_full().shrink().min_h(0.0), content)),
     )
 }
