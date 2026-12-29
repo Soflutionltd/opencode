@@ -226,9 +226,12 @@ fn collect_provider_lists<'a>(
         .filter(|i| if i.id == "opencode" { i.connections.iter().find(|c| c.credential).is_none_or(|c| c.method != "oauth") } else { !ids.contains(&i.id.as_str()) })
         .enumerate().map(|(seq, i)| (seq, i.id.clone(), i.name.clone())).collect();
     popular.sort_unstable_by_key(|(seq, id, _)| (popular_order.iter().position(|p| p == id), *seq));
-    // Claude Agent connects from Anthropic's row while both are still to connect (`providers.tsx`
-    // `popular`, `providers/catalog/order.ts` `listedUnder`, `opencode#70138`).
-    if popular.iter().any(|(_, id, _)| id == "anthropic") {
+    // Both are Anthropic on screen. Once either is connected it must not also read as one to connect:
+    // the other way to sign in stays in the full list, under Anthropic.
+    const ANTHROPIC: [&str; 2] = ["anthropic", "claude-agent"];
+    if ids.iter().any(|id| ANTHROPIC.contains(id)) {
+        popular.retain(|(_, id, _)| !ANTHROPIC.contains(&id.as_str()));
+    } else if popular.iter().any(|(_, id, _)| id == "anthropic") {
         popular.retain(|(_, id, _)| id != "claude-agent");
     }
     (displayed, popular.into_iter().map(|(_, id, name)| (id, name)).collect())
