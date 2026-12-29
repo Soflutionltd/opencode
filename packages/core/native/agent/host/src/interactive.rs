@@ -736,6 +736,7 @@ async fn drain(first: &Shared, sid: &str, mut stop: watch::Receiver<bool>) -> Re
             step
         };
         let live = Live::new(&host.feed, sid);
+        live.begin("", &step);
         let answer = tokio::select! {
             biased;
             _=stop.wait_for(|signal|*signal)=>None,
@@ -758,16 +759,11 @@ async fn drain(first: &Shared, sid: &str, mut stop: watch::Receiver<bool>) -> Re
         let left = match &answer {
             Some(Ok(_)) => None,
             Some(Err(failure)) => {
-                let message = failure.1["message"].as_str();
-                let message = message.unwrap_or("Session execution failed");
-                let kind = failure.1["_tag"].as_str().unwrap_or("ExecutionError");
-                keep(
-                    host,
-                    sid,
-                    &live,
-                    Some(json!({"type":kind,"message":message})),
-                )
-                .await?
+                // A failed compaction has its own message.
+                if !declined(failure) && failure.1["shown"] != true {
+                    live.refuse(&id("msg").map_err(|_| unavailable())?);
+                }
+                keep(host, sid, &live, Some(cause(failure))).await?
             }
             None => {
                 host.shells.settle(sid).await;
@@ -779,8 +775,8 @@ async fn drain(first: &Shared, sid: &str, mut stop: watch::Receiver<bool>) -> Re
         state.permissions.cancel(sid);
         let blocked = matches!(&answer, Some(Err(Failure(StatusCode::UNAUTHORIZED, _))));
         let provider = match &answer {
-            Some(Err(Failure(_, body))) if body["_tag"] == "ProviderRequestError" => {
-                Some(json!({"type":"ProviderRequestError","message":body["message"]}))
+            Some(Err(failure)) if failure.1["_tag"] == "ProviderRequestError" => {
+                Some(cause(failure))
             }
             _ => None,
         };
@@ -996,6 +992,22 @@ async fn seen(host: &Shared, start: Option<&str>) -> Option<Value> {
         }
     }
     (seen != json!({})).then_some(seen)
+}
+
+/// What clients are told of a failure. They plan what follows a reached limit from its type.
+fn cause(failure: &Failure) -> Value {
+    let own = &failure.1;
+    let kind = match own["reason"].as_str() {
+        Some("quota_exceeded") => "provider.quota",
+        Some("rate_limit") => "provider.rate-limit",
+        _ => own["_tag"].as_str().unwrap_or("ExecutionError"),
+    };
+    let message = own["message"].as_str();
+    let mut cause = json!({"type":kind,"message":message.unwrap_or("Session execution failed")});
+    if own["retryAfterMs"].is_number() {
+        cause["retryAfterMs"] = own["retryAfterMs"].clone();
+    }
+    cause
 }
 
 /// Whether the user refused something, which ends the work as if it was stopped.
@@ -1441,7 +1453,7 @@ async fn run(
                     let Some(next) = next else {
                         return Err(failure);
                     };
-                    let error = json!({"type":failure.1["_tag"],"message":failure.1["message"]});
+                    let error = cause(&failure);
                     record(host, sid, live, Some(error.clone())).await?;
                     let (attempt, delay) = (next.attempt, u64::from(next.delay));
                     let at = conversation::now() + i64::from(next.delay);

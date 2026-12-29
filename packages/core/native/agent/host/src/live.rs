@@ -534,6 +534,21 @@ impl Live {
         Some((mid, settled))
     }
 
+    /// Shows a step that failed before it said anything, as `mid` when it has no message yet.
+    pub fn refuse(&self, mid: &str) {
+        let mut under = lock(&self.under);
+        if under.taken || under.mid.is_empty() {
+            *under = Under {
+                mid: mid.into(),
+                agent: std::mem::take(&mut under.agent),
+                model: under.model.take(),
+                time: Map::from_iter([("created".to_owned(), json!(now()))]),
+                ..Under::default()
+            };
+        }
+        self.show(&mut under);
+    }
+
     /// Whether it was cut off after it said something, and whether it had calls.
     pub fn left(&self) -> Option<bool> {
         let under = lock(&self.under);

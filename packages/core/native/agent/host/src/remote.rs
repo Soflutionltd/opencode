@@ -430,6 +430,7 @@ impl Remote {
                 visible = true;
                 emit(piece);
             };
+            let mut resets = None;
             let trouble = match attempt_step(client, request.clone(), &mut heard).await {
                 Ok((message, used)) => return Ok((message, usage::remote(endpoint, used))),
                 Err(Stop::Rejected(INCOMPLETE)) => Trouble {
@@ -440,6 +441,8 @@ impl Remote {
                 Err(Stop::Rejected(reason)) => return Err(rejected(endpoint, reason)),
                 Err(Stop::Provider(error)) => {
                     let body = error.body().unwrap_or_default();
+                    let after = error.retry_after().map(|after| after.as_millis() as i64);
+                    resets = after.or_else(|| reset(body));
                     let refusal = FINAL
                         .iter()
                         .find(|code| access.plan.is_some() && body.contains(**code));
@@ -449,12 +452,15 @@ impl Remote {
                         } else {
                             "invalid_request"
                         };
-                        return Err(rejected(endpoint, reason));
+                        let mut refused = rejected(endpoint, reason);
+                        until(&mut refused, resets);
+                        return Err(refused);
                     }
                     Trouble::new(&error)
                 }
             };
             let mut refused = rejected(endpoint, trouble.reason);
+            until(&mut refused, resets);
             if !trouble.retryable {
                 return Err(refused);
             }
@@ -754,6 +760,25 @@ pub fn reason(error: &AiError) -> &'static str {
         AiErrorReason::Network { .. } => "network",
         _ => "provider",
     }
+}
+
+fn until(refused: &mut Failure, resets: Option<i64>) {
+    if let Some(resets) = resets {
+        refused.1["retryAfterMs"] = json!(resets);
+    }
+}
+
+/// When a reached limit ends, in milliseconds, as ChatGPT tells it in the body of its refusal.
+fn reset(body: &str) -> Option<i64> {
+    let body: Value = serde_json::from_str(body).ok()?;
+    [&body["error"], &body].into_iter().find_map(|own| {
+        let at = own["resets_at"]
+            .as_i64()
+            .and_then(|at| at.checked_mul(1000));
+        let after = own["resets_in_seconds"].as_i64();
+        let after = after.and_then(|after| after.checked_mul(1000));
+        at.map(|at| at - now()).or(after).map(|after| after.max(0))
+    })
 }
 
 // Provider messages can quote the prompt or the key. Only the category leaves this module.

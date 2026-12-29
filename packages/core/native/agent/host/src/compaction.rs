@@ -485,7 +485,7 @@ impl Work<'_> {
 fn told(kind: &str, message: &str) -> Failure {
     Failure(
         axum::http::StatusCode::BAD_GATEWAY,
-        json!({"_tag":"ProviderRequestError","reason":kind,"message":message}),
+        json!({"_tag":"ProviderRequestError","reason":kind,"message":message,"shown":true}),
     )
 }
 

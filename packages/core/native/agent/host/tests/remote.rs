@@ -119,6 +119,11 @@ async fn provider(State(log): State<Log>, headers: HeaderMap, Json(body): Json<V
             Json(json!({"type":"error","error":{"type":"rate_limit_error","message":"slow down"}})),
         )
             .into_response(),
+        "quota" => (
+            StatusCode::TOO_MANY_REQUESTS,
+            Json(json!({"error":{"type":"usage_limit_reached","code":"insufficient_quota","message":"limit","resets_in_seconds":5400}})),
+        )
+            .into_response(),
         "denied" => (
             StatusCode::UNAUTHORIZED,
             Json(json!({"type":"error","error":{"type":"authentication_error","message":format!("bad key {KEY}")}})),
@@ -366,8 +371,23 @@ async fn answers_retry_throttling_and_never_expose_the_key() {
         let messages = messages.as_array().unwrap();
         let last = messages.last().unwrap();
         assert_eq!(last["outcome"], "failed", "{prompt}: {messages:?}");
-        assert_eq!(messages.len(), 2, "{prompt}");
+        // Refused before a word, it still says why.
+        assert_eq!(messages.len(), 3, "{prompt}");
+        assert_eq!(messages[1]["finish"], "error", "{messages:?}");
+        let told = messages[1]["error"]["message"].as_str().unwrap();
+        assert!(!told.is_empty() && !told.contains(KEY), "{told}");
     }
+    // A reached limit says when it ends, which is when clients go on.
+    server.prompt("ses_quota", "quota").await;
+    let messages = server.settle("ses_quota").await;
+    assert_eq!(messages[1]["error"]["type"], "provider.quota", "{messages}");
+    assert_eq!(messages[1]["error"]["retryAfterMs"], 5_400_000);
+    assert_eq!(messages[2]["outcome"], "failed");
+    // What failed without a word is not sent again.
+    server.prompt("ses_quota", "hi").await;
+    let messages = server.settle("ses_quota").await;
+    let messages = messages.as_array().unwrap();
+    assert_eq!(messages[messages.len() - 2]["content"][0]["text"], "hello");
     // What was written before the end stays, marked as cut off, and the model is asked again.
     server.prompt("ses_cut", "cut").await;
     let messages = server.settle("ses_cut").await;
@@ -1370,7 +1390,11 @@ async fn access_settings_decide_as_in_the_main_server() {
     fixture.run(vec![shell("touch made")]);
     server.prompt("ses_broken", "go").await;
     let messages = server.settle("ses_broken").await;
-    assert_eq!(messages[1]["outcome"], "failed", "{messages}");
+    assert_eq!(messages[2]["outcome"], "failed", "{messages}");
+    assert_eq!(
+        messages[1]["error"]["message"],
+        "Access settings cannot be read"
+    );
     assert!(!fixture.project.join("made").exists());
 
     let history = std::fs::read_to_string(folder.join("history.jsonl")).unwrap();
