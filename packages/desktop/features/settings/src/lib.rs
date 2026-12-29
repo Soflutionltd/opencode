@@ -146,6 +146,8 @@ pub struct Settings {
     pub worktree: Worktree,
     /// When a read conversation nobody uses is archived (Rune's own `archiveAfter`); never by default.
     pub archive_after: ArchiveAfter,
+    /// Archive a read conversation once the pull requests it opened are merged (`archiveMerged`).
+    pub archive_merged: bool,
     /// Where each project's last session started: "default" for main or a worktree directory.
     /// Older versions recorded only "workspace" for a worktree.
     pub last_used: BTreeMap<String, String>,
@@ -239,6 +241,7 @@ impl Default for Settings {
             start_in: StartIn::default(),
             worktree: Worktree::default(),
             archive_after: ArchiveAfter::default(),
+            archive_merged: false,
             last_used: BTreeMap::new(),
             follow_up: FollowUp::default(),
             pinch_zoom: false,
@@ -324,6 +327,7 @@ impl Settings {
         m.insert("fontSize".into(), json!(self.font_size.clamp(FONT_SIZE_MIN, FONT_SIZE_MAX)));
         m.insert("developer".into(), json!({ "rewind": self.record_glitches }));
         m.insert("archiveAfter".into(), json!(self.archive_after.name()));
+        m.insert("archiveMerged".into(), json!(self.archive_merged));
         m.insert("sharedSidePanel".into(), json!(self.shared_side_panel));
         m.insert("terminal".into(), json!({ "optionAsMeta": self.terminal_option_meta, "marks": self.terminal_marks, "leaderKey": self.terminal_leader_key }));
         m.insert("language".into(), json!(self.language));
@@ -403,6 +407,7 @@ impl Settings {
             terminal_leader_key: parse_leader_key(v["terminal"]["leaderKey"].as_str()),
             language: v["language"].as_str().filter(|l| opencode_i18n::locales().iter().any(|locale| locale.id() == *l)).map(str::to_owned),
             archive_after: ArchiveAfter::parse(v["archiveAfter"].as_str()),
+            archive_merged: v["archiveMerged"].as_bool().unwrap_or(false),
             start_in: StartIn::parse(v["workspaces"]["startIn"].as_str()),
             worktree: match v["workspaces"]["worktree"].as_str() {
                 Some(name) => Worktree::parse(Some(name)),

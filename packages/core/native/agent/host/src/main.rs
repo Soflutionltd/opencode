@@ -651,6 +651,11 @@ fn routes(host: &Shared) -> Router<Shared> {
             )
             .route("/api/experimental/session/finished", get(read::finished))
             .route("/api/experimental/session/previews", get(previews::list))
+            .route("/api/experimental/session/pulls", get(vcs::pull::opened))
+            .route(
+                "/api/experimental/session/{session}/pulls/settled",
+                post(vcs::pull::settle),
+            )
             .route("/api/experimental/point", get(points::list))
             .route(
                 "/api/experimental/point/{point}",

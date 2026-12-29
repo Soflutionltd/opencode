@@ -316,6 +316,15 @@ fn choose(s: &mut App, session: String, id: String, choice: Choice, tx: &mut Tx)
     tx.instant();
 }
 
+pub(super) fn version() -> u64 {
+    waits().version
+}
+
+/// When each stopped conversation goes on.
+pub(super) fn planned() -> BTreeMap<String, i64> {
+    waits().sessions.iter().map(|(id, wait)| (id.clone(), wait.at)).collect()
+}
+
 /// Changes with what [`tray`] shows for `session`; `None` while nothing waits there.
 pub(crate) fn dock_stamp(s: &App, session: &str) -> Option<(u64, i64)> {
     let waits = waits();

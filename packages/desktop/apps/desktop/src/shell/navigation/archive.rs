@@ -59,13 +59,17 @@ fn tidy(s: &App, now: f64) {
         let found = srv.write("GET", &path, None).await.unwrap_or_default();
         let found = found["data"].as_array().into_iter().flatten();
         let ids = found.filter_map(|id| id.as_str().map(str::to_owned)).collect::<Vec<_>>();
-        Box::new(move |s: &mut App, tx: &mut Tx| put_away(s, &server, &ids, tx)) as crate::jobs::Apply
+        Box::new(move |s: &mut App, tx: &mut Tx| {
+            put_away(s, &server, &ids, tx);
+        }) as crate::jobs::Apply
     });
 }
 
-fn put_away(s: &mut App, server: &opencode_kit::servers::ServerKey, ids: &[String], tx: &mut Tx) {
+/// Archives those the user neither pinned nor has open. Names the ones that left.
+pub(crate) fn put_away(s: &mut App, server: &opencode_kit::servers::ServerKey, ids: &[String], tx: &mut Tx) -> Vec<String> {
+    let mut gone = vec![];
     if crate::servers::runtime::active(s) != server {
-        return;
+        return gone;
     }
     for id in ids {
         let own = |pin: &opencode_runtime::pins::PinRef| pin.server == *server && pin.session_id == *id;
@@ -79,7 +83,9 @@ fn put_away(s: &mut App, server: &opencode_kit::servers::ServerKey, ids: &[Strin
             continue;
         }
         set_archived(s, server, id, true, tx);
+        gone.push(id.clone());
     }
+    gone
 }
 
 /// What UID to select when `uid` leaves the list: the next row at `<= depth`, else the one before.

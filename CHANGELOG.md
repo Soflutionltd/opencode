@@ -2,6 +2,10 @@
 
 Release notes for OpenCode V2, newest first.
 
+## Soflution Desktop 0.0.176 (2026-12-29)
+
+- The To do page sorts everything by importance without hiding anything: agents held back, failures and your decisions first, then what waits for something else (a usage limit, a command, checks or a review on GitHub), then all the rest. A new setting, off by default, archives a chat you have read once the pull requests it opened are merged. A reply refused by the provider before its first word now says why, in plain words, and goes on by itself once a usage limit resets. Long pages scroll again: To do, conversations beside, comparisons, the guide and several lists.
+
 ## Soflution Desktop 0.0.175 (2026-12-29)
 
 - Several MCP servers take one short line in a conversation: the first by its name, then the number of the others, with an arrow. Opened, each server has a single line with its actions and failures, and its calls are shown on click.

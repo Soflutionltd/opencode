@@ -162,6 +162,9 @@ pub(crate) const MAIN_PREFERENCES: &[PreferenceRow] = &[
     gen_choice::<ArchiveAfter>("settings-archive-after", "settings-archive-after-select", key!("rune.settings.archiveAfter.title"), RowDescription::Static(key!("rune.settings.archiveAfter.description")), |s| s.archive_after.name(), |x, id| x.archive_after = ArchiveAfter::parse(Some(id)))
         .keywords("archive tidy clean finished old conversations chats")
         .visible(|_, _| opencode_i18n::ARCCODE),
+    gen_switch("settings-archive-merged", "archive-merged-switch", key!("rune.settings.archiveMerged.title"), key!("rune.settings.archiveMerged.description"), |s| s.archive_merged, |x, on| x.archive_merged = on)
+        .keywords("archive tidy merged pull request github finished chats")
+        .visible(|_, _| opencode_i18n::ARCCODE),
     // Moved below Follow-up behavior (`packages/app/src/settings/general/general.tsx:327-337`, `opencode#67951`).
     gen_switch("settings-shared-side-panel", "shared-side-panel-switch", key!("settings.general.row.sharedSidePanel.title"), key!("settings.general.row.sharedSidePanel.description"), |s| s.shared_side_panel, |x, on| x.shared_side_panel = on)
         .keywords("right side panel review sidebar persist keep open sessions switch"),

@@ -6253,6 +6253,92 @@ async fn the_pull_request_of_a_branch_is_followed_and_dealt_with() {
 }
 
 #[tokio::test]
+async fn the_pull_requests_a_conversation_opened_are_followed_until_it_is_put_away() {
+    let mut set = scripted_project().await;
+    set.config["interactive"]["permissions"] =
+        json!([{"action":"*","resource":"*","effect":"allow"}]);
+    let programs = set.home.join(".local/bin");
+    std::fs::create_dir_all(&programs).unwrap();
+    let program = programs.join("gh");
+    // Answers with the file named after the number of the pull request.
+    std::fs::write(&program, "#!/bin/sh\ncat \"$0.${3##*/}\"\n").unwrap();
+    std::fs::set_permissions(
+        &program,
+        std::os::unix::fs::PermissionsExt::from_mode(0o700),
+    )
+    .unwrap();
+    let publish = |number: u32, state: &str, ended: &str| {
+        let own = json!({"number":number,"state":state,"isDraft":false,"reviewDecision":"REVIEW_REQUIRED",
+            "statusCheckRollup":[{"name":"test","status":"COMPLETED","conclusion":"SUCCESS"},{"name":"lint","status":ended}]});
+        std::fs::write(programs.join(format!("gh.{number}")), own.to_string()).unwrap();
+    };
+    let server = Server::open(&set.home, &set.config);
+    let route = "experimental/session/pulls";
+    let make = |number: u32| {
+        let line = format!(
+            "echo gh pr create; echo https://github.com/me/other/pull/1; echo https://github.com/me/it/pull/{number}"
+        );
+        ("shell", json!({"command":line}))
+    };
+    server.prompt("ses_plain", "go").await;
+    server.settle("ses_plain").await;
+    assert_eq!(server.get(route).await, json!([]));
+    set.run(vec![make(7)]);
+    server.prompt("ses_pull", "go").await;
+    server.settle("ses_pull").await;
+    assert_eq!(
+        server.get(route).await,
+        json!([]),
+        "one that cannot be read"
+    );
+    publish(7, "OPEN", "IN_PROGRESS");
+    let found = server.get(route).await;
+    let own = &found[0];
+    assert_eq!(found.as_array().unwrap().len(), 1, "{found}");
+    assert_eq!(
+        (&own["sessionID"], &own["rest"], &own["settled"]),
+        (&json!("ses_pull"), &json!(false), &json!(false))
+    );
+    let pull = &own["pulls"][0];
+    assert_eq!(
+        (&pull["url"], &pull["state"], &pull["review"]),
+        (
+            &json!("https://github.com/me/it/pull/7"),
+            &json!("open"),
+            &json!("required")
+        )
+    );
+    assert_eq!(pull["checks"][0]["state"], "running");
+
+    // Read and merged, it can be put away, once.
+    let (_, session) = server.send("GET", "session/ses_pull", json!({})).await;
+    let seen = json!({"idle":session["data"]["time"]["idle"]});
+    server.send("POST", "session/ses_pull/view", seen).await;
+    publish(7, "MERGED", "COMPLETED");
+    let found = server.get(route).await;
+    assert_eq!(
+        (&found[0]["rest"], &found[0]["pulls"][0]["state"]),
+        (&json!(true), &json!("merged"))
+    );
+    let settle = "experimental/session/ses_pull/pulls/settled";
+    let (status, _) = server.send("POST", settle, json!({})).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(server.get(route).await[0]["settled"], true);
+
+    // Another pull request counts again.
+    set.run(vec![make(8)]);
+    publish(8, "OPEN", "COMPLETED");
+    server.prompt("ses_pull", "more").await;
+    server.settle("ses_pull").await;
+    let found = server.get(route).await;
+    assert_eq!(found[0]["pulls"].as_array().unwrap().len(), 2, "{found}");
+    assert_eq!(found[0]["settled"], false);
+    let away = json!({"archived":true});
+    server.send("PATCH", "session/ses_pull", away).await;
+    assert_eq!(server.get(route).await, json!([]));
+}
+
+#[tokio::test]
 async fn work_of_another_checkout_comes_to_the_project_and_goes_back() {
     let mut set = scripted_project().await;
     set.config["interactive"]["open"] = json!(true);

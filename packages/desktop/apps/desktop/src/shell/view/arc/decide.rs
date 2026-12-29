@@ -4,6 +4,7 @@ use super::*;
 use crate::session_menu::SessionMenuHost as _;
 use crate::shell::navigation::model::ViewInput;
 use opencode_kernel::{KernelBuilder, Slot};
+use opencode_ui::style::DOT;
 use opencode_ui::widgets;
 use rune::TextEdit;
 use rune_kit::{ButtonVariant, TextInput};
@@ -12,14 +13,10 @@ use std::collections::HashSet;
 use std::time::Duration;
 
 const PATIENCE: Duration = Duration::from_secs(15);
+/// Up to this many characters, where a question comes from is told beside it.
+const SHORT: usize = 56;
 
 static SPACE: Slot<Space> = Slot::new();
-
-static BUBBLE: Icon = Icon {
-    name: "arc-decide",
-    view: 16.0,
-    body: r#"<path d="M2.250 3.250h11.500v8H7.500L4.750 13.500v-2.250h-2.500z" fill="none" stroke="currentColor" stroke-linejoin="round"/>"#,
-};
 
 struct Space {
     points: Vec<Point>,
@@ -39,7 +36,7 @@ impl Default for Space {
 
 #[derive(Clone, serde::Deserialize)]
 #[serde(rename_all = "camelCase")]
-struct Point {
+pub(super) struct Point {
     id: String,
     #[serde(rename = "sessionID")]
     session: String,
@@ -95,15 +92,6 @@ fn read(s: &mut App) -> bool {
     false
 }
 
-/// How many wait now. Those put aside do not count.
-pub(super) fn count(s: &App) -> usize {
-    s.kernel.slots.get(&SPACE).points.iter().filter(|own| !own.later).count()
-}
-
-pub(super) fn any(s: &App) -> bool {
-    !s.kernel.slots.get(&SPACE).points.is_empty()
-}
-
 /// Asks the service for a change of one point.
 fn send(s: &mut App, id: &str, method: &'static str, path: &str, body: Option<Value>, tx: &mut Tx) {
     if !s.kernel.slots.get_mut(&SPACE).sent.insert(id.to_owned()) {
@@ -147,79 +135,44 @@ fn submit(s: &mut App, tx: &mut Tx) {
     }
 }
 
-/// The two groups of the page: what waits, then what was put aside. One card for each conversation,
-/// the one with the newest point first.
-pub(super) fn groups(s: &App, p: &Pal, input: &ViewInput) -> (Vec<El>, Vec<El>) {
-    let points = &s.kernel.slots.get(&SPACE).points;
-    let of = |later: bool| {
-        let mut cards: Vec<Vec<&Point>> = vec![];
-        for own in points.iter().filter(|own| own.later == later) {
-            match cards.iter_mut().find(|card| card.iter().any(|known| known.session == own.session)) {
-                Some(card) => card.push(own),
-                None => cards.push(vec![own]),
-            }
-        }
-        cards.iter().filter_map(|card| Some(conversation(s, p, input, card.first()?, card))).collect()
-    };
-    (of(false), of(true))
+/// Those that wait, or those put aside, the oldest first: nothing is forgotten under what is new.
+pub(super) fn points(s: &App, later: bool) -> Vec<&Point> {
+    let mut points: Vec<&Point> = s.kernel.slots.get(&SPACE).points.iter().filter(|own| own.later == later).collect();
+    points.sort_by_key(|own| own.created);
+    points
 }
 
-/// A conversation, named at the top of what it left to decide. A press on its name opens it.
-fn conversation(s: &App, p: &Pal, input: &ViewInput, newest: &Point, points: &[&Point]) -> El {
+/// The project and the conversation it comes from.
+fn place(s: &App, input: &ViewInput, own: &Point) -> String {
     let here = crate::servers::runtime::active(s);
     // The sidebar follows a new name at once.
-    let known = input.sessions.iter().find(|own| own.server == *here && *own.id == *newest.session);
-    let title = known.map_or_else(|| newest.title.clone(), |own| own.title.to_string());
-    let directory = known.map_or(newest.directory.as_str(), |own| &*own.directory);
+    let known = input.sessions.iter().find(|nav| nav.server == *here && *nav.id == *own.session);
+    let title = known.map_or(own.title.as_str(), |nav| &*nav.title);
+    let directory = known.map_or(own.directory.as_str(), |nav| &*nav.directory);
     let project = projects::find(&input.groups, directory).map(|group| group.name.as_str());
-    let project = project.or_else(|| known.filter(|own| own.project_id.is_some()).map(|own| &*own.project_name));
-    let project = project.or_else(|| directory.rsplit('/').next()).unwrap_or_default().to_owned();
-    let (server, session) = (crate::servers::runtime::active(s).clone(), newest.session.clone());
-    let side = if newest.later { "later" } else { "now" };
-    let named = row()
-        .grow(1.0)
-        .shrink()
-        .min_w(0.0)
-        .gap(7.0)
-        .child(text(title.clone()).font(UI_MED).color(p.text).truncate_fade().shrink().min_w(0.0))
-        .child(text(project).font(UI).color(p.faint).nowrap());
-    let heading = row()
-        .key(format!("decide-open-{side}-{}", newest.session))
-        .role("button")
-        .label(format!("{}, {}", tr("Open the conversation", "Ouvrir la conversation"), title))
-        .w_full()
-        .px(14.0)
-        .py(9.0)
-        .gap(9.0)
-        .center_y()
-        .fill(p.layer1)
-        .focus_inset(p)
-        .hover(p.hover)
-        .press(p.pressed)
-        .on_press(move |s: &mut App, tx: &mut Tx| s.open_session(&server, &session, tx))
-        .child(icon(&BUBBLE, 16.0).color(p.icon_muted))
-        .child(named)
-        .child(text(todo::ago(s, newest.created)).font(UI).color(p.faint).nowrap())
-        .child(icon(&ic::CHEVRON_RIGHT, 14.0).color(p.icon_muted).mirror_in_rtl());
-    let lines = points.iter().map(|own| {
-        col().key(format!("decide-line-{}", own.id)).w_full().child(rune::hairline(p.border_muted)).child(line(s, p, own))
-    });
-    col()
-        .key(format!("decide-card-{side}-{}", newest.session))
-        .w_full()
-        .radius(10.0)
-        .box_shadow(Pal::ring_in(p.border))
-        .clip_corners([10.0; 4])
-        .child(heading)
-        .children(lines)
+    let project = project.or_else(|| known.filter(|nav| nav.project_id.is_some()).map(|nav| &*nav.project_name));
+    let project = project.or_else(|| directory.rsplit('/').next()).unwrap_or_default();
+    if project.is_empty() { title.to_owned() } else { format!("{project} · {title}") }
 }
 
-fn line(s: &App, p: &Pal, own: &Point) -> El {
+/// A decision with its answers. A press beside them opens its conversation.
+pub(super) fn line(s: &App, p: &Pal, input: &ViewInput, own: &Point) -> El {
     let kit = &opencode_ui::palette::kit(p);
     let space = s.kernel.slots.get(&SPACE);
     let sent = space.sent.contains(&own.id);
-    let heading = text(own.question.clone()).font(UI_MED).color(p.text).w_full().wrap();
-    let mut body = col().key(format!("decide-{}", own.id)).w_full().px(14.0).py(12.0).gap(4.0).child(heading);
+    let place = place(s, input, own);
+    let (server, session) = (crate::servers::runtime::active(s).clone(), own.session.clone());
+    let asked = text(own.question.clone()).font(UI_MED).color(p.text);
+    let from = text(place.clone()).font(UI).color(p.faint).truncate_fade().shrink().min_w(0.0);
+    let when = text(todo::ago(s, own.created)).font(UI).color(p.faint).nowrap();
+    // A long question keeps its lines to itself.
+    let (asked, below) = if own.question.chars().count() > SHORT {
+        (row().child(asked.w_full().wrap()), Some(from.w_full()))
+    } else {
+        (row().gap(7.0).child(asked.nowrap()).child(from), None)
+    };
+    let heading = row().w_full().gap(12.0).child(asked.grow(1.0).shrink().min_w(0.0)).child(when);
+    let mut body = col().grow(1.0).shrink().min_w(0.0).gap(3.0).child(heading).children(below);
     if !own.context.is_empty() {
         body = body.child(text(own.context.clone()).font(UI).color(p.muted).w_full().wrap());
     }
@@ -272,5 +225,19 @@ fn line(s: &App, p: &Pal, own: &Point) -> El {
         body = body.child(row().key("decide-writing").w_full().pt(6.0).gap(8.0).center_y().child(field.grow(1.0).shrink().min_w(0.0)).child(button));
     }
     let quiet = row().center_y().child(aside).child(drop);
-    body.child(row().key("decide-answers").w_full().pt(6.0).gap(12.0).center_y().child(answers).child(quiet))
+    let body = body.child(row().key("decide-answers").w_full().pt(6.0).gap(12.0).center_y().child(answers).child(quiet));
+    let ring = el().key("open").size(DOT, DOT).radius(DOT / 2.0).border(1.5, p.icon_muted).mt(6.5).a11y_hidden();
+    row()
+        .key(format!("decide-{}", own.id))
+        .role("button")
+        .label(format!("{}, {place}", own.question))
+        .w_full()
+        .px(14.0)
+        .py(12.0)
+        .gap(11.0)
+        .focus_inset(p)
+        .hover(p.hover)
+        .on_press(move |s: &mut App, tx: &mut Tx| s.open_session(&server, &session, tx))
+        .child(ring)
+        .child(body)
 }

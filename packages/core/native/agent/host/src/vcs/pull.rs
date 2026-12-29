@@ -4,15 +4,17 @@ use super::{Git, git, repository};
 use crate::{
     Reply, Shared, failure, interactive,
     terminal::{Scope, reply},
+    unavailable,
 };
 use axum::{
     Json,
     extract::{Path, Query, State},
     http::StatusCode,
 };
+use futures_util::{StreamExt, future::join_all, stream};
 use serde::Deserialize;
 use serde_json::{Value, json};
-use std::{collections::BTreeMap, fmt::Write, time::Duration};
+use std::{collections::BTreeMap, fmt::Write, path::Path as FilePath, time::Duration};
 
 const FIELDS: &str = "number,title,url,state,isDraft,mergeable,reviewDecision,headRefOid,baseRefName,statusCheckRollup";
 /// The open discussions of a pull request, with what `gh` puts in `$owner`, `$name` and `$number`.
@@ -22,12 +24,19 @@ const PATIENCE: Duration = Duration::from_secs(20);
 const READ: usize = 3;
 const TAIL: usize = 6_000;
 const LONGEST: usize = 2_000;
+/// How many conversations are followed, and how many are asked about together.
+const FOLLOWED: usize = 20;
+const AT_ONCE: usize = 4;
 
 async fn ask(git: &Git, asked: &[&str]) -> Option<Vec<u8>> {
+    ask_in(&git.directory, asked).await
+}
+
+async fn ask_in(directory: &FilePath, asked: &[&str]) -> Option<Vec<u8>> {
     let own = std::env::home_dir().map(|home| home.join(".local/bin/gh"));
     let own = own.filter(|file| file.is_file());
     let name = own.map_or_else(|| "gh".into(), |file| file.display().to_string());
-    let mut command = git::tool(&name, &git.directory);
+    let mut command = git::tool(&name, directory);
     command.args(asked).envs([
         ("GH_PROMPT_DISABLED", "1"),
         ("GH_NO_UPDATE_NOTIFIER", "1"),
@@ -125,6 +134,24 @@ async fn remarks(git: &Git, url: &str, number: u64) -> Vec<Value> {
     shown.collect()
 }
 
+fn stage(found: &Value) -> Option<&'static str> {
+    Some(match (found["state"].as_str()?, found["isDraft"] == true) {
+        ("OPEN", true) => "draft",
+        ("OPEN", false) => "open",
+        ("MERGED", _) => "merged",
+        _ => "closed",
+    })
+}
+
+fn review(found: &Value) -> &'static str {
+    match found["reviewDecision"].as_str() {
+        Some("APPROVED") => "approved",
+        Some("CHANGES_REQUESTED") => "changes",
+        Some("REVIEW_REQUIRED") => "required",
+        _ => "none",
+    }
+}
+
 /// Nothing without a pull request, without `gh`, or when it is not signed in.
 async fn read(git: &Git) -> Option<Value> {
     let (branch, main) = tokio::join!(git.branch(), git.main_branch());
@@ -134,12 +161,7 @@ async fn read(git: &Git) -> Option<Value> {
     }
     let found = ask(git, &["pr", "view", "--json", FIELDS]).await?;
     let found = serde_json::from_slice::<Value>(&found).ok()?;
-    let state = match (found["state"].as_str()?, found["isDraft"] == true) {
-        ("OPEN", true) => "draft",
-        ("OPEN", false) => "open",
-        ("MERGED", _) => "merged",
-        _ => "closed",
-    };
+    let state = stage(&found)?;
     let live = matches!(state, "draft" | "open");
     // A branch that went on after its pull request ended has none.
     if !live && git.named_commit("HEAD").await.as_deref() != found["headRefOid"].as_str() {
@@ -150,12 +172,7 @@ async fn read(git: &Git) -> Option<Value> {
         true => remarks(git, url, number).await,
         false => vec![],
     };
-    let review = match found["reviewDecision"].as_str() {
-        Some("APPROVED") => "approved",
-        Some("CHANGES_REQUESTED") => "changes",
-        Some("REVIEW_REQUIRED") => "required",
-        _ => "none",
-    };
+    let review = review(&found);
     Some(json!({
         "number":number,"title":found["title"],"url":url,"state":state,"branch":branch,
         "base":found["baseRefName"],"review":review,"conflict":found["mergeable"] == "CONFLICTING",
@@ -180,6 +197,54 @@ pub async fn open(host: &Shared) -> Option<Vec<Value>> {
         own
     });
     Some(shown.collect())
+}
+
+/// Where one stands, from its address alone.
+async fn follow(url: String) -> Option<Value> {
+    let fields = "number,url,state,isDraft,reviewDecision,statusCheckRollup";
+    let asked = ["pr", "view", &url, "--json", fields];
+    // No project is needed to ask by address.
+    let found = ask_in(&std::env::temp_dir(), &asked).await?;
+    let found = serde_json::from_slice::<Value>(&found).ok()?;
+    let checks = checks(&found["statusCheckRollup"]);
+    Some(
+        json!({"number":found["number"],"url":url,"state":stage(&found)?,"review":review(&found),"checks":checks}),
+    )
+}
+
+/// The conversations that opened pull requests lately, with where each one stands. One that cannot
+/// be read makes its conversation missing: nothing is decided on half of them.
+pub async fn opened(State(host): State<Shared>) -> Reply {
+    let (all, rest) = host
+        .read(|db| {
+            let all = db.opened_pulls().map_err(|_| unavailable())?;
+            let rest = match all.is_empty() {
+                true => vec![],
+                false => db.finished(i64::MAX).map_err(|_| unavailable())?,
+            };
+            Ok((all, rest))
+        })
+        .await?;
+    let asked = all.into_iter().take(FOLLOWED).map(|own| {
+        let rest = rest.contains(&own.session);
+        async move {
+            let pulls = join_all(own.urls.into_iter().map(follow)).await;
+            let pulls = pulls.into_iter().collect::<Option<Vec<_>>>()?;
+            Some(json!({"sessionID":own.session,"pulls":pulls,"rest":rest,"settled":own.settled}))
+        }
+    });
+    let found = stream::iter(asked).buffered(AT_ONCE);
+    let found = found.collect::<Vec<_>>().await;
+    Ok(Json(
+        json!({"data":found.into_iter().flatten().collect::<Vec<_>>()}),
+    ))
+}
+
+/// The conversation was put away because they were merged. It is not put away twice for them.
+pub async fn settle(State(host): State<Shared>, Path(sid): Path<String>) -> Reply {
+    host.persist(move |db| db.settle_pulls(&sid).map_err(|_| unavailable()))
+        .await?;
+    Ok(Json(json!({})))
 }
 
 pub async fn state(State(host): State<Shared>, Query(scope): Query<Scope>) -> Reply {

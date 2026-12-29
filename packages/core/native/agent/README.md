@@ -550,6 +550,12 @@ budget and the clock the original service adds are not ported.
 `GET /api/experimental/session/finished?before=` names the conversations at rest and read since before that time, without a
 message waiting, an automation that is not over or a goal still to reach. Nothing is archived by the service itself.
 
+`GET /api/experimental/session/pulls` tells where the pull requests stand that conversations used in the last 14 days
+opened, with `gh pr create` or a tool of GitHub: their checks, their review, and whether the conversation is at rest and
+read (`rest`). They are asked by address with the user's own `gh`, on github.com only. A client that puts a conversation
+away once they are merged tells it with `POST /api/experimental/session/{id}/pulls/settled`, so that one the user brings
+back stays (`settled`).
+
 ### Deleting a conversation
 
 `DELETE /api/session/{id}` deletes a conversation and those it started. Their work is stopped first: runs, commands,

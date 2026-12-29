@@ -26,6 +26,7 @@ pub mod permissions;
 pub mod places;
 pub mod plans;
 pub mod points;
+pub mod pulls;
 mod recovery;
 pub mod remarks;
 pub mod resume;
