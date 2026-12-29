@@ -268,7 +268,8 @@ pub(super) fn run_queue_op(host: &mut dyn QueueHost, session: &str, attempt: Att
         Operation::Requeue { .. } | Operation::Delete { .. } => Delivery::Steer,
         Operation::Edit(_) | Operation::First { .. } | Operation::Reorder { .. } => unreachable!(),
     };
-    if item_role(host, session, &id) != Some(expected_role) {
+    let role = item_role(host, session, &id);
+    if role != Some(expected_role) && !(role.is_some() && matches!(operation, Operation::Undo { .. })) {
         let now = host.clock();
         super::step_queue(host, session, Event::NoOp { attempt, now });
         return;

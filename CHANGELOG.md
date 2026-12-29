@@ -2,6 +2,10 @@
 
 Release notes for OpenCode V2, newest first.
 
+## Soflution Desktop 0.0.179 (2026-12-29)
+
+- After an answer that failed, the message you send leaves first and alone, and those that already waited follow one at a time. A message that waits to be read can be changed or removed right under it.
+
 ## Soflution Desktop 0.0.178 (2026-12-29)
 
 - When the Internet connection drops, work with a Claude account waits for up to an hour and goes on by itself, summaries of long conversations included. A summary that fails says why in plain words.

@@ -19,6 +19,7 @@ pub mod delivery;
 pub mod drag;
 pub mod edit;
 pub mod machine;
+pub mod pending;
 pub mod restore;
 #[cfg(target_arch = "wasm32")]
 pub mod rewrite_bridge;
@@ -382,15 +383,17 @@ pub fn withdraw(host: &mut dyn QueueHost, session: &str, id: &str, tx: &mut Tx) 
     transfer::flush(host, tx);
 }
 
-/// Withdraws a queued prompt into the composer.
+/// Withdraws a prompt that waits, queued or steering, into the composer.
 pub fn undo_queued(host: &mut dyn QueueHost, session: &str, id: &str) {
     let Some(item) = host.inboxes().get(session).and_then(|i| i.items.iter().find(|i| i.id == id)).cloned() else { return };
     #[cfg(target_arch = "wasm32")]
     rewrite_bridge::cancel_for_session(host, session, Some(&item.id));
     let files = model::user_files(&item.id);
     let files = if files.is_empty() { item.files } else { files.to_vec() };
-    let (shell, now) = (host.composer_shell(), host.clock());
-    step_queue(host, session, Event::UndoRequested { id: item.id, text: item.text, files, shell, now });
+    let paths = opencode_kit::mention::user_path_attachments(&item.id).to_vec();
+    let (steering, shell, now) = (item.delivery == Delivery::Steer, host.composer_shell(), host.clock());
+    let operation = Operation::Undo { id: item.id, text: item.text, files, paths };
+    step_queue(host, session, Event::UndoRequested { operation, steering, shell, now });
 }
 
 /// A row dropped in a new place: the queue is rewritten in `ids`' order (`reorder.requested`).

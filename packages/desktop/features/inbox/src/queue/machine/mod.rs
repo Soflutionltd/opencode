@@ -290,7 +290,7 @@ impl Queue {
                 if let Some(d) = self.doubt.take_if(|d| !ids.contains(&d.id))
                     && !delivered
                 {
-                    effects.push(Effect::Merge { text: d.text, files: d.files, paths: Vec::new() });
+                    effects.push(Effect::Merge { text: d.text, files: d.files, paths: d.paths });
                 }
                 effects
             }
@@ -319,12 +319,12 @@ impl Queue {
             }
             Event::SteerFirstRequested { now } => self.steer_first(rows, base_rows, now),
             Event::Requested { operation, now } => self.request(operation, rows, base_rows, now),
-            Event::UndoRequested { id, text, files, shell, now } => {
-                if !matches!(self.state, State::Idle) || !row_ready(rows, &id) {
+            Event::UndoRequested { operation, steering, shell, now } => {
+                if !matches!(self.state, State::Idle) || !(steering || row_ready(rows, operation.id())) {
                     return Effects::none();
                 }
                 if shell { return Effects::one(Effect::UndoShell); }
-                self.enqueue(Operation::Undo { id, text, files }, base_rows, now)
+                self.enqueue(operation, base_rows, now)
             }
             Event::Moved { attempt, moved } => {
                 match self.current_mut(attempt) {
@@ -532,8 +532,8 @@ impl Queue {
         let moved = active.operation.moved().to_vec();
         self.moved.extend(moved.iter().cloned());
         let mut effects = self.advance(&moved, base_rows, now);
-        if let Operation::Undo { text, files, .. } = active.operation {
-            effects.push(Effect::Merge { text, files, paths: Vec::new() });
+        if let Operation::Undo { text, files, paths, .. } = active.operation {
+            effects.push(Effect::Merge { text, files, paths });
         }
         effects
     }
@@ -550,8 +550,8 @@ impl Queue {
         effects.push(Effect::Failed(why));
         let returned = match active.operation {
             Operation::Edit(e) if !e.admitted => Some(e.prompt),
-            Operation::Undo { id, text, files } => {
-                self.doubt = Some(Undone { id, text, files, expiry: now + UNDO_DOUBT_SECS });
+            Operation::Undo { id, text, files, paths } => {
+                self.doubt = Some(Undone { id, text, files, paths, expiry: now + UNDO_DOUBT_SECS });
                 None
             }
             _ => None,

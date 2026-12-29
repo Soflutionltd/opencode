@@ -24,7 +24,7 @@ pub(crate) use drafts::owns_session_draft;
 #[cfg(all(not(target_arch = "wasm32"), feature = "stories"))]
 pub use opencode_feature_inbox::queue::base_rows;
 pub use opencode_feature_inbox::queue::{
-    ConfirmedEdit, QueueHost, TimelineEnds, delivered_ends, ends_for, machine, pending_label,
+    ConfirmedEdit, QueueHost, TimelineEnds, delivered_ends, ends_for, machine, pending, pending_label,
     row_key, row_key_id,
 };
 

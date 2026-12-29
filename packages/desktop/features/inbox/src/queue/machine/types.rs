@@ -69,8 +69,8 @@ pub enum Operation {
     Steer { id: String },
     /// A queued prompt goes.
     Remove { id: String },
-    /// A queued prompt comes back to the composer, after what's typed there.
-    Undo { id: String, text: String, files: Vec<Attachment> },
+    /// A prompt that waits, queued or steering, comes back to the composer, after what's typed there.
+    Undo { id: String, text: String, files: Vec<Attachment>, paths: Vec<PathAttachment> },
     /// A pending steer moves to the queue (its menu's Move to queue).
     Requeue { id: String },
     /// A pending steer goes (its menu's Delete).
@@ -217,6 +217,7 @@ pub struct Undone {
     pub id: String,
     pub(super) text: String,
     pub(super) files: Vec<Attachment>,
+    pub(super) paths: Vec<PathAttachment>,
     pub(super) expiry: f64,
 }
 
@@ -236,7 +237,7 @@ pub enum Event {
     /// Steer the first queued prompt (`steer-first.requested`, `#63111`), only when idle.
     SteerFirstRequested { now: f64 },
     Requested { operation: Operation, now: f64 },
-    UndoRequested { id: String, text: String, files: Vec<Attachment>, shell: bool, now: f64 },
+    UndoRequested { operation: Operation, steering: bool, shell: bool, now: f64 },
     Moved { attempt: Attempt, moved: Vec<(String, String)> },
     Admitted { attempt: Attempt },
     /// Target item already satisfied or gone when a deferred operation reached `Run`.

@@ -458,7 +458,12 @@ pub(super) fn quote_more_open(app: &App, id: &str) -> bool {
 #[inline]
 pub(super) fn user_status_version(app: &App, id: &str) -> u64 {
     let _paused = rune::tracked::Paused::new();
-    send_failed::footer_version(app, id)
+    send_failed::footer_version(app, id) ^ waiting_session(app).map_or(0, |sid| crate::queue::pending::version(app, sid, id))
+}
+
+/// The conversation shown, where the user can still change what waits: not a subagent's.
+pub(super) fn waiting_session(app: &App) -> Option<&str> {
+    active_displayed_session(app).filter(|sid| app.session(sid).is_none_or(|info| info.parent.is_none()))
 }
 
 #[inline]

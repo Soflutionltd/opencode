@@ -161,7 +161,7 @@ pub fn footer<H: SendFailedHost + 'static>(host: &H, p: &Pal, id: &str) -> Optio
     Some(line)
 }
 
-fn action<H: SendFailedHost + 'static>(p: &Pal, key: &str, label: &str, run: impl Fn(&mut H, &mut Tx) + 'static) -> El {
+pub(crate) fn action<H: 'static>(p: &Pal, key: &str, label: &str, run: impl Fn(&mut H, &mut Tx) + 'static) -> El {
     row()
         .key(key.to_owned())
         .role("button")

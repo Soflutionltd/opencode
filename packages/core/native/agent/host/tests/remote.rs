@@ -6864,6 +6864,22 @@ async fn what_waits_stays_when_a_reply_fails_or_the_service_restarts() {
     let said = said.filter(|own| own["type"] == "user");
     let said = said.map(|own| own["text"].as_str().unwrap());
     assert_eq!(said.collect::<Vec<_>>(), ["start", "msg_d", "msg_e"]);
+
+    // After a failure, the one sent now leaves first and alone, before what already waited.
+    fixture.run(vec![("late", json!(null))]);
+    server.prompt("ses_new", "start").await;
+    send(&server, "ses_new", "msg_f", "queue").await;
+    fixture.run(vec![("refuse", json!("no"))]);
+    server.settle("ses_new").await;
+    assert_eq!(waiting(&server, "ses_new").await, [queue("msg_f")]);
+    send(&server, "ses_new", "msg_g", "steer").await;
+    let messages = server.settle("ses_new").await;
+    assert_eq!(waiting(&server, "ses_new").await, []);
+    let said = messages.as_array().unwrap().iter();
+    let said = said.filter(|own| own["type"] == "user" || own["outcome"].is_string());
+    let said = said.map(|own| own["text"].as_str().unwrap_or("end"));
+    let said = said.collect::<Vec<_>>();
+    assert_eq!(said, ["start", "end", "msg_g", "end", "msg_f", "end"]);
 }
 
 #[tokio::test]

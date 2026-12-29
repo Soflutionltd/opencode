@@ -700,7 +700,9 @@ impl session_view::TimelineHost for App {
     }
     fn user_status(&self, p: &palette::Pal, id: &str) -> Option<rune::El> {
         let _paused = rune::tracked::Paused::new();
-        send_failed::footer(self, p, id)
+        send_failed::footer(self, p, id).or_else(|| {
+            queue::pending::actions(self, p, state::waiting_session(self)?, id)
+        })
     }
     fn user_status_version(&self, id: &str) -> u64 {
         state::user_status_version(self, id)

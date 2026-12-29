@@ -444,7 +444,7 @@ fn deliver(
 const HELD: i64 = 2;
 
 /// Keeps what the user wrote waiting once the work it followed was cut short: each message would
-/// otherwise leave and fail in turn. They go on, in their order, once the user sends another.
+/// otherwise leave and fail in turn. They go on, in their order, after the next one the user sends.
 fn hold(db: &Connection, sid: &str, at: i64) -> Result<Vec<(Recorded, Value)>> {
     // Subagents are written to by the conversation they work for, which decides what comes next.
     let steered = db
@@ -815,13 +815,11 @@ impl Store {
         }
         // Going on from there leaves what followed behind.
         let noted = revert::commit(&tx, sid)?;
-        // Those already waiting were written before: this one joins them and the oldest leaves first.
-        let released = resume
-            && {
-                let held = "UPDATE session_inbox SET wake_on_restart=1 WHERE session_id=? AND type='user' AND wake_on_restart=?";
-                tx.execute(held, params![sid, HELD])? > 0
-            };
-        let delivery = if released { "queue" } else { delivery };
+        // What waited since the work was cut short follows this one, which is what the user sent now.
+        if resume {
+            let held = "UPDATE session_inbox SET wake_on_restart=1 WHERE session_id=? AND type='user' AND wake_on_restart=?";
+            tx.execute(held, params![sid, HELD])?;
+        }
         let mut admission = enqueue(&tx, sid, mid, "user", &payload, delivery, resume)?;
         admission.noted = noted;
         if let Some(recorded) = &admission.enqueued {
