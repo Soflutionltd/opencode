@@ -25,6 +25,9 @@
 #   OPENCODE_RUNE_TARGET         (optional Cargo target triple, e.g. x86_64-apple-darwin)
 #   OPENCODE_RUNE_PROFILE        (default: "release"; e.g. "release-thin" for faster dev CI; a pull request
 #                                 from a branch with "thin-build" in its name builds release-thin)
+#   ARCCODE_BUILD_CACHE          (folder of its own that keeps the compiled service, command and components
+#                                 from one build to the next; its other contents are deleted. Without it
+#                                 they are compiled from nothing, as for a public release)
 #   OPENCODE_RUNE_SYMBOLS        (folder for opencode-desktop.dSYM.zip; default: $RUNNER_TEMP/macos, else OUT)
 #   OPENCODE_RUNE_KEEP_SYMBOLS   (1 ships the exe with its symbol names and writes no dSYM)
 #   OPENCODE_RUNE_LAYERS         (1 ships part of the app's code as a library in Contents/Frameworks beside a
@@ -710,8 +713,15 @@ if [ "$BUNDLE_ID" = com.soflution.opencode.live ]; then
   xcrun swiftc -O -warnings-as-errors -target "${expected_arch}-apple-macosx13.0" \
     "$ROOT/apps/desktop/scripts/arccode-embedding.swift" -o "$embedder"
   codesign --force --sign - "$embedder"
-  cli_dir=$(mktemp -d "$(cd "$OUT" && pwd)/arccode-cli.XXXXXXXX")
-  trap 'rm -rf "$cli_dir"' EXIT
+  if [ -n "${ARCCODE_BUILD_CACHE:-}" ]; then
+    # Only what cargo compiled stays: sources are taken again from their pins.
+    mkdir -p "$ARCCODE_BUILD_CACHE"
+    cli_dir=$(cd "$ARCCODE_BUILD_CACHE" && pwd)
+    find "$cli_dir" -mindepth 1 -maxdepth 1 ! -name target ! -name target-cli -exec rm -rf {} +
+  else
+    cli_dir=$(mktemp -d "$(cd "$OUT" && pwd)/arccode-cli.XXXXXXXX")
+    trap 'rm -rf "$cli_dir"' EXIT
+  fi
   arc="$ROOT/apps/desktop/scripts/arc"
   bash "$arc/components.sh" "$cli_dir" "$APP/Contents" "$target_triple" release
   cp -R "$arc/ui" "$APP/Contents/Resources/Arc"
