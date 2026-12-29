@@ -40,6 +40,7 @@ mod inputs;
 mod interactive;
 mod jobs;
 mod library;
+mod limits;
 mod live;
 mod loopback;
 mod mcp;
@@ -62,7 +63,6 @@ mod policies;
 mod previews;
 mod projects;
 mod question;
-mod quota;
 mod reach;
 mod read;
 mod recall;
@@ -74,6 +74,7 @@ mod service;
 mod shell;
 mod skills;
 mod snapshots;
+mod spent;
 mod statistics;
 mod studio;
 mod suggestion;
@@ -119,6 +120,7 @@ struct Host {
     auth: Arc<Auth>,
     phones: Arc<phones::Phones>,
     statistics: Arc<statistics::Statistics>,
+    limits: Arc<limits::Limits>,
     project: String,
     /// Where the folder is in its project, when any folder can be opened.
     checkout: Option<projects::Checkout>,
@@ -763,6 +765,8 @@ fn routes(host: &Shared) -> Router<Shared> {
                 post(aside::generate).layer(DefaultBodyLimit::max(attach::BODY)),
             )
             .route("/api/experimental/session/stats", get(aside::stats))
+            .route("/api/experimental/spent", get(spent::show))
+            .route("/api/experimental/limits", get(limits::show))
             .route(
                 "/api/experimental/session/import",
                 post(transcripts::import).layer(DefaultBodyLimit::max(transcripts::BODY)),
@@ -1190,6 +1194,7 @@ async fn run() -> Result<(), &'static str> {
         auth: Arc::new(auth),
         phones: Arc::new(phones::Phones::new(&start.data_dir)),
         statistics: Arc::new(statistics::Statistics::new(&start.data_dir)),
+        limits: Arc::new(limits::Limits::new(&start.data_dir)),
         accounts: Arc::new(connect::Accounts::new(chatgpt::Issuer(start.sign_in_port))),
         models: Arc::new(models),
         epoch: format!("{:032x}", u128::from_be_bytes(epoch)),

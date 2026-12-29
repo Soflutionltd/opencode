@@ -166,7 +166,7 @@ fn range(ends: &[i64], own: i64) -> usize {
 }
 
 /// The names the public catalog has for a model. Any other could be one the user gave.
-fn public(host: &Shared, provider: &str, model: &str) -> (String, String) {
+pub fn public(host: &Shared, provider: &str, model: &str) -> (String, String) {
     if nearby::named(provider).is_some() {
         return ("local".into(), OTHER.into());
     }

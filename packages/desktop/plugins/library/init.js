@@ -22,6 +22,7 @@ module.exports = plugin.defineWindow((ctx) => {
     const Workspace = ctx.GetService("Workspace");
     const drawn = ctx.CreateSignal();
     const changed = ctx.CreateSignal();
+    const fresh = ctx.CreateSignal();
     const search = ctx.CreateEditor("");
     const name = ctx.CreateEditor("");
     const address = ctx.CreateEditor("");
@@ -38,6 +39,15 @@ module.exports = plugin.defineWindow((ctx) => {
         project: false,
         allFigures: false,
         shownReasons: null,
+        // The page of the statistics.
+        stats: "limits",
+        spentDays: 30,
+        spentProject: null,
+        spentBy: "all",
+        spentAll: false,
+        // When the limits were last asked for, and whether that goes on.
+        renewed: 0,
+        reading: false,
         // The item whose page shows, over the list it was opened from.
         open: [],
         shown: PAGE,
@@ -75,6 +85,47 @@ module.exports = plugin.defineWindow((ctx) => {
 
     function draw() {
         drawn.Fire();
+    }
+
+    // The makers are asked for the limits: the page shows what is known meanwhile.
+    async function renew(age) {
+        if (state.reading) {
+            return;
+        }
+        state.reading = true;
+        state.renewed = Date.now();
+        draw();
+        try {
+            const res = await Server.RequestAsync("GET", `/api/experimental/limits?age=${age}`, null, { timeout: 45 });
+            if (res.ok) {
+                state.problems = Object.fromEntries(res.json.data.map((own) => [own.credentialID, own.problem]));
+            }
+        } finally {
+            state.reading = false;
+            fresh.Fire();
+            draw();
+        }
+    }
+
+    function limits() {
+        if (Date.now() - state.renewed > 60000) {
+            task.spawn(renew, 60);
+        }
+        const found = Server.Resource("/api/experimental/limits?projects=true", fresh.Version());
+        if (found.json == null || found.json.data == null) {
+            return found;
+        }
+        // Only a reading says what is wrong.
+        const problems = state.problems || {};
+        return { ...found, json: { data: found.json.data.map((own) => ({ ...own, problem: problems[own.credentialID] })) } };
+    }
+
+    const spent = () => Server.Resource(`/api/experimental/spent?days=${state.spentDays}${state.spentProject == null ? "" : `&project=${Server.EncodeUri(state.spentProject)}`}`, fresh.Version());
+
+    async function save(name, text) {
+        if (await Workspace.SaveFileAsAsync(name, text)) {
+            Toast.Success(I18n.T("spent.exported"), name);
+        }
     }
 
     function show(change) {
@@ -363,7 +414,9 @@ module.exports = plugin.defineWindow((ctx) => {
     }
 
     const model = {
-        make, rename, discard, move, repair,
+        make, rename, discard, move, repair, limits, spent, save,
+        renew: () => task.spawn(renew, 5),
+        visit: (sessionId) => Tabs.Open({ sessionId }),
         I18n, state, drawn, search, name, address, fields, System, read, show, folder, ask, confirm, remove, turn, own, pick,
         signIn: (live, title) => task.spawn(signIn, live, title),
         update: (item, scope) => add(item, scope, {}, false),
@@ -418,14 +471,18 @@ module.exports = plugin.defineWindow((ctx) => {
         renderActions: () => views().header(),
         render: (_view, props) => views().page(props.width || 1120),
     });
-    // The same figures as in the page above, in the menu of the settings.
+    // What is left of each plan, what was used, and how the extensions do.
     ctx.AddSettingsPage({
-        id: "figures",
+        id: "statistics",
         title: I18n.T("figures"),
-        description: I18n.T("figures.about"),
+        description: I18n.T("statistics.about"),
         icon: "status",
-        entries: [{ id: "figures", title: I18n.T("figures"), keywords: "statistics usage calls failures mcp skills" }],
-        render: () => views().figures(),
+        entries: [
+            { id: "limits", title: I18n.T("limits"), description: I18n.T("figures"), keywords: "quota limits plan subscription week reset usage" },
+            { id: "spent", title: I18n.T("spent"), description: I18n.T("figures"), keywords: "tokens usage consumption cost value models projects" },
+            { id: "calls", title: I18n.T("statistics.calls"), description: I18n.T("figures"), keywords: "statistics calls failures mcp skills" },
+        ],
+        render: (_view, props) => views().statistics(props.target),
     });
     ctx.AddDialog({ id: "add", title: I18n.T("add.title"), size: "normal", render: () => views().adding() });
     ctx.AddDialog({ id: "own", title: I18n.T("own.title"), size: "normal", render: () => views().owning() });
@@ -433,5 +490,14 @@ module.exports = plugin.defineWindow((ctx) => {
         id: "open",
         title: I18n.T("command"),
         run: () => Layout.OpenSettings("library"),
+    });
+    ctx.AddCommand({
+        id: "limits",
+        title: I18n.T("limits.command"),
+        keywords: "quota usage tokens statistics",
+        run: () => {
+            show({ stats: "limits" });
+            Layout.OpenSettings("statistics");
+        },
     });
 });

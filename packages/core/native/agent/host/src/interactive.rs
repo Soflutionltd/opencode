@@ -2044,6 +2044,7 @@ mod tests {
             statistics: Arc::new(crate::statistics::Statistics::new(std::path::Path::new(
                 "none",
             ))),
+            limits: Arc::new(crate::limits::Limits::new(std::path::Path::new("none"))),
             accounts: Default::default(),
             project: "global".into(),
             places: Default::default(),

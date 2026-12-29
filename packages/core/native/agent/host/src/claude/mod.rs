@@ -7,6 +7,7 @@ mod sessions;
 mod sync;
 
 pub use models::Launch;
+pub use process::find as program;
 pub use sessions::{connected, infer};
 
 use super::{Failure, Host, Shared, generate::Endpoint, unavailable};
@@ -73,7 +74,7 @@ impl Claude {
 
     fn executable(&self) -> Result<PathBuf, String> {
         let own = self.launch.executable.clone();
-        own.or_else(|| process::find(self.home.as_deref()))
+        own.or_else(|| process::find(self.home.as_deref(), "claude"))
             .ok_or_else(|| {
                 "Claude Code is not installed. Install it, then run `claude auth login`.".into()
             })

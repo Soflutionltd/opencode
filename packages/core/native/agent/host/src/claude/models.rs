@@ -308,17 +308,23 @@ impl Claude {
         }
     }
 
-    /// Who is signed in now, unless something else than that account is used.
-    pub async fn account(&self) -> Option<Value> {
+    /// What is left of the plan of the account, unless something else than that account is used.
+    /// The program asks Anthropic: nothing goes to a model.
+    pub async fn usage(&self) -> Option<Value> {
         if LOGINS.iter().any(|name| self.launch.set(name)) {
             return None;
         }
-        let asked = tokio::time::timeout(Duration::from_secs(10), async {
-            let (process, ready) = self.start().await?;
+        let asked = tokio::time::timeout(Duration::from_secs(20), async {
+            let (mut process, ready) = self.start().await?;
+            let told = process.control(json!({"subtype":"get_usage"})).await;
             process.stop().await;
-            Ok::<_, String>(ready.account)
+            told.map(|told| (ready.account, told))
         });
-        asked.await.ok()?.ok()
+        let (account, told) = asked.await.ok()?.ok()?;
+        let plan = account["apiProvider"] == "firstParty"
+            && account["apiKeySource"].as_str().is_none_or(str::is_empty)
+            && account["tokenSource"] != "none";
+        plan.then_some(told)
     }
 
     async fn start(&self) -> Result<(Process, Ready), String> {

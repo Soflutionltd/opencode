@@ -39,6 +39,7 @@ while IFS= read -r line; do
   ok() { say "{\"type\":\"control_response\",\"response\":{\"subtype\":\"success\",\"request_id\":\"$id\",\"response\":$1}}"; }
   case "$line" in
     *'"subtype":"initialize"'*) ok "{\"claude_code_version\":\"2.1.356\",\"account\":$(cat account),\"models\":[{\"value\":\"default\"},{\"value\":\"opus\",\"displayName\":\"Opus 5\",\"resolvedModel\":\"claude-opus-5\",\"supportedEffortLevels\":[\"low\",\"high\"]},{\"value\":\"haiku\",\"displayName\":\"Haiku\",\"resolvedModel\":\"claude-haiku-5\"}]}";;
+    *'"subtype":"get_usage"'*) ok "$(cat limits)";;
     *'"subtype":"get_context_usage"'*) ok '{"rawMaxTokens":500000}';;
     *'"subtype":"interrupt"'*) ok '{}'; [ -n "$slow" ] && { slow=; say '{"type":"result","subtype":"error_during_execution","is_error":true,"errors":["stopped"]}'; };;
     *'"type":"control_request"'*) ok '{}';;
@@ -284,28 +285,26 @@ async fn the_user_connects_the_account_of_the_program() {
     assert_eq!(models[0]["limit"]["context"], 432_000);
     assert_eq!(models[0]["family"], "claude-opus");
     assert_eq!(models[0]["variants"][1]["id"], "high");
-    // Whether an address is that of the account signed in now.
-    let own = server.get("integration/claude-agent").await["connections"][0]["id"].clone();
-    let matches = async |model: &str, email: &str| {
-        let body = json!({"input":{"credentialID":own,"modelID":model,"email":email}});
-        let path = "rpc/arccode.claude/matches";
-        let (status, body) = server.send("POST", path, body).await;
-        assert_eq!(status, StatusCode::OK, "{body}");
-        body["output"].as_bool().unwrap()
-    };
-    assert!(!matches("opus", "me@example.com").await);
-    let account = r#"{"tokenSource":"claude.ai","apiProvider":"firstParty","subscriptionType":"max","email":"Me@example.com"}"#;
-    fs::write(fixture.own().join("account"), account).unwrap();
-    // The sign-in is noted just after the models.
-    for _ in 0..500 {
-        if server.get("integration/claude-agent").await["connections"][0]["status"].is_null() {
-            break;
-        }
-        tokio::time::sleep(Duration::from_millis(10)).await;
-    }
-    assert!(matches("opus", "me@example.com").await);
-    assert!(!matches("opus", "you@example.com").await);
-    assert!(!matches("other", "me@example.com").await);
+    // How much is left is asked of the program, and kept until it is asked again.
+    let limits = r#"{"subscription_type":"max","rate_limits":{"limits":[{"group":"weekly","percent":40,"resets_at":"2126-01-01T00:00:00Z","scope":null}]}}"#;
+    fs::write(fixture.own().join("limits"), limits).unwrap();
+    let told = server.get("experimental/limits").await;
+    assert_eq!(told[0]["windows"], json!([]), "{told}");
+    let told = server.get("experimental/limits?age=60").await;
+    assert_eq!(
+        (&told[0]["maker"], &told[0]["plan"]),
+        (&json!("Anthropic"), &json!("max")),
+        "{told}"
+    );
+    assert_eq!(
+        (&told[0]["windows"][0]["id"], &told[0]["windows"][0]["used"]),
+        (&json!("week"), &json!(40.0))
+    );
+    fs::write(fixture.own().join("limits"), limits.replace("40", "50")).unwrap();
+    let again = server.get("experimental/limits?age=60&projects=true").await;
+    assert_eq!(again[0]["windows"][0]["used"], 40.0);
+    assert_eq!(again[0]["projects"], json!([]));
+    fixture.heard();
     let model = json!({"providerID":"claude-agent","id":"opus","variant":"huge"});
     let (status, _) = server
         .send("POST", "session", json!({"id":"ses_a","model":model}))

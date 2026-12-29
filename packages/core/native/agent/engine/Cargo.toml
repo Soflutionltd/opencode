@@ -1,6 +1,6 @@
 [package]
 name = "arccode-agent-engine"
-version = "0.0.181"
+version = "0.0.182"
 edition = "2024"
 publish = false
 license = "MIT"

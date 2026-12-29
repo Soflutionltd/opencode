@@ -48,6 +48,7 @@ use types::{PLATFORM_FONT_FAMILY, sanitize_font_name};
 pub const OVERLAY_ID: &str = "dialog.settings";
 /// The page of skills and MCP servers, which a plugin draws.
 pub const LIBRARY: &str = "library.library";
+pub const STATISTICS: &str = "library.statistics";
 pub const PROVIDER_REMOVAL_OVERLAY_ID: &str = "dialog.settings.provider_removal";
 pub const WORKTREE_DELETE_OVERLAY_ID: &str = "dialog.settings.worktree_delete";
 pub const ABOUT_NOTICES_OVERLAY_ID: &str = "dialog.settings.about_notices";

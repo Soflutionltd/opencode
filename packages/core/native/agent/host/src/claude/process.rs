@@ -559,8 +559,8 @@ impl Process {
     }
 }
 
-/// The program the user installed: the one of the terminal, else where its installers put it.
-pub fn find(home: Option<&Path>) -> Option<PathBuf> {
+/// A program the user installed: the one of the terminal, else where its installers put it.
+pub fn find(home: Option<&Path>, name: &str) -> Option<PathBuf> {
     let places = std::env::var_os("PATH").unwrap_or_default();
     let mut places = std::env::split_paths(&places).collect::<Vec<_>>();
     if let Some(home) = home {
@@ -583,7 +583,7 @@ pub fn find(home: Option<&Path>) -> Option<PathBuf> {
     }
     let files = places.into_iter().filter(|place| place.is_absolute());
     files
-        .map(|place| place.join("claude"))
+        .map(|place| place.join(name))
         .find(|file| rustix::fs::access(file, rustix::fs::Access::EXEC_OK).is_ok())
 }
 

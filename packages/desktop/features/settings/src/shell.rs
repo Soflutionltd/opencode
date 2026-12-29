@@ -79,7 +79,9 @@ pub(crate) fn groups_with(s: &dyn SettingsHost, plugin_pages: &[PluginPageMeta])
     let mut plugins = Vec::new();
     let mut last = Vec::new();
     for p in plugin_pages.iter().filter(|p| !p.wide) {
-        if p.in_about_group {
+        if p.id == crate::STATISTICS {
+            client.insert(1, Page::Plugin(p.id.clone()));
+        } else if p.in_about_group {
             last.push(Page::Plugin(p.id.clone()));
         } else if p.in_server_group {
             server.push(Page::Plugin(p.id.clone()));

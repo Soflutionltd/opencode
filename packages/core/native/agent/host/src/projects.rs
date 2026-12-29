@@ -267,6 +267,7 @@ impl Host {
             auth: self.auth.clone(),
             phones: self.phones.clone(),
             statistics: self.statistics.clone(),
+            limits: self.limits.clone(),
             accounts: self.accounts.clone(),
             feed,
             forms,

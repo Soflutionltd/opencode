@@ -255,9 +255,6 @@ pub async fn call(
     match rpc.as_str() {
         super::goals::RPC => super::goals::call(&host, &method, &asked.input).await,
         super::browser::RPC => super::browser::call(&host, &method, &asked.input).await,
-        super::quota::CHATGPT | super::quota::CLAUDE => {
-            super::quota::call(&host, &rpc, &method, asked.input).await
-        }
         _ => {
             let text = format!("RPC is unavailable: {rpc}");
             Err(refused("rpc.unavailable", &text))

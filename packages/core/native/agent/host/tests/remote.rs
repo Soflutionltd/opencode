@@ -5861,6 +5861,35 @@ async fn clients_can_look_beside_a_conversation_without_writing_in_it() {
         steps >= 3 && stats["models"][0]["steps"] == steps,
         "{stats}"
     );
+    let spent = server.get("experimental/spent?days=1").await;
+    assert_eq!(
+        (&spent["hours"], &spent["total"]["conversations"]),
+        (&json!(true), &json!(1)),
+        "{spent}"
+    );
+    assert_eq!(spent["total"]["tokens"], stats["tokens"]);
+    assert_eq!(spent["conversations"][0]["id"], "ses_beside");
+    let hours = spent["buckets"].as_array().unwrap();
+    assert_eq!(hours.len(), 24);
+    let now = hours[22..]
+        .iter()
+        .filter_map(|own| own["makers"].as_object()?.values().next());
+    let now = now.filter_map(|own| own["all"].as_u64()).sum::<u64>();
+    assert_eq!(spent["total"]["all"], now);
+    let own = &spent["projects"][0];
+    assert_eq!(
+        (&own["conversations"], &own["all"]),
+        (&json!(1), &json!(now))
+    );
+    let week = server.get("experimental/spent?days=7&project=other").await;
+    assert_eq!(
+        (
+            week["buckets"].as_array().unwrap().len(),
+            &week["total"]["all"]
+        ),
+        (7, &json!(0))
+    );
+    assert_eq!(week["projects"][0]["id"], own["id"]);
     for wrong in ["timezone=Nowhere", "from=5&to=5", "tools=all"] {
         let path = format!("experimental/session/stats?{wrong}");
         let (status, _) = server.send("GET", &path, Value::Null).await;

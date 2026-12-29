@@ -2,6 +2,10 @@
 
 Release notes for OpenCode V2, newest first.
 
+## Soflution Desktop 0.0.182 (2026-12-29)
+
+- The settings have a Statistics page: what is left of each plan and whether it lasts, the tokens used per day, model, project and conversation, and how the MCP servers do. The quota ring opens it instead of the site of the provider, and no longer needs CodexBar.
+
 ## Soflution Desktop 0.0.181 (2026-12-29)
 
 - On the iPhone, a project shows its files and instructions, and a new task can work in a copy or ask before every action. The files an agent changed are under its reply: read them, comment a line, undo them or save them on GitHub. A conversation can move to a project.

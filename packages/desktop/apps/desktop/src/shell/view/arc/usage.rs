@@ -81,7 +81,7 @@ fn target(s: &App) -> Option<Target> {
     let integrations = s
         .integrations(Some(&directory))
         .or_else(|| s.integrations(None))?;
-    let account = s.with_selection(|_, provider, model, _| {
+    let account = s.with_selection(|_, provider, _, _| {
         let integration = s
             .composer_ext
             .pickers
@@ -101,10 +101,7 @@ fn target(s: &App) -> Option<Target> {
             ("openai" | "openai-plan" | "chatgpt", "openai", "oauth") => {
                 Some(Account::ChatGpt(conn.id.clone()))
             }
-            ("claude-agent", "claude-agent", "external") => Some(Account::Claude {
-                id: conn.id.clone(),
-                model: model.to_owned(),
-            }),
+            ("claude-agent", "claude-agent", "external") => Some(Account::Claude(conn.id.clone())),
             _ => None,
         }
     })?;
@@ -239,7 +236,7 @@ pub(in crate::shell::view) fn stamp(s: &App) -> u64 {
 struct Quota {
     provider: &'static str,
     maker: &'static str,
-    /// The provider's own page: every limit, its offers and its resets.
+    /// Where the provider lets a reset be used.
     page: &'static str,
     usage: Usage,
     /// The window that stops the selected model first.
@@ -429,20 +426,23 @@ fn details(s: &App, p: &Pal, quota: Result<Quota, &'static str>) -> El {
         Ok(info) => format!("{} · {}", t!("rune.arc.limits"), info.usage.plan.as_deref().unwrap_or(info.provider)),
         Err(_) => t!("rune.arc.limits").to_owned(),
     };
-    let page = quota.as_ref().ok().map(|info| info.page);
     let heading = row()
         .w_full()
         .gap(8.0)
         .center_y()
         .child(text(title.clone()).font(UI_SMALL).color(p.muted).shrink().min_w(0.0).truncate_fade())
         .child(spacer())
-        .children(page.map(|url| {
+        .child(
             button(p, "arc-usage-page", t!("rune.arc.viewAll"))
                 .h(24.0)
                 .px(6.0)
                 .child(text(format!("{} →", t!("rune.arc.viewAll"))).font(UI_SMALL).color(p.text))
-                .on_press(open_page(url))
-        }));
+                .on_press(|s: &mut App, tx: &mut Tx| {
+                    close(s, tx);
+                    // The page of the statistics, on the limits.
+                    s.run_command("library.limits", tx);
+                }),
+        );
     let mut panel = popover::surface::<App>(p, popover::MENU, "arc-details", title)
         .w(340.0)
         .padding(14.0)

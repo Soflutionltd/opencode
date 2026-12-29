@@ -111,13 +111,13 @@ exports.create = (model) => {
     // What stands in for an answer that is not there.
     function waiting(found, retry) {
         if (found.error != null || found.status === "error") {
-            return ui.col({ w: "full", py: 80, gap: 10, align: "center" }, [
+            return ui.col({ key: "offline", w: "full", py: 80, gap: 10, align: "center" }, [
                 words(t("offline"), 15, { weight: "semibold" }),
                 quiet(t("offline.about")),
                 ui.button({ text: t("retry"), variant: "outline", onPress: retry }),
             ]);
         }
-        return ui.row({ w: "full", py: 100, center: true }, [ui.loader({ label: t("loading") })]);
+        return ui.row({ key: "waiting", w: "full", py: 100, center: true }, [ui.loader({ label: t("loading") })]);
     }
 
     const three = (width) => (width >= 900 ? 3 : width >= 600 ? 2 : 1);
@@ -331,7 +331,15 @@ exports.create = (model) => {
 
     const base = { t, words, quiet, line, picture, heading, waiting, themes: THEMES };
     const own = require("./mine.js").create(model, base);
-    const figures = require("./figures.js").create(model, base);
+    const look = require("./look.js").create(model, base);
+    const figures = require("./figures.js").create(model, base, look);
+    const pages = {
+        limits: require("./limits.js").create(model, base, look).page,
+        spent: require("./spent.js").create(model, base, look).page,
+        calls: () => figures.page(700),
+    };
+    // What a search of the settings last opened.
+    let seen = null;
 
     function scopes() {
         const place = model.folder();
@@ -375,21 +383,32 @@ exports.create = (model) => {
         page(width) {
             drawn.Version();
             const open = state.open[state.open.length - 1];
-            if (open != null) {
-                return detail(open, width);
-            }
-            if (state.tab === "figures") {
-                return figures.page(width);
-            }
-            if (state.tab === "home") {
-                return state.text === "" ? home(width) : list(null, width);
-            }
-            return shop(state.tab, width);
+            const shown = () => {
+                if (open != null) {
+                    return detail(open, width);
+                }
+                if (state.tab === "figures") {
+                    return figures.page(width);
+                }
+                if (state.tab === "home") {
+                    return state.text === "" ? home(width) : list(null, width);
+                }
+                return shop(state.tab, width);
+            };
+            // Each page has its own rows: none takes the place of a row of another one.
+            return ui.col({ w: "full" }, [ui.col({ key: `page-${open == null ? state.tab : "one"}`, w: "full" }, [shown()])]);
         },
         // Beside the menu of the settings: narrower than the page of the extensions.
-        figures() {
+        statistics(target) {
             drawn.Version();
-            return figures.page(700);
+            if (target != null && target !== seen && pages[target] != null) {
+                state.stats = target;
+            }
+            seen = target;
+            return ui.col({ w: "full", gap: 18 }, [
+                ui.row({ w: "full" }, [look.choice("stats", t("figures"), [["limits", t("limits")], ["spent", t("spent")], ["calls", t("statistics.calls")]], state.stats, (id) => show({ stats: id }))]),
+                ui.col({ key: `stats-${state.stats}`, w: "full" }, [pages[state.stats]()]),
+            ]);
         },
         adding() {
             drawn.Version();

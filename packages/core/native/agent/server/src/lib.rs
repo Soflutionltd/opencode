@@ -33,6 +33,7 @@ pub mod resume;
 pub mod revert;
 pub mod schedule;
 mod spaces;
+pub mod spent;
 pub mod stats;
 pub mod subagents;
 /// What reading or writing the database gives.

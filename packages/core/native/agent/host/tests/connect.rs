@@ -12,7 +12,9 @@ use ring::signature::RsaKeyPair;
 use serde_json::{Value, json};
 use std::{
     collections::HashMap,
+    fs::Permissions,
     io::{BufRead, BufReader, Write},
+    os::unix::fs::PermissionsExt,
     path::Path,
     process::{Child, Command, Stdio},
     sync::{Arc, Mutex},
@@ -22,6 +24,15 @@ use std::{
 const PASSWORD: &str = "fixture-launch-password-0123456789abcdef";
 
 const SHARING: &str = "chatgpt-token-sharing";
+
+/// Stands in for Codex, which is asked for limits.
+const CODEX: &str = r##"#!/bin/sh
+while IFS= read -r line; do case "$line" in
+  *'"id":1'*) echo '{"id":1,"result":{}}';;
+  *account/read*) echo '{"id":2,"result":{"account":{"type":"chatgpt","email":"EMAIL"}}}';;
+  *rateLimits*) echo '{"id":3,"result":{"rateLimits":{"limitId":"codex","planType":"pro","primary":{"usedPercent":12,"windowDurationMins":10080,"resetsAt":4102444800}}}}';;
+esac; done
+"##;
 
 struct Openai {
     signer: RsaKeyPair,
@@ -452,20 +463,31 @@ async fn accounts_connect_renew_expire_and_leave() {
     // Switching and leaving.
     let [oauth, key] = [0, 1].map(|n| connections[n]["id"].as_str().unwrap().to_owned());
     let path = format!("credential/{key}/activate");
-    // Whether an address is that of the account in use.
-    let matches = async |credential: &str, email: &str| {
-        let body = json!({"input":{"credentialID":credential,"email":email}});
-        let path = "rpc/arccode.chatgpt/matches";
-        let (status, body) = server.send("POST", path, body).await;
-        assert_eq!(status, StatusCode::OK, "{body}");
-        body["output"].as_bool().unwrap()
+    // Codex says how much is left, when it is signed in to the same account.
+    let bin = home.join(".local/bin");
+    std::fs::create_dir_all(&bin).unwrap();
+    let codex = |email: &str| {
+        let program = CODEX.replace("EMAIL", email);
+        std::fs::write(bin.join("codex"), program).unwrap();
+        std::fs::set_permissions(bin.join("codex"), Permissions::from_mode(0o700)).unwrap();
     };
-    assert!(matches(&oauth, " User@example.com").await);
-    assert!(!matches(&oauth, "other@example.com").await);
-    assert!(!matches(&oauth, "user").await);
-    assert!(!matches(&key, "user@example.com").await);
+    codex("other@example.com");
+    let told = server.get("experimental/limits?age=5").await;
+    assert_eq!(
+        (&told[0]["problem"], &told[0]["windows"]),
+        (&json!("account"), &json!([])),
+        "{told}"
+    );
+    codex("User@example.com");
+    let told = server.get("experimental/limits?age=5").await;
+    assert_eq!(
+        (&told[0]["credentialID"], &told[0]["plan"]),
+        (&json!(oauth), &json!("pro")),
+        "{told}"
+    );
+    assert_eq!(told[0]["windows"][0]["used"], 12.0);
     server.send("POST", &path, Value::Null).await;
-    assert!(!matches(&oauth, "user@example.com").await);
+    assert_eq!(server.get("experimental/limits?age=5").await, json!([]));
     server.ask("ses_key", "hi").await;
     assert_eq!(asked().0, "Bearer sk-one");
     let path = format!("credential/{oauth}");
