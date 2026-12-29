@@ -38,6 +38,7 @@ fn view(s: &App, p: &Pal) -> El {
     } else {
         Ok(Quota {
             provider: "Claude",
+            maker: "Anthropic",
             page: "https://example.com",
             limit: usage.windows[0].clone(),
             usage: usage.clone(),

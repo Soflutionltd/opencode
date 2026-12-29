@@ -5,6 +5,7 @@ use opencode_ui::{popover, widgets};
 use rune_kit::ButtonVariant;
 use std::sync::mpsc::{self, Receiver, TryRecvError};
 use std::time::{Duration, Instant};
+mod profile;
 mod reader;
 #[cfg(feature = "stories")]
 mod stories;
@@ -237,6 +238,7 @@ pub(in crate::shell::view) fn stamp(s: &App) -> u64 {
 
 struct Quota {
     provider: &'static str,
+    maker: &'static str,
     /// The provider's own page: every limit, its offers and its resets.
     page: &'static str,
     usage: Usage,
@@ -248,11 +250,11 @@ struct Quota {
 
 /// The account's last reading, whatever the next one is doing.
 fn matched(s: &App, provider: &str, id: &str) -> Result<Quota, &'static str> {
-    let (family, name, page) = match provider {
+    let (family, name, maker, page) = match provider {
         "openai" | "openai-plan" | "chatgpt" => {
-            ("chatgpt", "ChatGPT", "https://chatgpt.com/codex/settings/usage")
+            ("chatgpt", "ChatGPT", "OpenAI", "https://chatgpt.com/codex/settings/usage")
         }
-        "claude-agent" => ("claude", "Claude", "https://claude.ai/settings/usage"),
+        "claude-agent" => ("claude", "Claude", "Anthropic", "https://claude.ai/settings/usage"),
         _ => return Err(t!("rune.arc.missing")),
     };
     let selected = target(s);
@@ -287,6 +289,7 @@ fn matched(s: &App, provider: &str, id: &str) -> Result<Quota, &'static str> {
         .ok_or(t!("rune.arc.unknown"))?;
     Ok(Quota {
         provider: name,
+        maker,
         page,
         usage,
         limit,
@@ -496,6 +499,11 @@ pub(in crate::shell::view) fn footer(s: &App, p: &Pal) -> El {
         .filter_map(|part| part.chars().next())
         .take(2)
         .collect();
+    let full = if profile.is_empty() { profile_label } else { profile }.to_owned();
+    let plan = quota.as_ref().ok().map(|info| match info.usage.plan.as_deref() {
+        Some(plan) => format!("{} · {plan}", info.maker),
+        None => info.maker.to_owned(),
+    });
     let open = matches!(s.kernel.slots.get(&DETAILS), Details::Open);
     let title = t!("rune.arc.quota");
     let summary = match &quota {
@@ -554,16 +562,7 @@ pub(in crate::shell::view) fn footer(s: &App, p: &Pal) -> El {
         .child(icon(&ic::CHEVRON_DOWN, 11.0).color(p.icon_muted))
         .menu_button("arc-profile", move |s: &mut App, tx: &mut Tx| {
             close(s, tx);
-            let menu = Menu::new(profile_label)
-                .item(Item::new("settings", t!("sidebar.settings")).icon(&ic::SETTINGS_GEAR))
-                .item(Item::new("connect", t!("session.freeLimit.connect")).icon(&ic::PLUS));
-            popup::open_drawn(s, menu, "arc-profile".to_owned(), tx, |s, choice, tx| {
-                match choice {
-                    Some("settings") => s.toggle_settings(tx),
-                    Some("connect") => s.open_connect(None, false, tx),
-                    _ => {}
-                }
-            });
+            profile::open(s, &full, plan.clone(), tx);
         });
     if open {
         trigger = overlay(s, trigger, details(s, p, quota));

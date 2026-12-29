@@ -2,6 +2,10 @@
 
 Release notes for OpenCode V2, newest first.
 
+## Soflution Desktop 0.0.177 (2026-12-29)
+
+- The menu under your name opens the settings used most (appearance, models, notifications, shortcuts, permissions, iPhone, memory, rules) and help, and shows the plan of the account in use. A connected Anthropic account no longer also appears among the providers to connect.
+
 ## Soflution Desktop 0.0.176 (2026-12-29)
 
 - The To do page sorts everything by importance without hiding anything: agents held back, failures and your decisions first, then what waits for something else (a usage limit, a command, checks or a review on GitHub), then all the rest. A new setting, off by default, archives a chat you have read once the pull requests it opened are merged. A reply refused by the provider before its first word now says why, in plain words, and goes on by itself once a usage limit resets. Long pages scroll again: To do, conversations beside, comparisons, the guide and several lists.
