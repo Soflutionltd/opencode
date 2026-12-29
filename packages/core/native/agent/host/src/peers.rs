@@ -1,5 +1,7 @@
 //! `tools.opencode`: what an agent does with the conversations and projects around its own, and the
-//! models it can name. A conversation only reaches those of its folder. Behaves as the plugins
+//! models it can name. A conversation reaches those of its folder, and any other one when the user asks
+//! for it: that message waits its turn there, once, and works with the rights of that conversation.
+//! Otherwise behaves as the plugins
 //! `cross-session`, `project-message`, `session-interrupt` and `opencode` of `packages/core/src/tool`
 //! do in ArcCode.
 use super::{
@@ -13,7 +15,11 @@ use super::{
     interactive::{self, Call, skipped},
     studio, unavailable,
 };
-use arccode_server::{Store, conversation::id, peers::INBOX};
+use arccode_server::{
+    Store,
+    conversation::id,
+    peers::{INBOX, Progress},
+};
 use axum::http::StatusCode;
 use serde::{Deserialize, de::DeserializeOwned};
 use serde_json::{Value, json};
@@ -30,6 +36,9 @@ pub const ACTION: &str = "project_message";
 pub const MESSAGE: &str = "opencode_project_message";
 /// How many conversations at work are listed.
 const TEAM: usize = 20;
+/// How many conversations a search lists.
+const FOUND: usize = 20;
+const RESTRICTED: &str = "A conversation with restricted permissions can't contact other projects.";
 const OUTSIDE: &str = "Choose another active session in this project folder.";
 pub const ABOUT: &str = "Tools for managing OpenCode itself, such as working with sessions, searching the available models, and reading MCP resources.";
 
@@ -57,7 +66,10 @@ fn all() -> Vec<Tool> {
         &["messageID", "status", "delivered"],
         json!({"messageID":{"type":"string","pattern":"^msg_"},
             "status":{"type":"string","enum":["queued","delivered","unconfirmed"]},
-            "delivered":{"type":"boolean"}}),
+            "delivered":{"type":"boolean"},
+            "progress":{"type":"string","enum":["queued","working","finished"]},
+            "outcome":{"type":"string","description":"How the work ended, once finished."},
+            "duplicate":{"type":"boolean","description":"It was sent before for the same request, so nothing was sent again."}}),
     );
     let number = || json!({"type":"number"});
     let cost = shape(
@@ -86,7 +98,7 @@ fn all() -> Vec<Tool> {
         },
         Tool {
             path: "project.message",
-            about: "Send a message to the agent of another project of the user. Use only when the user asks to contact, ask or inform another project. The user approves the first message to each project. It arrives in that project's Messages conversation, and any answer comes back to this conversation later: don't wait or poll. Never include secrets.",
+            about: "Send a message to the agent of another project of the user. Use only when the user asks to contact, ask or inform another project. The user approves the first message to each project. It arrives in that project's Messages conversation, if it has one: to reach another conversation, use opencode.session.find and opencode.session.prompt. Any answer comes back to this conversation later: don't wait or poll. Never include secrets.",
             input: shape(
                 &["project", "text"],
                 json!({"project":told("Project name or directory, from opencode.project.list."),
@@ -99,7 +111,7 @@ fn all() -> Vec<Tool> {
         },
         Tool {
             path: "project.reply",
-            about: "Answer the latest message received from another project, once. Only works in a project's Messages conversation. Never include secrets.",
+            about: "Answer the latest message received from another project, once. Use it to report the result of a task or message that came from another project. Never include secrets.",
             input: shape(&["text"], json!({"text":text()})),
             output: shape(&["sent"], json!({"sent":{"type":"boolean"}})),
         },
@@ -120,6 +132,21 @@ fn all() -> Vec<Tool> {
             ),
         },
         Tool {
+            path: "session.find",
+            about: "Find existing conversations by title, in every project of the user, to send one a task with opencode.session.prompt. Use only when the user asks to contact another conversation. If several match, ask the user which one.",
+            input: shape(
+                &["query"],
+                json!({"query":full("Part of the title."),"project":told("Only this project: its name or directory.")}),
+            ),
+            output: shape(
+                &["sessions"],
+                json!({"sessions":list(shape(
+                    &["sessionID","title","project","directory","busy"],
+                    json!({"sessionID":sid(),"title":text(),"project":text(),"directory":text(),
+                        "busy":flag("Whether it is at work: a message would wait.")})))}),
+            ),
+        },
+        Tool {
             path: "session.interrupt",
             about: "Interrupt a session, and stop its background commands and subagents too.",
             input: shape(
@@ -130,7 +157,7 @@ fn all() -> Vec<Tool> {
         },
         Tool {
             path: "session.prompt",
-            about: "Send a user-requested instruction to another independent session, immediately or queued. Use only when the user asks for cross-session communication or it is necessary within an explicitly requested cross-session workflow.",
+            about: "Send a user-requested instruction to another independent session, immediately or queued. Use only when the user asks for cross-session communication or it is necessary within an explicitly requested cross-session workflow. In another project, only the user's own request allows it and the user approves the first message to each project: the task starts at once if the conversation is free, otherwise it waits without interrupting. Its result comes back to this conversation later: don't wait, poll or send it again. Never include secrets.",
             input: shape(
                 &["sessionID", "text"],
                 json!({"sessionID":sid(),"text":filled(),
@@ -140,7 +167,7 @@ fn all() -> Vec<Tool> {
         },
         Tool {
             path: "session.receipt",
-            about: "Check a previously sent message by ID without resending. Delivered means present in the recipient transcript, not read. Missing or cancelled messages are unconfirmed.",
+            about: "Check a previously sent message by ID without resending. Delivered means present in the recipient transcript, not read. Missing or cancelled messages are unconfirmed. `progress` tells how far the work it asked for is.",
             input: shape(
                 &["messageID"],
                 json!({"messageID":{"type":"string","pattern":"^msg_"}}),
@@ -350,8 +377,12 @@ pub async fn nested(host: &Shared, sid: &str, mid: &str, call: &Call) -> Result<
             interrupt(host, sid, call).await,
             format!("Unable to interrupt session {}", field("sessionID")),
         ),
+        "session_find" => (
+            find(host, sid, call).await,
+            "Unable to search sessions".into(),
+        ),
         "session_prompt" => (
-            prompt(host, sid, call).await,
+            prompt(host, sid, mid, call).await,
             format!("Unable to prompt session {}", field("sessionID")),
         ),
         "session_receipt" => (
@@ -414,10 +445,7 @@ async fn others(host: &Shared, from: &Caller) -> Result<(String, Vec<Known>), Fa
             from.row["directory"].as_str().unwrap_or_default(),
         )),
     };
-    all.retain(|own| {
-        let open = main.places.open.is_some() || main.opened(Some(&own.directory)).is_some();
-        open && own.directory.is_dir()
-    });
+    all.retain(|own| reachable(&main, &own.directory));
     Ok((name, all))
 }
 
@@ -468,6 +496,32 @@ struct Letter {
     text: String,
 }
 
+/// A message name that is always the same for the same words.
+fn lasting(text: &str) -> String {
+    let digest = Sha256::digest(text);
+    let digest = digest.iter().map(|byte| format!("{byte:02x}"));
+    format!("msg_{}", &digest.collect::<String>()[..26])
+}
+
+fn restricted(from: &Caller) -> bool {
+    let rules = from.row["permission"].as_array();
+    rules.is_some_and(|rules| !rules.is_empty())
+}
+
+/// The message of the user this conversation works on. What another agent wrote is not one, so no
+/// message can set off a chain between projects.
+async fn request(host: &Shared, from: &Caller) -> Result<String, Halt> {
+    if restricted(from) {
+        return refused(RESTRICTED);
+    }
+    let root = from.root().to_owned();
+    let asked = host.persist(move |db| db.asked(&root).map_err(|_| unavailable()));
+    match asked.await? {
+        Some((message, true)) => Ok(message),
+        _ => refused("Only the user can have this conversation reach another project."),
+    }
+}
+
 async fn message(host: &Shared, sid: &str, mid: &str, call: &Call) -> Result<Value, Halt> {
     let Letter { project, text } = read(call)?;
     let from = sender(host, sid).await?;
@@ -477,9 +531,8 @@ async fn message(host: &Shared, sid: &str, mid: &str, call: &Call) -> Result<Val
             "This conversation only answers other projects. Use opencode.project.reply.",
         );
     }
-    let rules = from.row["permission"].as_array();
-    if rules.is_some_and(|rules| !rules.is_empty()) {
-        return refused("A conversation with restricted permissions can't contact other projects.");
+    if restricted(&from) {
+        return refused(RESTRICTED);
     }
     let (name, mut all) = others(host, &from).await?;
     if all.iter().any(|own| own.directory == Path::new(&project)) {
@@ -513,17 +566,12 @@ async fn message(host: &Shared, sid: &str, mid: &str, call: &Call) -> Result<Val
     approve(host, sid, mid, call, &wanted).await?;
     let key = target.id.clone();
     let inbox = host.persist(move |db| db.project_inbox(&key).map_err(|_| unavailable()));
-    let inbox = match inbox.await? {
-        Some(inbox) => inbox,
-        None => {
-            let there = main(host).await?.at(Some(&target.directory)).await?;
-            let agent = there.setup.agents.usual().ok_or_else(unavailable)?;
-            let about = json!({"metadata":{INBOX:true},"agent":agent.id});
-            let model = row(host, from.root()).await?["model"].take();
-            let inbox = fresh("ses")?;
-            interactive::open(&there, inbox.clone(), "Messages".into(), model, about).await?;
-            inbox
-        }
+    // Only the user makes conversations in another project.
+    let Some(inbox) = inbox.await? else {
+        return refused(format!(
+            "{} has no Messages conversation, and none is created. Ask the user which conversation of that project to use, then opencode.session.find and opencode.session.prompt.",
+            target.name
+        ));
     };
     // The user must not mistake this for a message of their own.
     let text = format!("[{name}] {text}");
@@ -537,19 +585,13 @@ async fn reply(host: &Shared, sid: &str, call: &Call) -> Result<Value, Halt> {
     let Letter { text, .. } = read(call)?;
     let from = sender(host, sid).await?;
     let root = from.root().to_owned();
-    let marked = row(host, &root).await?["metadata"][INBOX] == true;
     let owner = root.clone();
-    let received = host.persist(move |db| {
-        let found = marked.then(|| db.project_request(&owner));
-        found.transpose().map_err(|_| unavailable())
-    });
-    let Some((received, target)) = received.await?.flatten() else {
+    let received = host.persist(move |db| db.project_request(&owner).map_err(|_| unavailable()));
+    let Some((received, target)) = received.await? else {
         return refused("There is no message from another project to answer here.");
     };
     // One name per received message, so it can only ever be answered once.
-    let digest = Sha256::digest(format!("project-reply:{received}"));
-    let digest = digest.iter().map(|byte| format!("{byte:02x}"));
-    let mid = format!("msg_{}", &digest.collect::<String>()[..26]);
+    let mid = lasting(&format!("project-reply:{received}"));
     let (there, own) = (target.clone(), mid.clone());
     let answered =
         host.persist(move |db| db.holds_message(&there, &own).map_err(|_| unavailable()));
@@ -582,7 +624,126 @@ async fn receipt(host: &Shared, sid: &str, mid: String) -> Result<Value, Failure
     let found = host.persist(move |db| db.receipt(&owner, &own).map_err(|_| unavailable()));
     let status = found.await?.map(|own| own.status);
     let status = status.as_deref().unwrap_or("unconfirmed");
-    Ok(json!({"messageID":mid,"status":status,"delivered":status == "delivered"}))
+    let mut told = json!({"messageID":mid,"status":status,"delivered":status == "delivered"});
+    let owner = sid.to_owned();
+    let progress = host.persist(move |db| db.progress(&owner, &mid).map_err(|_| unavailable()));
+    // The one above only knows those of the folder.
+    let Some(progress) = progress.await? else {
+        return Ok(told);
+    };
+    let waits = matches!(progress, Progress::Queued);
+    told["status"] = if waits { "queued" } else { "delivered" }.into();
+    told["delivered"] = (!waits).into();
+    told["progress"] = match progress {
+        Progress::Queued => "queued",
+        Progress::Working => "working",
+        Progress::Finished(outcome) => {
+            told["outcome"] = outcome.into();
+            "finished"
+        }
+    }
+    .into();
+    Ok(told)
+}
+
+#[derive(Deserialize)]
+struct Lookup {
+    query: String,
+    project: Option<String>,
+}
+
+async fn find(host: &Shared, sid: &str, call: &Call) -> Result<Value, Halt> {
+    let Lookup { query, project } = read(call)?;
+    let from = sender(host, sid).await?;
+    request(host, &from).await?;
+    let own = from.root().to_owned();
+    let found = host.persist(move |db| {
+        let projects = db.projects(false).map_err(|_| unavailable())?;
+        let found = db.titled(query.trim(), usize::MAX);
+        Ok::<_, Failure>((projects, found.map_err(|_| unavailable())?))
+    });
+    let (projects, found) = found.await?;
+    let names = projects.iter().filter_map(known);
+    let names = names
+        .map(|own| (own.id, own.name))
+        .collect::<HashMap<_, _>>();
+    let main = main(host).await?;
+    let wanted = project.map(|own| own.trim().to_lowercase());
+    let named = found.into_iter().filter_map(|mut row| {
+        let folder = PathBuf::from(row["directory"].as_str()?);
+        let name = names.get(row["project"].as_str()?).cloned();
+        let name = name.unwrap_or_else(|| label(&folder));
+        let fits = wanted.as_ref().is_none_or(|own| {
+            *own == name.to_lowercase() || files::clean(Path::new(own)) == lowered(&folder)
+        });
+        row["project"] = name.into();
+        (fits && row["sessionID"] != *own && reachable(&main, &folder)).then_some(row)
+    });
+    Ok(json!({"sessions":named.take(FOUND).collect::<Vec<_>>()}))
+}
+
+fn lowered(folder: &Path) -> PathBuf {
+    folder.to_string_lossy().to_lowercase().into()
+}
+
+/// Whether this service works in a folder.
+fn reachable(main: &Shared, folder: &Path) -> bool {
+    let open = main.places.open.is_some() || main.opened(Some(folder)).is_some();
+    open && folder.is_dir()
+}
+
+/// Hands a task of the user to a conversation of another project.
+async fn hand(
+    host: &Shared,
+    (sid, mid): (&str, &str),
+    call: &Call,
+    target: &Value,
+    text: &str,
+) -> Result<Value, Halt> {
+    let from = sender(host, sid).await?;
+    let asked = request(host, &from).await?;
+    let folder = PathBuf::from(target["directory"].as_str().unwrap_or_default());
+    let there = target["id"].as_str().unwrap_or_default().to_owned();
+    if there == from.root() || from.ancestors.contains(&there) || there == sid {
+        return refused("This is the conversation the user is already in.");
+    }
+    if !target["parent_id"].is_null() {
+        return refused("This is a subagent. Write to the conversation it works for.");
+    }
+    if !target["time_archived"].is_null() {
+        return refused(
+            "This conversation is archived. Ask the user to restore it or choose another.",
+        );
+    }
+    if !reachable(&main(host).await?, &folder) {
+        return refused("The folder of this conversation is not available.");
+    }
+    let place = [folder.to_string_lossy().into_owned()];
+    let wanted = Wanted {
+        action: ACTION,
+        resources: &place,
+        save: &place,
+        metadata: &json!({"input":{"message":text,"conversation":target["title"]}}),
+    };
+    approve(host, sid, mid, call, &wanted).await?;
+    // The same words for the same request of the user are one task, even after a restart.
+    let words = text.split_whitespace().collect::<Vec<_>>().join(" ");
+    let task = lasting(&json!(["task", from.root(), there, asked, words]).to_string());
+    let (owner, own) = (there.clone(), task.clone());
+    let sent = host.persist(move |db| db.holds_message(&owner, &own).map_err(|_| unavailable()));
+    let sent = sent.await?;
+    if !sent {
+        let (name, _) = others(host, &from).await?;
+        let about = json!({"sessionOrigin":{"sessionID":from.root()},
+            "projectMessage":{"kind":"task","project":name}});
+        let text = format!("[{name}] {text}");
+        send(host, &there, task.clone(), &text, about, "queue").await?;
+    }
+    let mut told = receipt(host, from.root(), task).await?;
+    if sent {
+        told["duplicate"] = true.into();
+    }
+    Ok(told)
 }
 
 #[derive(Deserialize)]
@@ -647,12 +808,12 @@ struct Note {
     queue: Option<bool>,
 }
 
-async fn prompt(host: &Shared, sid: &str, call: &Call) -> Result<Value, Halt> {
+async fn prompt(host: &Shared, sid: &str, mid: &str, call: &Call) -> Result<Value, Halt> {
     let input = read::<Note>(call)?;
     let from = reaching(host, sid).await?;
     let target = row(host, &input.session).await?;
     if !near(&from.row, &target) {
-        return refused(OUTSIDE);
+        return hand(host, (sid, mid), call, &target, &input.text).await;
     }
     let delivery = match input.queue {
         Some(false) => "steer",
@@ -679,8 +840,13 @@ struct Sent {
 
 async fn check(host: &Shared, sid: &str, call: &Call) -> Result<Value, Halt> {
     let input = read::<Sent>(call)?;
-    reaching(host, sid).await?;
-    Ok(receipt(host, sid, input.message).await?)
+    let from = reaching(host, sid).await?;
+    let told = receipt(host, sid, input.message.clone()).await?;
+    // What went to another project left in the name of the conversation the user reads.
+    if told["status"] == "unconfirmed" && from.root() != sid {
+        return Ok(receipt(host, from.root(), input.message).await?);
+    }
+    Ok(told)
 }
 
 async fn team(host: &Shared, sid: &str) -> Result<Value, Halt> {

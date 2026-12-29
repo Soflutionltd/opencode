@@ -2,6 +2,10 @@
 
 Release notes for OpenCode V2, newest first.
 
+## Soflution Desktop 0.0.172 (2026-12-29)
+
+- Ask an agent to hand a task to an existing conversation, even in another project. It starts at once if that conversation is free, otherwise it waits its turn without interrupting. You approve the first message to each project, the agent can tell you how far the work is, the same request is never sent twice, and the result comes back. The task works with the permissions of the conversation that receives it, and no conversation is created for it.
+
 ## Soflution Desktop 0.0.171 (2026-12-29)
 
 - The suggested message knows what the conversation still waits for you to decide. After an answer that only reports progress, it offers the recommended answer to the newest decision, and it offers to build, install or publish work that is ready.

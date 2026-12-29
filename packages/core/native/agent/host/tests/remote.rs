@@ -5019,6 +5019,19 @@ async fn conversations_and_projects_write_to_each_other() {
         own.cloned().collect::<Vec<_>>()
     };
 
+    // No conversation is made for a message: the project needs one that receives them.
+    let two = json!({"project":"two","text":"x"});
+    fixture.run(vec![("opencode_project_message", two)]);
+    ask("ses_a", "try the other project").await;
+    let allowed = server.asked("ses_a").await;
+    assert_eq!(allowed["action"], "project_message");
+    server.decide("ses_a", "once").await;
+    let told = results(&server.settle("ses_a").await);
+    assert!(told[0].starts_with("two has no Messages conversation, and none is created."));
+    let body = json!({"id":"ses_inbox","title":"Messages","location":{"directory":folders[1]},
+        "metadata":{"projectInbox":true}});
+    assert!(server.post("session", body).await.status().is_success());
+
     // The user approves the first message to a project. The answer comes back once.
     let letter = json!({"project":"TWO","text":" how is it? "});
     fixture.run(vec![
@@ -5037,7 +5050,7 @@ async fn conversations_and_projects_write_to_each_other() {
     fixture.run(vec![]);
     server.decide("ses_a", "always").await;
     let messages = server.settle("ses_a").await;
-    let told = results(&messages);
+    let told = results(&messages).split_off(1);
     assert!(told[0].contains("\"name\":\"two\"") && !told[0].contains("\"name\":\"one\""));
     assert_eq!(
         told[1],
@@ -5103,7 +5116,6 @@ async fn conversations_and_projects_write_to_each_other() {
     fixture.run(vec![
         write("ses_a"),
         write("ses_c"),
-        write("ses_far"),
         write("ses_none"),
         ("opencode_session_create", json!({"directory":"/"})),
         ("opencode_session_create", json!({"agent":"explore"})),
@@ -5130,9 +5142,12 @@ async fn conversations_and_projects_write_to_each_other() {
         json!({"title":"Beside","prompt":"work"}),
     )]);
     ask("ses_a", "make one").await;
-    let told = results(&server.settle("ses_a").await).split_off(before);
+    let mut told = results(&server.settle("ses_a").await).split_off(before);
     let outside = "Choose another active session in this project folder.";
-    assert_eq!(told[..3], [outside; 3]);
+    let own = "This is the conversation the user is already in.";
+    let archived = "This conversation is archived. Ask the user to restore it or choose another.";
+    assert_eq!(told[..2], [own, archived]);
+    told.insert(2, String::new());
     assert_eq!(told[3], "Unable to prompt session ses_none");
     let receipt = serde_json::from_str::<Value>(&told[11]).unwrap();
     assert_ne!(receipt["status"], "unconfirmed");
@@ -5229,6 +5244,128 @@ async fn conversations_and_projects_write_to_each_other() {
         .get(&format!("session/{}", made["sessionID"].as_str().unwrap()))
         .await;
     assert_eq!(made["permissions"], rules["permissions"]);
+}
+
+#[tokio::test]
+async fn the_user_has_a_task_handed_to_a_conversation_of_another_project() {
+    let mut fixture = scripted_project().await;
+    let folders = ["one", "two"].map(|name| {
+        let folder = fixture.project.join(name);
+        std::fs::create_dir(&folder).unwrap();
+        std::fs::write(folder.join("a.txt"), name).unwrap();
+        for arguments in [&["init", "-q"][..], &["add", "."], &["commit", "-qm", name]] {
+            git(&folder, arguments);
+        }
+        folder
+    });
+    let settings = fixture.home.join("settings");
+    std::fs::create_dir(&settings).unwrap();
+    let options = json!({"snapshot":false,"permissions":[{"action":"shell","resource":"*","effect":"allow"}],
+        "agents":{"build":{"permissions":[{"action":"execute","resource":"*","effect":"deny"}]}}});
+    std::fs::write(settings.join("opencode.json"), options.to_string()).unwrap();
+    fixture.config["interactive"]["config"] = json!({"directory":settings});
+    fixture.config["interactive"]["open"] = json!(true);
+    let server = Server::open(&fixture.home, &fixture.config);
+    for (sid, title, folder) in [("ses_from", "Here", 0), ("ses_to", "Écran d’accueil", 1)] {
+        let body = json!({"id":sid,"title":title,"location":{"directory":folders[folder]}});
+        assert!(server.post("session", body).await.status().is_success());
+    }
+    let count = server.get("session").await.as_array().unwrap().len();
+    let results = |messages: &Value| {
+        let parts = messages.as_array().unwrap().iter();
+        let parts = parts.filter(|own| own["type"] == "assistant");
+        let parts = parts.flat_map(|own| own["content"].as_array().unwrap());
+        let parts = parts.filter(|part| part["type"] == "tool");
+        let parts = parts.map(|part| {
+            let error = part["state"]["error"]["message"].as_str();
+            let text = error.or(part["state"]["content"][0]["text"].as_str());
+            text.unwrap().to_owned()
+        });
+        parts.collect::<Vec<_>>()
+    };
+    let write = || {
+        (
+            "opencode_session_prompt",
+            json!({"sessionID":"ses_to","text":"fix the button","queue":false}),
+        )
+    };
+
+    // It is busy with something else.
+    fixture.run(vec![(
+        "shell",
+        json!({"command":"until [ -e go ]; do sleep 0.05; done"}),
+    )]);
+    server.prompt("ses_to", "wait").await;
+    while !fixture.script.lock().unwrap().is_empty() {
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    fixture.run(vec![
+        ("opencode_session_find", json!({"query":"écran"})),
+        write(),
+        write(),
+    ]);
+    server.prompt("ses_from", "have the other one fix it").await;
+    let request = server.asked("ses_from").await;
+    assert_eq!(request["action"], "project_message");
+    assert_eq!(request["resources"], json!([folders[1]]));
+    assert_eq!(request["metadata"]["input"]["message"], "fix the button");
+    server.decide("ses_from", "always").await;
+    let told = results(&server.settle("ses_from").await);
+    let read = |text: &str| serde_json::from_str::<Value>(text).unwrap();
+    let found = read(&told[0]);
+    assert_eq!(found["sessions"].as_array().unwrap().len(), 1, "{found}");
+    assert_eq!(found["sessions"][0]["sessionID"], "ses_to");
+    assert_eq!(found["sessions"][0]["project"], "two");
+    assert_eq!(found["sessions"][0]["busy"], true);
+    let (sent, again) = (read(&told[1]), read(&told[2]));
+    assert_eq!(
+        (&sent["status"], &sent["progress"]),
+        (&json!("queued"), &json!("queued"))
+    );
+    assert_eq!(again["duplicate"], true);
+    assert_eq!(again["messageID"], sent["messageID"]);
+
+    // It takes the task once free, answers once, and nobody made a conversation.
+    fixture.run(vec![
+        ("say", json!("The first work is over.")),
+        // What another agent wrote is no request of the user.
+        ("opencode_session_find", json!({"query":"here"})),
+        (
+            "opencode_session_prompt",
+            json!({"sessionID":"ses_from","text":"now you"}),
+        ),
+        ("opencode_project_reply", json!({"text":"fixed"})),
+    ]);
+    std::fs::write(folders[1].join("go"), "").unwrap();
+    let there = server.settle("ses_to").await;
+    server.settle("ses_from").await;
+    let only = "Only the user can have this conversation reach another project.";
+    assert_eq!(results(&there)[1..], [only, only, "{\"sent\":true}"]);
+    let tasks = there.as_array().unwrap().iter();
+    let tasks = tasks.filter(|own| own["metadata"]["projectMessage"]["kind"] == "task");
+    let tasks = tasks.collect::<Vec<_>>();
+    assert_eq!(tasks.len(), 1);
+    assert_eq!(tasks[0]["text"], "[one] fix the button");
+    let log = fixture.log.lock().unwrap().clone();
+    let shown = |text: &str| {
+        log.iter()
+            .any(|body| body["messages"].to_string().contains(text))
+    };
+    assert!(shown("[Task from project \\\"one\\\": its user had"));
+    assert!(shown("[Reply from project \\\"two\\\"."));
+    let now = server.get("session").await.as_array().unwrap().len();
+    assert_eq!(now, count);
+
+    let status = || {
+        let id = sent["messageID"].clone();
+        ("opencode_session_receipt", json!({"messageID":id}))
+    };
+    fixture.run(vec![status()]);
+    server.prompt("ses_from", "how far is it?").await;
+    let told = results(&server.settle("ses_from").await);
+    let last = read(told.last().unwrap());
+    assert_eq!(last["progress"], "finished", "{last}");
+    assert_eq!(last["outcome"], "succeeded");
 }
 
 #[tokio::test]

@@ -477,14 +477,20 @@ faster WebSocket tunnel, off by default there, does not exist: `tunnel.ticket` s
 ### Other conversations and projects
 
 With the tools on, models get `tools.opencode` through `execute`, or directly when the rules deny it. It behaves as the
-main server does in ArcCode, where a conversation only reaches those in use in its own folder:
+main server does in ArcCode, where a conversation reaches those in use in its own folder, and any other one only when the
+user asks for it:
 
 - `session.team` lists those at work, `session.create` starts one, `session.prompt` writes to one and `session.receipt`
   says whether the message is `queued`, `delivered` or `unconfirmed`. `session.interrupt` stops one with its commands and
   subagents, never one the caller works for. `session.rename` only names the caller.
+- `session.find` lists the conversations of every project whose title holds a text. `session.prompt` hands one of them a
+  task: it asks the user like `project.message`, starts at once or waits its turn without interrupting, and is never
+  sent twice for one request. The task works with the rights of that conversation, and `session.receipt` adds how far it
+  is: `queued`, `working` or `finished`. What another agent wrote never counts as such a request, and nothing here makes
+  a conversation in another project.
 - `project.list` names the other projects whose folder is there. `project.message` asks the user, unless a rule or a
-  choice allows `project_message` for that folder, then writes to its "Messages" conversation, made the first time.
-  `project.reply` answers the latest message there, once.
+  choice allows `project_message` for that folder, then writes to its "Messages" conversation, if it has one.
+  `project.reply` answers the latest message or task from another project, once.
 - `models` searches the models that can be used. Only those that chat are known: other types give an empty list.
 
 The model is told before such a message who wrote it, and that it is not the user's order. Moving a conversation and
