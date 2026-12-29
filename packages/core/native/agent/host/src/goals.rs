@@ -507,7 +507,7 @@ pub async fn ended(
     outcome: &str,
     failure: &str,
 ) -> Result<(), Failure> {
-    // The next start of the service pauses those it finds.
+    // The next start of the service goes on with it.
     if outcome == "interrupted" && state.stopping() {
         return Ok(());
     }

@@ -27,6 +27,7 @@ pub mod plans;
 pub mod points;
 mod recovery;
 pub mod remarks;
+pub mod resume;
 pub mod revert;
 pub mod schedule;
 mod spaces;

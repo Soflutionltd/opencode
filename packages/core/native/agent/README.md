@@ -164,10 +164,18 @@ Each prompt is delivered in a separate transaction. A steered prompt joins a run
 under way after its current tool step. Otherwise steered prompts precede queued
 prompts between runs. Read messages after
 `POST /api/experimental/session/{session}/wait`, or interrupt with
-`POST /api/session/{session}/interrupt`. On restart, in-flight work
-is marked interrupted to avoid duplicate calls. When a run fails, or the service stops or dies during one,
-the prompts that wait behind it stay in the inbox: each would otherwise leave and fail in turn. They go on
-after the next one the user sends, which `PATCH …/inbox/{message}` with `steer` does for one of them.
+`POST /api/session/{session}/interrupt`. When a run fails, the prompts that wait behind it stay in the inbox: each would
+otherwise leave and fail in turn. They go on after the next one the user sends, which
+`PATCH …/inbox/{message}` with `steer` does for one of them.
+
+Work goes on without a client, and the service keeps a Mac awake meanwhile, though not for what waits for the user
+nor for a command older than three hours. When the service stops or dies, the runs under way are marked interrupted.
+At its next start their conversations go on by themselves, with a message that has the model check what the last action
+already did before it does it again. That message holds the calls that were under way, whose reply was not recorded yet. No request or command is repeated by the service. A command that ran in the
+background is recorded, so the conversation is told that it ended and where its output is, and goes on too unless the
+command was older than three hours. A subagent is not started again: the conversation it worked for is told and decides.
+What the user stopped, automations and comparisons do not go on. After three crashes in a row, neither does the
+conversation, whose waiting prompts then stay in the inbox.
 
 For tool-capable loopback models, `extensions` accepts up to eight absolute
 local `.js` or `.mjs` paths, including `.arc.js` and `.arc.mjs`. Workers
@@ -377,7 +385,8 @@ manage it. When the model would stop, the same model reviews the conversation wi
 goal, pauses it, waits for a background command, or sends the model on with what is missing. All of it is one
 execution, so clients are told once that the work ended. A goal pauses when the user stops the run, when a step or the
 review fails, after 50 rounds, after three rounds in a row without progress, or after 30 minutes without news of the
-background work it waits for. One that was active when the service stopped is found paused. After a summary that
+background work it waits for. One that was active when the service stopped goes on with
+its conversation at the next start, or is found paused when nothing was under way. After a summary that
 leaves the objective out, the model is reminded of it once.
 
 `POST /api/rpc/opencode.goal/get` reads a goal and `rpc.opencode.goal.changed` tells each change, as for the main
@@ -712,8 +721,11 @@ ArcCode, read again for each decision: `settings.json` for everything and under
 edits of the project and usual commands, never what is sensitive, unusual or cannot be read, nor
 what a rule asks about. They ask for changes, commands and paths outside the project, protect
 files that usually hold secrets, and are never weakened by a project. A
-conversation's choice never allows anything by itself: its request carries
-`metadata.arcReview`, and the window that holds the choice answers. Settings that
+conversation's choice on disk never allows anything by itself, since a command could have
+written it: its request carries `metadata.arcReview`, and the window that holds the choice
+answers. That window also gives the choice it shows to
+`PUT /api/experimental/session/{session}/access`. As long as it is the one on disk, the
+service then allows by itself what the window would, also once no window is left. Settings that
 cannot be read allow nothing. Decisions are added to `history.jsonl`. With
 `internal`, tools of MCP servers do not ask.
 

@@ -517,6 +517,7 @@ impl App {
             self.composer_ext.attach.context.extend(saved_context);
             return;
         }
+        crate::view::arc::access::tell(self, &id);
         // The local copy shows the files it names by path as cards, as the server's will.
         let refs = prompt.attachments.clone();
         let local = match &*self.source {

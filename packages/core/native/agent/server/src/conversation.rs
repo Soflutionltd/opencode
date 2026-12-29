@@ -3,7 +3,7 @@ use super::{
     Store, attached, claude,
     compaction::{self, Checkpoint},
     instructions::{self, Guidance},
-    moves, operations, peers, recovery, revert,
+    moves, operations, peers, recovery, resume, revert,
     subagents::{self, Report},
     usage::{self, End},
 };
@@ -373,6 +373,18 @@ pub struct Finished {
     pub spent: Option<Value>,
     /// The session this one works for, and what it was told.
     pub told: Option<(String, Admission)>,
+    /// The conversation that goes on at the next start, and what it was told.
+    pub again: Option<(String, Admission)>,
+}
+
+/// What happens to the messages that wait once an execution ended.
+#[derive(Clone, Copy, PartialEq)]
+pub enum Next {
+    Follow,
+    /// They would fail the same way.
+    Held,
+    /// The service stops, and goes on with the work when it is back.
+    Restart,
 }
 
 pub struct Admission {
@@ -583,13 +595,31 @@ impl Store {
             .prepare("SELECT id FROM session_v2 WHERE time_suspended IS NOT NULL")?
             .query_map([], |r| r.get::<_, String>(0))?
             .collect::<Result<Vec<_>>>()?;
-        // A crashed request may already have reached a provider. Don't spend or act twice.
+        // A crashed request may already have reached a provider, and its last action may be done. The
+        // model is told so and goes on from there, instead of the request being sent again.
+        let mut cut = Vec::new();
         for sid in interrupted {
             compaction::abandon(&tx, &sid)?;
-            hold(&tx, &sid, now())?;
+            let tries = resume::tries(&tx, &sid)?;
             idle(&tx, &sid, "interrupted", now())?;
-            subagents::report(&tx, &sid, &Report::stopped())?;
+            tx.execute(
+                "UPDATE session_v2 SET resume_attempts=?2 WHERE id=?1",
+                params![sid, tries],
+            )?;
+            let actions = resume::actions(&tx, &sid)?.unwrap_or_default();
+            let mut report = Report::stopped();
+            report.body += &actions;
+            subagents::report(&tx, &sid, &report)?;
+            cut.push((sid, actions));
         }
+        // The conversations first, so that each is told what it did itself.
+        cut.sort_by_key(|(_, actions)| actions.is_empty());
+        for (sid, actions) in cut {
+            if !resume::after_crash(&tx, &sid, &actions)? {
+                hold(&tx, &sid, now())?;
+            }
+        }
+        resume::commands(&tx)?;
         operations::abandon_shells(&tx)?;
         let waiting = tx
             .prepare("SELECT DISTINCT session_id FROM session_inbox WHERE wake_on_restart=1")?
@@ -1179,7 +1209,7 @@ impl Store {
         outcome: &str,
         answer: Option<Answer>,
         report: Option<&Report>,
-        cut: bool,
+        next: Next,
     ) -> Result<Finished> {
         let tx = self.0.transaction()?;
         let at = now();
@@ -1190,7 +1220,11 @@ impl Store {
             spent = Some(totals);
         }
         noted.extend(compaction::abandon(&tx, sid)?);
-        if cut {
+        let mut again = None;
+        if next == Next::Restart {
+            again = resume::again(&tx, sid, None, "")?;
+        }
+        if next == Next::Held || (next == Next::Restart && again.is_none()) {
             noted.extend(hold(&tx, sid, at)?);
         }
         let ended = idle(&tx, sid, outcome, at)?;
@@ -1204,6 +1238,7 @@ impl Store {
             noted,
             spent,
             told,
+            again: again.and_then(|(root, told)| told.map(|told| (root, told))),
         })
     }
 }
@@ -1239,7 +1274,10 @@ mod tests {
         let other = tempfile::tempdir().unwrap();
         assert!(Store::interactive(&path, dir, other.path()).is_err());
         let mut reopened = Store::interactive(&path, dir, dir).unwrap();
-        // What waited behind the lost work stays there, until the user sends one of them.
+        // After too many crashes in a row, what waited behind the lost work stays there, until the user
+        // sends one of them.
+        let tried = "UPDATE session_v2 SET resume_attempts=?";
+        reopened.0.execute(tried, [resume::TRIES]).unwrap();
         assert!(reopened.recover_native().unwrap().is_empty());
         assert!(reopened.next_native(sid, None).unwrap().is_none());
         assert_eq!(reopened.inbox(sid).unwrap().len(), 2);
@@ -1274,7 +1312,7 @@ mod tests {
                     },
                 }),
                 None,
-                false,
+                Next::Follow,
             )
             .unwrap();
         let step = reopened.next_native(sid, None).unwrap().unwrap();

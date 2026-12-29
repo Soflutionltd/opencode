@@ -8,7 +8,11 @@ use super::{
     terminal::Scope,
     unavailable,
 };
-use arccode_server::{conversation::id, operations::lost};
+use arccode_server::{
+    conversation::id,
+    operations::lost,
+    resume::{Left, RECENT},
+};
 use arccode_tools::shell::{Request, Shown, fits, page, show};
 use axum::{
     Json,
@@ -68,6 +72,8 @@ const QUIET: [(&str, &str); 14] = [
 enum Reason {
     Timeout,
     Killed,
+    /// With the service.
+    Closed,
 }
 
 #[derive(Clone, Copy)]
@@ -186,6 +192,17 @@ impl Run {
             "shellID":self.id,"command":self.command})
     }
 
+    fn left(&self, sid: &str) -> Left {
+        Left {
+            id: self.id.clone(),
+            session: sid.to_owned(),
+            command: self.command.clone(),
+            file: self.file.display().to_string(),
+            pid: self.pid,
+            started: i64::try_from(self.started).unwrap_or_default(),
+        }
+    }
+
     fn moved(&self, timeout: Option<u64>) -> String {
         let mut text = format!("Command moved to the background (shell ID: {}).", self.id);
         if let Some(pid) = self.pid {
@@ -252,7 +269,7 @@ impl End {
     fn name(&self) -> &'static str {
         match self.reason {
             Some(Reason::Timeout) => "timeout",
-            Some(Reason::Killed) => "killed",
+            Some(Reason::Killed | Reason::Closed) => "killed",
             None => "exited",
         }
     }
@@ -313,7 +330,7 @@ impl Shells {
     pub async fn stop(&self) {
         let runs = locked(&self.runs).values().cloned().collect::<Vec<_>>();
         for run in &runs {
-            run.stop(Reason::Killed);
+            run.stop(Reason::Closed);
         }
         for run in runs {
             let _ = tokio::time::timeout(GRACE + Duration::from_millis(500), run.wait()).await;
@@ -391,6 +408,14 @@ impl Shells {
             (owner, run.id.clone(), run.command.clone())
         });
         named.collect()
+    }
+
+    /// Whether a command runs that somebody may wait for. A server that was left on is none.
+    pub fn busy(&self) -> bool {
+        let since = now().saturating_sub(RECENT.unsigned_abs());
+        let runs = locked(&self.runs);
+        runs.values()
+            .any(|run| run.done().is_none() && run.started > since)
     }
 
     fn get(&self, key: &str) -> Result<Arc<Run>, Failure> {
@@ -673,6 +698,11 @@ pub async fn execute(host: &Shared, sid: &str, mid: &str, call: &Call, request: 
     }
     run.detached.store(true, Ordering::Relaxed);
     super::jobs::tell(host, run.job(), "running");
+    let left = run.left(sid);
+    let kept = host.persist(move |db| db.command_runs(&left).map_err(|_| unavailable()));
+    if kept.await.is_err() {
+        eprintln!("ArcCode could not record that a command runs in the background.");
+    }
     let limit = request.timeout.filter(|_| request.background);
     {
         let mut following = locked(&host.shells.following);
@@ -687,7 +717,7 @@ pub async fn execute(host: &Shared, sid: &str, mid: &str, call: &Call, request: 
 }
 
 /// Tells the session how a background command ended. Stopping the server stops the command, and the
-/// session hears about it with its next prompt.
+/// session goes on at the next start.
 async fn follow(host: Shared, sid: String, run: Arc<Run>, limit: Option<u64>) {
     if let Some(limit) = limit
         && tokio::time::timeout(Duration::from_millis(limit), run.wait())
@@ -697,6 +727,20 @@ async fn follow(host: Shared, sid: String, run: Arc<Run>, limit: Option<u64>) {
         run.stop(Reason::Timeout);
     }
     let end = run.wait().await;
+    if end.reason == Some(Reason::Closed) && !run.quiet.load(Ordering::Relaxed) {
+        super::jobs::tell(&host, run.job(), "cancelled");
+        let left = run.left(&sid);
+        let told = host.persist(move |db| db.command_lost(&left).map_err(|_| unavailable()));
+        match told.await {
+            Ok(told) => {
+                for (sid, notice) in told {
+                    interactive::noticed(&host, &sid, notice);
+                }
+            }
+            Err(_) => eprintln!("ArcCode could not record how a background command ended."),
+        }
+        return;
+    }
     let (text, notice, mut facts) = run.report(end, limit).await;
     let stopped = end.reason == Some(Reason::Killed);
     let text = if stopped { "Cancelled".into() } else { text };
@@ -707,6 +751,7 @@ async fn follow(host: Shared, sid: String, run: Arc<Run>, limit: Option<u64>) {
     let outcome = if stopped { "cancelled" } else { "completed" };
     super::jobs::tell(&host, run.job(), outcome);
     if stopped && run.quiet.load(Ordering::Relaxed) {
+        forget(&host, &run).await;
         return;
     }
     facts["source"] = json!("shell");
@@ -724,6 +769,17 @@ async fn follow(host: Shared, sid: String, run: Arc<Run>, limit: Option<u64>) {
         .is_err()
     {
         eprintln!("ArcCode could not record how a background command ended.");
+        return;
+    }
+    forget(&host, &run).await;
+}
+
+/// Nobody has to be told about the command any more.
+async fn forget(host: &Shared, run: &Run) {
+    let id = run.id.clone();
+    let done = host.persist(move |db| db.command_ended(&id).map_err(|_| unavailable()));
+    if done.await.is_err() {
+        eprintln!("ArcCode could not forget a background command.");
     }
 }
 
@@ -844,7 +900,7 @@ async fn record(
         host.feed.committed(&sid, recorded, body);
     }
     let (text, notice, mut facts) = run.report(end, None).await;
-    let stopped = end.reason == Some(Reason::Killed);
+    let stopped = matches!(end.reason, Some(Reason::Killed | Reason::Closed));
     let notice = if stopped {
         Some("Cancelled".into())
     } else {

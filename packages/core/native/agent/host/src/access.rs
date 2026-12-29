@@ -7,7 +7,7 @@ use super::{
     policies::{BLOCKED, Policies, Tool},
     unavailable,
 };
-use arccode_server::permissions::Edit;
+use arccode_server::permissions::{Accepted, Edit};
 use arccode_settings::{
     DecisionInput, Review, decide, review,
     store::{self, Choice, Rules},
@@ -130,6 +130,8 @@ struct Controlled {
     global: Rules,
     local: Rules,
     choice: Option<Choice>,
+    /// The session whose choice it is.
+    holder: String,
 }
 
 impl Controlled {
@@ -137,12 +139,14 @@ impl Controlled {
     fn read(control: Control, project: PathBuf, line: &[String]) -> io::Result<Self> {
         let folder = store::folder(&control.folder, &project);
         let mut choice = Some(Choice::standard());
+        let mut holder = line.last().cloned().unwrap_or_default();
         for (distance, session) in line.iter().enumerate() {
             if let Some(found) = store::choice(&control.folder, session)? {
                 // A subagent has no choice of its own. It shares what the conversation that started it
                 // approves without asking, except a custom choice.
                 let shared = matches!(&*found.mode, "full" | "review" | PROTECTED);
                 choice = (distance == 0 || shared).then_some(found);
+                holder.clone_from(session);
                 break;
             }
         }
@@ -150,6 +154,7 @@ impl Controlled {
             global: store::rules(&control.folder)?,
             local: store::rules(&folder)?,
             choice,
+            holder,
             project: folder,
             internal: control.internal,
             folder: control.folder,
@@ -187,6 +192,8 @@ pub struct Access {
     pub browser: bool,
     /// What stands for the answers of the user when nobody is there.
     granted: Option<Arc<[Rule]>>,
+    /// Whether a window of the user showed the choice that applies, so nobody has to confirm it again.
+    accepted: bool,
 }
 
 pub async fn access(host: &Shared, sid: &str) -> Result<Access, Failure> {
@@ -240,6 +247,18 @@ pub async fn access(host: &Shared, sid: &str) -> Result<Access, Failure> {
             })?)
         }
     };
+    let mut accepted = false;
+    if let Some(own) = &control
+        && let Some(choice) = &own.choice
+    {
+        let holder = own.holder.clone();
+        let known = host.read(move |db| db.accepted_access(&holder).map_err(|_| unavailable()));
+        accepted = known.await?.is_some_and(|known| {
+            Some(known.revision) == choice.revision
+                && known.mode == choice.mode
+                && known.rules == choice.rules
+        });
+    }
     let mut access = Access {
         agent: standing.agent,
         // An agent that is gone can do nothing.
@@ -251,6 +270,7 @@ pub async fn access(host: &Shared, sid: &str) -> Result<Access, Failure> {
         own,
         browser: false,
         granted: GRANTED.try_with(Arc::clone).ok(),
+        accepted,
     };
     access.browser = host.browsers.attached(sid) && !access.closed(browser::tools::ACTION)?;
     let effect = if access.browser {
@@ -271,6 +291,29 @@ const BROWSER: [(&str, &str); 2] = [
     (browser::tools::ACTION, "*"),
     (super::skills::NAME, browser::SKILL),
 ];
+
+/// Takes the access a window shows for a conversation. A choice on disk allows nothing before, since
+/// a command could have written it.
+pub async fn accept(
+    State(host): State<Shared>,
+    Path(sid): Path<String>,
+    Json(own): Json<Accepted>,
+) -> Result<StatusCode, Failure> {
+    let modes = ["ask", PROTECTED, "review", "full", "custom"];
+    let known = own.rules.iter();
+    let mut known = known.map(|rule| matches!(&**rule, "allow" | "ask" | "deny"));
+    if !sid.starts_with("ses_")
+        || own.revision == 0
+        || !modes.contains(&&*own.mode)
+        || !known.all(|known| known)
+    {
+        return Err(invalid());
+    }
+    host.live()?;
+    host.persist(move |db| db.accept_access(&sid, &own).map_err(|_| unavailable()))
+        .await?;
+    Ok(StatusCode::NO_CONTENT)
+}
 
 /// Whether a pattern covers every resource.
 fn universal(pattern: &str) -> bool {
@@ -533,6 +576,14 @@ impl Access {
             // The approval given beforehand answers what ArcCode asks by itself, or what the
             // conversation always accepts. What the user wants to be asked needs the user.
             "delegate" if self.granted.is_some() => "allow",
+            // It will run again when nobody watches: only full access covers that.
+            "delegate"
+                if self.accepted
+                    && (metadata["unattended"] != true
+                        || choice.is_some_and(|choice| choice.mode == "full")) =>
+            {
+                "allow"
+            }
             "ask" if self.granted.is_some() && origin == "builtin" && !required => "allow",
             _ => "ask",
         };
@@ -741,6 +792,7 @@ mod tests {
             control: None,
             own: 0,
             browser: false,
+            accepted: false,
             granted: None,
         }
     }

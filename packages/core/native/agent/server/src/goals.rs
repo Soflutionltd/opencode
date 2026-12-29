@@ -206,7 +206,16 @@ impl Store {
             let Some(goal) = read(&tx, &sid)? else {
                 continue;
             };
-            if goal.status == Status::Active && goal.boot != boot {
+            if goal.status != Status::Active || goal.boot == boot {
+                continue;
+            }
+            // Its conversation is about to go on, and the goal with it.
+            let wakes = "SELECT 1 FROM session_inbox WHERE session_id=? AND wake_on_restart=1";
+            if tx.prepare_cached(wakes)?.exists([&sid])? {
+                let mut kept = goal.clone();
+                kept.boot = boot.into();
+                write(&tx, &sid, Some(&kept))?;
+            } else {
                 let paused = goal.after(Status::Paused, Some(reason.into()));
                 write(&tx, &sid, Some(&paused))?;
             }

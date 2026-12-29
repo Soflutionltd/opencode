@@ -18,7 +18,8 @@ use super::{
 use arccode_agent_engine::provider::Reconnect;
 use arccode_agent_runtime::local::{self, Answer};
 use arccode_server::{
-    conversation::{self, Admission, Step, id},
+    conversation::{self, Admission, Next, Step, id},
+    resume::action,
     usage::{End, Usage},
 };
 use axum::{
@@ -583,7 +584,7 @@ pub async fn shrink(
 }
 
 /// Adds a message the user did not write. The model answers it now, or with the next prompt when not
-/// `resume` or when the server is stopping.
+/// `resume`. When the server is stopping, now is its next start.
 pub async fn notify(
     host: &Shared,
     sid: String,
@@ -613,7 +614,7 @@ pub async fn deliver(
     resume: bool,
 ) -> Result<(), Failure> {
     let mut state = host.live()?.lock().await;
-    let (owner, resume) = (sid.clone(), resume && !state.stopping);
+    let owner = sid.clone();
     let admission = host
         .persist(move |db| {
             db.admit_notice(&owner, &mid, &payload, resume)
@@ -621,7 +622,7 @@ pub async fn deliver(
         })
         .await?;
     noticed(host, &sid, admission);
-    if resume {
+    if resume && !state.stopping {
         wake(&mut state, host, sid);
     }
     Ok(())
@@ -823,15 +824,18 @@ async fn drain(first: &Shared, sid: &str, mut stop: watch::Receiver<bool>) -> Re
             true => None,
             false => super::agents::report(host, &state, sid, outcome, &said).await?,
         };
-        // The next message would fail the same way, or start as the service stops.
-        let cut = outcome == "failed" || (outcome == "interrupted" && state.stopping);
+        let next = match outcome {
+            "failed" => Next::Held,
+            "interrupted" if state.stopping => Next::Restart,
+            _ => Next::Follow,
+        };
         let (owner, resume) = (
             sid.to_owned(),
             report.as_ref().is_some_and(|told| told.resume),
         );
         let finished = host
             .persist(move |db| {
-                db.finish_native(&owner, outcome, text, report.as_ref(), cut)
+                db.finish_native(&owner, outcome, text, report.as_ref(), next)
                     .map_err(|_| unavailable())
             })
             .await?;
@@ -855,6 +859,9 @@ async fn drain(first: &Shared, sid: &str, mut stop: watch::Receiver<bool>) -> Re
                 _ => "cancelled",
             };
             super::jobs::tell(host, job, status);
+        }
+        if let Some((root, notice)) = finished.again {
+            noticed(host, &root, notice);
         }
         if let Some((parent, notice)) = finished.told {
             noticed(host, &parent, notice);
@@ -1491,6 +1498,16 @@ async fn run(
         }
         if number == limit {
             return Err(unavailable());
+        }
+        // What only reads can be done again.
+        let acts = |call: &&Call| !matches!(&*call.name, "read" | "glob" | "grep" | "skill");
+        let acts = turn.calls.iter().filter(acts);
+        let told = acts.map(|call| action(&call.name, &call.input));
+        let told = told.collect::<Vec<_>>();
+        if !told.is_empty() {
+            let (owner, reply) = (sid.to_owned(), mid.clone());
+            host.persist(move |db| db.acts(&owner, reply, told).map_err(|_| unavailable()))
+                .await?;
         }
         live.called(&turn.calls);
         let kit = Kit::new(&tools, &offer, &agent.id, inventory.as_ref());

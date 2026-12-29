@@ -9,6 +9,7 @@ mod attach;
 mod attached;
 mod auth;
 mod automations;
+mod awake;
 mod blobs;
 mod browser;
 mod builtin;
@@ -678,6 +679,10 @@ fn routes(host: &Shared) -> Router<Shared> {
                 post(suggestion::next),
             )
             .route(
+                "/api/experimental/session/{session}/access",
+                axum::routing::put(access::accept),
+            )
+            .route(
                 "/api/experimental/session/{session}/tasks",
                 get(tasks::state).delete(tasks::clear),
             )
@@ -1225,6 +1230,10 @@ async fn run() -> Result<(), &'static str> {
     if live && !inspect {
         phones::begin(&host);
         following.push(tokio::spawn(statistics::follow(Arc::downgrade(&host))));
+    }
+    // One that a program started for itself lets that program decide.
+    if live && !inspect && service.is_some() {
+        following.push(tokio::spawn(awake::follow(host.clone())));
     }
     let app = router(host.clone());
     let mut registered = None;

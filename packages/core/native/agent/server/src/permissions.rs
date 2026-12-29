@@ -2,8 +2,10 @@
 use super::{
     Store,
     conversation::{id, now},
+    kv,
 };
-use rusqlite::{ErrorCode, OptionalExtension, Result, Row, params};
+use rusqlite::{Connection, ErrorCode, OptionalExtension, Result, Row, params};
+use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
 pub enum Edit {
@@ -26,7 +28,37 @@ fn decode(row: &Row) -> Result<Value> {
     )
 }
 
+const PREFIX: &str = "arccode:access:";
+
+/// The access of a conversation as a window of the user showed it.
+#[derive(Serialize, Deserialize, Clone, PartialEq, Debug)]
+#[serde(deny_unknown_fields)]
+pub struct Accepted {
+    pub revision: u64,
+    pub mode: String,
+    pub rules: [String; 4],
+}
+
+pub(super) fn forget(db: &Connection, sid: &str) -> Result<()> {
+    kv::remove(db, &format!("{PREFIX}{sid}")).map(|_| ())
+}
+
 impl Store {
+    pub fn accept_access(&self, sid: &str, own: &Accepted) -> Result<()> {
+        let text = serde_json::to_string(own).map_err(|_| rusqlite::Error::InvalidQuery)?;
+        kv::set(&self.0, &format!("{PREFIX}{sid}"), &text, now()).map(|_| ())
+    }
+
+    pub fn accepted_access(&self, sid: &str) -> Result<Option<Accepted>> {
+        let text = self
+            .0
+            .prepare_cached("SELECT value FROM kv WHERE key=?")?
+            .query_row([format!("{PREFIX}{sid}")], |row| row.get::<_, String>(0))
+            .optional()?;
+        // One that cannot be read is asked for again.
+        Ok(text.and_then(|text| serde_json::from_str(&text).ok()))
+    }
+
     pub fn saved_permissions(&self, project: &str) -> Result<Vec<Value>> {
         self.0
             .prepare_cached(&format!(

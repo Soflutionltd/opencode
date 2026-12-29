@@ -1309,6 +1309,28 @@ async fn access_settings_decide_as_in_the_main_server() {
     }
     server.settle("ses_new").await;
 
+    // Once a window showed that choice, ordinary work goes on without one. Another choice on disk,
+    // which a command could have written, still asks.
+    let shown = json!({"revision":1,"mode":"review","rules":["ask","ask","ask","ask"]});
+    let accept = "experimental/session/ses_new/access";
+    let (status, _) = server.send("PUT", accept, shown).await;
+    assert_eq!(status, StatusCode::NO_CONTENT);
+    fixture.run(vec![shell("printf alone"), shell("rm kept")]);
+    server.prompt("ses_new", "alone").await;
+    let request = server.answer("ses_new", json!({"decision":"once"})).await;
+    assert_eq!(request["metadata"]["command"], "rm kept", "{request}");
+    server.settle("ses_new").await;
+    choose("ses_new", "full");
+    fixture.run(vec![shell("printf forged")]);
+    server.prompt("ses_new", "forged").await;
+    let request = server.answer("ses_new", json!({"decision":"once"})).await;
+    assert_eq!(request["metadata"]["arcReview"], "5:shell");
+    server.settle("ses_new").await;
+    std::fs::remove_file(folder.join("approvals/ses_new.json")).unwrap();
+    let nothing = json!({"revision":1,"mode":"ask","rules":["ask","ask","ask","ask"]});
+    let (status, _) = server.send("PUT", accept, nothing).await;
+    assert_eq!(status, StatusCode::NO_CONTENT);
+
     // With the choice to be asked the user answers, and nothing can be saved.
     choose("ses_ask", "ask");
     fixture.run(vec![shell("printf 2")]);
@@ -1372,6 +1394,9 @@ async fn access_settings_decide_as_in_the_main_server() {
             "ask conversation",
             "ask conversation",
             "ask sensitive",
+            "allow conversation",
+            "ask sensitive",
+            "ask conversation",
             "ask builtin",
             "allow engine",
             "ask conversation",
@@ -1635,7 +1660,8 @@ async fn a_message_joins_the_work_and_a_stop_is_reported() {
     assert_eq!(told[1]["metadata"]["state"], "cancelled");
     fixture.script.lock().unwrap().clear();
 
-    // So does the one whose subagent was cut off by a crash, with its next prompt.
+    // So does the one whose subagent was cut off with the service, once that is back. It decides
+    // whether the subagent goes on.
     fixture.run(vec![
         delegate("general", "long", &child),
         ("child:shell", until("never")),
@@ -1644,9 +1670,11 @@ async fn a_message_joins_the_work_and_a_stop_is_reported() {
     server.settle("ses_main").await;
     drop(server);
     let server = Server::open(&fixture.home, &fixture.config);
-    assert_eq!(server.reports_waiting("ses_main").await, 1);
-    server.prompt("ses_main", "and now").await;
     let told = server.reports("ses_main", 3).await;
+    let messages = server.settle("ses_main").await.to_string();
+    assert_eq!(messages.matches("\"notice\":\"restart\"").count(), 1);
+    let messages = server.settle(&child).await.to_string();
+    assert_eq!(messages.matches("\"notice\":\"restart\"").count(), 0);
     assert!(
         told[2]["text"]
             .as_str()
@@ -4505,18 +4533,18 @@ async fn a_goal_goes_on_until_a_reviewer_finds_it_met() {
     let found = goal(&server, "ses_goal").await;
     assert_eq!(found["reason"], "Asked to stop", "{found}");
 
-    // A start of the service goes on with nothing by itself.
+    // A start of the service goes on with the goal, as with the conversation.
     fixture.run(vec![("hang", json!({}))]);
     order(&server, "ses_goal", "resume").await;
     while !fixture.script.lock().unwrap().is_empty() {
         tokio::time::sleep(Duration::from_millis(5)).await;
     }
     drop(server);
+    fixture.run(vec![("say", json!("Back")), judged("done", "All there")]);
     server = opened(&fixture);
+    server.settle("ses_goal").await;
     let found = goal(&server, "ses_goal").await;
-    assert_eq!(found["status"], "paused", "{found}");
-    let restarted = "The server restarted while the goal was active";
-    assert_eq!(found["reason"], restarted);
+    assert_eq!(found["status"], "complete", "{found}");
     let (status, _) = order(&server, "ses_goal", "clear").await;
     assert_eq!(status, StatusCode::NO_CONTENT);
     assert_eq!(goal(&server, "ses_goal").await, Value::Null);
@@ -6683,7 +6711,8 @@ async fn what_waits_stays_when_a_reply_fails_or_the_service_restarts() {
     let held = [queue("msg_a"), queue("msg_b"), queue("msg_c")];
     assert_eq!(waiting(&server, "ses_cut").await, held);
 
-    // They also wait after a restart, whether the reply had failed or was under way.
+    // They also wait after a restart when the reply had failed. One that was under way goes on by
+    // itself, before what followed it.
     let asked = || fixture.log.lock().unwrap().len();
     let before = asked();
     fixture.run(vec![("hang", json!({}))]);
@@ -6693,10 +6722,14 @@ async fn what_waits_stays_when_a_reply_fails_or_the_service_restarts() {
         tokio::time::sleep(Duration::from_millis(5)).await;
     }
     drop(server);
+    fixture.run(vec![("say", json!("Gone on"))]);
     let server = Server::open(&fixture.home, &fixture.config);
-    tokio::time::sleep(Duration::from_millis(500)).await;
+    let messages = server.settle("ses_off").await;
     assert_eq!(waiting(&server, "ses_cut").await, held);
-    assert_eq!(waiting(&server, "ses_off").await, [queue("msg_d")]);
+    assert_eq!(waiting(&server, "ses_off").await, []);
+    let resumed = messages.as_array().unwrap().iter();
+    let resumed = resumed.filter(|own| own["metadata"]["notice"] == "restart");
+    assert_eq!(resumed.count(), 1, "{messages}");
 
     // Sending one lets the others follow.
     let path = "session/ses_cut/inbox/msg_b";
@@ -6840,4 +6873,124 @@ async fn several_models_answer_and_the_chosen_answer_goes_on() {
     let messages = server.settle(child.as_str().unwrap()).await;
     assert_eq!(messages[0]["text"], "Hi");
     assert_eq!(server.reports_waiting("ses_new").await, 0);
+}
+
+#[tokio::test]
+async fn work_goes_on_by_itself_after_the_service_stopped() {
+    let mut fixture = scripted_project().await;
+    let options = json!({"permission":"allow"});
+    std::fs::write(fixture.project.join("opencode.json"), options.to_string()).unwrap();
+    fixture.config["interactive"]["config"] = json!({"system":fixture.home.join("system")});
+    let asked = || fixture.log.lock().unwrap().len();
+    let reached = async |count: usize| {
+        while asked() < count {
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+    };
+    let crash = |mut server: Server| {
+        server.process.kill().unwrap();
+        server.process.wait().unwrap();
+    };
+    let notices = |messages: &Value, of: &str| {
+        let own = messages.as_array().unwrap().iter();
+        let own =
+            own.filter(|own| own["metadata"]["notice"] == of || own["metadata"]["source"] == of);
+        own.cloned().collect::<Vec<_>>()
+    };
+    // Those the user stopped and those at rest stay as they are.
+    let server = Server::open(&fixture.home, &fixture.config);
+    fixture.run(vec![("say", json!("Rested"))]);
+    server.prompt("ses_rest", "rest").await;
+    server.settle("ses_rest").await;
+    fixture.run(vec![("hang", json!({}))]);
+    server.prompt("ses_stop", "start").await;
+    reached(2).await;
+    server.post("session/ses_stop/interrupt", json!({})).await;
+    server.settle("ses_stop").await;
+
+    // A command runs in the background when everything is cut off.
+    let command = json!({"command":"echo began; sleep 60","background":true});
+    fixture.run(vec![("shell", command.clone()), ("say", json!("Building"))]);
+    server.prompt("ses_build", "build").await;
+    server.settle("ses_build").await;
+    let count = asked();
+    fixture.run(vec![("hang", json!({}))]);
+    server.prompt("ses_work", "work").await;
+    reached(count + 1).await;
+    crash(server);
+    fixture.run(vec![("say", json!("Back")), ("say", json!("Back"))]);
+    let server = Server::open(&fixture.home, &fixture.config);
+    let build = server.settle("ses_build").await;
+    assert_eq!(notices(&build, "restart").len(), 1, "{build}");
+    let told = notices(&build, "shell");
+    assert_eq!(told.len(), 1, "{build}");
+    let text = told[0]["text"].as_str().unwrap();
+    assert!(text.contains("(PID "), "{text}");
+    let file = text.split(" is in ").nth(1).unwrap();
+    let file = file.split(". Start it again").next().unwrap();
+    assert_eq!(std::fs::read_to_string(file).unwrap(), "began\n");
+    let pid = text.split("(PID ").nth(1).unwrap();
+    let pid = pid.split(')').next().unwrap();
+    let group = format!("-{pid}");
+    let ended = Command::new("/bin/kill").args(["--", &group]).status();
+    assert!(ended.unwrap().success());
+    let work = server.settle("ses_work").await;
+    let told = notices(&work, "restart");
+    assert_eq!(told.len(), 1, "{work}");
+    assert!(!told[0].to_string().contains("were under way"), "{work}");
+    for sid in ["ses_rest", "ses_stop"] {
+        let messages = server.settle(sid).await;
+        assert_eq!(notices(&messages, "restart").len(), 0, "{messages}");
+    }
+
+    // The service is asked to stop: the command stops with it.
+    fixture.run(vec![("shell", command), ("say", json!("Building"))]);
+    server.prompt("ses_build", "again").await;
+    server.settle("ses_build").await;
+    drop(server);
+    fixture.run(vec![("say", json!("Back"))]);
+    let server = Server::open(&fixture.home, &fixture.config);
+    let build = server.settle("ses_build").await;
+    assert_eq!(notices(&build, "restart").len(), 2, "{build}");
+    let told = notices(&build, "shell");
+    assert_eq!(told.len(), 2, "{build}");
+    let text = told[1]["text"].as_str().unwrap();
+    assert!(text.contains("The command was stopped too."), "{text}");
+
+    // The model is told what it was doing, which is not in the conversation yet.
+    fixture.run(vec![(
+        "shell",
+        json!({"command":"echo half > half.txt; until [ -e stop ]; do sleep 0.05; done"}),
+    )]);
+    server.prompt("ses_act", "act").await;
+    while !fixture.project.join("half.txt").exists() {
+        tokio::time::sleep(Duration::from_millis(5)).await;
+    }
+    crash(server);
+    fixture.run(vec![("say", json!("Back"))]);
+    let server = Server::open(&fixture.home, &fixture.config);
+    let act = server.settle("ses_act").await;
+    let told = notices(&act, "restart");
+    let text = told[0]["text"].as_str().unwrap();
+    assert!(
+        text.contains("- shell {") && text.contains("echo half"),
+        "{text}"
+    );
+    std::fs::write(fixture.project.join("stop"), "").unwrap();
+
+    // Work that ends the service each time is left to the user.
+    let mut server = server;
+    let count = asked();
+    fixture.run(vec![("hang", json!({}))]);
+    server.prompt("ses_work", "crash").await;
+    for tries in 1..=4 {
+        reached(count + tries).await;
+        crash(server);
+        fixture.run(vec![("hang", json!({}))]);
+        server = Server::open(&fixture.home, &fixture.config);
+    }
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    assert_eq!(asked(), count + 4);
+    let messages = server.settle("ses_work").await;
+    assert_eq!(notices(&messages, "restart").len(), 4, "{messages}");
 }

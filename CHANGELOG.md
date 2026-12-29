@@ -2,6 +2,10 @@
 
 Release notes for OpenCode V2, newest first.
 
+## Soflution Desktop 0.0.173 (2026-12-29)
+
+- Work goes on after you quit ArcCode, up to the end. Agents no longer stop at the first command that needed the window to approve ordinary work, and your Mac stays awake while they work. If the computer or ArcCode is cut off, interrupted conversations go on by themselves when ArcCode opens again: the agent checks what was already done before it does it again, and hears about commands that were stopped. After three crashes in a row, a conversation waits for you.
+
 ## Soflution Desktop 0.0.172 (2026-12-29)
 
 - Ask an agent to hand a task to an existing conversation, even in another project. It starts at once if that conversation is free, otherwise it waits its turn without interrupting. You approve the first message to each project, the agent can tell you how far the work is, the same request is never sent twice, and the result comes back. The task works with the permissions of the conversation that receives it, and no conversation is created for it.

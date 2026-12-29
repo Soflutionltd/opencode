@@ -1,5 +1,6 @@
 //! Conversation grants, kept until the user changes them. The service can enforce restrictions,
-//! but never approve from disk: a window that loaded the choice replies.
+//! but never approves from disk: a window that loaded the choice tells it, or replies. Once told,
+//! the service goes on by itself, also when no window is left.
 use super::*;
 use opencode_kernel::{AppOverlays, KernelBuilder, OverlayRegistration, Slot};
 use opencode_kit::model::Pending;
@@ -239,6 +240,29 @@ pub(crate) fn promote(s: &mut App, session: &str) -> bool {
     true
 }
 
+/// Tells the service which access the user sees for a conversation.
+pub(crate) fn tell(s: &App, id: &str) {
+    if !enabled() || !s.persists() || !projects::local(s) {
+        return;
+    }
+    let policy = s.kernel.slots.untracked(&MODES).get(id).copied().unwrap_or_default();
+    let Ok(body) = serde_json::to_value(policy) else { return };
+    // Nothing could be read: every action asks.
+    if policy.revision == 0 {
+        return;
+    }
+    let route = format!("/api/experimental/session/{id}/access");
+    s.job_async(move |server| async move {
+        // Without it, a window goes on answering.
+        let sent = server.write("PUT", &route, Some(body)).await;
+        Box::new(move |_: &mut App, _: &mut Tx| {
+            if let Err(why) = sent {
+                eprintln!("ArcCode: the access of a conversation was not told to the service: {why}");
+            }
+        }) as crate::jobs::Apply
+    });
+}
+
 pub(crate) fn answer(s: &mut App, id: &str) {
     // Agents can resume after a restart before anyone opens their conversation.
     if let Some(session) = s.pending.iter().find(|p| p.id() == id).map(|p| p.session().to_owned()) {
@@ -305,6 +329,8 @@ pub(crate) fn answer(s: &mut App, id: &str) {
         }
     };
     if approve {
+        let holder = if own.is_some() { session.clone() } else { s.root_of(session).to_owned() };
+        tell(s, &holder);
         s.reply_permission(id, "once");
     }
 }
@@ -344,7 +370,10 @@ fn save(s: &mut App, tx: &mut Tx) {
         failure(s);
         return;
     }
-    s.kernel.slots.get_mut(&MODES).insert(id, policy);
+    s.kernel.slots.get_mut(&MODES).insert(id.clone(), policy);
+    if matches!(*s.route, Route::Session { .. }) {
+        tell(s, &id);
+    }
     close(s, tx);
 }
 

@@ -175,7 +175,8 @@ fn translate(db: &Connection) -> Result<()> {
         "DELETE FROM session_part;
          -- The main server keeps when the last work began after it ended.
          UPDATE session_v2 SET time_suspended=coalesce(time_suspended,CASE WHEN time_busy>coalesce(time_idle,-1) THEN time_busy END),
-            resume_attempts=0,doorbell=0;
+            -- Nothing the other server left starts by itself here.
+            resume_attempts=CASE WHEN time_suspended IS NOT NULL OR time_busy>coalesce(time_idle,-1) THEN 3 ELSE 0 END,doorbell=0;
          DELETE FROM job;
          UPDATE session_inbox SET wake_on_restart=0;",
     )
