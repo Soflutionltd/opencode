@@ -459,6 +459,34 @@ async fn a_stop_is_told_to_the_program_and_a_limit_to_the_user() {
 }
 
 #[tokio::test]
+async fn a_steered_message_cuts_the_step_of_the_program() {
+    let fixture = Fixture::new();
+    let server = fixture.connected("ses_a").await;
+    server.ask("ses_a", "one").await;
+    server.prompt("ses_a", "slow").await;
+    for _ in 0..500 {
+        let heard = fs::read_to_string(fixture.own().join("heard")).unwrap();
+        if heard.contains("\"slow\"") {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    let now = json!({"text":"look here","delivery":"steer"});
+    server.send("POST", "session/ses_a/prompt", now).await;
+    let messages = server.settle("ses_a").await;
+    let last = messages.last().unwrap();
+    assert_eq!(last["finish"], "stop", "{messages:?}");
+    let heard = fixture.heard();
+    let (starts, said) = told(&heard);
+    assert_eq!((starts.len(), said.len()), (1, 3), "{said:?}");
+    assert!(
+        said[2].contains("came while you were working") && said[2].ends_with("look here"),
+        "{said:?}"
+    );
+}
+
+#[tokio::test]
 async fn who_else_works_in_the_folder_is_told_without_starting_again() {
     let fixture = Fixture::new();
     let server = fixture.connected("ses_a").await;

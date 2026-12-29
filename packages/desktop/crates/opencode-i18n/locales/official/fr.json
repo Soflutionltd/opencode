@@ -1665,7 +1665,7 @@
   "ui.message.modelVariant": "{{model}} ({{variant}})",
   "ui.message.moreActions": "Plus d’actions",
   "ui.message.moveToQueue": "Mettre en file d’attente",
-  "ui.message.pending": "En attente",
+  "ui.message.pending": "Lu dès la fin de l’action en cours",
   "ui.message.queued": "En file d'attente",
   "ui.message.readMore": "Lire la suite",
   "ui.message.revertMessage": "Réinitialiser à ce point",

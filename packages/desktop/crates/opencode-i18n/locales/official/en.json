@@ -2552,7 +2552,7 @@
   "ui.message.modelVariant": "{{model}} ({{variant}})",
   "ui.message.moreActions": "More actions",
   "ui.message.moveToQueue": "Move to queue",
-  "ui.message.pending": "Pending",
+  "ui.message.pending": "Read as soon as the current action ends",
   "ui.message.queued": "Queued",
   "ui.message.readMore": "Read more",
   "ui.message.revertMessage": "Revert to here",

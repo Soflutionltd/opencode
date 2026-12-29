@@ -2,6 +2,10 @@
 
 Release notes for OpenCode V2, newest first.
 
+## Soflution Desktop 0.0.168 (2026-12-29)
+
+- Steer is now read at once. The agent stops thinking or writing, keeps what it had said, answers you first, then goes on with the work that was under way. A connected service or a file change ends first, so nothing is left half done, and the message says so instead of Pending.
+
 ## Soflution Desktop 0.0.167 (2026-12-29)
 
 - A message is suggested after a long answer too. The small model now sees your question and the start of the answer, not only its last lines, and a plan that waits for your word always calls for a suggestion.

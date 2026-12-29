@@ -454,6 +454,20 @@ fn hold(db: &Connection, sid: &str, at: i64) -> Result<Vec<(Recorded, Value)>> {
     Ok(noted)
 }
 
+/// Marks a message that reached the model while it worked.
+fn steered(payload: &str) -> Result<String> {
+    let mut body: Value =
+        serde_json::from_str(payload).map_err(|_| rusqlite::Error::InvalidQuery)?;
+    if !body["metadata"].is_object() {
+        body["metadata"] = json!({});
+    }
+    body["metadata"]["steered"] = json!(true);
+    Ok(body.to_string())
+}
+
+/// Without it, a model may take the message for all there is to do and forget its work.
+const STEERED: &str = "The next message came while you were working. Answer it first, in the same reply. Then go on with the work that was under way until it is finished, unless the message changes it or asks you to stop.";
+
 fn waiting(db: &Connection, query: &str, sid: &str) -> Result<Vec<(String, String, i64, String)>> {
     db.prepare_cached(query)?
         .query_map([sid], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)))?
@@ -961,6 +975,9 @@ impl Store {
                 {
                     step.messages.push(json!({"role":"user","content":notice}));
                     step.ids.push(row.id.clone());
+                } else if row.kind == "user" && value["metadata"]["steered"] == true {
+                    step.messages.push(json!({"role":"user","content":STEERED}));
+                    step.ids.push(row.id.clone());
                 }
                 let mut told = json!({"role":role,"content":text});
                 if !media.is_empty() {
@@ -1003,7 +1020,8 @@ impl Store {
             }
             step.messages.push(turn);
             if exact {
-                let own = json!({"content":parts,"aborted":error["type"]=="aborted"});
+                let aborted = error["type"] == "aborted" || value["finish"] == "steered";
+                let own = json!({"content":parts,"aborted":aborted});
                 step.stored.insert(step.messages.len() - 1, own);
             }
             let count = |name: &Value| name.as_u64().unwrap_or_default();
@@ -1128,7 +1146,10 @@ impl Store {
             let steers = format!(
                 "SELECT id,payload,time_created,type FROM session_inbox WHERE session_id=?1 AND delivery='steer' AND type<>'compaction' AND {before} ORDER BY enqueued_seq"
             );
-            for item in waiting(&tx, &steers, sid)? {
+            for mut item in waiting(&tx, &steers, sid)? {
+                if item.3 == "user" {
+                    item.1 = steered(&item.1)?;
+                }
                 delivered.push(deliver(&tx, sid, item, at)?);
             }
         }

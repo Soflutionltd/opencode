@@ -57,6 +57,8 @@ pub struct Live {
     feed: Feed,
     sid: String,
     under: Mutex<Under>,
+    /// Rung when the user wants to be read now.
+    bell: tokio::sync::Notify,
 }
 
 #[derive(Default)]
@@ -104,6 +106,14 @@ pub fn progress(feed: &Feed, sid: &str, call: &Call, metadata: &Value) {
     }
 }
 
+/// Asks the model of a session to read what the user just wrote rather than to finish its step.
+/// When it does not answer yet, its next step begins by reading again what waits.
+pub fn hurry(feed: &Feed, sid: &str) {
+    if let Some(live) = of(feed, sid) {
+        live.bell.notify_one();
+    }
+}
+
 fn unfinished(part: &Value) -> bool {
     part["type"] == "tool"
         && matches!(
@@ -146,11 +156,17 @@ impl Live {
             feed: feed.clone(),
             sid: sid.into(),
             under: Mutex::default(),
+            bell: tokio::sync::Notify::new(),
         });
         let mut replies = lock(&feed.replies);
         replies.retain(|_, own| own.strong_count() > 0);
         replies.insert(sid.into(), Arc::downgrade(&live));
         live
+    }
+
+    /// Ends when the user wants to be read now.
+    pub async fn hurried(&self) {
+        self.bell.notified().await;
     }
 
     pub fn begin(&self, mid: &str, step: &Step) {

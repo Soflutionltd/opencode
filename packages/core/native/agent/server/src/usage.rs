@@ -56,15 +56,21 @@ pub struct End {
     pub snapshot: Option<Value>,
     /// Why it was cut off.
     pub error: Option<Value>,
+    /// Whether it left off to read a message, which is no failure.
+    pub steered: bool,
 }
 
 impl End {
+    fn finish<'a>(&self, finish: &'a str) -> &'a str {
+        if self.steered { "steered" } else { finish }
+    }
+
     /// Adds what its message keeps.
     pub(super) fn describe(&self, row: &mut Value, finish: &str) {
         row["finish"] = json!(if self.error.is_some() {
             "error"
         } else {
-            finish
+            self.finish(finish)
         });
         row["cost"] = json!(self.usage.cost);
         row["tokens"] = self.usage.tokens();
@@ -101,7 +107,7 @@ pub(super) fn step(
             "session.step.failed"
         }
         None => {
-            body["finish"] = json!(finish);
+            body["finish"] = json!(end.finish(finish));
             "session.step.ended"
         }
     };

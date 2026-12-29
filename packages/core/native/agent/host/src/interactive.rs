@@ -366,7 +366,7 @@ pub async fn prompt(
     let mut payload = compose(&host, input.text, input.files, input.agents, input.skills).await?;
     let mut metadata = input.metadata.unwrap_or_default();
     // What the service notes itself is not for clients to say.
-    metadata.retain(|name, _| !matches!(name.as_str(), "source" | super::recall::MARK));
+    metadata.retain(|name, _| !matches!(name.as_str(), "source" | "steered" | super::recall::MARK));
     // Another client may use these names for something else: only this shape is checked.
     let mut seen = metadata.clone();
     seen.retain(|name, _| matches!(name.as_str(), "agent" | "model"));
@@ -397,12 +397,20 @@ pub async fn prompt(
     .map_err(|_| unavailable())?
 }
 
-/// Lets the model read a message now: neither its question nor a command it waits for holds it.
+/// Lets the model read a message now: neither its question, nor a command it waits for, nor what
+/// it thinks or writes holds it. Other calls end first, as they may be changing something.
 pub async fn attend(host: &Shared, sid: String) -> Result<(), Failure> {
     host.forms
         .release(&sid, super::question::NAME, super::question::REPLACED);
     let why = "The user sent a message, so the work you were waiting for moved to the background.";
-    super::shell::release(host, sid, why).await
+    super::shell::release(host, sid.clone(), why).await?;
+    let owner = sid.clone();
+    let waits = host.read(move |db| db.steered(&owner).map_err(|_| unavailable()));
+    // Otherwise the step under way was given the message.
+    if waits.await? {
+        super::live::hurry(&host.feed, &sid);
+    }
+    Ok(())
 }
 
 /// A prompt with what goes with it, as the message keeps them.
@@ -752,12 +760,18 @@ async fn drain(first: &Shared, sid: &str, mut stop: watch::Receiver<bool>) -> Re
                 let message = failure.1["message"].as_str();
                 let message = message.unwrap_or("Session execution failed");
                 let kind = failure.1["_tag"].as_str().unwrap_or("ExecutionError");
-                keep(host, sid, &live, json!({"type":kind,"message":message})).await?
+                keep(
+                    host,
+                    sid,
+                    &live,
+                    Some(json!({"type":kind,"message":message})),
+                )
+                .await?
             }
             None => {
                 host.shells.settle(sid).await;
                 let error = json!({"type":"aborted","message":"Step interrupted"});
-                keep(host, sid, &live, error).await?
+                keep(host, sid, &live, Some(error)).await?
             }
         };
         let mut state = host.live()?.lock().await;
@@ -989,7 +1003,7 @@ async fn keep(
     host: &Shared,
     sid: &str,
     live: &Live,
-    error: Value,
+    error: Option<Value>,
 ) -> Result<Option<conversation::Answer>, Failure> {
     live.stop("Tool execution interrupted");
     let Some(acted) = live.left() else {
@@ -997,7 +1011,8 @@ async fn keep(
     };
     let end = End {
         snapshot: seen(host, live.start().as_deref()).await,
-        error: Some(error),
+        steered: error.is_none(),
+        error,
         ..End::default()
     };
     if !acted {
@@ -1015,6 +1030,22 @@ async fn keep(
         .await?;
     publish(host, sid, &mut step);
     Ok(None)
+}
+
+/// Records all of a step that was cut off, in a run that goes on.
+async fn record(
+    host: &Shared,
+    sid: &str,
+    live: &Live,
+    error: Option<Value>,
+) -> Result<(), Failure> {
+    if let Some(said) = keep(host, sid, live, error).await? {
+        let owner = sid.to_owned();
+        let said =
+            host.persist(move |db| db.answer_native(&owner, said).map_err(|_| unavailable()));
+        publish(host, sid, &mut said.await?);
+    }
+    Ok(())
 }
 
 pub struct Call {
@@ -1353,18 +1384,36 @@ async fn run(
                 })
             };
             let turn = if let Some(text) = given.take() {
-                Ok(Turn::said(text, vec![], Usage::default()))
+                Some(Ok(Turn::said(text, vec![], Usage::default())))
             } else {
-                let slot = host.models.slots.acquire().await;
-                let _slot = slot.map_err(|_| unavailable())?;
-                let emit = |piece| live.hear(piece);
-                infer(host, sid, &selected, &step, &frame(Some(size)), emit).await
+                let answer = async {
+                    let slot = host.models.slots.acquire().await;
+                    let _slot = slot.map_err(|_| unavailable())?;
+                    let emit = |piece| live.hear(piece);
+                    infer(host, sid, &selected, &step, &frame(Some(size)), emit).await
+                };
+                tokio::select! {
+                    biased;
+                    () = live.hurried() => None,
+                    turn = answer => Some(turn),
+                }
             };
             step.messages.truncate(said);
             if let Some(own) = put.and_then(|at| step.messages[at].as_object_mut()) {
                 own.remove(recall::KEY);
             }
             live.since(begun.await.ok().flatten());
+            let Some(turn) = turn else {
+                // What it said so far stays, and it goes on once it has read the message.
+                record(host, sid, live, None).await?;
+                step = reread(host, sid).await?;
+                publish(host, sid, &mut step);
+                if step.handoff {
+                    tools.close().await.map_err(|_| unavailable())?;
+                    return Ok(Ran::Elsewhere(number));
+                }
+                continue;
+            };
             match turn {
                 Err(failure)
                     if compaction::overflowed(&failure) && settings.auto() && !recovered =>
@@ -1386,13 +1435,7 @@ async fn run(
                         return Err(failure);
                     };
                     let error = json!({"type":failure.1["_tag"],"message":failure.1["message"]});
-                    if let Some(said) = keep(host, sid, live, error.clone()).await? {
-                        let owner = sid.to_owned();
-                        let said = host.persist(move |db| {
-                            db.answer_native(&owner, said).map_err(|_| unavailable())
-                        });
-                        publish(host, sid, &mut said.await?);
-                    }
+                    record(host, sid, live, Some(error.clone())).await?;
                     let (attempt, delay) = (next.attempt, u64::from(next.delay));
                     let at = conversation::now() + i64::from(next.delay);
                     live.hear(Piece::Retry { attempt, at, error });

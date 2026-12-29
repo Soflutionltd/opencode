@@ -618,6 +618,22 @@ async fn scripted(State((script, log)): State<(Script, Log)>, Json(body): Json<V
             return reply(&calls.collect::<Vec<_>>(), "tool_use");
         }
         "hang" => tokio::time::sleep(Duration::from_secs(30)).await,
+        // Says something, then goes on for longer than anyone waits.
+        "begun" => {
+            let events = [
+                json!({"type":"message_start","message":{"id":"msg_1","type":"message","role":"assistant","content":[],"model":"m","usage":{"input_tokens":1,"output_tokens":1}}}),
+                json!({"type":"content_block_start","index":0,"content_block":{"type":"text","text":""}}),
+                json!({"type":"content_block_delta","index":0,"delta":{"type":"text_delta","text":input}}),
+            ];
+            let events = events.map(|own| {
+                let kind = own["type"].as_str().unwrap().to_owned();
+                Ok::<_, std::io::Error>(format!("event: {kind}\ndata: {own}\n\n"))
+            });
+            let events = futures_util::stream::iter(events);
+            let events = futures_util::StreamExt::chain(events, futures_util::stream::pending());
+            let body = axum::body::Body::from_stream(events);
+            return ([("content-type", "text/event-stream")], body).into_response();
+        }
         _ => {}
     }
     let start = json!({"type":"tool_use","id":format!("call_{name}"),"name":name,"input":{}});
@@ -6424,6 +6440,60 @@ async fn the_next_message_is_offered_as_soon_as_a_reply_ends() {
 }
 
 #[tokio::test]
+async fn a_steered_message_is_read_at_once_and_the_work_goes_on() {
+    let fixture = scripted_project().await;
+    let server = Server::open(&fixture.home, &fixture.config);
+    let asked = || fixture.log.lock().unwrap().len();
+    let answering = async |count: usize| {
+        while asked() < count {
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    };
+    // It was writing, then it had said nothing yet: neither is waited for.
+    fixture.run(vec![
+        ("begun", json!("First half")),
+        ("hang", json!({})),
+        ("say", json!("Fixed. And the second half.")),
+    ]);
+    server.prompt("ses_now", "write it").await;
+    answering(1).await;
+    let began = std::time::Instant::now();
+    let now = json!({"id":"msg_now","text":"fix this first","delivery":"steer"});
+    server.post("session/ses_now/prompt", now).await;
+    answering(2).await;
+    let later = json!({"id":"msg_also","text":"and this","delivery":"queue"});
+    server.post("session/ses_now/prompt", later).await;
+    let steer = json!({"delivery":"steer"});
+    let path = "session/ses_now/inbox/msg_also";
+    let (status, _) = server.send("PATCH", path, steer).await;
+    assert_eq!(status, StatusCode::NO_CONTENT);
+    let messages = server.settle("ses_now").await;
+    assert!(began.elapsed() < Duration::from_secs(10));
+    assert_eq!(asked(), 3, "{messages}");
+    let last = fixture.log.lock().unwrap().last().unwrap().clone();
+    let read = last["messages"].to_string();
+    let places = [
+        "write it",
+        "First half",
+        "came while you were working",
+        "fix this first",
+        "and this",
+    ];
+    let places = places.map(|text| read.find(text).unwrap_or_else(|| panic!("{text}: {read}")));
+    assert!(places.is_sorted(), "{read}");
+    // One run did it all, and nothing failed.
+    let ends = messages.as_array().unwrap().iter();
+    let ends = ends.filter(|own| own["outcome"].is_string());
+    let ends = ends.map(|own| own["outcome"].clone()).collect::<Vec<_>>();
+    assert_eq!(ends, ["succeeded"], "{messages}");
+    let mut left = messages.as_array().unwrap().iter();
+    let left = left.find(|own| own["finish"] == "steered").unwrap();
+    assert_eq!(left["content"][0]["text"], "First half");
+    assert!(left["error"].is_null(), "{left}");
+}
+
+#[tokio::test]
 async fn what_waits_stays_when_a_reply_fails_or_the_service_restarts() {
     let fixture = scripted_project().await;
     let server = Server::open(&fixture.home, &fixture.config);
@@ -6445,7 +6515,9 @@ async fn what_waits_stays_when_a_reply_fails_or_the_service_restarts() {
     server.prompt("ses_cut", "start").await;
     send(&server, "ses_cut", "msg_a", "queue").await;
     send(&server, "ses_cut", "msg_b", "queue").await;
-    send(&server, "ses_cut", "msg_c", "steer").await;
+    // This one does not ask to be read now, which would end the reply before it fails.
+    let calm = json!({"id":"msg_c","text":"msg_c","delivery":"steer","resume":false});
+    server.post("session/ses_cut/prompt", calm).await;
     fixture.run(vec![("refuse", json!("no"))]);
     server.settle("ses_cut").await;
     let held = [queue("msg_a"), queue("msg_b"), queue("msg_c")];
