@@ -10,9 +10,14 @@ use crate::{
     generate::Endpoint,
     interactive::{Call, Frame, Kind, Turn},
     live::{Kind as Block, Piece},
+    remote::Trouble,
     unavailable, usage,
 };
-use arccode_server::{conversation::Step, usage::Usage};
+use arccode_agent_engine::provider::Reconnect;
+use arccode_server::{
+    conversation::{Step, now},
+    usage::Usage,
+};
 use axum::http::StatusCode;
 use serde_json::{Value, json};
 use std::{
@@ -33,6 +38,21 @@ use tokio::{
 const IDLE: Duration = Duration::from_secs(5 * 60);
 const DONE: Duration = Duration::from_secs(30);
 const START: Duration = Duration::from_secs(60);
+/// How the program says that it could not reach Anthropic, which passes with time.
+const UNREACHED: [&str; 11] = [
+    "Connection refused",
+    "Can't reach the API server",
+    "Connection lost",
+    "ECONNREFUSED",
+    "ECONNRESET",
+    "ENOTFOUND",
+    "EAI_AGAIN",
+    "ETIMEDOUT",
+    "ENETUNREACH",
+    "ENETDOWN",
+    "EHOSTUNREACH",
+];
+const RESUME: &str = "The connection to the model was lost and is back. Answer the message before this one, or continue exactly where you stopped.";
 const RUNTIME: &str = "<runtime_info>You are running in OpenCode through the Claude Code harness. Mention this only when asked.</runtime_info>";
 /// Claude Code tells the model these itself.
 const OWN: [&str; 2] = ["core/date", "core/environment"];
@@ -536,6 +556,7 @@ impl Claude {
         {
             live.process.give(&call, outcome);
         }
+        let mut again = Reconnect::default();
         let ended = loop {
             let message = tokio::select! {
                 biased;
@@ -547,6 +568,25 @@ impl Claude {
             match step {
                 Ok(false) => {}
                 Ok(true) => break Ok(()),
+                // The program has the question and what it said so far: it only has to go on.
+                Err(refusal) if refusal.reason == "network" && !live.process.over() => {
+                    let Some(next) = Trouble::offline().wait(&mut again) else {
+                        break Err(refusal);
+                    };
+                    let _ = asker.say.send(Piece::Retry {
+                        attempt: next.attempt,
+                        at: now() + i64::from(next.delay),
+                        error: json!({"type":"ProviderRequestError","message":refusal.message}),
+                    });
+                    tokio::select! {
+                        biased;
+                        () = asker.left() => break Err(stopped()),
+                        () = tokio::time::sleep(Duration::from_millis(next.delay.into())) => {}
+                    }
+                    heard.code = None;
+                    let text = json!({"type":"text","text":RESUME});
+                    live.process.say(vec![text], &process::uuid()?);
+                }
                 Err(refusal) => break Err(refusal),
             }
         };
@@ -911,6 +951,13 @@ impl<'a> Heard<'a> {
                 .join("\n")
         };
         let text = text.replace("Please run /login", "Run `claude auth login` in a terminal");
+        if status.is_none() && UNREACHED.iter().any(|own| text.contains(own)) {
+            return Some(Refusal {
+                reason: "network",
+                message: "Provider request failed: network".into(),
+                after: None,
+            });
+        }
         let limited = self.code.as_deref() == Some("rate_limit")
             || self.limit.is_some() && status == Some(429);
         let limit = self.limit.as_ref().filter(|_| limited);

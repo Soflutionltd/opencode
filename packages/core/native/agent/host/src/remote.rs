@@ -510,6 +510,16 @@ pub struct Trouble {
 }
 
 impl Trouble {
+    /// There is no way to the provider for now.
+    pub fn offline() -> Self {
+        Self {
+            reason: "network",
+            offline: true,
+            retryable: true,
+            ..Self::default()
+        }
+    }
+
     pub fn new(error: &AiError) -> Self {
         let network = matches!(error.reason(), AiErrorReason::Network { .. });
         let text = error.to_string().to_lowercase();

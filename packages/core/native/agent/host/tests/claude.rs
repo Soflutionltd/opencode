@@ -52,6 +52,12 @@ while IFS= read -r line; do
         *'"text":"limit"'*) say "{\"type\":\"rate_limit_event\",\"rate_limit_info\":{\"status\":\"rejected\",\"resetsAt\":4102444800,\"rateLimitType\":\"five_hour\"}}"
           say '{"type":"assistant","uuid":"e","parent_tool_use_id":null,"error":"rate_limit","message":{"id":"e","content":[]}}'
           say '{"type":"result","subtype":"success","is_error":true,"api_error_status":429,"result":""}';;
+        *'"text":"unreached"'*|*'summarize the conversation above'*)
+          say '{"type":"assistant","uuid":"e","parent_tool_use_id":null,"error":"server_error","message":{"id":"e","content":[]}}'
+          say '{"type":"result","subtype":"success","is_error":true,"result":"API Error: Connection refused (ECONNREFUSED)"}'; lost=$line;;
+        *'connection to the model was lost'*) case "$lost" in
+          *'summarize the conversation above'*) text='## Objective\n- Summed up';; *) text='back again';; esac
+          talk "$text"; whole "{\"type\":\"text\",\"text\":\"$text\"}"; over; result;;
         *'"text":"tool"'*) talk "looking"; whole '{"type":"text","text":"looking"}'
           whole '{"type":"tool_use","id":"t1","name":"mcp__opencode__read","input":{"path":"a.txt"}}' b; over; calling=1
           say '{"type":"control_request","request_id":"c1","request":{"subtype":"mcp_message","server_name":"opencode","message":{"jsonrpc":"2.0","id":7,"method":"tools/call","params":{"name":"read","arguments":{"path":"a.txt"},"_meta":{"claudecode/toolUseId":"t1"}}}}}';;
@@ -456,6 +462,36 @@ async fn a_stop_is_told_to_the_program_and_a_limit_to_the_user() {
         seen += &String::from_utf8_lossy(&more.unwrap().unwrap());
     }
     assert!(seen.contains("(five hour). Resets at"), "{seen}");
+}
+
+#[tokio::test]
+async fn a_lost_connection_is_waited_for_and_the_program_goes_on() {
+    let fixture = Fixture::new();
+    let server = fixture.connected("ses_a").await;
+    server.ask("ses_a", "one").await;
+    let answer = server.ask("ses_a", "unreached").await;
+    assert_eq!(answer["content"][0]["text"], "back again", "{answer}");
+    assert_eq!(answer["finish"], "stop", "{answer}");
+    let heard = fixture.heard();
+    let (starts, said) = told(&heard);
+    // The question is not sent twice, and the program stays the same.
+    assert_eq!(starts.len(), 1);
+    assert_eq!(said[..2], ["one", "unreached"]);
+    assert!(
+        said.len() == 3 && said[2].contains("connection"),
+        "{said:?}"
+    );
+    server.ask("ses_a", "two").await;
+    assert_eq!(told(&fixture.heard()).1, ["two"]);
+
+    let body = json!({"id":"msg_sum"});
+    let (status, _) = server.send("POST", "session/ses_a/compact", body).await;
+    assert_eq!(status, StatusCode::OK);
+    let messages = server.settle("ses_a").await;
+    let summed = messages.iter().find(|item| item["id"] == "msg_sum");
+    let summed = summed.unwrap();
+    assert_eq!(summed["status"], "completed", "{summed}");
+    assert_eq!(summed["summary"], "## Objective\n- Summed up");
 }
 
 #[tokio::test]

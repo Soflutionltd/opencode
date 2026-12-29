@@ -2,6 +2,10 @@
 
 Release notes for OpenCode V2, newest first.
 
+## Soflution Desktop 0.0.178 (2026-12-29)
+
+- When the Internet connection drops, work with a Claude account waits for up to an hour and goes on by itself, summaries of long conversations included. A summary that fails says why in plain words.
+
 ## Soflution Desktop 0.0.177 (2026-12-29)
 
 - The menu under your name opens the settings used most (appearance, models, notifications, shortcuts, permissions, iPhone, memory, rules) and help, and shows the plan of the account in use. A connected Anthropic account no longer also appears among the providers to connect.

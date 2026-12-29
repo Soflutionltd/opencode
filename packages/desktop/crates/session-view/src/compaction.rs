@@ -320,7 +320,7 @@ fn summary(c: &Compaction) -> &str {
 /// What a failure says in its card: none for a cancel or an interruption, which the divider says.
 fn error(c: &Compaction) -> Option<&str> {
     let (ty, message) = c.error.as_ref().filter(|_| c.status == CompactionStatus::Failed)?;
-    (!matches!(ty.as_str(), "aborted" | "compaction.interrupted") && !message.is_empty()).then_some(message.as_str())
+    (!matches!(ty.as_str(), "aborted" | "compaction.interrupted") && !message.is_empty()).then(|| crate::refusal::plain(message).unwrap_or(message))
 }
 
 pub fn outcome(c: &Compaction) -> &'static str {
