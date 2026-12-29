@@ -150,7 +150,7 @@ fn plain(text: &str) -> String {
     });
     let text = words.collect::<Vec<_>>().join(" ");
     // The user knows it by what is behind it.
-    let text = text.replace("McpHub", "MCP").replace("MCP Hub", "MCP");
+    let text = text.replace("McpHub", "MCP Hub");
     text.chars().take(TEXT).collect()
 }
 
@@ -529,7 +529,7 @@ mod tests {
         );
         assert_eq!(reason("tool_error"), "tool");
         let text = plain("Key sk_live_abcdefghij1234567890XYZ refused\nby McpHub at /a/b1");
-        assert_eq!(text, "Key … refused by MCP at /a/b1");
+        assert_eq!(text, "Key … refused by MCP Hub at /a/b1");
         assert_eq!(cause("Step 12 failed"), cause("Step 3 failed"));
     }
 

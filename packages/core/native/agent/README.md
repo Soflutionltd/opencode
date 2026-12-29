@@ -893,6 +893,11 @@ to `.arccode-plugin.json`, where a variable it wants becomes something the user 
 
 ### MCP servers
 
+`GET /api/experimental/mcp-looks` gives how each server that ever connected is shown, for the names of its
+tools in conversations: `key` (what those names start with), `title` and `icon`, a `data:` address. They come
+from the server itself, else from the copy of the library. A picture is only fetched over HTTPS, outside of the
+local network, up to 256 KB, and looked for again after a week. `mcp.looks.changed` tells clients.
+
 With `tools: true`, `mcp` takes the `mcp` object of the main configuration,
 `{ timeout?, servers? }`, on the profile or on an entry of `projects`. Each
 enabled `local` server starts with the service, in its own process group and in

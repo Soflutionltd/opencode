@@ -216,6 +216,7 @@ fn message(s: &mut App, m: Incoming, tx: &mut Tx) -> bool {
             s.check_sends();
             s.reconnected_starts(tx);
             crate::view::arc::decide::refresh(s);
+            crate::view::arc::servers::refresh(s);
             s.resync_view();
             crate::session_state::reconnected(s, tx);
             s.kernel.slots.get_mut(&crate::mentions::SESSION_REFS).clear();
@@ -239,6 +240,7 @@ fn message(s: &mut App, m: Incoming, tx: &mut Tx) -> bool {
             crate::start_location::ask_on_connect(s);
             s.reconnected_starts(tx);
             crate::view::arc::decide::refresh(s);
+            crate::view::arc::servers::refresh(s);
             if let Some(m) = crate::files::split::ready_module(s) { (m.watch_connected)(s, false); }
             #[cfg(not(target_arch = "wasm32"))]
             {

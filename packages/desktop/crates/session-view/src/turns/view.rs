@@ -507,7 +507,7 @@ impl<'a> StepMemoCtx<'a> {
         let mut h = DefaultHasher::new();
         (
             scope, (p.theme, p.generation, p.dark, p.forced, p.readable, rune::theme::blends_srgb()),
-            (opencode_ui::readability::stamp(), rune::text::font_epoch(), opencode_i18n::locale().id(), opencode_i18n::direction() as u8),
+            (opencode_ui::readability::stamp(), rune::text::font_epoch(), opencode_i18n::locale().id(), opencode_i18n::direction() as u8, crate::turns::servers::version()),
             (crate::scroller::device_scale().to_bits(), crate::style::hover_none(), crate::style::content_w().to_bits(), crate::style::narrow()),
             (snap.flags, snap.detail, snap.source_id, snap.session_dir),
             (top.to_bits(), live, fade.to_bits(), script_diffs),

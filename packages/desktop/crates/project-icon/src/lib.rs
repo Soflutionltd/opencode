@@ -42,6 +42,7 @@ use find::{Data, Key};
 #[cfg(not(target_arch = "wasm32"))]
 use pixels::Buf;
 use pixels::RgbaImage;
+pub use find::small;
 pub use finish::Finish;
 pub use keycap::shortcut;
 pub use styles::{Family, Look, Style};

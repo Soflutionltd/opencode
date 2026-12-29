@@ -42,6 +42,7 @@ mod client;
 mod content;
 pub mod guidance;
 pub mod hosted;
+pub mod known;
 pub mod oauth;
 mod run;
 pub mod skills;
@@ -664,6 +665,12 @@ impl Servers {
                 });
                 self.study(server, &client);
                 self.inquire(server, &client);
+                if let Some(host) = self.host.get().and_then(Weak::upgrade) {
+                    let (server, client) = (server.clone(), client.clone());
+                    tokio::spawn(async move {
+                        known::learn(&host, &server.name, &server.config, &client).await;
+                    });
+                }
                 tokio::spawn(self.clone().follow(server.clone(), client, changes));
                 self.send("mcp.tools.changed", server);
                 self.send("mcp.resources.changed", server);

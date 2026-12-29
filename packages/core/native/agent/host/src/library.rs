@@ -369,6 +369,57 @@ async fn shelf(host: &Shared) -> Result<Arc<Shelf>, Failure> {
     Ok(shelf)
 }
 
+/// The package a command runs, without its version.
+fn package(command: &[String]) -> Option<&str> {
+    let (_, rest) = command.split_first()?;
+    let own = rest.iter().find(|own| !own.starts_with('-'))?;
+    let end = own.char_indices().skip(1).find(|(_, own)| *own == '@');
+    Some(&own[..end.map_or(own.len(), |(at, _)| at)])
+}
+
+/// The name and the picture of a server that is set, when the copy of the catalog has it. Nothing is
+/// downloaded for that.
+pub async fn shown(
+    host: &Shared,
+    name: &str,
+    url: Option<&str>,
+    command: &[String],
+) -> Option<(Option<String>, Option<String>)> {
+    let shelf = match host.library.held() {
+        Some(shelf) => shelf,
+        None => {
+            let file = host.library.folder.join(CATALOG);
+            let read =
+                tokio::task::spawn_blocking(move || Shelf::new(unpack(&fs::read(file).ok()?)?));
+            Arc::new(read.await.ok()??)
+        }
+    };
+    let same = |item: &&Item| {
+        let own = item.server.as_ref().filter(|_| item.kind == Kind::Mcp);
+        own.is_some_and(|own| match url {
+            Some(url) => own.url.as_ref().is_some_and(|own| {
+                own.trim_end_matches('/')
+                    .eq_ignore_ascii_case(url.trim_end_matches('/'))
+            }),
+            None => {
+                let known = package(&own.command);
+                known.is_some() && known == package(command)
+            }
+        })
+    };
+    let icon = |item: &Item| {
+        let own = shelf.repository(item).map(|own| &own.icon);
+        item.icon.as_ref().or(own).cloned()
+    };
+    let mut same = shelf.catalog.items.iter().filter(same).collect::<Vec<_>>();
+    same.sort_by_key(|item| !item.official);
+    match same.first() {
+        Some(item) => Some((Some(item.name.clone()), icon(item))),
+        // Only the name is alike: the picture may be right, but the name is the one of the user.
+        None => installed::called(&shelf, name).map(|item| (None, icon(item))),
+    }
+}
+
 /// The catalog when it is here soon. What is on this computer does not wait for the network: the page is
 /// told once the catalog comes.
 async fn soon(host: &Shared) -> Option<Arc<Shelf>> {

@@ -562,6 +562,7 @@ fn routes(host: &Shared) -> Router<Shared> {
                     .delete(library::installed::remove),
             )
             .route("/api/mcp", get(mcp::list))
+            .route("/api/experimental/mcp-looks", get(mcp::known::list))
             .route(mcp::hosted::PATH, get(mcp::hosted::connect))
             .route(
                 "/api/experimental/client-mcp/token",

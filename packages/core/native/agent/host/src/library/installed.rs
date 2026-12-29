@@ -373,7 +373,7 @@ fn is(item: &Item, name: &str) -> bool {
 }
 
 /// The item of the library a server is, by its name when nothing else says it.
-fn called<'a>(shelf: &'a Shelf, name: &str) -> Option<&'a Item> {
+pub(super) fn called<'a>(shelf: &'a Shelf, name: &str) -> Option<&'a Item> {
     let name = name.to_lowercase();
     let first = name.split(['-', '_']).next().unwrap_or(&name);
     let mut known = shelf.catalog.items.iter();

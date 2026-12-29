@@ -157,7 +157,7 @@ struct Counts<'s> {
     reads: HashSet<&'s str>,
     direct_namespaces: Vec<&'s str>,
     seen_namespaces: HashSet<&'s str>,
-    used: Vec<&'s str>,
+    used: Vec<Clause>,
     seen_used: HashSet<&'s str>,
     searches: u32,
     web_searches: u32,
@@ -195,8 +195,17 @@ impl<'s> Counts<'s> {
         if unknown {
             self.set_flag(Self::FLAG_UNKNOWN_TOOL);
         } else if self.seen_used.insert(title) {
-            self.used.push(title);
+            self.used.push(clause(format!("tool-{title}"), None, title.to_owned()));
         }
+    }
+
+    /// Counts a tool of an MCP server as its server. `false` for any other tool.
+    fn use_server(&mut self, name: &str) -> bool {
+        let Some(own) = crate::turns::servers::find(name) else { return false };
+        if !self.used.iter().any(|known| known.id == own.id) {
+            self.used.push(clause(own.id, None, own.title.to_string()));
+        }
+        true
     }
 
     fn record_summary(&mut self, raw_name: &'s str, summary: &'s opencode_kit::model::ToolSummary, rule: rules::Rule, script_steps: bool) {
@@ -221,8 +230,7 @@ impl<'s> Counts<'s> {
                 let name = rules::current_name(raw_name);
                 if name == crate::turns::codemode::CODEMODE_LLM_TOOL {
                     bump(&mut self.model_calls, 1);
-                } else if crate::turns::is_hub_tool(name) {
-                    self.use_tool(crate::turns::HUB_TITLE, false);
+                } else if self.use_server(name) {
                 } else if let Some((ns, _)) = crate::turns::codemode::split_tool_namespace(name) {
                     if self.seen_namespaces.insert(ns) {
                         self.direct_namespaces.push(ns);
@@ -271,6 +279,9 @@ impl<'s> Counts<'s> {
         }
         for tool in &g.tools {
             self.set_flag(Self::FLAG_TOOL);
+            if self.use_server(tool) {
+                continue;
+            }
             let title = crate::turns::tool_title(tool);
             self.use_tool(title, title == tool.as_ref());
         }
@@ -425,7 +436,7 @@ pub fn activity_with_work<'s>(steps: &[Step<'s>], work: &[Event], script_steps: 
     let calls = counts.model_calls as usize;
     let mut used: Vec<Clause> = (calls > 0).then(|| clause("model-call", Some(calls), plural!("ui.timeline.activity.modelCalls", calls))).into_iter().collect();
     let unknown_tool = counts.has_flag(Counts::FLAG_UNKNOWN_TOOL);
-    used.extend(counts.used.into_iter().map(|u| clause(format!("tool-{u}"), None, u.to_owned())));
+    used.extend(counts.used);
     if unknown_tool {
         let other = t!("ui.timeline.activity.otherTool");
         if counts.seen_used.insert(other) {

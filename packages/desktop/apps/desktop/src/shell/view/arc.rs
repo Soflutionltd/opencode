@@ -19,6 +19,7 @@ pub(crate) mod guide;
 pub(crate) mod todo;
 pub(crate) mod pages;
 pub(crate) mod decide;
+pub(crate) mod servers;
 #[cfg(target_os = "macos")]
 pub(crate) mod capture;
 #[cfg(target_os = "macos")]

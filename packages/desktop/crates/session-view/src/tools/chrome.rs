@@ -116,6 +116,7 @@ pub(super) fn begin_cached_hash(h: &mut DefaultHasher, hdr: &CachedHashHeader<'_
         (
             opencode_i18n::locale().id(),
             opencode_i18n::direction() as u8,
+            crate::turns::servers::version(),
         ),
         [
             crate::style::hover_none(),

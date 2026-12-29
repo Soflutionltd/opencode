@@ -56,7 +56,7 @@ pub(super) fn build_row_ctx(
         p.forced,
         p.readable,
         opencode_ui::readability::stamp(),
-        opencode_i18n::locale().id(),
+        (opencode_i18n::locale().id(), crate::turns::servers::version()),
         [
             crate::style::hover_none(),
             inp.settled_software,

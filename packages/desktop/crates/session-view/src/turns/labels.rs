@@ -34,10 +34,8 @@ use fit::{
     track_width_upper,
 };
 
-const HUB_MARK_WIDTH: f32 = 18.0;
-
 fn mark_width(clause: &Clause) -> f32 {
-    if clause.id.strip_prefix("tool-") == Some(crate::turns::HUB_TITLE) { HUB_MARK_WIDTH } else { 0.0 }
+    if super::servers::is_clause(&clause.id) { super::servers::MARK_WIDTH } else { 0.0 }
 }
 
 const CAR_FEATHER: f32 = 14.0;
@@ -126,7 +124,7 @@ fn render_clause(
         r = r.child(text(", ").key("comma").font(UI).color(p.text));
     }
     if mark_width(c) > 0.0 {
-        r = r.child(crate::tools::codemode::hub_mark(p).mr(4.0));
+        r = r.child(super::servers::mark(p, &c.id).mr(4.0));
     }
     if let Some(num) = count_el {
         r = r.child(num);

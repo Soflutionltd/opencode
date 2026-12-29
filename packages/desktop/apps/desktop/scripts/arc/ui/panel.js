@@ -134,7 +134,7 @@ function label(action) {
   if (action === "mcp.discovery") return t("Find MCP tools", "Rechercher des outils MCP")
   if (action === "mcp.opaque") return t("Unidentified MCP operation", "Opération MCP non identifiée")
   const system = action.match(/^(?:mcp\.)?(?:mcphub[._])+(.+)$/i)
-  if (system) return "MCP · " + system[1]
+  if (system) return "MCP Hub · " + system[1]
   if (/^mcp\.memorypilot\./i.test(action)) return pages().memory + " · " + action.slice(16)
   return action
 }

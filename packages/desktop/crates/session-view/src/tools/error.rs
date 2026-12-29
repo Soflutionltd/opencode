@@ -214,7 +214,8 @@ fn name(c: &Call) -> String {
         "websearch" => opencode_i18n::t!("ui.tool.searchWeb").to_owned(),
         "webfetch" => opencode_i18n::t!("ui.tool.fetch").to_owned(),
         "multiedit" => crate::turns::tool_title("edit").to_owned(),
-        other => crate::turns::tool_title(other).to_owned(),
+        other => crate::turns::servers::find(other)
+            .map_or_else(|| crate::turns::tool_title(other).to_owned(), |own| own.title.to_string()),
     }
 }
 

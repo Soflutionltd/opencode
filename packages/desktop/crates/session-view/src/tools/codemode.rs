@@ -81,17 +81,6 @@ pub fn namespace_chip(p: &Pal, name: &str) -> El {
     .help_above()
 }
 
-// The two posts and blue hub from the McpHub mark, drawn at text size
-// without decoding a bitmap on the timeline.
-pub(crate) fn hub_mark(p: &Pal) -> El {
-    let ink = if p.dark { p.text } else { rune::Color::srgba_u8(30, 30, 32, 255) };
-    rune::el().size(14.0, 14.0)
-        .child(el().absolute(3.0, 6.0).size(8.0, 2.0).fill(rune::Color::srgba_u8(174, 198, 229, 255)))
-        .child(el().absolute(0.5, 0.0).size(3.5, 14.0).radius(1.75).fill(ink))
-        .child(el().absolute(10.0, 0.0).size(3.5, 14.0).radius(1.75).fill(ink))
-        .child(el().absolute(4.25, 4.25).size(5.5, 5.5).radius(2.75).fill(rune::Color::srgba_u8(0, 102, 204, 255)))
-}
-
 /// Expanded `Called` row chip: borderless whisper-tint monospace pill styling `namespace` in
 /// `p.muted`, `.` in `p.faint`, and `method` in `p.text`.
 fn called_chip(p: &Pal, name: &str) -> El {
@@ -188,7 +177,7 @@ fn format_script_counts(sc: &opencode_kit::model::ExecuteScriptCounts) -> Option
         ));
     }
     for ns in &sc.namespaces {
-        parts.push(ns.to_string());
+        parts.push(crate::turns::servers::title(ns).map_or_else(|| ns.to_string(), |own| own.to_string()));
     }
     if parts.is_empty() {
         Some(opencode_i18n::plural!("ui.tool.execute.calls", sc.total))
@@ -235,7 +224,10 @@ pub(crate) fn mcp_min_width(
     )
     .0;
     let pad = 2.0 * BADGE_PX;
-    let chip_w = if split_tool_namespace(tool_name).is_some() {
+    let chip_w = if let Some(own) = crate::turns::servers::find(tool_name) {
+        let method = own.tool.map_or(0.0, |tool| rune::text::measure(tool, &[], CHIP_FONT, None).0 + pad + 6.0);
+        rune::text::measure(&own.title, &[], UI, None).0 + crate::turns::servers::MARK_WIDTH + method + 6.0
+    } else if split_tool_namespace(tool_name).is_some() {
         rune::text::measure(tool_name, &[], CHIP_FONT, None).0 + pad + 6.0
     } else {
         0.0
@@ -300,9 +292,13 @@ fn mcp_trigger_button_face(p: &Pal, c: &Call, d: Display, expandable: bool, titl
         .child_exit(rune::Transition::none())
         .child(title);
     let hub = crate::turns::is_hub_tool(c.name);
-    if hub {
-        words = words.child(row().gap(4.0).center_y().child(hub_mark(p))
-            .child(text(crate::turns::HUB_TITLE).font(UI).color(p.text)));
+    let own = crate::turns::servers::find(c.name);
+    if let Some(own) = &own {
+        words = words.child(row().gap(4.0).center_y().child(crate::turns::servers::mark(p, &own.id))
+            .child(text(own.title.to_string()).font(UI).color(p.text)));
+        if let Some(tool) = own.tool {
+            words = words.child(called_chip(p, tool));
+        }
     } else if split_tool_namespace(c.name).is_some() {
         words = words.child(called_chip(p, c.name));
     }
@@ -390,7 +386,10 @@ fn mcp_trigger_button_face(p: &Pal, c: &Call, d: Display, expandable: bool, titl
             .center()
             .frame_motion(INSTANT)
             .child(arrow(p, d.open()));
-        let mut label = format!("{called} {}", if hub { crate::turns::HUB_TITLE } else { c.name });
+        let mut label = match &own {
+            Some(own) => [called, &own.title, own.tool.unwrap_or_default()].join(" ").trim_end().to_owned(),
+            None => format!("{called} {}", c.name),
+        };
         if let Some(args) = inline_args.filter(|s| !s.is_empty()) {
             label.push(' ');
             label.push_str(&args);

@@ -39,7 +39,7 @@ while IFS= read -r line; do
       tools='{"name":"second","inputSchema":{"type":"object"}}'
       say "{\"jsonrpc\":\"2.0\",\"method\":\"notifications/tools/list_changed\",\"params\":{$meta}}";;
     *'"method":"server/discover"'*) say "{\"jsonrpc\":\"2.0\",\"id\":$id,\"error\":{\"code\":-32601,\"message\":\"unknown\"}}";;
-    *'"method":"initialize"'*) say "{\"jsonrpc\":\"2.0\",\"id\":$id,\"result\":{\"protocolVersion\":\"2025-06-18\",\"capabilities\":{\"tools\":{\"listChanged\":true},\"resources\":{\"listChanged\":true}$OFFER},\"serverInfo\":{\"name\":\"f\",\"title\":\"Fixture\",\"version\":\"1\"},\"instructions\":\"Say $GREETING\"}}";;
+    *'"method":"initialize"'*) say "{\"jsonrpc\":\"2.0\",\"id\":$id,\"result\":{\"protocolVersion\":\"2025-06-18\",\"capabilities\":{\"tools\":{\"listChanged\":true},\"resources\":{\"listChanged\":true}$OFFER},\"serverInfo\":{\"name\":\"f\",\"title\":\"Fixture MCP Server\",\"version\":\"1\",\"icons\":[{\"src\":\"http://127.0.0.1/a.png\"},{\"src\":\"data:text/html;base64,iVBORw0KGgo=\"}]},\"instructions\":\"Say $GREETING\"}}";;
     *'"method":"tools/list"'*) say "{\"jsonrpc\":\"2.0\",\"id\":$id,\"result\":{\"tools\":[$tools]}}";;
     *'"method":"resources/list"'*) say "{\"jsonrpc\":\"2.0\",\"id\":$id,\"result\":{\"resources\":[{\"name\":\"Note\",\"uri\":\"note://1\"},{\"name\":\"View\",\"uri\":\"ui://1\"}]}}";;
     *'"method":"resources/templates/list"'*) say "{\"jsonrpc\":\"2.0\",\"id\":$id,\"error\":{\"code\":-32601,\"message\":\"unknown\"}}";;
@@ -362,7 +362,7 @@ async fn approved_calls_reach_the_server_and_mistakes_reach_the_model() {
     let listed = server.get("mcp").await;
     assert_eq!(
         listed,
-        json!([{"name":"My fixture","status":{"status":"connected"},"title":"Fixture"}])
+        json!([{"name":"My fixture","status":{"status":"connected"},"title":"Fixture MCP Server"}])
     );
     let resources = server.get("mcp/resource").await;
     assert_eq!(resources["resources"][0]["server"], "My fixture");
@@ -448,6 +448,9 @@ async fn servers_are_switched_added_and_removed_while_running() {
     assert_eq!(server.send("DELETE", base, json!({})).await, done);
     assert_eq!(server.get("mcp").await, json!([]));
     assert_eq!(fixture.running(), 0);
+    // Conversations that used it still show its name and its picture.
+    let look = json!([{"key":"My_fixture","name":"My fixture","title":"Fixture","icon":"data:image/png;base64,iVBORw0KGgo="}]);
+    assert_eq!(server.get("experimental/mcp-looks").await, look);
     let missing = server.send("POST", &connect, json!({})).await;
     assert_eq!(missing, StatusCode::NOT_FOUND);
 }

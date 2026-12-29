@@ -99,6 +99,8 @@ pub struct Client {
     /// Set for a remote server with accounts.
     access: Option<Arc<Access>>,
     pub title: Option<String>,
+    /// Where its pictures are, the best first.
+    pub icons: Vec<String>,
     pub instructions: Option<String>,
     pub resources: bool,
     /// Whether it serves skills, whose files are resources.
@@ -295,6 +297,9 @@ pub fn adopt(
         let text = text.map(|text| text.trim());
         text.filter(|text| !text.is_empty()).map(String::from)
     };
+    let icons = info.server_info.iter();
+    let icons = icons.flat_map(|info| info.icons.iter().flatten());
+    let icons = icons.map(|icon| icon.src.clone()).take(3);
     let abilities = &info.capabilities;
     let client = Client {
         cancel: Mutex::new(Some(service.cancellation_token())),
@@ -305,6 +310,7 @@ pub fn adopt(
                 .as_ref()
                 .and_then(|info| info.title.as_ref()),
         ),
+        icons: icons.collect(),
         instructions: trimmed(info.instructions.as_ref()),
         resources: abilities.resources.is_some(),
         skills: abilities.resources.is_some() && abilities.supports_skills(),

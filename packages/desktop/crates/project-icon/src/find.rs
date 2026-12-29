@@ -335,6 +335,32 @@ mod repo {
         best.map(|(d, _)| d)
     }
 
+    /// A small square copy of a picture for a light window and for a dark one.
+    pub(crate) fn mark(bytes: &[u8], side: u32) -> Option<[Vec<u8>; 2]> {
+        let head = bytes.get(..bytes.len().min(1024))?;
+        let img = if head.windows(4).any(|own| own == b"<svg") {
+            RgbaImage::from_raw(side * 2, side * 2, rune::image::svg_rgba_cover(bytes, side * 2).ok()?)?
+        } else {
+            decode_raster_rgba(bytes)?
+        };
+        let (w, h) = img.dimensions();
+        let most = w.max(h).max(1);
+        let fit = |own: u32| (own * side).div_ceil(most).clamp(1, side);
+        let (w, h) = (fit(w), fit(h));
+        let small = RgbaImage::from_raw(w, h, Buf::from_rgba8(&img).resize(w, h).to_rgba8())?;
+        Some([false, true].map(|dark| {
+            let own = crate::keycap::adapt_monochrome(&small, dark);
+            let own = own.as_ref().unwrap_or_else(|| small.as_raw());
+            let mut square = vec![0; (side * side * 4) as usize];
+            let (left, top) = ((side - w) / 2, (side - h) / 2);
+            for (y, line) in own.chunks_exact((w * 4) as usize).enumerate() {
+                let at = (((top as usize + y) as u32 * side + left) * 4) as usize;
+                square[at..at + line.len()].copy_from_slice(line);
+            }
+            square
+        }))
+    }
+
     /// The candidate's pixels, and whether to trim transparent margins.
     pub(crate) fn decode(c: &Cand) -> Option<(Buf, bool)> {
         if c.kind == Kind::Composer {
@@ -451,6 +477,17 @@ pub(crate) fn data_url(u: &str) -> Option<Data> {
 /// jpeg, webp, and `.ico` as `image/x-icon`), `.ico`'s registered name, and gif/bmp accepted by
 /// the project icon uploader.
 const RASTER: &[&str] = &["image/png", "image/jpeg", "image/jpg", "image/gif", "image/webp", "image/bmp", "image/x-icon", "image/vnd.microsoft.icon"];
+
+/// A picture as two squares of `side` pixels in RGBA: for a light window, and for a dark one.
+pub fn small(bytes: &[u8], side: u32) -> Option<[Vec<u8>; 2]> {
+    #[cfg(not(target_arch = "wasm32"))]
+    return repo::mark(bytes, side);
+    #[cfg(target_arch = "wasm32")]
+    {
+        let _ = (bytes, side);
+        None
+    }
+}
 
 pub(crate) fn is_data_image(u: &str) -> bool {
     u.strip_prefix("data:").and_then(|r| r.split([';', ',']).next()).is_some_and(|m| m.eq_ignore_ascii_case("image/svg+xml") || RASTER.iter().any(|r| m.eq_ignore_ascii_case(r)))

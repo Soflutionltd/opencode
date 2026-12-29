@@ -1,5 +1,5 @@
 //! How tools and times are written.
-pub(crate) const HUB_TITLE: &str = "MCP";
+pub(crate) const HUB_TITLE: &str = "MCP Hub";
 
 /// Match the hub's own wire names, never a tool on a different MCP server.
 pub(crate) fn is_hub_tool(name: &str) -> bool {

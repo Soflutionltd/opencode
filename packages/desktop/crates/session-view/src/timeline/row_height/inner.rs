@@ -222,7 +222,7 @@ pub(super) fn layout(s: &dyn Host, p: &Pal, scroll_key: &str) -> LayoutInfo {
         p.generation,
         p.readable,
         opencode_ui::readability::stamp(),
-        opencode_i18n::locale().id(),
+        (opencode_i18n::locale().id(), crate::turns::servers::version()),
         s.timeline_detail(),
         [s.wrap_code_blocks(), s.timeline_tiles()],
     )

@@ -2,6 +2,10 @@
 
 Release notes for OpenCode V2, newest first.
 
+## Soflution Desktop 0.0.174 (2026-12-29)
+
+- Conversations name each MCP server they use, with its own icon, and list them all when there are several. MCP Hub is called by its name again. The icon comes from the server itself or from the library, and past conversations keep it once the server is removed. A server without an icon gets a neutral one.
+
 ## Soflution Desktop 0.0.173 (2026-12-29)
 
 - Work goes on after you quit ArcCode, up to the end. Agents no longer stop at the first command that needed the window to approve ordinary work, and your Mac stays awake while they work. If the computer or ArcCode is cut off, interrupted conversations go on by themselves when ArcCode opens again: the agent checks what was already done before it does it again, and hears about commands that were stopped. After three crashes in a row, a conversation waits for you.

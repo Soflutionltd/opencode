@@ -16,6 +16,7 @@ pub mod goals;
 pub mod import;
 pub mod instructions;
 mod kv;
+pub mod looks;
 pub mod media;
 pub mod messages;
 pub mod moves;

@@ -424,7 +424,7 @@ impl Dependencies {
                     if let Some(sid) = sum.source_call_id() {
                         push_view_code(&mut view_code, &mut view_code_seen, sid, is_execute && sum.script_error());
                     }
-                    if !mcp_overflow && crate::turns::codemode::split_tool_namespace(t.name).is_some()
+                    if !mcp_overflow && crate::turns::servers::owns(t.name)
                         && let Some(need) = crate::tools::codemode::mcp_min_width(sum, t.name, sum.repeat_count())
                         && need.is_finite() && need > 0.0 && !mcp.contains(&need)
                     {
@@ -695,7 +695,7 @@ fn resolve_in<'a>(
     let version = s.transcript_version(session);
     let start_key = t.messages.get(start).map(Message::id).filter(|id| !id.is_empty()).ok_or(start);
     let mut h = DefaultHasher::new();
-    (key, start_key, live, after, detail, opencode_i18n::locale().id(),
+    (key, start_key, live, after, detail, (opencode_i18n::locale().id(), crate::turns::servers::version()),
         opencode_ui::readability::stamp(), rune::text::font_epoch(), s.wrap_code_blocks(), s.session_directory(session)).hash(&mut h);
     let id = h.finish();
     let mut prefix = None;
