@@ -1,13 +1,21 @@
+import 'dart:async';
+
 import 'package:cupertino_ui/cupertino_ui.dart';
+import 'package:image_picker/image_picker.dart';
 import 'package:material_ui/material_ui.dart';
 
 import 'chat.dart';
 import 'desk.dart';
+import 'drawer.dart';
 import 'look.dart';
 import 'new.dart';
 import 'notices.dart';
+import 'projects.dart';
+import 'rows.dart';
+import 'todo.dart';
 import 'words.dart';
 
+/// The four pages of the app, with the menu on their left.
 class HomePage extends StatefulWidget {
   const HomePage({super.key, required this.desk, required this.onLeave});
   final Desk desk;
@@ -16,13 +24,17 @@ class HomePage extends StatefulWidget {
   State<HomePage> createState() => _HomePageState();
 }
 
-class _HomePageState extends State<HomePage> {
-  static const _few = 5;
-  final _search = TextEditingController();
-  final _whole = <String>{};
+class _HomePageState extends State<HomePage> with SingleTickerProviderStateMixin {
+  static const _chat = 0, _projects = 1, _code = 2, _todo = 3;
+  late final _slide = AnimationController(vsync: this, duration: const Duration(milliseconds: 260));
+  late final _start = Beginning(_desk, chat: true);
+  late final Notices? _notices = _desk.mac.demo ? null : Notices(_desk.mac, _touched);
+  int _tab = _chat;
+
+  /// The conversation in the first page. Without one, it starts a chat.
+  String? _open;
 
   Desk get _desk => widget.desk;
-  late final Notices? _notices = _desk.mac.demo ? null : Notices(_desk.mac, _touched);
 
   @override
   void initState() {
@@ -33,32 +45,74 @@ class _HomePageState extends State<HomePage> {
 
   void _ready() {
     if (_desk.mac.notifies) _notices?.begin();
+    if (_desk.loaded && _desk.known.isEmpty && !_named) {
+      _named = true;
+      unawaited(_desk.learn(null));
+    }
   }
+
+  bool _named = false;
 
   void _touched(String id) {
     Navigator.of(context).popUntil((page) => page.isFirst);
-    _open(id);
+    _show(id);
   }
 
   @override
   void dispose() {
     _desk.removeListener(_ready);
     _notices?.close();
-    _search.dispose();
+    _start.dispose();
+    _slide.dispose();
     super.dispose();
   }
 
-  void _open(String id) => Navigator.of(context).push(
-    CupertinoPageRoute<void>(
-      builder: (_) => ChatPage(desk: _desk, id: id),
+  void _menu(bool open) {
+    FocusManager.instance.primaryFocus?.unfocus();
+    unawaited(_slide.animateTo(open ? 1 : 0, curve: Curves.easeOutCubic));
+  }
+
+  void _show(String? id) {
+    setState(() {
+      _tab = _chat;
+      _open = id;
+    });
+    _menu(false);
+  }
+
+  void _push(String id) => unawaited(
+    Navigator.of(context).push(
+      CupertinoPageRoute<void>(
+        builder: (_) => ChatPage(desk: _desk, id: id),
+      ),
     ),
   );
 
-  Future<void> _new() async {
-    final id = await Navigator.of(context)
-        .push(CupertinoPageRoute<String>(fullscreenDialog: true, builder: (_) => NewPage(desk: _desk)));
-    if (id != null && mounted) _open(id);
+  Future<void> _task([Project? project]) async {
+    final id = await Navigator.of(context).push(
+      CupertinoPageRoute<String>(
+        fullscreenDialog: true,
+        builder: (_) => NewPage(desk: _desk, project: project),
+      ),
+    );
+    if (id != null && mounted) _push(id);
   }
+
+  void _project(Project own) => unawaited(
+    Navigator.of(context).push(
+      CupertinoPageRoute<void>(
+        builder: (_) => ProjectPage(desk: _desk, project: own, onOpen: _push, onNew: () => _task(own)),
+      ),
+    ),
+  );
+
+  void _search() => unawaited(
+    Navigator.of(context).push(
+      CupertinoPageRoute<void>(
+        builder: (_) => SearchPage(desk: _desk, onOpen: _push),
+      ),
+    ),
+  );
 
   void _mac() => sheet<void>(
     context,
@@ -105,274 +159,320 @@ class _HomePageState extends State<HomePage> {
   @override
   Widget build(BuildContext context) {
     final look = Look.of(context);
+    final size = MediaQuery.sizeOf(context);
+    final width = (size.width - 58).clamp(0.0, 360.0);
     return Scaffold(
-      body: ListenableBuilder(
-        listenable: Listenable.merge([_desk, _search]),
-        builder: (context, _) => Stack(
-          children: [
-            RefreshIndicator.adaptive(onRefresh: _desk.refresh, child: _list(look)),
-            Align(alignment: Alignment.bottomCenter, child: _foot(look)),
-          ],
+      resizeToAvoidBottomInset: false,
+      body: GestureDetector(
+        onHorizontalDragUpdate: (own) => _slide.value += own.primaryDelta! / width,
+        onHorizontalDragEnd: (own) {
+          final speed = own.primaryVelocity ?? 0;
+          _menu(speed.abs() > 300 ? speed > 0 : _slide.value > .5);
+        },
+        child: AnimatedBuilder(
+          animation: _slide,
+          child: ListenableBuilder(listenable: _desk, builder: (context, _) => _pages(look)),
+          builder: (context, pages) {
+            final turn = _slide.value;
+            return Stack(
+              children: [
+                if (turn > 0)
+                  Positioned(
+                    left: 0,
+                    top: 0,
+                    bottom: 0,
+                    width: width,
+                    child: ListenableBuilder(
+                      listenable: _desk,
+                      builder: (context, _) => Menu(
+                        desk: _desk,
+                        open: _tab == _chat ? _open : null,
+                        onOpen: _show,
+                        onProject: (own) {
+                          _menu(false);
+                          _project(own);
+                        },
+                        onSearch: () {
+                          _menu(false);
+                          _search();
+                        },
+                        onNew: () => _show(null),
+                        onMac: _mac,
+                      ),
+                    ),
+                  ),
+                Transform.translate(
+                  offset: Offset(width * turn, 0),
+                  child: DecoratedBox(
+                    decoration: BoxDecoration(
+                      color: look.paper,
+                      borderRadius: BorderRadius.circular(48 * turn),
+                      boxShadow: [if (turn > 0) const BoxShadow(color: Color(0x1F000000), blurRadius: 34)],
+                    ),
+                    child: ClipRRect(
+                      borderRadius: BorderRadius.circular(48 * turn),
+                      child: Stack(
+                        children: [
+                          ExcludeSemantics(excluding: turn > .5, child: pages),
+                          if (turn > 0)
+                            Positioned.fill(
+                              child: Semantics(
+                                label: tr('Close the menu', 'Fermer le menu'),
+                                button: true,
+                                child: GestureDetector(
+                                  onTap: () => _menu(false),
+                                  child: ColoredBox(color: look.paper.withValues(alpha: .35 * turn)),
+                                ),
+                              ),
+                            ),
+                        ],
+                      ),
+                    ),
+                  ),
+                ),
+              ],
+            );
+          },
         ),
       ),
     );
   }
 
-  Widget _list(Look look) {
-    final words = _search.text.trim().toLowerCase();
-    final all = _desk.conversations.where((own) => own.title.toLowerCase().contains(words)).toList();
-    final waiting = all.where((own) => own.waiting.isNotEmpty).toList();
-    final groups = <String, List<Conversation>>{};
-    for (final own in all.where((own) => own.waiting.isEmpty)) {
-      final known = _desk.project(own.project);
-      groups.putIfAbsent(known == null ? '' : own.project, () => []).add(own);
+  Widget _pages(Look look) {
+    final open = _open;
+    if (_tab == _chat && open != null) {
+      return ChatPage(
+        key: ValueKey(open),
+        desk: _desk,
+        id: open,
+        menu: () => _menu(true),
+        onGone: () => _show(null),
+      );
     }
     final gap = MediaQuery.paddingOf(context);
-    return ListView(
-      keyboardDismissBehavior: ScrollViewKeyboardDismissBehavior.onDrag,
-      padding: EdgeInsets.only(top: gap.top + 10, bottom: gap.bottom + 110),
+    final room = EdgeInsets.only(top: gap.top + 60, bottom: gap.bottom + 170);
+    final page = switch (_tab) {
+      _projects => ProjectList(desk: _desk, padding: room, onOpen: _project),
+      _code => _work(room),
+      _todo => TodoList(desk: _desk, padding: room, onOpen: _push),
+      _ => _welcome(look),
+    };
+    return Stack(
       children: [
-        Padding(
-          padding: const EdgeInsets.symmetric(horizontal: 20),
-          child: Align(alignment: Alignment.centerLeft, child: _pill(look)),
+        Positioned.fill(
+          child: _tab == _chat ? page : RefreshIndicator.adaptive(onRefresh: _desk.refresh, child: page),
         ),
-        Padding(
-          padding: const EdgeInsets.fromLTRB(20, 14, 20, 0),
-          child: Text(
-            tr('Conversations', 'Conversations'),
-            style: const TextStyle(
-              fontSize: 34,
-              height: 1.2,
-              letterSpacing: -.6,
-              fontWeight: FontWeight.w700,
-            ),
+        Container(
+          color: look.paper,
+          padding: EdgeInsets.fromLTRB(16, gap.top + 8, 16, 8),
+          child: Row(
+            mainAxisAlignment: MainAxisAlignment.spaceBetween,
+            children: [
+              Round(CupertinoIcons.line_horizontal_3, tr('Menu', 'Menu'), () => _menu(true)),
+              if (_tab != _chat) Round(CupertinoIcons.search, tr('Search', 'Rechercher'), _search),
+            ],
           ),
         ),
-        if (!_desk.loaded && _desk.line != Line.lost)
-          const Padding(padding: EdgeInsets.only(top: 120), child: CupertinoActivityIndicator()),
-        if (_desk.line == Line.lost) _lost(look),
-        if (_desk.loaded && all.isEmpty)
-          Padding(
-            padding: const EdgeInsets.fromLTRB(20, 120, 20, 0),
-            child: Text(
-              words.isEmpty
-                  ? tr('No conversation yet.', 'Aucune conversation pour l’instant.')
-                  : tr('Nothing by this name.', 'Rien à ce nom.'),
-              textAlign: TextAlign.center,
-              style: TextStyle(color: look.soft),
-            ),
-          ),
-        if (waiting.isNotEmpty) ...[
-          _title(look, tr('Waiting for you', 'Vous attend')),
-          for (final own in waiting) _row(look, own),
-        ],
-        for (final MapEntry(key: id, value: group) in groups.entries) ...[
-          _title(look, _desk.project(id)?.name ?? tr('Others', 'Autres')),
-          for (final own in _whole.contains(id) || words.isNotEmpty ? group : group.take(_few))
-            _row(look, own),
-          if (group.length > _few && !_whole.contains(id) && words.isEmpty)
-            Press(
-              onTap: () => setState(() => _whole.add(id)),
-              child: Padding(
-                padding: const EdgeInsets.fromLTRB(41, 12, 20, 12),
-                child: Text(
-                  tr('Show ${group.length - _few} more', 'En voir ${group.length - _few} de plus'),
-                  style: TextStyle(fontSize: 15, color: look.soft),
-                ),
+        Align(alignment: Alignment.bottomCenter, child: _bar(look)),
+        if (_tab == _code)
+          Positioned(
+            right: 20,
+            bottom: _bottom(gap) + 78,
+            child: IntrinsicWidth(
+              child: Wide(
+                tr('New task', 'Nouvelle tâche'),
+                _desk.loaded && _desk.projects.isNotEmpty ? _task : null,
+                dark: true,
+                icon: CupertinoIcons.plus,
               ),
             ),
-        ],
+          ),
       ],
     );
   }
 
-  Widget _pill(Look look) => Press(
-    onTap: _mac,
-    child: Container(
-      constraints: const BoxConstraints(minHeight: 40),
-      padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 6),
-      decoration: BoxDecoration(color: look.fill, borderRadius: BorderRadius.circular(20)),
-      child: Row(
-        mainAxisSize: MainAxisSize.min,
-        children: [
-          const Icon(CupertinoIcons.device_laptop, size: 18),
-          const SizedBox(width: 8),
-          Flexible(
-            child: Text(
-              _desk.mac.name,
-              maxLines: 1,
-              overflow: TextOverflow.ellipsis,
-              style: const TextStyle(fontSize: 15, fontWeight: FontWeight.w500),
-            ),
-          ),
-          const SizedBox(width: 8),
-          Semantics(
-            label: _desk.line == Line.open
-                ? tr('connected', 'connecté')
-                : tr('not connected', 'non connecté'),
-            child: Container(
-              width: 7,
-              height: 7,
-              decoration: BoxDecoration(
-                shape: BoxShape.circle,
-                color: _desk.line == Line.open ? Look.green : look.soft,
-              ),
-            ),
-          ),
-        ],
-      ),
-    ),
-  );
+  static double _bottom(EdgeInsets gap) => gap.bottom > 20 ? gap.bottom - 10 : 14;
 
-  Widget _lost(Look look) => Padding(
-    padding: const EdgeInsets.fromLTRB(20, 18, 20, 4),
-    child: Container(
-      padding: const EdgeInsets.all(18),
-      decoration: BoxDecoration(color: look.fill, borderRadius: BorderRadius.circular(22)),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          Text(
-            tr('Your Mac does not answer', 'Votre Mac ne répond pas'),
-            style: const TextStyle(fontWeight: FontWeight.w600),
-          ),
-          const SizedBox(height: 4),
-          Text(
-            tr(
-              'It must be awake, with ArcCode open, and connected to the internet or to the same Wi-Fi as this iPhone.',
-              'Il doit être réveillé, avec ArcCode ouvert, et connecté à Internet ou au même Wi-Fi que cet iPhone.',
-            ),
-            style: TextStyle(fontSize: 15, color: look.soft),
-          ),
-          Press(
-            onTap: _desk.retry,
-            child: Padding(
-              padding: const EdgeInsets.only(top: 12),
-              child: Text(
-                tr('Try again', 'Réessayer'),
-                style: const TextStyle(color: Look.blue, fontWeight: FontWeight.w600),
-              ),
-            ),
-          ),
-        ],
-      ),
-    ),
-  );
-
-  Widget _title(Look look, String text) => Padding(
-    padding: const EdgeInsets.fromLTRB(20, 22, 20, 2),
-    child: Semantics(
-      header: true,
-      child: Text(
-        text,
-        style: TextStyle(fontSize: 15, fontWeight: FontWeight.w600, color: look.soft),
-      ),
-    ),
-  );
-
-  Widget _row(Look look, Conversation own) {
-    final waits = own.waiting.firstOrNull;
-    final under = waits != null
-        ? waits.permission
-              ? tr('Asks for your approval', 'Demande votre accord')
-              : tr('Asks you a question', 'Vous pose une question')
-        : own.error ?? own.preview;
-    final soft = TextStyle(fontSize: 15, height: 1.35, letterSpacing: -.2, color: look.soft);
-    return Press(
-      onTap: () => _open(own.id),
-      child: Padding(
-        padding: const EdgeInsets.symmetric(horizontal: 20),
+  Widget _bar(Look look) {
+    final asks = _desk.asks;
+    final all = [
+      (CupertinoIcons.chat_bubble, tr('Chat', 'Chat')),
+      (CupertinoIcons.folder, tr('Projects', 'Projets')),
+      (CupertinoIcons.chevron_left_slash_chevron_right, tr('Code', 'Code')),
+      (CupertinoIcons.tray, tr('To do', 'À traiter')),
+    ];
+    return MediaQuery.withClampedTextScaling(
+      maxScaleFactor: 1.2,
+      child: Container(
+        height: 66,
+        margin: EdgeInsets.fromLTRB(16, 0, 16, _bottom(MediaQuery.paddingOf(context))),
+        padding: const EdgeInsets.all(4),
+        decoration: BoxDecoration(
+          color: look.paper,
+          border: Border.all(color: look.line),
+          borderRadius: BorderRadius.circular(33),
+          boxShadow: const [BoxShadow(color: Color(0x1C000000), blurRadius: 26, offset: Offset(0, 8))],
+        ),
         child: Row(
-          crossAxisAlignment: CrossAxisAlignment.start,
           children: [
-            Padding(
-              padding: const EdgeInsets.only(top: 18, right: 12),
-              child: Sign(waiting: waits != null, running: own.running, unread: own.unread),
-            ),
-            Expanded(
-              child: Container(
-                padding: const EdgeInsets.symmetric(vertical: 10),
-                decoration: BoxDecoration(
-                  border: Border(bottom: BorderSide(color: look.line, width: .5)),
-                ),
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    Row(
-                      children: [
-                        Expanded(
-                          child: Text(
-                            own.title.isEmpty ? tr('New conversation', 'Nouvelle conversation') : own.title,
-                            maxLines: 1,
-                            overflow: TextOverflow.ellipsis,
-                            style: const TextStyle(fontWeight: FontWeight.w600),
-                          ),
+            for (final (at, (icon, name)) in all.indexed)
+              Expanded(
+                child: Semantics(
+                  selected: at == _tab,
+                  child: Press(
+                    label: at == _todo && asks > 0 ? '$name, $asks' : name,
+                    onTap: () => setState(() => _tab = at),
+                    child: ExcludeSemantics(
+                      child: Container(
+                        decoration: BoxDecoration(
+                          color: at == _tab ? look.fill : null,
+                          borderRadius: BorderRadius.circular(29),
                         ),
-                        const SizedBox(width: 10),
-                        Text(
-                          own.running && waits == null ? tr('working', 'en cours') : ago(own.updated),
-                          style: soft,
+                        child: Column(
+                          mainAxisAlignment: MainAxisAlignment.center,
+                          children: [
+                            Badge(
+                              isLabelVisible: at == _todo && asks > 0,
+                              backgroundColor: Look.yellow,
+                              textColor: CupertinoColors.white,
+                              label: Text(asks > 99 ? '99+' : '$asks'),
+                              child: Icon(icon, size: 22),
+                            ),
+                            const SizedBox(height: 2),
+                            Text(
+                              name,
+                              maxLines: 1,
+                              style: const TextStyle(fontSize: 12, height: 1.3, fontWeight: FontWeight.w600),
+                            ),
+                          ],
                         ),
-                      ],
+                      ),
                     ),
-                    if (under.isNotEmpty)
-                      Text(under, maxLines: 1, overflow: TextOverflow.ellipsis, style: soft),
-                  ],
+                  ),
                 ),
               ),
-            ),
           ],
         ),
       ),
     );
   }
 
-  Widget _foot(Look look) => DecoratedBox(
-    decoration: BoxDecoration(
-      gradient: LinearGradient(
-        begin: Alignment.topCenter,
-        end: Alignment.bottomCenter,
-        stops: const [0, .4],
-        colors: [look.paper.withValues(alpha: 0), look.paper],
+  /// Where a chat without a project starts.
+  Widget _welcome(Look look) {
+    final gap = MediaQuery.paddingOf(context);
+    final keys = MediaQuery.viewInsetsOf(context).bottom;
+    final bottom = _bottom(gap) + 80;
+    final starts = [
+      (
+        CupertinoIcons.globe,
+        tr('Search the web', 'Faire une recherche'),
+        tr('Search the web for ', 'Cherche sur Internet '),
       ),
-    ),
-    child: SafeArea(
-      top: false,
-      minimum: const EdgeInsets.only(bottom: 14),
-      child: Padding(
-        padding: const EdgeInsets.fromLTRB(20, 34, 20, 0),
-        child: Row(
-          children: [
-            Expanded(
-              child: CupertinoTextField(
-                controller: _search,
-                padding: const EdgeInsets.fromLTRB(0, 14, 14, 14),
-                prefix: Padding(
-                  padding: const EdgeInsets.only(left: 16, right: 9),
-                  child: Icon(CupertinoIcons.search, size: 20, color: look.soft),
-                ),
-                clearButtonMode: OverlayVisibilityMode.editing,
-                placeholder: tr('Search', 'Rechercher'),
-                placeholderStyle: TextStyle(color: look.soft),
-                style: TextStyle(fontSize: 17, color: look.ink),
-                decoration: BoxDecoration(
-                  color: look.paper,
-                  border: Border.all(color: look.line),
-                  borderRadius: BorderRadius.circular(25),
+      (CupertinoIcons.pencil, tr('Write a text', 'Écrire un texte'), tr('Write ', 'Écris ')),
+    ];
+    return Padding(
+      padding: EdgeInsets.only(top: gap.top + 60, bottom: keys > bottom ? keys + 8 : bottom),
+      child: Column(
+        children: [
+          if (_desk.line == Line.lost) Away(_desk),
+          Expanded(
+            child: GestureDetector(
+              behavior: HitTestBehavior.opaque,
+              onTap: () => FocusManager.instance.primaryFocus?.unfocus(),
+              child: Center(
+                child: SingleChildScrollView(
+                  padding: const EdgeInsets.symmetric(horizontal: 24),
+                  child: Text(
+                    tr('What do you want\nto know or do?', 'Que voulez-vous\nsavoir ou faire ?'),
+                    textAlign: TextAlign.center,
+                    style: const TextStyle(
+                      fontSize: 28,
+                      height: 1.25,
+                      letterSpacing: -.5,
+                      fontWeight: FontWeight.w700,
+                    ),
+                  ),
                 ),
               ),
             ),
-            const SizedBox(width: 12),
-            Round(
-              CupertinoIcons.square_pencil,
-              tr('New conversation', 'Nouvelle conversation'),
-              _desk.loaded ? _new : null,
-              dark: true,
-              size: 50,
-            ),
-          ],
-        ),
+          ),
+          ListenableBuilder(
+            listenable: _start.draft,
+            builder: (context, _) => !_start.draft.empty
+                ? const SizedBox()
+                : SizedBox(
+                    height: 56,
+                    child: ListView(
+                      scrollDirection: Axis.horizontal,
+                      padding: const EdgeInsets.fromLTRB(16, 0, 16, 12),
+                      children: [
+                        for (final (icon, name, text) in starts)
+                          Padding(
+                            padding: const EdgeInsets.only(right: 8),
+                            child: Pill(name, icon: icon, onTap: () => _start.draft.write(text)),
+                          ),
+                        Pill(
+                          tr('Look at a picture', 'Analyser une photo'),
+                          icon: CupertinoIcons.camera,
+                          onTap: () => _start.draft.pick(ImageSource.camera),
+                        ),
+                      ],
+                    ),
+                  ),
+          ),
+          Starter(_start, tr('Ask anything', 'Demandez ce que vous voulez'), _show),
+        ],
       ),
-    ),
-  );
+    );
+  }
+
+  /// The conversations of every project.
+  Widget _work(EdgeInsets room) {
+    final all = _desk.conversations.where((own) => !own.chat).toList();
+    return ListView(
+      padding: room,
+      children: [
+        const Name('Code'),
+        Padding(
+          padding: const EdgeInsets.fromLTRB(20, 6, 20, 4),
+          child: Align(
+            alignment: Alignment.centerLeft,
+            child: Press(
+              onTap: _mac,
+              child: Container(
+                constraints: const BoxConstraints(minHeight: 44),
+                padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 8),
+                decoration: BoxDecoration(
+                  border: Border.all(color: Look.of(context).line),
+                  borderRadius: BorderRadius.circular(22),
+                ),
+                child: Row(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    const Icon(CupertinoIcons.device_laptop, size: 20),
+                    const SizedBox(width: 9),
+                    Flexible(
+                      child: Text(
+                        _desk.mac.name,
+                        style: const TextStyle(fontSize: 16, fontWeight: FontWeight.w500),
+                      ),
+                    ),
+                    const SizedBox(width: 10),
+                    Reached(_desk),
+                  ],
+                ),
+              ),
+            ),
+          ),
+        ),
+        if (_desk.line == Line.lost) Away(_desk),
+        if (!_desk.loaded && _desk.line != Line.lost)
+          const Padding(padding: EdgeInsets.only(top: 110), child: CupertinoActivityIndicator()),
+        if (_desk.loaded && all.isEmpty)
+          Nothing(tr('No conversation in a project yet.', 'Aucune conversation dans un projet.')),
+        for (final own in all)
+          ChatRow(_desk, own, _push, project: _desk.project(own.project)?.name, key: ValueKey(own.id)),
+      ],
+    );
+  }
 }

@@ -438,6 +438,10 @@ fn routes(host: &Shared) -> Router<Shared> {
             .route("/api/experimental/phone/home", get(phones::home))
             .route("/api/experimental/phone/code", post(phones::code))
             .route(
+                "/api/experimental/phone/session/{session}",
+                axum::routing::patch(edits::tidy),
+            )
+            .route(
                 "/api/experimental/phone/away",
                 axum::routing::put(phones::away),
             )

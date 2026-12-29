@@ -2,6 +2,10 @@
 
 Release notes for OpenCode V2, newest first.
 
+## Soflution Desktop 0.0.180 (2026-12-29)
+
+- The iPhone app has four pages (chat, projects, code, to do) and a menu of your conversations. Chat without a project, choose the model, change a message that waits, listen to a reply or share it, rename, pin, archive or delete a conversation, and answer what waits from one list.
+
 ## Soflution Desktop 0.0.179 (2026-12-29)
 
 - After an answer that failed, the message you send leaves first and alone, and those that already waited follow one at a time. A message that waits to be read can be changed or removed right under it.

@@ -59,7 +59,7 @@ impl Service {
             .spawn()
             .unwrap();
         let config = json!({"database":home.join("interactive.sqlite"),"dataDir":home,
-            "password":PASSWORD,"localModels":[{"providerID":"local","id":"m","port":1}],"interactive":{"directory":home,"extensions":[]}});
+            "password":PASSWORD,"localModels":[{"providerID":"local","id":"m","port":1}],"interactive":{"directory":home,"extensions":[],"open":true,"config":{"directory":home.join("config"),"system":home.join("system")}}});
         writeln!(process.stdin.as_mut().unwrap(), "{config}").unwrap();
         let mut line = String::new();
         BufReader::new(process.stdout.take().unwrap())
@@ -256,7 +256,9 @@ async fn a_phone_is_paired_once_and_reaches_only_what_it_needs() {
         ("POST", "/api/pair"),
         ("GET", "/api/session/../config"),
         ("GET", "/api/session/%2e%2e/config"),
-        ("DELETE", "/api/session/ses_1"),
+        ("PATCH", "/api/session/ses_1"),
+        ("PUT", "/api/experimental/session/ses_1/access"),
+        ("POST", "/api/session/ses_1/move"),
         ("POST", "/api/session/ses_1/shell"),
         ("GET", "/"),
     ] {
@@ -269,6 +271,68 @@ async fn a_phone_is_paired_once_and_reaches_only_what_it_needs() {
     let mode = std::fs::metadata(home.path().join("phones.json")).unwrap();
     use std::os::unix::fs::PermissionsExt;
     assert_eq!(mode.permissions().mode() & 0o777, 0o600);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_phone_chats_without_a_project_and_tidies() {
+    let home = tempfile::tempdir().unwrap();
+    let service = Service::open(home.path());
+    let shown = service.shown().await;
+    let mut phone = Phone::new(&shown);
+    assert_eq!(phone.pair(&shown["code"]).await, 200);
+    let first = async || {
+        let path = "/api/experimental/phone/home";
+        phone.ask("GET", path, json!({})).await.1["data"].take()
+    };
+
+    let path = "/api/experimental/location/scratch";
+    let (status, place) = phone.ask("POST", path, json!({})).await;
+    assert_eq!(status, 200, "{place}");
+    let chat = json!({"id":"ses_chat","location":place});
+    assert_eq!(phone.ask("POST", "/api/session", chat).await.0, 200);
+    let work = json!({"id":"ses_work"});
+    assert_eq!(phone.ask("POST", "/api/session", work).await.0, 200);
+    let shown = first().await;
+    assert_eq!(shown["points"], json!([]));
+    let all = shown["sessions"].as_array().unwrap();
+    let find = |id: &str| all.iter().find(|own| own["id"] == id).unwrap();
+    assert_eq!(find("ses_chat")["chat"], true);
+    assert_eq!(find("ses_work")["chat"], false);
+    assert_eq!(find("ses_chat")["model"]["id"], "m");
+    // Its folder is no project of the user.
+    assert!(!shown["projects"].to_string().contains("scratch-"));
+
+    let options = json!([{"value":"a","label":"A"},{"value":"b","label":"B"}]);
+    let field = json!({"key":"way","type":"string","title":"Which?","options":options});
+    let form = json!({"title":"Question","fields":[field]});
+    let path = "session/ses_chat/form";
+    service.send("POST", path, form).await;
+    let shown = first().await;
+    let all = shown["sessions"].as_array().unwrap().iter();
+    let asked = all.flat_map(|own| own["waiting"].as_array().unwrap());
+    let asked = asked.collect::<Vec<_>>();
+    assert_eq!(asked[0]["field"], json!({"key":"way","options":options}));
+
+    let own = "/api/experimental/phone/session/ses_chat";
+    let named = json!({"title":"Tuscany"});
+    assert_eq!(phone.ask("PATCH", own, named).await.0, 204);
+    let rules = json!([{"action":"*","resource":"*","effect":"allow"}]);
+    let more = json!({"permissions":rules});
+    assert_eq!(phone.ask("PATCH", own, more).await.0, 400);
+    let shown = first().await;
+    let titles = shown["sessions"].as_array().unwrap().iter();
+    assert!(titles.clone().any(|own| own["title"] == "Tuscany"));
+    let away = json!({"archived":true});
+    assert_eq!(phone.ask("PATCH", own, away).await.0, 204);
+    let gone = phone
+        .ask("DELETE", "/api/session/ses_work", json!({}))
+        .await;
+    assert_eq!(gone.0, 204);
+    assert_eq!(first().await["sessions"], json!([]));
+    let point = "/api/experimental/point/pnt_1";
+    assert_eq!(phone.ask("DELETE", point, json!({})).await.0, 404);
+    let waiting = "/api/session/ses_chat/inbox/msg_1";
+    assert_eq!(phone.ask("DELETE", waiting, json!({})).await.0, 204);
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

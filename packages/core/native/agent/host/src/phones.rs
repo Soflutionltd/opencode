@@ -417,13 +417,22 @@ fn offered(method: &Method, path: &str) -> bool {
                 | ["session", _, "message" | "inbox" | "permission" | "form"]
                 | ["experimental", "phone", "home"]
         ),
+        Method::PATCH => matches!(
+            parts[..],
+            ["session", _, "inbox", _] | ["experimental", "phone", "session", _]
+        ),
         Method::POST => matches!(
             parts[..],
             ["session"]
                 | ["session", _, "prompt" | "interrupt" | "view" | "model"]
                 | ["session", _, "permission" | "form", _, "reply"]
+                | ["experimental", "location", "scratch"]
+                | ["experimental", "point", _, "answer"]
         ),
-        Method::DELETE => matches!(parts[..], ["session", _, "form", _]),
+        Method::DELETE => matches!(
+            parts[..],
+            ["session", _] | ["session", _, "form" | "inbox", _] | ["experimental", "point", _]
+        ),
         _ => false,
     }
 }
@@ -512,6 +521,8 @@ async fn join(host: &Shared, req: Request<Body>) -> Reply {
 /// Everything the first screen of the app shows, in one answer.
 pub async fn home(State(host): State<Shared>) -> Reply {
     let mut data = overview(&host, PREVIEWS).await?;
+    let points = host.read(|db| db.all_points().map_err(|_| unavailable()));
+    data["points"] = json!(points.await?);
     data["relay"] = json!(host.phones.change(|kept| (kept.meeting(), false))?);
     Ok(Json(json!({"data":data})))
 }
@@ -537,7 +548,12 @@ pub async fn overview(host: &Shared, previewed: usize) -> Result<Value, Failure>
         } else {
             &first["title"]
         };
-        json!({"kind":"form","id":own["id"],"sessionID":own["sessionID"],"text":text})
+        // One choice can be made from the list. More are answered in the conversation.
+        let choices = first["options"].as_array().map_or(0, Vec::len);
+        let one = own["fields"].as_array().is_some_and(|all| all.len() == 1);
+        let short = one && first["type"] == "string" && (1..=4).contains(&choices);
+        json!({"kind":"form","id":own["id"],"sessionID":own["sessionID"],"text":text,
+            "field":short.then(|| json!({"key":first["key"],"options":first["options"]}))})
     }));
     let data = host.read(move |db| {
         let filter = Filter {
@@ -563,7 +579,9 @@ pub async fn overview(host: &Shared, previewed: usize) -> Result<Value, Failure>
             let time = &own["time"];
             let unread = time["idle"].as_i64() > time["viewed"].as_i64();
             let preview = (at < previewed).then(|| previews::one(db, sid)).transpose()?;
-            sessions.push(json!({"id":sid,"title":own["title"],"projectID":own["projectID"],
+            let project = own["projectID"].as_str().unwrap_or_default();
+            sessions.push(json!({"id":sid,"title":own["title"],"projectID":project,
+                "chat":project.starts_with("scratch-"),"model":own["model"],
                 "directory":own["location"]["directory"],"updated":time["updated"],"idle":time["idle"],
                 "running":running.contains(sid),"unread":unread && !running.contains(sid),
                 "waiting":asked.remove(sid).unwrap_or_default(),"preview":preview.flatten()}));

@@ -105,38 +105,10 @@ class _ApproveState extends State<Approve> {
   }
 
   Future<void> _explain() async {
-    final text = TextEditingController();
-    final why = await sheet<String>(
+    final why = await ask(
       context,
-      (context) => Padding(
-        padding: const EdgeInsets.fromLTRB(20, 26, 20, 6),
-        child: Column(
-          mainAxisSize: MainAxisSize.min,
-          crossAxisAlignment: CrossAxisAlignment.stretch,
-          children: [
-            Text(
-              tr('What should it do instead?', 'Que doit-il faire à la place ?'),
-              style: const TextStyle(fontSize: 22, height: 1.25, fontWeight: FontWeight.w700),
-            ),
-            const SizedBox(height: 14),
-            CupertinoTextField(
-              controller: text,
-              autofocus: true,
-              minLines: 3,
-              maxLines: 6,
-              padding: const EdgeInsets.all(14),
-              textCapitalization: TextCapitalization.sentences,
-              style: TextStyle(fontSize: 17, color: Look.of(context).ink),
-              decoration: BoxDecoration(
-                color: Look.of(context).fill,
-                borderRadius: BorderRadius.circular(18),
-              ),
-            ),
-            const SizedBox(height: 14),
-            Wide(tr('Refuse', 'Refuser'), () => Navigator.of(context).pop(text.text.trim()), dark: true),
-          ],
-        ),
-      ),
+      tr('What should it do instead?', 'Que doit-il faire à la place ?'),
+      tr('Refuse', 'Refuser'),
     );
     if (why != null) await _decide('reject', why);
   }
@@ -198,6 +170,37 @@ class _ApproveState extends State<Approve> {
       ],
     );
   }
+}
+
+/// Asks for a few words.
+Future<String?> ask(BuildContext context, String title, String action) {
+  final text = TextEditingController();
+  return sheet<String>(
+    context,
+    (context) => SingleChildScrollView(
+      padding: const EdgeInsets.fromLTRB(20, 26, 20, 6),
+      child: Column(
+        mainAxisSize: MainAxisSize.min,
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          Text(title, style: const TextStyle(fontSize: 22, height: 1.25, fontWeight: FontWeight.w700)),
+          const SizedBox(height: 14),
+          CupertinoTextField(
+            controller: text,
+            autofocus: true,
+            minLines: 3,
+            maxLines: 6,
+            padding: const EdgeInsets.all(14),
+            textCapitalization: TextCapitalization.sentences,
+            style: TextStyle(fontSize: 17, color: Look.of(context).ink),
+            decoration: BoxDecoration(color: Look.of(context).fill, borderRadius: BorderRadius.circular(18)),
+          ),
+          const SizedBox(height: 14),
+          Wide(action, () => Navigator.of(context).pop(text.text.trim()), dark: true),
+        ],
+      ),
+    ),
+  );
 }
 
 /// The card that takes the place of the text field while the agent waits.

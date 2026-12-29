@@ -12,8 +12,14 @@ class Waiting {
   Waiting(Json own)
     : permission = own['kind'] == 'permission',
       session = own['sessionID'] as String,
-      text = own['text'] as String? ?? '';
+      text = own['text'] as String? ?? '',
+      id = own['id'] as String? ?? '',
+      field = own['field'] as Json?;
   final bool permission;
+  final String id;
+
+  /// The only choice it asks for, when it can be made without opening the conversation.
+  final Json? field;
 
   /// The conversation that asks, which may be a subagent of the one shown.
   final String session;
@@ -26,6 +32,8 @@ class Conversation {
       title = own['title'] as String? ?? '',
       project = own['projectID'] as String? ?? '',
       directory = own['directory'] as String? ?? '',
+      chat = own['chat'] == true,
+      model = own['model'] as Json?,
       updated = (own['updated'] as num? ?? 0).toInt(),
       idle = (own['idle'] as num?)?.toInt(),
       running = own['running'] == true,
@@ -35,6 +43,10 @@ class Conversation {
       waiting = [for (final item in own['waiting'] as List? ?? []) Waiting(item as Json)];
   final String id, title, project, directory, preview;
   final String? error;
+
+  /// Whether it has no project.
+  final bool chat;
+  final Json? model;
   final int updated;
   final int? idle;
   final bool running, unread;
@@ -49,16 +61,44 @@ class Project {
   final String id, directory, name;
 }
 
+/// What an agent left the user to decide, which holds nothing back.
+class Point {
+  Point(Json own)
+    : id = own['id'] as String,
+      session = own['sessionID'] as String,
+      title = own['title'] as String? ?? '',
+      question = own['question'] as String,
+      context = own['context'] as String? ?? '',
+      options = List<String>.from(own['options'] as List? ?? const <dynamic>[]),
+      later = own['later'] == true;
+  final String id, session, title, question, context;
+  final List<String> options;
+  final bool later;
+}
+
+/// What this phone keeps for itself.
+abstract class Shelf {
+  Future<String?> read(String name);
+  Future<void> write(String name, String text);
+}
+
 enum Line { connecting, open, lost }
 
 /// What the Mac has, kept up to date while the app is on the screen.
 class Desk extends ChangeNotifier {
-  Desk(this.mac, this.onForgotten);
+  Desk(this.mac, this.onForgotten, [this.shelf]) {
+    unawaited(_recall());
+  }
+  final Shelf? shelf;
   final Mac mac;
   final VoidCallback onForgotten;
 
   List<Conversation> conversations = [];
   List<Project> projects = [];
+  List<Point> points = [];
+
+  /// The conversations kept at the top of the menu, on this phone.
+  final pins = <String>[];
   bool loaded = false;
   Line line = Line.connecting;
 
@@ -74,6 +114,24 @@ class Desk extends ChangeNotifier {
 
   Conversation? conversation(String id) => conversations.where((own) => own.id == id).firstOrNull;
   Project? project(String id) => projects.where((own) => own.id == id).firstOrNull;
+
+  static const pinned = 'pins';
+
+  Future<void> _recall() async {
+    final text = await shelf?.read(pinned);
+    if (text == null || _over) return;
+    pins.addAll(List<String>.from(jsonDecode(text) as List));
+    notifyListeners();
+  }
+
+  void pin(String id) {
+    if (!pins.remove(id)) pins.add(id);
+    notifyListeners();
+    unawaited(shelf?.write(pinned, jsonEncode(pins)));
+  }
+
+  /// How many things wait for the user.
+  int get asks => conversations.where((own) => own.waiting.isNotEmpty).length + points.length;
 
   void show() {
     if (_shown) return;
@@ -147,6 +205,7 @@ class Desk extends ChangeNotifier {
       final own = said['data'] as Json;
       conversations = [for (final item in own['sessions'] as List) Conversation(item as Json)];
       projects = [for (final item in own['projects'] as List) Project(item as Json)];
+      points = [for (final item in own['points'] as List? ?? const <dynamic>[]) Point(item as Json)];
       loaded = true;
       mac.learn(own['relay'] as String?);
       if (!_over) notifyListeners();
@@ -174,9 +233,65 @@ class Desk extends ChangeNotifier {
     return (said['data'] as List).cast<Json>();
   }
 
-  Future<String> start(String directory, Json? model) async {
+  /// A folder of its own for a chat without a project.
+  Future<String> scratch() async {
+    final said = await mac.ask('POST', '/api/experimental/location/scratch', <String, dynamic>{});
+    return (said as Json)['directory'] as String;
+  }
+
+  /// The models the Mac has told, for their names.
+  List<Json> known = const [];
+
+  Future<void> learn(String? directory) async {
+    try {
+      await models(directory);
+    } on Exception {
+      // Their ids stand for their names.
+    }
+  }
+
+  Future<List<Json>> models(String? directory) async {
+    final at = directory == null ? '' : '?location%5Bdirectory%5D=${Uri.encodeQueryComponent(directory)}';
+    final said = await mac.ask('GET', '/api/model$at') as Json;
+    known = (said['data'] as List).cast<Json>().where((own) => own['enabled'] != false).toList();
+    if (!_over) notifyListeners();
+    return known;
+  }
+
+  /// From its next message on.
+  Future<void> model(String sid, Json model) => mac.ask('POST', '/api/session/$sid/model', {'model': model});
+
+  /// The messages the agent has not read yet.
+  Future<List<Json>> pending(String sid) async {
+    final said = await mac.ask('GET', '/api/session/$sid/inbox') as Json;
+    return (said['data'] as List).cast<Json>().where((own) => own['type'] == 'user').toList();
+  }
+
+  Future<void> withdraw(String sid, String id) => mac.ask('DELETE', '/api/session/$sid/inbox/$id');
+
+  Future<void> rename(String sid, String title) => _tidy(sid, {'title': title});
+  Future<void> archive(String sid, bool away) => _tidy(sid, {'archived': away});
+
+  Future<void> _tidy(String sid, Json change) async {
+    await mac.ask('PATCH', '/api/experimental/phone/session/$sid', change);
+    await refresh();
+  }
+
+  Future<void> remove(String sid) async {
+    await mac.ask('DELETE', '/api/session/$sid');
+    if (pins.contains(sid)) pin(sid);
+    await refresh();
+  }
+
+  Future<void> settle(Point point, String? answer) async {
+    final path = '/api/experimental/point/${point.id}';
+    await (answer == null ? mac.ask('DELETE', path) : mac.ask('POST', '$path/answer', {'text': answer}));
+    await refresh();
+  }
+
+  Future<String> start(String id, String directory, Json? model) async {
     final said = await mac.ask('POST', '/api/session', {
-      'id': name('ses'),
+      'id': id,
       'location': {'directory': directory},
       'model': ?model,
     });

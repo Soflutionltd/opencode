@@ -8,10 +8,11 @@ import 'mac.dart';
 import 'mic.dart';
 import 'words.dart';
 
+(String?, String) _split(Json field) => split((field['description'] ?? field['title'] ?? '') as String);
+
 /// The question is the last paragraph of what the agent wrote. The rest explains it, in the
 /// conversation.
-(String?, String) _split(Json field) {
-  final text = (field['description'] ?? field['title'] ?? '') as String;
+(String?, String) split(String text) {
   final at = text.trimRight().lastIndexOf('\n\n');
   if (at < 0) return (null, text.trim());
   return (text.substring(0, at).trim(), text.substring(at).trim());

@@ -10,9 +10,12 @@ class DemoMac extends Mac {
   late final List<Json> _sessions;
   final _messages = <String, List<Json>>{};
   final _asked = <String, Json>{};
+  final _inbox = <String, List<Json>>{};
+  late final List<Json> _points;
   var _count = 0;
 
-  static const _shop = 'shop', _app = 'app';
+  static const _shop = 'shop', _app = 'app', _none = 'scratch-demo';
+  static const _opus = {'id': 'opus', 'providerID': 'claude-agent', 'variant': 'medium'};
 
   @override
   String get name => 'MacBook Pro';
@@ -28,6 +31,8 @@ class DemoMac extends Mac {
         'title': title,
         'projectID': project,
         'directory': '/demo/$project',
+        'chat': project == _none,
+        'model': _opus,
         'updated': _before(minutes),
         'idle': _before(minutes),
         'running': false,
@@ -64,6 +69,9 @@ class DemoMac extends Mac {
         unread: true,
       ),
       _session('welcome', _app, tr('Welcome screen', 'Écran d’accueil'), 70, last: cards, unread: true),
+      _session('codes', _shop, tr('Promo codes', 'Codes promo'), 1500),
+      _session('trip', _none, tr('Four days in Tuscany', 'Quatre jours en Toscane'), 1600),
+      _session('letter', _none, tr('Letter to the landlord', 'Lettre au propriétaire'), 3000),
     ];
     final migrate = _tool('shell', {
       'command': 'npm run migrate -- --env staging',
@@ -152,6 +160,44 @@ class DemoMac extends Mac {
       _user(tr('Draw the welcome screen.', 'Dessine l’écran d’accueil.')),
       _said([_text(cards)]),
     ];
+    _messages['codes'] = [
+      _user(tr('Check the promo codes.', 'Vérifie les codes promo.')),
+      _said([_text(tr('The three cases are covered.', 'Les trois cas sont couverts.'))]),
+    ];
+    _messages['trip'] = [
+      _user(
+        tr(
+          'Four days in Tuscany in April, without a car. We like walking and good food.',
+          'Quatre jours en Toscane en avril, sans voiture. On aime marcher et bien manger.',
+        ),
+      ),
+      _said([
+        _tool('websearch', {'pattern': tr('Trains in Tuscany', 'Trains en Toscane')}),
+        _text(
+          tr(
+            'Without a car, I would stay in two places: **Florence**, then **Lucca**.\n\n| Day | Where | What |\n|---|---|---|\n| 1 | Florence | Oltrarno on foot |\n| 2 | Fiesole | Quarry path |\n| 3 | Lucca | Walk on the walls |\n| 4 | Collodi | Garden and lunch |\n\nBook the Sunday lunch early.',
+            'Sans voiture, je resterais à deux endroits : **Florence**, puis **Lucques**.\n\n| Jour | Où | À faire |\n|---|---|---|\n| 1 | Florence | Oltrarno à pied |\n| 2 | Fiesole | Sentier des carrières |\n| 3 | Lucques | Tour des remparts |\n| 4 | Collodi | Jardin et déjeuner |\n\nRéservez tôt le déjeuner du dimanche.',
+          ),
+        ),
+      ]),
+    ];
+    _messages['letter'] = [
+      _user(tr('Write a letter about the heating.', 'Écris une lettre à propos du chauffage.')),
+      _said([_text(tr('Here is a short, polite version.', 'Voici une version courte et polie.'))]),
+    ];
+    _points = [
+      {
+        'id': 'pnt_demo',
+        'sessionID': 'cart',
+        'title': tr('Faster cart page', 'Page panier plus rapide'),
+        'question': tr('Do the same on the product page?', 'Faire pareil sur la page produit ?'),
+        'context': tr(
+          'It has the same slow pictures. I advise doing it now.',
+          'Elle a les mêmes images lentes. Je conseille de le faire maintenant.',
+        ),
+        'options': [tr('Yes', 'Oui'), tr('Later', 'Plus tard')],
+      },
+    ];
   }
 
   Json _of(String id) =>
@@ -162,7 +208,15 @@ class DemoMac extends Mac {
     _of(id)
       ..['running'] = true
       ..['waiting'] = [
-        {'kind': permission ? 'permission' : 'form', 'sessionID': id, 'text': ''},
+        {
+          'kind': permission ? 'permission' : 'form',
+          'id': asked['id'],
+          'sessionID': id,
+          'text': permission
+              ? (asked['resources'] as List).first
+              : ((asked['fields'] as List).first as Json)['description'],
+          if (!permission) 'field': (asked['fields'] as List).first,
+        },
       ];
   }
 
@@ -173,6 +227,18 @@ class DemoMac extends Mac {
         'data': {'sessionID': id},
       });
     }
+  }
+
+  Never _missing() => throw Refused(404, 'Not found');
+
+  /// Gives the agent what waited while it worked.
+  void _deliver(String id) {
+    final waited = _inbox.remove(id);
+    if (waited == null) return;
+    for (final own in waited) {
+      _messages[id]!.add({..._user((own['payload'] as Json)['text'] as String), 'id': own['id']});
+    }
+    _reply(id, tr('Noted, I take it into account.', 'C’est noté, j’en tiens compte.'));
   }
 
   /// Answers a few words at a time, as a model does.
@@ -192,6 +258,7 @@ class DemoMac extends Mac {
           own
             ..['running'] = false
             ..['preview'] = {'text': part['text'], 'error': null};
+          _deliver(id);
         } else {
           part['text'] = '${part['text']}${at == 0 ? '' : ' '}${words[at++]}';
         }
@@ -216,7 +283,8 @@ class DemoMac extends Mac {
         _sessions.sort((a, b) => (b['updated'] as int).compareTo(a['updated'] as int));
         return {
           'data': {
-            'sessions': _sessions,
+            'sessions': [..._sessions.where((own) => own['archived'] != true)],
+            'points': _points,
             'projects': [
               {'id': _shop, 'canonical': '/demo/$_shop', 'name': tr('Shop', 'Boutique')},
               {'id': _app, 'canonical': '/demo/$_app', 'name': tr('Mobile app', 'App mobile')},
@@ -224,11 +292,52 @@ class DemoMac extends Mac {
           },
         };
       case ('GET', [_, 'model', ...]):
-        final all = [
-          {'id': 'opus', 'providerID': 'anthropic', 'name': 'Opus 5.6'},
-          {'id': 'sonnet', 'providerID': 'anthropic', 'name': 'Sonnet 5.6'},
+        const levels = [
+          {'id': 'low'},
+          {'id': 'medium'},
+          {'id': 'high'},
+          {'id': 'max'},
         ];
-        return {'data': parts.length > 2 ? all.first : all};
+        const claude = 'claude-agent';
+        return {
+          'data': const [
+            {'id': 'fable', 'providerID': claude, 'name': 'Claude Fable 5.2', 'variants': levels},
+            {'id': 'opus', 'providerID': claude, 'name': 'Claude Opus 5.6', 'variants': levels},
+            {'id': 'sonnet', 'providerID': claude, 'name': 'Claude Sonnet 5.6', 'variants': levels},
+            {'id': 'haiku', 'providerID': claude, 'name': 'Claude Haiku 5.5', 'variants': levels},
+            {'id': 'gpt-6.3-astra', 'providerID': 'openai', 'name': 'GPT-6.3 Astra', 'variants': levels},
+          ],
+        };
+      case ('POST', [_, 'experimental', 'location', 'scratch']):
+        return {'directory': '/demo/$_none'};
+      case ('POST', [_, 'session', _, 'model']):
+        _of(id)['model'] = said['model'];
+        _tell(id);
+        return null;
+      case ('GET', [_, 'session', _, 'inbox']):
+        return {'data': _inbox[id] ?? const <dynamic>[]};
+      case ('DELETE', [_, 'session', _, 'inbox', final own]):
+        _inbox[id]?.removeWhere((message) => message['id'] == own);
+        _tell(id);
+        return null;
+      case ('PATCH', [_, 'experimental', 'phone', 'session', final own]):
+        _of(own).addAll(said);
+        _tell(own);
+        return null;
+      case ('DELETE', [_, 'session', _]):
+        _sessions.remove(_of(id));
+        _tell(id);
+        return null;
+      case (_, [_, 'experimental', 'point', final own, ...]):
+        final point = _points.firstWhere((point) => point['id'] == own, orElse: _missing);
+        _points.remove(point);
+        final session = point['sessionID'] as String;
+        if (method == 'POST') {
+          _messages[session]!.add(_user('> ${point['question']}\n\n${said['text']}'));
+          _reply(session, tr('Understood, I take care of it.', 'Entendu, je m’en occupe.'));
+        }
+        _tell(session);
+        return null;
       case ('GET', [_, 'session', _, 'message']):
         return {'data': (_messages[id] ?? []).reversed.toList()};
       case ('GET', [_, 'session', _, 'permission' || 'form']):
@@ -238,14 +347,23 @@ class DemoMac extends Mac {
       case ('POST', [_, 'session']):
         final made = said['id'] as String;
         final project = ((said['location'] as Json)['directory'] as String).split('/').last;
-        _sessions.add(_session(made, project, '', 0));
+        _sessions.add({..._session(made, project, '', 0), 'model': ?said['model']});
         return {
           'data': {'id': made},
         };
       case ('POST', [_, 'session', _, 'prompt']):
         final text = said['text'] as String;
-        _messages.putIfAbsent(id, () => []).add({..._user(text), 'id': said['id']});
         final own = _of(id);
+        if (own['running'] == true) {
+          _inbox.putIfAbsent(id, () => []).add({
+            'id': said['id'],
+            'type': 'user',
+            'payload': {'text': text},
+          });
+          _tell(id);
+          return null;
+        }
+        _messages.putIfAbsent(id, () => []).add({..._user(text), 'id': said['id']});
         if (own['title'] == '') {
           own['title'] = text.length > 40 ? '${text.substring(0, 40)}…' : text;
         }

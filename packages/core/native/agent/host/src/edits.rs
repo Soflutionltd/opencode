@@ -154,6 +154,28 @@ pub async fn update(
     }
     write(host, sid, patch).await
 }
+/// What a phone may change of a conversation. Its permissions are not among them.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Tidy {
+    title: Option<String>,
+    archived: Option<bool>,
+}
+
+pub async fn tidy(
+    host: State<Shared>,
+    sid: Path<String>,
+    Json(input): Json<Tidy>,
+) -> Result<StatusCode, Failure> {
+    let patch = Patch {
+        title: input.title,
+        archived: input.archived,
+        metadata: None,
+        permissions: None,
+    };
+    update(host, sid, Json(patch)).await
+}
+
 pub async fn view(
     State(host): State<Shared>,
     Path(sid): Path<String>,

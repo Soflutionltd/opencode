@@ -164,6 +164,71 @@ class Wide extends StatelessWidget {
   }
 }
 
+/// A small choice among others.
+class Pill extends StatelessWidget {
+  const Pill(this.text, {super.key, required this.onTap, this.on = false, this.icon});
+  final String text;
+  final VoidCallback? onTap;
+  final bool on;
+  final IconData? icon;
+
+  @override
+  Widget build(BuildContext context) {
+    final look = Look.of(context);
+    final ink = on ? look.paper : look.ink;
+    return Semantics(
+      selected: on,
+      child: Press(
+        onTap: onTap,
+        child: Container(
+          constraints: const BoxConstraints(minHeight: 40),
+          padding: const EdgeInsets.symmetric(horizontal: 15, vertical: 8),
+          decoration: BoxDecoration(
+            color: on ? look.ink : look.fill,
+            borderRadius: BorderRadius.circular(20),
+          ),
+          child: Row(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              if (icon != null) ...[Icon(icon, size: 17, color: ink), const SizedBox(width: 7)],
+              Flexible(
+                child: Text(
+                  text,
+                  style: TextStyle(fontSize: 15, height: 1.3, fontWeight: FontWeight.w500, color: ink),
+                ),
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+/// Lines that belong together.
+class Block extends StatelessWidget {
+  const Block({super.key, required this.children});
+  final List<Widget> children;
+
+  @override
+  Widget build(BuildContext context) {
+    final look = Look.of(context);
+    return Container(
+      padding: const EdgeInsets.symmetric(horizontal: 16),
+      decoration: BoxDecoration(color: look.fill, borderRadius: BorderRadius.circular(22)),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          for (final (at, own) in children.indexed) ...[
+            if (at > 0) Container(height: .5, color: look.line),
+            own,
+          ],
+        ],
+      ),
+    );
+  }
+}
+
 /// Yellow waits for the user, blue is finished and unread, a square that turns works.
 class Sign extends StatelessWidget {
   const Sign({super.key, this.waiting = false, this.running = false, this.unread = false});
@@ -221,22 +286,26 @@ class _WorkingState extends State<Working> with SingleTickerProviderStateMixin {
 
 /// The top of a page: a round button, a title, and one more button.
 class Head extends StatelessWidget {
-  const Head(this.title, {super.key, this.under, this.closes = false, this.after});
+  const Head(this.title, {super.key, this.under, this.closes = false, this.after, this.before});
   final String title;
   final String? under;
   final bool closes;
   final Widget? after;
+
+  /// Instead of the button that goes back.
+  final Widget? before;
 
   @override
   Widget build(BuildContext context) => Padding(
     padding: const EdgeInsets.fromLTRB(16, 8, 16, 8),
     child: Row(
       children: [
-        Round(
-          closes ? CupertinoIcons.xmark : CupertinoIcons.chevron_back,
-          closes ? tr('Close', 'Fermer') : tr('Back', 'Retour'),
-          () => Navigator.of(context).pop(),
-        ),
+        before ??
+            Round(
+              closes ? CupertinoIcons.xmark : CupertinoIcons.chevron_back,
+              closes ? tr('Close', 'Fermer') : tr('Back', 'Retour'),
+              () => Navigator.of(context).pop(),
+            ),
         Expanded(
           child: Column(
             children: [
@@ -257,7 +326,7 @@ class Head extends StatelessWidget {
   );
 }
 
-void tell(BuildContext context, String text) {
+void tell(BuildContext context, String text, {(String, VoidCallback)? action}) {
   final look = Look.of(context);
   ScaffoldMessenger.of(context)
     ..clearSnackBars()
@@ -268,6 +337,9 @@ void tell(BuildContext context, String text) {
         backgroundColor: look.ink,
         shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(18)),
         content: Text(text, style: TextStyle(color: look.paper, fontSize: 15)),
+        action: action == null
+            ? null
+            : SnackBarAction(label: action.$1, textColor: look.paper, onPressed: action.$2),
       ),
     );
 }

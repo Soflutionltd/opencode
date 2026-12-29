@@ -1,4 +1,4 @@
-NSCameraUsageDescription = "Pour lire le code affiché par votre Mac.";
+NSCameraUsageDescription = "Pour lire le code affiché par votre Mac et ajouter des photos à vos messages.";
 NSLocalNetworkUsageDescription = "Pour joindre ArcCode sur votre Mac.";
 NSFaceIDUsageDescription = "Pour vérifier que c’est bien vous qui autorisez une commande sur votre Mac.";
 NSMicrophoneUsageDescription = "Pour dicter vos messages.";

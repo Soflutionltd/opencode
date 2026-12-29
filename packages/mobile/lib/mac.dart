@@ -220,8 +220,12 @@ class RealMac extends Mac {
         .timeout(const Duration(seconds: 40))
         .transform(utf8.decoder)
         .transform(const LineSplitter());
-    await for (final line in lines) {
-      if (line.startsWith('data:')) yield jsonDecode(line.substring(5)) as Json;
+    try {
+      await for (final line in lines) {
+        if (line.startsWith('data:')) yield jsonDecode(line.substring(5)) as Json;
+      }
+    } on IOException {
+      // A cut ends the events. Nobody listens to this error once the app has closed the link.
     }
   }
 

@@ -5,21 +5,29 @@ import 'package:cupertino_ui/cupertino_ui.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_markdown_plus/flutter_markdown_plus.dart';
-import 'package:image_picker/image_picker.dart';
 import 'package:url_launcher/url_launcher.dart';
 
 import 'approve.dart';
+import 'composer.dart';
 import 'desk.dart';
 import 'form.dart';
 import 'look.dart';
 import 'mac.dart';
-import 'mic.dart';
+import 'models.dart';
+import 'rows.dart';
+import 'voice.dart';
 import 'words.dart';
 
 class ChatPage extends StatefulWidget {
-  const ChatPage({super.key, required this.desk, required this.id});
+  const ChatPage({super.key, required this.desk, required this.id, this.menu, this.onGone});
   final Desk desk;
   final String id;
+
+  /// Opens the menu, where the page has nothing to go back to.
+  final VoidCallback? menu;
+
+  /// The conversation was put away.
+  final VoidCallback? onGone;
   @override
   State<ChatPage> createState() => _ChatPageState();
 }
@@ -33,14 +41,19 @@ class _Sent {
 }
 
 class _ChatPageState extends State<ChatPage> {
-  final _text = TextEditingController();
+  final _draft = Draft();
+  final _more = GlobalKey();
   final _open = <String>{};
   final _sent = <_Sent>[];
-  final _images = <File>[];
   late final StreamSubscription<String> _touched;
-  late final Mic _mic = Mic(_text);
   Timer? _soon;
   List<Json>? _messages;
+
+  /// What the agent has not read yet.
+  List<Json> _pending = const [];
+
+  /// The model the user just took, until the Mac says it too.
+  Choice? _taken;
   Json? _asked;
   String? _askedFor;
   bool _loading = false, _stale = false, _gone = false;
@@ -63,6 +76,7 @@ class _ChatPageState extends State<ChatPage> {
     _desk.addListener(_changed);
     _load();
     _changed();
+    unawaited(_desk.learn(_own?.directory));
   }
 
   @override
@@ -70,8 +84,8 @@ class _ChatPageState extends State<ChatPage> {
     _touched.cancel();
     _desk.removeListener(_changed);
     _soon?.cancel();
-    _mic.dispose();
-    _text.dispose();
+    _draft.dispose();
+    unawaited(Voice.hush());
     super.dispose();
   }
 
@@ -80,6 +94,7 @@ class _ChatPageState extends State<ChatPage> {
     if (own != null && own.unread) {
       unawaited(_desk.seen(own).then((_) {}, onError: (_) {}));
     }
+    if (Choice.of(own?.model) == _taken) _taken = null;
     final waits = own?.waiting.firstOrNull;
     final key = waits == null
         ? null
@@ -113,11 +128,16 @@ class _ChatPageState extends State<ChatPage> {
     }
     _loading = true;
     try {
-      final messages = await _desk.messages(widget.id);
+      final (messages, pending) = await (
+        _desk.messages(widget.id),
+        // The Mac may not tell them, when its ArcCode is older than the one here.
+        _desk.pending(widget.id).onError<Refused>((_, _) => const []),
+      ).wait;
       if (!mounted) return;
-      final known = messages.map((own) => own['id']).toSet();
+      final known = {...messages.map((own) => own['id']), ...pending.map((own) => own['id'])};
       setState(() {
         _messages = messages;
+        _pending = pending;
         _sent.removeWhere((own) => known.contains(own.id));
       });
     } on Refused catch (error) {
@@ -134,16 +154,14 @@ class _ChatPageState extends State<ChatPage> {
   }
 
   Future<void> _send([_Sent? again]) async {
-    await _mic.stop();
-    final text = _text.text.trim();
-    if (again == null && text.isEmpty && _images.isEmpty) return;
-    final sent = again ?? _Sent(Desk.name('msg'), text, [..._images]);
+    await _draft.mic.stop();
+    if (again == null && _draft.empty) return;
+    final sent = again ?? _Sent(Desk.name('msg'), _draft.words, [..._draft.images]);
     setState(() {
       sent.failed = false;
       if (again == null) {
         _sent.add(sent);
-        _text.clear();
-        _images.clear();
+        _draft.clear();
       }
     });
     HapticFeedback.lightImpact();
@@ -165,14 +183,64 @@ class _ChatPageState extends State<ChatPage> {
     }
   }
 
-  Future<void> _picture() async {
-    final found = await ImagePicker().pickMultiImage(
-      maxWidth: 2000,
-      maxHeight: 2000,
-      imageQuality: 85,
-      limit: 5,
+  Choice? get _model => _taken ?? Choice.of(_own?.model);
+
+  Future<void> _pick() async {
+    final before = _taken;
+    final own = await pickModel(context, _desk, _own?.directory, _model);
+    if (own == null || !mounted) return;
+    setState(() => _taken = own);
+    try {
+      await _desk.model(widget.id, own.json);
+    } on Exception catch (error) {
+      if (!mounted) return;
+      setState(() => _taken = before);
+      tell(
+        context,
+        error is Refused ? error.message : tr('Your Mac did not answer.', 'Votre Mac n’a pas répondu.'),
+      );
+    }
+  }
+
+  /// Takes back a message that waits, to write it again when `edits`.
+  Future<void> _withdraw(Json own, bool edits) async {
+    final id = own['id'] as String;
+    try {
+      await _desk.withdraw(widget.id, id);
+      final (messages, pending) = await (_desk.messages(widget.id), _desk.pending(widget.id)).wait;
+      if (!mounted) return;
+      setState(() {
+        _messages = messages;
+        _pending = pending;
+      });
+      if (messages.any((own) => own['id'] == id)) {
+        tell(context, tr('The agent already read it.', 'L’agent l’a déjà lu.'));
+      } else if (edits) {
+        final text = (own['payload'] as Json)['text'] as String;
+        _draft.write(_draft.words.isEmpty ? text : '$text\n\n${_draft.words}');
+      }
+    } on ParallelWaitError {
+      // Taken back all the same: the page says it when the Mac answers again.
+    } on Refused catch (error) {
+      if (mounted) tell(context, error.message);
+    } on Unreachable {
+      if (mounted) tell(context, tr('Your Mac did not answer.', 'Votre Mac n’a pas répondu.'));
+    }
+  }
+
+  void _arrange() {
+    final own = _own;
+    if (own == null) return;
+    final box = _more.currentContext!.findRenderObject()! as RenderBox;
+    unawaited(
+      arrange(
+        context,
+        _desk,
+        own,
+        box.localToGlobal(Offset.zero) & box.size,
+        onGone: () => widget.onGone == null ? Navigator.of(context).pop() : widget.onGone!(),
+      ),
     );
-    if (mounted) setState(() => _images.addAll(found.map((own) => File(own.path))));
   }
 
   @override
@@ -186,7 +254,19 @@ class _ChatPageState extends State<ChatPage> {
         bottom: false,
         child: Column(
           children: [
-            Head(title.isEmpty ? tr('New conversation', 'Nouvelle conversation') : title, under: project),
+            Head(
+              title.isEmpty ? tr('New conversation', 'Nouvelle conversation') : title,
+              under: project,
+              before: widget.menu == null
+                  ? null
+                  : Round(CupertinoIcons.line_horizontal_3, tr('Menu', 'Menu'), widget.menu),
+              after: Round(
+                CupertinoIcons.ellipsis,
+                tr('More', 'Plus'),
+                own == null ? null : _arrange,
+                key: _more,
+              ),
+            ),
             Expanded(child: _talk(own, asked)),
             if (_desk.line == Line.lost)
               Padding(
@@ -285,6 +365,17 @@ class _ChatPageState extends State<ChatPage> {
       }
     }
     fold();
+    if (own?.running != true && messages.lastOrNull?['type'] != 'user') {
+      final last = messages.lastWhere((own) => own['type'] == 'assistant', orElse: () => const {});
+      final text = said(last);
+      if (text.isNotEmpty) parts.add(_Actions('${last['id']}', text));
+    }
+    for (final own in _pending) {
+      final payload = own['payload'] as Json;
+      parts.add(
+        _mine(look, payload['text'] as String? ?? '', (payload['files'] as List?)?.length ?? 0, waiting: own),
+      );
+    }
     for (final sent in _sent) {
       parts.add(_mine(look, sent.text, sent.images.length, sent: sent));
     }
@@ -326,11 +417,11 @@ class _ChatPageState extends State<ChatPage> {
     );
   }
 
-  Widget _mine(Look look, String text, int pictures, {_Sent? sent}) => Column(
+  Widget _mine(Look look, String text, int pictures, {_Sent? sent, Json? waiting}) => Column(
     crossAxisAlignment: CrossAxisAlignment.end,
     children: [
       Opacity(
-        opacity: sent == null ? 1 : .6,
+        opacity: sent == null && waiting == null ? 1 : .6,
         child: Container(
           margin: const EdgeInsets.only(left: 48),
           padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 10),
@@ -351,6 +442,18 @@ class _ChatPageState extends State<ChatPage> {
           ),
         ),
       ),
+      if (waiting != null)
+        Row(
+          mainAxisAlignment: MainAxisAlignment.end,
+          children: [
+            Flexible(
+              child: Text(tr('Waiting', 'En attente'), style: TextStyle(fontSize: 14, color: look.soft)),
+            ),
+            // Written again, a message would lose its pictures.
+            if (pictures == 0) _act(tr('Edit', 'Modifier'), () => _withdraw(waiting, true)),
+            _act(tr('Delete', 'Supprimer'), () => _withdraw(waiting, false)),
+          ],
+        ),
       if (sent != null && sent.failed)
         Press(
           onTap: () => _send(sent),
@@ -365,112 +468,68 @@ class _ChatPageState extends State<ChatPage> {
     ],
   );
 
+  Widget _act(String text, VoidCallback onTap) => Press(
+    onTap: onTap,
+    child: Padding(
+      padding: const EdgeInsets.fromLTRB(14, 9, 2, 9),
+      child: Text(text, style: const TextStyle(fontSize: 14, fontWeight: FontWeight.w500)),
+    ),
+  );
+
   Widget _composer(Conversation? own) {
-    final look = Look.of(context);
+    final running = own?.running == true;
+    final model = _model;
     return SafeArea(
       top: false,
       minimum: const EdgeInsets.only(bottom: 12),
-      child: Container(
-        margin: const EdgeInsets.symmetric(horizontal: 12),
-        padding: const EdgeInsets.fromLTRB(8, 4, 8, 8),
-        decoration: BoxDecoration(
-          color: look.paper,
-          border: Border.all(color: look.line),
-          borderRadius: BorderRadius.circular(28),
-          boxShadow: const [BoxShadow(color: Color(0x12000000), blurRadius: 22, offset: Offset(0, 6))],
-        ),
-        child: ListenableBuilder(
-          listenable: Listenable.merge([_text, _mic]),
-          builder: (context, _) {
-            final empty = _text.text.trim().isEmpty && _images.isEmpty;
-            final stops = empty && own?.running == true;
-            return Column(
-              children: [
-                if (_images.isNotEmpty) Pictures(_images, (own) => setState(() => _images.remove(own))),
-                CupertinoTextField.borderless(
-                  controller: _text,
-                  minLines: 1,
-                  maxLines: 7,
-                  textCapitalization: TextCapitalization.sentences,
-                  padding: const EdgeInsets.fromLTRB(10, 10, 10, 6),
-                  placeholder: _mic.active
-                      ? tr('Speak', 'Parlez')
-                      : own?.running == true
-                      ? tr('Add an instruction', 'Ajouter une consigne')
-                      : tr('Message', 'Message'),
-                  placeholderStyle: TextStyle(color: look.soft),
-                  style: TextStyle(fontSize: 17, height: 1.35, color: look.ink),
-                ),
-                Row(
-                  children: [
-                    _tool(CupertinoIcons.plus, tr('Add pictures', 'Ajouter des images'), _picture),
-                    const Spacer(),
-                    MicButton(_mic),
-                    const SizedBox(width: 6),
-                    Round(
-                      stops ? CupertinoIcons.stop_fill : CupertinoIcons.arrow_up,
-                      stops ? tr('Stop the agent', 'Arrêter l’agent') : tr('Send', 'Envoyer'),
-                      stops
-                          ? _stop
-                          : empty
-                          ? null
-                          : _send,
-                      dark: true,
-                    ),
-                  ],
-                ),
-              ],
-            );
-          },
-        ),
+      child: Composer(
+        draft: _draft,
+        hint: running ? tr('Add an instruction', 'Ajouter une consigne') : tr('Reply', 'Répondre'),
+        model: model == null ? tr('Model', 'Modèle') : title(model, _desk.known),
+        level: effort(model?.variant ?? ''),
+        onModel: own == null ? null : _pick,
+        onSend: _send,
+        onStop: running ? _stop : null,
       ),
     );
   }
-
-  Widget _tool(IconData icon, String label, VoidCallback onTap) => Press(
-    onTap: onTap,
-    label: label,
-    child: SizedBox(width: 44, height: 44, child: Icon(icon, size: 23, color: Look.of(context).ink)),
-  );
 }
 
-/// Pictures about to be sent.
-class Pictures extends StatelessWidget {
-  const Pictures(this.all, this.onRemove, {super.key});
-  final List<File> all;
-  final void Function(File) onRemove;
+/// What can be done with the last reply.
+class _Actions extends StatelessWidget {
+  const _Actions(this.id, this.text);
+  final String id, text;
 
   @override
-  Widget build(BuildContext context) => SizedBox(
-    height: 76,
-    child: ListView(
-      scrollDirection: Axis.horizontal,
-      padding: const EdgeInsets.fromLTRB(6, 8, 6, 4),
-      children: [
-        for (final own in all)
-          Press(
-            onTap: () => onRemove(own),
-            label: tr('Remove this picture', 'Retirer cette image'),
-            child: Padding(
-              padding: const EdgeInsets.only(right: 8),
-              child: Stack(
-                alignment: Alignment.topRight,
-                children: [
-                  ClipRRect(
-                    borderRadius: BorderRadius.circular(14),
-                    child: Image.file(own, width: 64, height: 64, cacheWidth: 200, fit: BoxFit.cover),
-                  ),
-                  const Padding(
-                    padding: EdgeInsets.all(3),
-                    child: Icon(CupertinoIcons.xmark_circle_fill, size: 20, color: Color(0xE6FFFFFF)),
-                  ),
-                ],
-              ),
+  Widget build(BuildContext context) {
+    final look = Look.of(context);
+    Widget one(IconData icon, String label, VoidCallback onTap) => Press(
+      onTap: onTap,
+      label: label,
+      child: SizedBox(width: 42, height: 40, child: Icon(icon, size: 19, color: look.soft)),
+    );
+    return Transform.translate(
+      offset: const Offset(-11, -6),
+      child: Row(
+        children: [
+          one(CupertinoIcons.doc_on_doc, tr('Copy', 'Copier'), () {
+            Clipboard.setData(ClipboardData(text: text));
+            HapticFeedback.lightImpact();
+            tell(context, tr('Copied.', 'Copié.'));
+          }),
+          ValueListenableBuilder(
+            valueListenable: Voice.reading,
+            builder: (_, own, _) => one(
+              own == id ? CupertinoIcons.stop_circle : CupertinoIcons.speaker_2,
+              own == id ? tr('Stop reading', 'Arrêter la lecture') : tr('Listen', 'Écouter'),
+              () => unawaited(Voice.toggle(id, text)),
             ),
           ),
-      ],
-    ),
-  );
+          one(CupertinoIcons.share, tr('Share', 'Partager'), () => unawaited(Voice.share(text))),
+        ],
+      ),
+    );
+  }
 }
 
 class _Said extends StatelessWidget {
@@ -509,6 +568,7 @@ class _Said extends StatelessWidget {
           border: Border(left: BorderSide(color: look.line, width: 3)),
         ),
         blockquotePadding: const EdgeInsets.only(left: 14),
+        tableColumnWidth: const IntrinsicColumnWidth(flex: 1),
         tableBorder: TableBorder.all(color: look.line),
         tableHead: base.copyWith(fontSize: 15, fontWeight: FontWeight.w600),
         tableBody: base.copyWith(fontSize: 15),

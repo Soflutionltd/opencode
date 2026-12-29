@@ -51,7 +51,7 @@ void main() {
     }
     for (final own in desk.conversations) {
       expect(await desk.messages(own.id), isNotEmpty, reason: own.title);
-      expect(desk.project(own.project), isNotNull);
+      expect(desk.project(own.project), own.chat ? isNull : isNotNull);
     }
   });
 }

@@ -34,7 +34,7 @@
 	<key>LSRequiresIPhoneOS</key>
 	<true/>
 	<key>NSCameraUsageDescription</key>
-	<string>To read the code your Mac shows.</string>
+	<string>To read the code your Mac shows, and to add pictures to your messages.</string>
 	<key>NSFaceIDUsageDescription</key>
 	<string>To make sure it is you who allows a command on your Mac.</string>
 	<key>NSLocalNetworkUsageDescription</key>

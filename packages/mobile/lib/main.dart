@@ -22,6 +22,24 @@ class ArcCode extends StatefulWidget {
   State<ArcCode> createState() => _ArcCodeState();
 }
 
+/// Kept beside the way to the Mac, and forgotten with it.
+class _Kept implements Shelf {
+  const _Kept(this._safe);
+  final FlutterSecureStorage _safe;
+
+  @override
+  Future<String?> read(String name) async {
+    try {
+      return await _safe.read(key: name);
+    } on PlatformException {
+      return null;
+    }
+  }
+
+  @override
+  Future<void> write(String name, String text) => _safe.write(key: name, value: text);
+}
+
 class _ArcCodeState extends State<ArcCode> {
   static const _slot = 'mac';
   // Stays on this phone: a copy of it restored elsewhere has to be paired again.
@@ -54,7 +72,7 @@ class _ArcCodeState extends State<ArcCode> {
 
   void _open(Mac mac) {
     _desk?.dispose();
-    _desk = Desk(mac, _forgotten)..show();
+    _desk = Desk(mac, _forgotten, mac.demo ? null : const _Kept(_safe))..show();
   }
 
   void _forgotten() {
@@ -75,7 +93,10 @@ class _ArcCodeState extends State<ArcCode> {
   void _leave() {
     final desk = _desk;
     if (desk == null) return;
-    if (!desk.mac.demo) _safe.delete(key: _slot);
+    if (!desk.mac.demo) {
+      _safe.delete(key: _slot);
+      _safe.delete(key: Desk.pinned);
+    }
     _pages.currentState?.popUntil((page) => page.isFirst);
     setState(() => _desk = null);
     WidgetsBinding.instance.addPostFrameCallback((_) => desk.dispose());
