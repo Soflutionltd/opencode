@@ -481,7 +481,13 @@ async fn resources_are_listed_and_read_and_a_refusing_server_says_why() {
     assert!(shown(1).contains("note://1") && !shown(1).contains("ui://"));
     assert_eq!(shown(2), "[Resource note://1]\na note");
     assert!(shown(3).starts_with("No tool named \"My_fixture_gone\""));
-    let servers = server.get("mcp").await;
+    // The two that fail may still be starting: nothing above waits for them.
+    let servers = until(async || {
+        let servers = server.get("mcp").await;
+        let failed = |index: usize| servers[index]["status"]["error"].is_string();
+        (failed(0) && failed(2)).then_some(servers)
+    })
+    .await;
     let error = |index: usize| servers[index]["status"]["error"].as_str().unwrap();
     assert!(error(0).contains("refused"), "{servers}");
     assert_eq!(

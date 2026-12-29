@@ -206,6 +206,7 @@
   "reason.missing.about": "What the agent asks for does not exist.",
   "reason.tool.about": "It answers with an error.",
   "figures": "Statistics",
+  "figures.about": "What your MCP servers and skills do, and what fails",
   "figures.days": "{{count}} days",
   "figures.today": "Today",
   "figures.calls": "Calls",
@@ -228,7 +229,7 @@
   "figures.red": "failures in red",
   "figures.skills": "Skills used most",
   "figures.none": "No call in this period.",
-  "figures.private": "Counted on this computer, from your conversations. Nothing is sent.",
+  "figures.private": "Counted on this computer, from your conversations. Nothing is sent unless you agree to it under Privacy.",
   "figures.where": "Project to work in",
   "figures.prompt": "The MCP \"{{name}}\" failed {{failed}} times out of {{calls}} calls. The failures seen:\n{{failures}}\n\nFind out why, starting with the first one. Tell me the cause and what you suggest before you change anything.",
   "figures.percent": "{{count}}%"

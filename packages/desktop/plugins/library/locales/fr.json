@@ -206,6 +206,7 @@
   "reason.missing.about": "Ce que l’agent demande n’existe pas.",
   "reason.tool.about": "Il répond par une erreur.",
   "figures": "Statistiques",
+  "figures.about": "Ce que font tes MCP et tes skills, et ce qui échoue",
   "figures.days": "{{count}} jours",
   "figures.today": "Aujourd’hui",
   "figures.calls": "Appels",
@@ -228,7 +229,7 @@
   "figures.red": "échecs en rouge",
   "figures.skills": "Skills les plus utilisés",
   "figures.none": "Aucun appel sur cette période.",
-  "figures.private": "Compté sur cet ordinateur, à partir de tes conversations. Rien n’est envoyé.",
+  "figures.private": "Compté sur cet ordinateur, à partir de tes conversations. Rien n’est envoyé sans ton accord, donné dans Confidentialité.",
   "figures.where": "Projet où travailler",
   "figures.prompt": "Le MCP « {{name}} » a échoué {{failed}} fois sur {{calls}} appels. Les échecs relevés :\n{{failures}}\n\nCherche pourquoi, en commençant par le premier. Dis-moi la cause et ce que tu proposes avant de modifier quoi que ce soit.",
   "figures.percent": "{{count}} %"

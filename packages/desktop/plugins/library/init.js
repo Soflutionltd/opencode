@@ -418,6 +418,15 @@ module.exports = plugin.defineWindow((ctx) => {
         renderActions: () => views().header(),
         render: (_view, props) => views().page(props.width || 1120),
     });
+    // The same figures as in the page above, in the menu of the settings.
+    ctx.AddSettingsPage({
+        id: "figures",
+        title: I18n.T("figures"),
+        description: I18n.T("figures.about"),
+        icon: "status",
+        entries: [{ id: "figures", title: I18n.T("figures"), keywords: "statistics usage calls failures mcp skills" }],
+        render: () => views().figures(),
+    });
     ctx.AddDialog({ id: "add", title: I18n.T("add.title"), size: "normal", render: () => views().adding() });
     ctx.AddDialog({ id: "own", title: I18n.T("own.title"), size: "normal", render: () => views().owning() });
     ctx.AddCommand({

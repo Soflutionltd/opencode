@@ -386,6 +386,11 @@ exports.create = (model) => {
             }
             return shop(state.tab, width);
         },
+        // Beside the menu of the settings: narrower than the page of the extensions.
+        figures() {
+            drawn.Version();
+            return figures.page(700);
+        },
         adding() {
             drawn.Version();
             if (state.asked == null) {

@@ -2,6 +2,10 @@
 
 Release notes for OpenCode V2, newest first.
 
+## Soflution Desktop 0.0.170 (2026-12-29)
+
+- The settings menu has a Statistics line: how often your MCP servers and skills are called, how often they fail and why. It shows the same figures as the Statistics tab of Extensions, which now says that nothing is sent unless you agree to it.
+
 ## Soflution Desktop 0.0.169 (2026-12-29)
 
 - Settings, Extensions, Scheduled tasks, To do and Workspace open in a tab beside your conversations. Go back and forth between them: Settings comes back on the page you left. Closing the tab, or pressing Command W, leaves the page. When there is no room, these tabs shrink to their icon.
