@@ -2,6 +2,10 @@
 
 Release notes for OpenCode V2, newest first.
 
+## Soflution Desktop 0.0.162 (2026-12-29)
+
+- Requests for approval are now written in plain words, on the Mac and on the iPhone: what ArcCode wants to do, and where. The exact command of an automation is under Details on the Mac, and stays in view on the iPhone. With full access, creating an automation no longer asks; the other modes still do, since it runs again when nobody watches. At first launch ArcCode asks whether anonymous usage statistics may leave. Nothing leaves without a yes, Settings › Privacy shows every report word for word, and they can be erased there. Quitting no longer waits for a phone that is still connecting.
+
 ## Soflution Desktop 0.0.161 (2026-12-29)
 
 - iPhone: the phone now reaches its Mac from any network, and is notified when an agent needs you or has finished. The connection stays encrypted between the two: the relay in the middle copies it and cannot read it, and a notification never carries a title, a command or a reply. It can be turned off in Settings › iPhone.

@@ -249,7 +249,7 @@ pub(crate) fn answer(s: &mut App, id: &str) {
     let Some(Pending::Permission {
         session,
         required: false,
-        automation: None,
+        automation,
         review: Some(review),
         resources,
         ..
@@ -268,6 +268,10 @@ pub(crate) fn answer(s: &mut App, id: &str) {
     }) else {
         return;
     };
+    // It will run again when nobody watches: only full access covers that.
+    if automation.is_some() && policy.mode != Mode::Full {
+        return;
+    }
     if policy.revision == 0 || revision.parse::<u64>().ok() != Some(policy.revision) {
         return;
     }

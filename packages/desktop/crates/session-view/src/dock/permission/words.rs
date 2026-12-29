@@ -6,8 +6,42 @@ pub fn automation_question(action: &str) -> String {
     let action = action.trim();
     match action {
         "" => t!("rune.permission.allowAutomation").to_owned(),
-        "read" => t!("rune.permission.automationRead").to_owned(),
-        _ => t!("rune.permission.automation", action = action),
+        "read" | "glob" | "grep" | "list" => t!("rune.permission.automationRead").to_owned(),
+        "edit" => t!("rune.permission.automationEdit").to_owned(),
+        "shell" | "bash" => t!("rune.permission.automationCommand").to_owned(),
+        "external_directory" => t!("rune.permission.automationFolder").to_owned(),
+        "webfetch" | "websearch" => t!("rune.permission.automationWeb").to_owned(),
+        _ => match tool(action) {
+            Some(name) => t!("rune.permission.automation", action = name),
+            None => t!("rune.permission.automationService").to_owned(),
+        },
+    }
+}
+
+/// A tool by a name people can read. `None` for the one that passes every call on: what it calls is
+/// told below.
+pub(super) fn tool(action: &str) -> Option<String> {
+    if action.to_ascii_lowercase().starts_with("mcphub_") {
+        return None;
+    }
+    let words = action.split(['_', '-', '.']).filter(|word| !word.is_empty());
+    Some(capitalize(&words.collect::<Vec<_>>().join(" ")))
+}
+
+/// Whether a message only repeats the action and which rule asks, such as `edit (builtin)`.
+pub(super) fn internal(message: &str) -> bool {
+    message.split_once(" (").is_some_and(|(action, origin)| {
+        !action.contains(char::is_whitespace)
+            && matches!(origin, "builtin)" | "engine)" | "conversation)" | "global)" | "project)"
+                | "local)" | "sensitive)" | "protected)")
+    })
+}
+
+/// A folder without the pattern that stands for what it holds.
+pub(super) fn folder(resource: String) -> String {
+    match resource.strip_suffix("/*") {
+        Some(own) if !own.is_empty() => own.to_owned(),
+        _ => resource,
     }
 }
 
@@ -54,6 +88,9 @@ pub(super) fn question(action: &str, count: usize) -> String {
         "question" => t!("rune.permission.question"),
         "todowrite" => t!("rune.permission.todos"),
         "task" | "subagent" => t!("rune.permission.task"),
-        _ => return t!("rune.permission.tool", action = action),
+        _ => match tool(action) {
+            Some(name) => return t!("rune.permission.tool", action = name),
+            None => t!("rune.permission.service"),
+        },
     }.to_owned()
 }

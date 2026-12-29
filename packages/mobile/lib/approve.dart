@@ -36,16 +36,49 @@ class _ApproveState extends State<Approve> {
   String get _what {
     final command = (widget.request['metadata'] as Json?)?['command'];
     if (command is String) return command;
-    return (widget.request['resources'] as List? ?? const <dynamic>[]).join('\n');
+    final all = (widget.request['resources'] as List? ?? const <dynamic>[]).where((own) => own != '*');
+    // A folder comes with the pattern that stands for what it holds.
+    return all.map((own) => '$own'.replaceFirst(RegExp(r'(?<=.)/\*$'), '')).join('\n');
   }
 
-  String get _title => switch (widget.request['action']) {
-    'shell' => tr('Allow this command?', 'Autoriser cette commande ?'),
-    'edit' => tr('Allow this change?', 'Autoriser cette modification ?'),
-    'external_directory' => tr('Allow access to this folder?', 'Autoriser l’accès à ce dossier ?'),
-    'webfetch' => tr('Allow reading this page?', 'Autoriser la lecture de cette page ?'),
-    final own => tr('Allow “$own”?', 'Autoriser « $own » ?'),
-  };
+  String get _title {
+    final action = '${widget.request['action']}';
+    if ((widget.request['metadata'] as Json?)?['unattended'] == true) {
+      return switch (action) {
+        'shell' => tr(
+          'Allow this automation to run this command each time?',
+          'Autoriser cette automatisation à lancer cette commande à chaque fois ?',
+        ),
+        'external_directory' => tr(
+          'Allow this automation to use a folder outside the project?',
+          'Autoriser cette automatisation à utiliser un dossier en dehors du projet ?',
+        ),
+        _ => tr('Allow this automation?', 'Autoriser cette automatisation ?'),
+      };
+    }
+    return switch (action) {
+      'shell' => tr('Allow this command on your Mac?', 'Autoriser cette commande sur votre Mac ?'),
+      'read' => tr('Allow reading this file?', 'Autoriser la lecture de ce fichier ?'),
+      'edit' => tr('Allow this change?', 'Autoriser cette modification ?'),
+      'external_directory' => tr(
+        'Allow the use of this folder, outside the project?',
+        'Autoriser l’utilisation de ce dossier, en dehors du projet ?',
+      ),
+      'webfetch' => tr('Allow reading this web page?', 'Autoriser la lecture de cette page web ?'),
+      'websearch' => tr('Allow a web search?', 'Autoriser une recherche sur Internet ?'),
+      'project_message' => tr(
+        'Allow this message to another project?',
+        'Autoriser ce message à un autre projet ?',
+      ),
+      _ when action.toLowerCase().startsWith('mcphub_') => tr(
+        'Allow the use of a connected service?',
+        'Autoriser l’utilisation d’un service connecté ?',
+      ),
+      _ => tr('Allow “${_plain(action)}”?', 'Autoriser « ${_plain(action)} » ?'),
+    };
+  }
+
+  static String _plain(String action) => action.replaceAll(RegExp(r'[_.-]+'), ' ').trim();
 
   Future<void> _decide(String decision, [String? why]) async {
     if (_busy) return;
@@ -121,20 +154,22 @@ class _ApproveState extends State<Approve> {
         if (why != null) Text(why, style: TextStyle(color: look.soft)),
         const SizedBox(height: 14),
         // All of it can be read, however long it is.
-        Container(
-          constraints: BoxConstraints(maxHeight: MediaQuery.sizeOf(context).height * .3),
-          decoration: BoxDecoration(color: look.fill, borderRadius: BorderRadius.circular(14)),
-          child: Scrollbar(
-            child: SingleChildScrollView(
-              primary: true,
-              padding: const EdgeInsets.all(14),
-              child: SizedBox(
-                width: double.infinity,
-                child: Text(_what, style: const TextStyle(fontFamily: 'Menlo', fontSize: 15, height: 1.45)),
+        if (_what.isNotEmpty) ...[
+          Container(
+            constraints: BoxConstraints(maxHeight: MediaQuery.sizeOf(context).height * .3),
+            decoration: BoxDecoration(color: look.fill, borderRadius: BorderRadius.circular(14)),
+            child: Scrollbar(
+              child: SingleChildScrollView(
+                primary: true,
+                padding: const EdgeInsets.all(14),
+                child: SizedBox(
+                  width: double.infinity,
+                  child: Text(_what, style: const TextStyle(fontFamily: 'Menlo', fontSize: 15, height: 1.45)),
+                ),
               ),
             ),
           ),
-        ),
+        ],
         const SizedBox(height: 10),
         Text(
           tr('On ${widget.desk.mac.name}', 'Sur ${widget.desk.mac.name}'),

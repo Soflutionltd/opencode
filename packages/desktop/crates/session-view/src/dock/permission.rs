@@ -10,7 +10,7 @@
 mod words;
 
 pub use words::automation_question;
-use words::{command_question, question};
+use words::{command_question, folder, internal, question};
 use opencode_i18n::t;
 use opencode_kit::model::{Pending, PermissionAutomation, PermissionInput, capitalize};
 use opencode_ui::focus::split_half;
@@ -460,13 +460,15 @@ fn build_permission_details(
         lines.push((who, Detail::Text));
     }
     // Keep real policy messages visible. Only the engine's synthetic origin tag is redundant.
-    let origin_tag = message.strip_prefix(action).is_some_and(|tag| {
-        matches!(tag, " (builtin)" | " (engine)" | " (conversation)" | " (global)" | " (project)" | " (local)")
-    });
-    if !message.is_empty() && !(shell && origin_tag) {
+    if !message.is_empty() && !internal(&message) {
         lines.push((message, Detail::Text));
     }
     let is_shell = matches!(action, "shell" | "bash");
+    let resources = if action == "external_directory" {
+        resources.into_iter().map(folder).collect()
+    } else {
+        resources
+    };
     let wildcard_is_scope = is_shell || action == "external_directory";
     if shell {
         if expanded {
@@ -500,7 +502,7 @@ fn build_permission_details(
         let has_command = !job.command.trim().is_empty();
         let has_code = !job.code.trim().is_empty();
         let has_prompt = !job.prompt.trim().is_empty();
-        if has_command {
+        if has_command && expanded {
             lines.push((job.command.clone(), Detail::Code));
         }
         if has_prompt {
@@ -530,7 +532,10 @@ fn build_permission_details(
                     !(is_shell && has_command && shown)
                 })
                 .collect();
-            push_resources(&mut lines, is_shell, remaining);
+            // The commands are read with the details, like those that run at once.
+            if expanded || !is_shell {
+                push_resources(&mut lines, is_shell, remaining);
+            }
         }
     } else if let Some(PermissionInput::Publish { title, provider, destination, visibility }) = input {
         if expanded {
@@ -668,8 +673,9 @@ fn face_inner(s: &dyn face_ops::PermFaceOps, p: &Pal) -> Option<Vec<El>> {
     let code = automation.as_ref().map(|job| job.code.as_str()).filter(|code| !code.trim().is_empty());
     let shell = matches!(action.as_str(), "shell" | "bash") && automation.is_none();
     let source = match input.as_deref() {
-        _ if code.is_some() => Some(t!("rune.permission.script").to_owned()),
-        _ if automation.is_some() => None,
+        _ if code.is_some() => Some(t!("rune.permission.details").to_owned()),
+        _ if automation.as_ref().is_some_and(|job| job.command.trim().is_empty()) => None,
+        _ if automation.is_some() => Some(t!("rune.permission.details").to_owned()),
         Some(PermissionInput::Publish { provider, .. }) if !provider.is_empty() => Some(capitalize(provider)),
         None if !shell => None,
         _ => Some(t!("rune.permission.details").to_owned()),
@@ -739,7 +745,7 @@ fn face_inner(s: &dyn face_ops::PermFaceOps, p: &Pal) -> Option<Vec<El>> {
     };
     let source = source.map(|label| {
         let button = row().key("perm-details").role("button")
-            .label(if code.is_some() || shell { label.clone() } else { t!("rune.permission.detailsFor", action = action.as_str()) })
+            .label(label.clone())
             .expanded(expanded).gap(4.0).center_y().max_w(176.0).shrink().min_w(0.0).radius(4.0)
             .child(text(label).font(HINT).color(p.muted).wrap_anywhere().shrink().min_w(0.0).dir(Direction::Ltr))
             .child(icon(&ic::CHEVRON_DOWN, 14.0).color(p.icon_muted)
@@ -749,7 +755,6 @@ fn face_inner(s: &dyn face_ops::PermFaceOps, p: &Pal) -> Option<Vec<El>> {
         }
         s.wire_details(button.focus_default(p).hover(p.hover).press(p.pressed), bound)
     });
-    // Keep the entire permission identifier visible, even in a narrow pane.
     let heading = match input.as_deref() {
         Some(PermissionInput::Publish { .. }) => text(title).max_lines(3),
         _ => text(title),
