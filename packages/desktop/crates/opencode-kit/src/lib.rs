@@ -15,6 +15,7 @@ pub mod json;
 pub mod local_service;
 pub mod machine_path;
 pub mod mention;
+pub mod message_link;
 pub mod model;
 pub mod pairing;
 pub mod path;

@@ -7,6 +7,21 @@ use serde_json::{Value, json};
 
 /// Marks the one conversation where a project receives messages from the others.
 pub const INBOX: &str = "projectInbox";
+
+fn message_link(session: &str, message: &str) -> Option<String> {
+    let valid = |id: &str, prefix: &str| {
+        id.len() <= 256
+            && !id.contains("..")
+            && id.strip_prefix(prefix).is_some_and(|tail| {
+                !tail.is_empty()
+                    && tail
+                        .bytes()
+                        .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-' | b'.'))
+            })
+    };
+    (valid(session, "ses") && valid(message, "msg"))
+        .then(|| format!("soflution-opencode-live://session/{session}?message={message}"))
+}
 /// The conversations of the folder of `?1`, without that one.
 const NEAR: &str = "s.id<>?1 AND EXISTS (SELECT 1 FROM session_v2 own WHERE own.id=?1 AND own.directory<>'' AND own.project_id=s.project_id AND own.directory=s.directory AND own.workspace_id IS s.workspace_id)";
 
@@ -118,6 +133,63 @@ fn receipts(db: &Connection, sid: &str, mid: Option<&str>) -> Result<Vec<Receipt
 }
 
 impl Store {
+    /// Only visible text in this folder, after the last move. Never search tool payloads.
+    pub fn history_matches(&self, sid: &str, query: &str) -> Result<Vec<Value>> {
+        let query = query.trim().to_lowercase();
+        if query.is_empty() || query.len() > 512 {
+            return Ok(Vec::new());
+        }
+        let sql = format!(
+            "WITH eligible AS MATERIALIZED (SELECT s.id,s.title,{} AS boundary FROM session_v2 s
+             WHERE ({NEAR} OR s.id=?1) AND s.parent_id IS NULL AND s.revert IS NULL
+             AND s.project_id NOT LIKE 'scratch-passing-%')
+             SELECT s.id,m.id,s.title,m.type,m.data FROM eligible s JOIN session_message m ON m.session_id=s.id
+             WHERE m.type IN ('user','assistant') AND m.seq>s.boundary
+             AND (s.id<>?1 OR m.seq<(SELECT max(seq) FROM session_message WHERE session_id=?1 AND type='user'))
+             AND json_extract(m.data,'$.metadata.sessionOrigin') IS NULL
+             ORDER BY m.time_created DESC,m.seq DESC,m.id DESC", since("s.id")
+        );
+        let mut stmt = self.0.prepare_cached(&sql)?;
+        let mut rows = stmt.query([sid])?;
+        let mut hits = Vec::new();
+        while let Some(row) = rows.next()? {
+            let body: Value = serde_json::from_str(&row.get::<_, String>(4)?)
+                .map_err(|_| rusqlite::Error::InvalidQuery)?;
+            let text = if row.get::<_, String>(3)? == "user" {
+                body["text"].as_str().unwrap_or_default().to_owned()
+            } else {
+                body["content"]
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .filter(|part| part["type"] == "text")
+                    .filter_map(|part| part["text"].as_str())
+                    .collect::<Vec<_>>()
+                    .join("\n")
+            };
+            let folded = text.to_lowercase();
+            let Some(at) = folded.find(&query) else {
+                continue;
+            };
+            let start = folded[..at].chars().count().saturating_sub(80);
+            let snippet = text
+                .chars()
+                .skip(start)
+                .take(180 + query.chars().count())
+                .collect::<String>();
+            let session: String = row.get(0)?;
+            let message: String = row.get(1)?;
+            let Some(link) = message_link(&session, &message) else {
+                continue;
+            };
+            hits.push(json!({"sessionID":session,"messageID":message,"title":row.get::<_, Option<String>>(2)?.unwrap_or_default(),"snippet":snippet,"link":link}));
+            if hits.len() == 20 {
+                break;
+            }
+        }
+        Ok(hits)
+    }
+
     /// The last messages this conversation sent, those whose names can be told as they are.
     pub fn receipts(&self, sid: &str) -> Result<Vec<Receipt>> {
         let safe = |id: &str, prefix: &str| {
@@ -155,7 +227,9 @@ impl Store {
             .prepare_cached(&query)?
             .query_map([sid, scope], |row| {
                 let text = |at| row.get::<_, Option<String>>(at);
-                Ok(json!({"sessionID":text(0)?,"messageID":text(1)?,"text":text(2)?}))
+                let session: String = row.get(0)?;
+                let message: String = row.get(1)?;
+                Ok(json!({"sessionID":session,"messageID":message,"text":text(2)?,"link":message_link(&session, &message)}))
             })?
             .collect()
     }

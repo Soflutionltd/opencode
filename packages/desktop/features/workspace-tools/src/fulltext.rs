@@ -22,8 +22,6 @@ use std::sync::atomic::{AtomicBool, Ordering};
 #[cfg(not(target_arch = "wasm32"))]
 use opencode_kit::model::Project;
 use opencode_kit::model::SessionInfo;
-#[cfg(not(target_arch = "wasm32"))]
-use opencode_search::SearchFold;
 use opencode_search::fulltext::{Kind, Snippet};
 #[cfg(not(target_arch = "wasm32"))]
 use opencode_storage::Storage;
@@ -463,14 +461,10 @@ pub fn found_message(host: &dyn FulltextHost, which: Surface, id: &str, query: &
     found_message_in_rows(fulltext_rows(host, which), host.session(id), id, query)
 }
 
-/// Resolves the matching message ID for `id` from `rows` when `session`'s title does not contain `query`.
+/// A matching title does not override the message that supplied the snippet.
 #[cfg(not(target_arch = "wasm32"))]
-pub fn found_message_in_rows(rows: &[Row], session: Option<&SessionInfo>, id: &str, query: &str) -> Option<String> {
-    let q = query.trim();
-    let fold = SearchFold::for_query(q);
-    let row = rows.iter().find(|r| r.session == id)?;
-    let titled = session.is_some_and(|s| fold.fold(&s.title).contains(&fold.fold(q)));
-    row.message.clone().filter(|_| !titled)
+pub fn found_message_in_rows(rows: &[Row], _session: Option<&SessionInfo>, id: &str, _query: &str) -> Option<String> {
+    rows.iter().find(|r| r.session == id)?.message.clone()
 }
 
 /// The row for `id` among `which`'s full text rows.

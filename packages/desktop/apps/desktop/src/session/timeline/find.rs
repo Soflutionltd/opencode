@@ -248,8 +248,13 @@ impl App {
         split::open(self, tx);
     }
 
-    pub fn open_find_at(&mut self, query: &str, message: &str, tx: &mut Tx) {
-        split::open_at(self, query, message, tx);
+    pub fn open_find_at(&mut self, id: &str, query: &str, message: &str, tx: &mut Tx) {
+        if self.route.is_session(id) {
+            split::open_at(self, query, message, tx);
+        }
+        if let Some(dest) = opencode_kit::message_link::Destination::from_ids(id, message) {
+            crate::deep_links::reveal(self, &dest, tx);
+        }
     }
 
     pub fn close_find(&mut self, tx: &mut Tx) {

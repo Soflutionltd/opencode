@@ -1,0 +1,70 @@
+//! Stable transcript addresses. Neither the row index nor the displayed text identifies a message.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Destination {
+    pub session: String,
+    pub message: Option<String>,
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub enum Landing {
+    Row(usize),
+    LoadOlder,
+    Missing,
+}
+
+/// A partial page is never evidence that a message was removed.
+pub fn locate<'a>(ids: impl Iterator<Item = &'a str>, message: &str, older: bool) -> Landing {
+    match ids.enumerate().find(|(_, id)| *id == message) {
+        Some((index, _)) => Landing::Row(index),
+        None if older => Landing::LoadOlder,
+        None => Landing::Missing,
+    }
+}
+
+fn valid(id: &str, prefix: &str) -> bool {
+    id.len() <= 256
+        && !id.contains("..")
+        && id.strip_prefix(prefix).is_some_and(|tail| {
+            !tail.is_empty()
+                && tail
+                    .bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'-'))
+        })
+}
+
+pub fn parts<'a>(url: &'a str, schemes: &[&str]) -> Option<(&'a str, Option<&'a str>)> {
+    let (scheme, rest) = url.trim().split_once("://")?;
+    if !schemes.iter().any(|s| scheme.eq_ignore_ascii_case(s)) {
+        return None;
+    }
+    let (host, rest) = rest.split('#').next()?.split_once('/')?;
+    let (id, query) = rest.split_once('?').unwrap_or((rest, ""));
+    if !host.eq_ignore_ascii_case("session") || !valid(id, "ses") {
+        return None;
+    }
+    let mut messages = query
+        .split('&')
+        .filter_map(|pair| pair.strip_prefix("message="));
+    let message = messages.next();
+    if messages.next().is_some() || message.is_some_and(|m| !valid(m, "msg")) {
+        return None;
+    }
+    Some((id, message))
+}
+
+impl Destination {
+    pub fn from_ids(session: &str, message: &str) -> Option<Self> {
+        (valid(session, "ses") && valid(message, "msg")).then(|| Self {
+            session: session.to_owned(),
+            message: Some(message.to_owned()),
+        })
+    }
+
+    pub fn parse(url: &str, schemes: &[&str]) -> Option<Self> {
+        let (session, message) = parts(url, schemes)?;
+        Some(Self {
+            session: session.to_owned(),
+            message: message.map(str::to_owned),
+        })
+    }
+}

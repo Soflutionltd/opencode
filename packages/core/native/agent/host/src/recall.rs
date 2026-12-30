@@ -142,7 +142,7 @@ async fn gather(host: &Shared, sid: &str, mid: &str) -> Result<Option<String>, F
     let mut parts = Vec::new();
     if !active.is_empty() || !decisions.is_empty() {
         let about = json!({"active":active,"decisions":decisions});
-        parts.push(format!("{ABOUT}\n{about}"));
+        parts.push(format!("{ABOUT} When citing a previous decision always include a clickable Markdown link to the exact message using its link field. Never cite a title or ID alone.\n{about}"));
     }
     if !sent.is_empty() {
         let sent = serde_json::to_string(&sent).map_err(|_| unavailable())?;

@@ -41,6 +41,26 @@ pub fn rune_app(spec: AppSpec<App>) -> rune::App<App> {
 pub fn poll(s: &mut App, now: f64, tx: &mut Tx) -> bool {
     crate::poll(s, now, tx)
 }
+
+pub fn opening_link(s: &App, dest: &opencode_kit::message_link::Destination, tx: &mut Tx) -> bool {
+    if s.route.is_session(&dest.session) { return false; }
+    if crate::launch::waiting(s) || s.opening.is_some() { return true; }
+    s.open_mentioned(&dest.session, tx);
+    !s.route.is_session(&dest.session) && s.opening.is_some()
+}
+
+pub fn linked_message(s: &App) -> Option<&str> {
+    let dest = s.kernel.slots.get(&crate::deep_links::LOOKUPS).anchor.as_ref()?;
+    s.route.is_session(&dest.session).then_some(dest.message.as_deref()).flatten()
+}
+
+pub fn restore_message(s: &mut App, dest: Option<&opencode_kit::message_link::Destination>, tx: &mut Tx) {
+    if let Some(dest) = dest.filter(|dest| s.route.is_session(&dest.session)) {
+        crate::deep_links::reveal(s, dest, tx);
+    } else {
+        s.kernel.slots.get_mut(&crate::deep_links::LOOKUPS).anchor = None;
+    }
+}
 pub fn rest(s: &mut App, tx: &mut Tx) -> bool {
     App::rest(s, tx)
 }

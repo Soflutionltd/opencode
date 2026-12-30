@@ -5420,6 +5420,83 @@ async fn the_user_has_a_task_handed_to_a_conversation_of_another_project() {
     assert_eq!(last["outcome"], "succeeded");
 }
 
+#[path = "../../../../../desktop/crates/opencode-kit/src/message_link.rs"]
+mod message_link;
+
+#[tokio::test]
+async fn history_link_tracks_the_matching_message_across_reload() {
+    use message_link::{Destination, Landing, locate};
+    let mut fixture = scripted_project().await;
+    let folder = fixture.home.join("access");
+    std::fs::create_dir_all(&folder).unwrap();
+    fixture.config["interactive"]["control"] = json!({"folder":folder,"internal":true});
+    fixture.config["interactive"]["permissions"] =
+        json!([{"action":"session_history","resource":"*","effect":"ask"}]);
+    let server = Server::open(&fixture.home, &fixture.config);
+    for line in ["First message", "Distinct amber needle", "Last message"] {
+        server.prompt("ses_source", line).await;
+        server.settle("ses_source").await;
+    }
+    fixture.run(vec![(
+        "execute",
+        json!({"code":"return await tools.opencode.session.history({query:'amber needle'})"}),
+    )]);
+    server
+        .prompt("ses_lookup", "Look up amber needle in the history")
+        .await;
+    let approval = tokio::select! {
+        request = server.answer("ses_lookup", json!({"decision":"once"})) => request,
+        log = server.settle("ses_lookup") => panic!("expected a history permission: {log}"),
+    };
+    assert_eq!(approval["action"], "session_history");
+    let log = server.settle("ses_lookup").await;
+    let result = log
+        .as_array()
+        .unwrap()
+        .iter()
+        .flat_map(|m| m["content"].as_array().into_iter().flatten())
+        .find(|part| part["type"] == "tool")
+        .unwrap();
+    assert_eq!(result["state"]["status"], "completed", "{result}");
+    let found: Value =
+        serde_json::from_str(result["state"]["content"][0]["text"].as_str().unwrap())
+            .unwrap_or_else(|error| panic!("{error}: {result}"));
+    assert_eq!(found["matches"].as_array().unwrap().len(), 1);
+    let hit = &found["matches"][0];
+    let url = hit["link"].as_str().unwrap();
+    let schemes = ["soflution-opencode-live"];
+    let dest = Destination::parse(url, &schemes).unwrap();
+    assert_eq!(dest.session, "ses_source");
+    assert_eq!(dest.message.as_deref(), hit["messageID"].as_str());
+    assert_eq!(
+        dest,
+        Destination::from_ids("ses_source", hit["messageID"].as_str().unwrap()).unwrap()
+    );
+    assert!(Destination::parse(&format!("{url}&message=msg_other"), &schemes).is_none());
+    drop(server);
+    let server = Server::open(&fixture.home, &fixture.config);
+    let dest = Destination::parse(url, &schemes).unwrap();
+    let messages = server
+        .get(&format!("session/{}/message?order=asc", dest.session))
+        .await;
+    let rows = messages.as_array().unwrap();
+    let target = dest.message.as_deref().unwrap();
+    let ids = || rows.iter().map(|row| row["id"].as_str().unwrap());
+    assert_eq!(
+        locate(ids().rev().take(1), target, true),
+        Landing::LoadOlder
+    );
+    let Landing::Row(index) = locate(ids(), target, false) else {
+        panic!("the link missed its message")
+    };
+    assert!(index > 0 && index + 1 < rows.len());
+    assert_eq!(rows[index]["text"], "Distinct amber needle");
+    assert_eq!(
+        locate(ids().filter(|id| *id != target), target, false),
+        Landing::Missing
+    );
+}
+
 #[tokio::test]
 async fn decisions_of_the_user_are_told_to_the_other_conversations_of_the_folder() {
     let mut fixture = scripted_project().await;

@@ -334,7 +334,7 @@ fn poll(s: &mut App, now: f64, tx: &mut rune::Tx) -> bool {
         let _ = web_api::set_window_scale(s, dpr);
     }
     let changed = web_api::poll(s, now, tx);
-    browser_history::sync(s);
+    browser_history::sync(s, tx);
     changed
 }
 

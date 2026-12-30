@@ -77,7 +77,7 @@ impl HomeSearchHost for App {
         fn home_selected(&self) -> Option<&Project>;
         fn search_session(&self, id: &str) -> Option<&SessionInfo>;
         fn session_search_building(&self) -> bool;
-        fn open_find_at(&mut self, query: &str, message: &str, tx: &mut Tx);
+        fn open_find_at(&mut self, id: &str, query: &str, message: &str, tx: &mut Tx);
     }
 
     fn search_inline(&self) -> bool {

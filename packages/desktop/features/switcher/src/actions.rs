@@ -8,7 +8,7 @@ use rune::{Key, KeyEvent, Mods, Phase, PointerEvent, TextEdit, Tx};
 
 use crate::{
     Action, OVERLAY_ID, OpenFrame, RESTORE_TIMEOUT, Restore, SwitcherHost, SwitcherMode, SwitcherPhase, active, entries, move_for, order, quick_open, restore_replied_on, servers,
-    shown, step_list_nav, title_of,
+    shown, step_list_nav,
 };
 
 /// Opens the switcher in [`SwitcherMode::All`] without an explicit transaction.
@@ -403,13 +403,8 @@ pub fn nav(host: &mut dyn SwitcherHost, ev: &KeyEvent, tx: &mut Tx) -> bool {
 }
 
 /// The message to open session `id` at from palette full-text results for `query`.
-fn found_message(host: &dyn SwitcherHost, id: &str, query: &str) -> Option<String> {
-    let q = query.trim();
-    let fold = opencode_search::SearchFold::for_query(q);
-    let rows = host.palette_fulltext_rows();
-    let row = rows.iter().find(|r| r.session == id)?;
-    let titled = host.session(id).is_some_and(|s| fold.fold(&title_of(s)).contains(&fold.fold(q)));
-    row.message.clone().filter(|_| !titled)
+fn found_message(host: &dyn SwitcherHost, id: &str, _query: &str) -> Option<String> {
+    host.palette_fulltext_rows().iter().find(|r| r.session == id)?.message.clone()
 }
 
 // --- Thin non-generic callback helpers invoked by `view.rs` ---

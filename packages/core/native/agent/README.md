@@ -514,6 +514,7 @@ off. Nothing of this is stored with the conversation.
 The main server reads this again at each step and puts its rules in the system prompt. Here it is read once per prompt and
 goes with it, so another agent that starts or ends does not make the provider read the whole conversation again.
 `session.search` and `session.read` are not offered, as in the internal profile, where McpHub keeps the memory.
+`session.history` searches visible message text in the current project folder with memory enabled and the caller's permissions. Each result includes a Markdown destination with the session and message IDs. The browser uses `?session=<id>&message=<id>`; a missing message leaves the conversation open.
 
 ### Automations
 

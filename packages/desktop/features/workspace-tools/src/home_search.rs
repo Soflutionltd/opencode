@@ -139,7 +139,7 @@ pub trait HomeSearchHost: opencode_kernel::AppEnv {
     fn before_focus_home_search(&mut self) {}
     fn prefetch_session(&self, _id: &str) {}
     fn open_session(&mut self, id: &str, tx: &mut Tx);
-    fn open_find_at(&mut self, query: &str, message: &str, tx: &mut Tx);
+    fn open_find_at(&mut self, id: &str, query: &str, message: &str, tx: &mut Tx);
     /// Fallback key handler when Home's search input did not consume `ev` (`switcher_key || shortcut`).
     fn handle_fallback_key(&mut self, _ev: &KeyEvent, _tx: &mut Tx) -> bool {
         false
@@ -417,7 +417,7 @@ pub fn open_home_result(host: &mut dyn HomeSearchHost, id: &str, tx: &mut Tx) {
     clear_home_search(host, false, tx);
     host.open_session(id, tx);
     if let Some(message) = found {
-        host.open_find_at(&q, &message, tx);
+        host.open_find_at(id, &q, &message, tx);
     }
 }
 

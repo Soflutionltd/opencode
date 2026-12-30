@@ -294,6 +294,8 @@
   "rune.session.chip.subagentOf": "Sous-agent de « {{parent}} »",
   "rune.session.forkedFrom": "Branche créée à partir de {{title}}",
   "rune.session.forkedFromDeleted": "Branche créée à partir d’une session supprimée",
+  "rune.session.messageMissing": "Le message ciblé est introuvable dans cette conversation.",
+  "rune.session.messageTimeout": "Le chargement de la conversation a pris trop de temps. Rouvrez le lien pour réessayer.",
   "rune.session.forkedFromSource": "la session d’origine",
   "rune.session.header.openParent": "Ouvrir {{title}}",
   "rune.session.interceptedCopy": "Le réseau répond à la place de ce serveur (une page de connexion ?) · affichage de ce qui a été chargé",

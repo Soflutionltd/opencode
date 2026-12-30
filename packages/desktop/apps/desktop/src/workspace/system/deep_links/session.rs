@@ -21,29 +21,8 @@ use rune::time::Instant;
 
 use crate::App;
 
-const MAX_SESSION_ID_LENGTH: usize = 256;
-
-/// A session link `<scheme>://session/<id>` (`parseSessionLink`, `machine.ts:155-168`,
-/// `opencode#64180`, `opencode#67608`): requires `^ses[A-Za-z0-9._-]+$`, length `<= 256`, and no
-/// `..` traversal segments.
-pub(super) fn link_id<'a>(url: &'a str, schemes: &[&str]) -> Option<&'a str> {
-    let (scheme, rest) = url.trim().split_once("://")?;
-    if !schemes.iter().any(|s| scheme.eq_ignore_ascii_case(s)) {
-        return None;
-    }
-    let path = rest.split(['?', '#']).next().unwrap_or(rest);
-    let (host, id) = path.split_once('/')?;
-    if !host.eq_ignore_ascii_case("session") {
-        return None;
-    }
-    let valid = id.len() <= MAX_SESSION_ID_LENGTH
-        && !id.contains("..")
-        && id.strip_prefix("ses").is_some_and(|tail| {
-            !tail.is_empty()
-                && tail.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'-'))
-        });
-    valid.then_some(id)
-}
+#[cfg(not(target_arch = "wasm32"))]
+use opencode_kit::message_link::Destination;
 
 /// Overall timeout for resolving a `session/<id>` deep link across servers
 /// (`SESSION_LOOKUP_TIMEOUT_MS`, `packages/app/src/shell/deep-links/session.ts:5`, `opencode#67608`).
@@ -60,6 +39,8 @@ const SESSION_INDEX_MIN: usize = 16;
 /// (`openSession`, `packages/app/src/shell/deep-links/deep-links.tsx:101-148`, `opencode#67608`).
 #[derive(Default)]
 pub(crate) struct SessionLookups {
+    #[cfg(target_arch = "wasm32")]
+    pub(crate) anchor: Option<opencode_kit::message_link::Destination>,
     #[cfg(not(target_arch = "wasm32"))]
     state: LookupState,
 }
@@ -76,9 +57,9 @@ impl SessionLookups {
     pub(crate) fn estimated_bytes(&self) -> usize {
         #[cfg(not(target_arch = "wasm32"))]
         if let LookupState::Probing { queued, .. } = &self.state {
-            let mut total = queued.capacity().saturating_mul(size_of::<String>());
+            let mut total = queued.capacity().saturating_mul(size_of::<Destination>());
             for sid in queued {
-                total = total.saturating_add(sid.capacity());
+                total = total.saturating_add(sid.session.capacity() + sid.message.as_ref().map_or(0, String::capacity));
             }
             return total;
         }
@@ -93,7 +74,7 @@ enum LookupState {
     Idle,
     Probing {
         rx: Receiver<LookupOutcome>,
-        queued: VecDeque<String>,
+        queued: VecDeque<Destination>,
     },
 }
 
@@ -101,7 +82,7 @@ enum LookupState {
 enum LookupOutcome {
     Found {
         server: ServerKey,
-        session_id: String,
+        destination: Destination,
         fetched: Vec<SessionInfo>,
     },
     NotFound,
@@ -113,23 +94,24 @@ pub(crate) static LOOKUPS: opencode_kernel::Slot<SessionLookups> = opencode_kern
 /// parallel with a 15-second overall timeout) and opens it (under its root session tab for
 /// subagents), showing a `session.error.notFound` toast if no server has it or lookup times out.
 #[cfg(not(target_arch = "wasm32"))]
-pub(super) fn open_session(s: &mut App, session_id: String, tx: &mut Tx) -> bool {
+pub(super) fn open_session(s: &mut App, destination: Destination, tx: &mut Tx) -> bool {
     if !s.live() {
-        let Some(key) = crate::servers::runtime::session_server_key(s, &session_id) else {
+        let Some(key) = crate::servers::runtime::session_server_key(s, &destination.session) else {
             crate::status_toast::say(s, opencode_i18n::t!("session.error.notFound"), "");
             return true;
         };
         s.close_settings();
         crate::servers::runtime::switch(s, &key);
-        s.open(&session_id, tx);
+        s.open(&destination.session, tx);
+        super::reveal(s, &destination, tx);
         return true;
     }
     let start_probe = match &mut s.kernel.slots.get_mut(&LOOKUPS).state {
         LookupState::Probing { queued, .. } => {
-            queued.push_back(session_id);
+            queued.push_back(destination);
             None
         }
-        LookupState::Idle => Some(session_id),
+        LookupState::Idle => Some(destination),
     };
     if let Some(id) = start_probe {
         let rx = spawn_session_probe(s, id);
@@ -139,7 +121,7 @@ pub(super) fn open_session(s: &mut App, session_id: String, tx: &mut Tx) -> bool
 }
 
 #[cfg(target_arch = "wasm32")]
-pub(super) fn open_session(_: &mut App, _: String, _: &mut Tx) -> bool {
+pub(super) fn open_session(_: &mut App, _: opencode_kit::message_link::Destination, _: &mut Tx) -> bool {
     false
 }
 
@@ -183,7 +165,7 @@ fn resolve_root_chain(
 }
 
 #[cfg(not(target_arch = "wasm32"))]
-fn spawn_session_probe(s: &mut App, session_id: String) -> Receiver<LookupOutcome> {
+fn spawn_session_probe(s: &mut App, destination: Destination) -> Receiver<LookupOutcome> {
     let own = ServerKey::sidecar();
     let mut keys = Vec::new();
     if let Some(server) = crate::servers::runtime::live_server_for_key(s, &own) {
@@ -197,7 +179,7 @@ fn spawn_session_probe(s: &mut App, session_id: String) -> Receiver<LookupOutcom
     let candidates: Vec<Candidate> = keys
         .into_iter()
         .map(|(key, server)| {
-            let cached = crate::servers::runtime::with_server(s, &key, |app| app.session(&session_id).cloned())
+            let cached = crate::servers::runtime::with_server(s, &key, |app| app.session(&destination.session).cloned())
                 .flatten();
             Candidate { key, server, cached }
         })
@@ -206,7 +188,7 @@ fn spawn_session_probe(s: &mut App, session_id: String) -> Receiver<LookupOutcom
     let (send, recv) = mpsc::channel();
     let wake_on_failure = waker.clone();
     if rune::task::spawn("deep-link-session", move || {
-        let outcome = run_parallel_probe(candidates, &session_id);
+        let outcome = run_parallel_probe(candidates, destination);
         if send.send(outcome).is_err() { return; }
         if let Some(w) = waker {
             w();
@@ -221,7 +203,8 @@ fn spawn_session_probe(s: &mut App, session_id: String) -> Receiver<LookupOutcom
 /// and bounding the whole lookup + root-chain resolution by [`SESSION_LOOKUP_TIMEOUT`]
 /// (`findSession` / `probeInOrder`, `session.ts:39-121`, `opencode#67608`).
 #[cfg(not(target_arch = "wasm32"))]
-fn run_parallel_probe(candidates: Vec<Candidate>, session_id: &str) -> LookupOutcome {
+fn run_parallel_probe(candidates: Vec<Candidate>, destination: Destination) -> LookupOutcome {
+    let session_id = destination.session.as_str();
     if candidates.is_empty() {
         return LookupOutcome::NotFound;
     }
@@ -295,7 +278,7 @@ fn run_parallel_probe(candidates: Vec<Candidate>, session_id: &str) -> LookupOut
     };
     LookupOutcome::Found {
         server: candidates[idx].key.clone(),
-        session_id: session_id.to_owned(),
+        destination,
         fetched,
     }
 }
@@ -321,7 +304,7 @@ pub(super) fn poll_session_lookups(s: &mut App, tx: &mut Tx) -> bool {
     };
     s.kernel.slots.get_mut(&LOOKUPS).state = next_state;
     match outcome {
-        LookupOutcome::Found { server, session_id, fetched } => {
+        LookupOutcome::Found { server, destination, fetched } => {
             let available = !crate::servers::runtime::signed_out(&server)
                 && (crate::servers::runtime::listed()
                     .iter()
@@ -365,7 +348,8 @@ pub(super) fn poll_session_lookups(s: &mut App, tx: &mut Tx) -> bool {
                     }
                 }
             }
-            s.open(&session_id, tx);
+            s.open(&destination.session, tx);
+            super::reveal(s, &destination, tx);
             true
         }
         LookupOutcome::NotFound => {

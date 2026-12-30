@@ -650,6 +650,8 @@
   "rune.session.exportMarkdown": "Markdown",
   "rune.session.forkedFrom": "Forked from {{title}}",
   "rune.session.forkedFromDeleted": "Forked from a deleted session",
+  "rune.session.messageMissing": "The linked message could not be found in this conversation.",
+  "rune.session.messageTimeout": "The conversation took too long to load. Reopen the link to try again.",
   "rune.session.forkedFromSource": "original session",
   "rune.session.header.openParent": "Open {{title}}",
   "rune.session.interceptedCopy": "The network is answering instead of this server (a sign-in page?) · showing what was loaded",

@@ -9,6 +9,7 @@ use std::time::Duration;
 
 use opencode_kernel::Slot;
 use opencode_kit::model::{Message, Transcript};
+use opencode_kit::message_link::{Landing, locate};
 use opencode_kit::servers::ServerKey;
 use opencode_plugin_runtime::bindings::{Encoded, services::timeline as binding};
 use opencode_plugin_spec as spec;
@@ -37,6 +38,7 @@ const SEEK_TIMEOUT_SECS: f64 = 8.0;
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct SeekQuery {
+    pub linked: bool,
     pub server: ServerKey,
     pub session: String,
     pub message_id: String,
@@ -71,7 +73,7 @@ pub enum TimelineNavState {
     },
     /// Assistant row revealed via `scroll_into_view_in`; placing below sticky header next frame
     /// without touching `MESSAGE_NAV`'s user-prompt cursor.
-    Placing { target: RowTarget, highlight: bool },
+    Placing { target: RowTarget, highlight: bool, deadline: Option<f64> },
     /// Briefly highlighting `row_key` after landing.
     Pulsing { target: RowTarget, until: f64 },
 }
@@ -80,7 +82,7 @@ pub enum TimelineNavEvent {
     BeginOpening { target: SeekQuery, now: f64 },
     BeginPaging { target: SeekQuery, first_msg_id: Option<String>, now: f64 },
     AdvancePage { first_msg_id: Option<String>, now: f64 },
-    BeginPlacing { target: RowTarget, highlight: bool },
+    BeginPlacing { target: RowTarget, highlight: bool, deadline: Option<f64> },
     Pulse { target: RowTarget, now: f64 },
     Tick { now: f64 },
     Clear,
@@ -112,8 +114,8 @@ pub fn step(state: &mut TimelineNavState, event: TimelineNavEvent) -> Option<Tim
             }
             None
         }
-        TimelineNavEvent::BeginPlacing { target, highlight } => {
-            *state = TimelineNavState::Placing { target, highlight };
+        TimelineNavEvent::BeginPlacing { target, highlight, deadline } => {
+            *state = TimelineNavState::Placing { target, highlight, deadline };
             Some(TimelineNavEffect::WakeNextFrame)
         }
         TimelineNavEvent::Pulse { target, now } => {
@@ -392,6 +394,14 @@ fn first_message_id(app: &App, sid: &str) -> Option<String> {
 fn find_row_for_message(app: &App, sid: &str, message_id: &str) -> Option<(String, bool)> {
     let t = app.transcripts.get(sid)?;
     let rows = session_view::timeline::rows(app, t);
+    let older = app.live() && session_view::TimelineHost::more_above(app, sid);
+    let Landing::Row(index) = locate(t.messages.iter().map(Message::id), message_id, older) else { return None };
+    // A group header can represent several replies. Prefer the actual text row.
+    if let Some(row) = rows.iter().find(|r| matches!(&r.content,
+        RowContent::TurnText { message, .. } | RowContent::Error { message, .. }
+            if *message == index)) {
+        return Some((row.key.clone(), false));
+    }
     for r in rows.iter() {
         match &r.content {
             RowContent::User { message, .. }
@@ -507,11 +517,29 @@ pub fn scroll_to_message(
             return;
         }
         app.open(&sid, tx);
-        let target = SeekQuery { server, session: sid, message_id, highlight };
+        let target = SeekQuery { server, session: sid, message_id, highlight, linked: false };
         step_nav_tx(app, TimelineNavEvent::BeginOpening { target, now: tx.clock() }, tx);
         return;
     }
-    seek_in_active_session(app, SeekQuery { server, session: sid, message_id, highlight }, tx);
+    seek_in_active_session(app, SeekQuery { server, session: sid, message_id, highlight, linked: false }, tx);
+}
+
+pub(crate) fn reveal_link(app: &mut App, session: &str, message: &str, tx: &mut Tx) {
+    let target = SeekQuery {
+        server: crate::servers::runtime::active(app).clone(), session: session.to_owned(),
+        message_id: message.to_owned(), highlight: true, linked: true,
+    };
+    step_nav_tx(app, TimelineNavEvent::BeginOpening { target, now: tx.clock() }, tx);
+    tx.wake_after(Duration::ZERO);
+}
+
+fn miss(app: &mut App, target: &SeekQuery, timeout: bool) -> bool {
+    if target.linked && current_server_session(app, &target.server, &target.session) {
+        let text = if timeout { opencode_i18n::t!("rune.session.messageTimeout") }
+            else { opencode_i18n::t!("rune.session.messageMissing") };
+        crate::status_toast::say(app, text, "");
+    }
+    clear_nav(app)
 }
 
 fn is_projection_partial(app: &App, sid: &str) -> bool {
@@ -536,25 +564,27 @@ fn seek_after_miss(app: &mut App, target: SeekQuery, tx: &mut Tx) {
         step_nav_tx(app, TimelineNavEvent::BeginPaging { target, first_msg_id, now: tx.clock() }, tx);
         app.read_toward_place(&sid, tx);
     } else {
-        let _ = step_nav(app, TimelineNavEvent::Clear);
+        miss(app, &target, false);
     }
 }
 
 fn scroll_loaded(app: &mut App, target: &SeekQuery, tx: &mut Tx) -> bool {
+    if target.linked && is_projection_partial(app, &target.session) { return false; }
     let Some((row_key, is_user)) = find_row_for_message(app, &target.session, &target.message_id)
     else {
         return false;
     };
     tx.instant();
     let row = RowTarget { server: target.server.clone(), session: target.session.clone(), row_key };
-    if is_user && crate::message_nav::jump_to(app, &target.session, &target.message_id, tx) {
+    if is_user && !target.linked && crate::message_nav::jump_to(app, &target.session, &target.message_id, tx) {
         pulse_or_clear(app, row, target.highlight, tx);
         return true;
     }
     // Assistant or non-prompt row: reveal now and place under sticky header on the next frame
     // without polluting `MESSAGE_NAV`'s user-prompt cursor.
     tx.scroll_into_view_in(format!("scroll-{}", row.session), row.row_key.clone());
-    step_nav_tx(app, TimelineNavEvent::BeginPlacing { target: row, highlight: target.highlight }, tx);
+    let deadline = target.linked.then(|| tx.clock() + SEEK_TIMEOUT_SECS);
+    step_nav_tx(app, TimelineNavEvent::BeginPlacing { target: row, highlight: target.highlight, deadline }, tx);
     true
 }
 
@@ -647,9 +677,21 @@ pub fn poll(app: &mut App, tx: &mut Tx) -> bool {
     let current = app.kernel.slots.untracked(&TIMELINE_NAV).state.clone();
     match current {
         TimelineNavState::Idle => changed,
-        TimelineNavState::Placing { target, highlight } => {
+        TimelineNavState::Placing { target, highlight, deadline } => {
             if !current_server_session(app, &target.server, &target.session) {
                 return clear_nav(app);
+            }
+            if let Some(until) = deadline {
+                let visible = app.timeline_fx.ends.recall.with_visible(&target.session, |keys| keys.contains(&target.row_key));
+                if !visible {
+                    if tx.clock() >= until {
+                        crate::status_toast::say(app, opencode_i18n::t!("rune.session.messageTimeout"), "");
+                        return clear_nav(app);
+                    }
+                    tx.scroll_into_view_in(format!("scroll-{}", target.session), target.row_key);
+                    tx.wake_after(Duration::from_millis(32));
+                    return true;
+                }
             }
             let top = if app.narrow() {
                 0.0
@@ -673,8 +715,7 @@ pub fn poll(app: &mut App, tx: &mut Tx) -> bool {
         }
         TimelineNavState::Opening { target, deadline } => {
             if tx.clock() + 1e-3 >= deadline {
-                let _ = step_nav(app, TimelineNavEvent::Tick { now: tx.clock() });
-                return true;
+                return miss(app, &target, true);
             }
             if !same_peer_key(crate::servers::runtime::active(app), &target.server)
                 && !matches!(&*app.route, crate::Route::Session { server, id } if id == &target.session && same_peer_key(server, &target.server))
@@ -684,6 +725,11 @@ pub fn poll(app: &mut App, tx: &mut Tx) -> bool {
             if current_server_session(app, &target.server, &target.session)
                 && app.transcripts.contains_key(&target.session)
             {
+                if target.linked && app.live() && (app.pages.is_fetching_newest(&target.session)
+                    || app.pages.awaiting_settle(&target.session) || !app.pages.first_read_done(&target.session)) {
+                    tx.wake_at(deadline);
+                    return changed;
+                }
                 if scroll_loaded(app, &target, tx) {
                     return true;
                 }
@@ -700,10 +746,10 @@ pub fn poll(app: &mut App, tx: &mut Tx) -> bool {
         TimelineNavState::Paging { target, pages_loaded, first_msg_id, deadline } => {
             if !current_server_session(app, &target.server, &target.session)
                 || !app.live()
-                || tx.clock() + 1e-3 >= deadline
             {
                 return clear_nav(app);
             }
+            if tx.clock() + 1e-3 >= deadline { return miss(app, &target, true); }
             if scroll_loaded(app, &target, tx) {
                 return true;
             }
@@ -713,7 +759,7 @@ pub fn poll(app: &mut App, tx: &mut Tx) -> bool {
             }
             let cur_first = first_message_id(app, &target.session);
             if cur_first != first_msg_id {
-                if pages_loaded < MAX_HISTORY_PAGES
+                if (target.linked || pages_loaded < MAX_HISTORY_PAGES)
                     && session_view::TimelineHost::more_above(app, &target.session)
                 {
                     step_nav_tx(
@@ -724,10 +770,10 @@ pub fn poll(app: &mut App, tx: &mut Tx) -> bool {
                     app.read_toward_place(&target.session, tx);
                     return true;
                 }
-                return clear_nav(app);
+                return miss(app, &target, false);
             }
             if !session_view::TimelineHost::more_above(app, &target.session) {
-                return clear_nav(app);
+                return miss(app, &target, false);
             }
             changed
         }

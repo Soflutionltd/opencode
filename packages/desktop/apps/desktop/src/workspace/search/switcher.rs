@@ -537,7 +537,7 @@ impl SwitcherHost for App {
             open.step(crate::session_pages::OpenEvent::Expired);
         }
         if let Some((query, message)) = find {
-            self.open_find_at(query, message, tx);
+            self.open_find_at(id, query, message, tx);
         }
     }
 

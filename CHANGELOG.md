@@ -2,6 +2,10 @@
 
 Release notes for OpenCode V2, newest first.
 
+## Soflution Desktop 0.0.185 (2026-12-30)
+
+- History results and recalled decisions link to a specific message. ArcCode loads older pages, highlights the target and reports missing messages. Browser addresses preserve the message across reloads.
+
 ## Soflution Desktop 0.0.184 (2026-12-30)
 
 - Reply suggestions focus on questions and proposals awaiting approval in the latest answer. Earlier conversations and pending To do items no longer supply suggestions after a status report.
