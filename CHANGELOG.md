@@ -5,6 +5,7 @@ Release notes for OpenCode V2, newest first.
 ## Soflution Desktop 0.0.183 (2026-12-30)
 
 - ArcCode rechecks missing Claude Code credentials before sending a message and clears stale sign-in errors automatically when access returns. Recovery never replays a prompt.
+- Reconnecting Claude Code reuses the existing account entry.
 
 ## Soflution Desktop 0.0.182 (2026-12-29)
 

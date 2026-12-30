@@ -520,6 +520,17 @@ impl Host {
                     .into_iter()
                     .filter(|item| item.integration == integration);
                 let own = own.collect::<Vec<_>>();
+                // All Claude Code connections use the same local program and profile.
+                if integration == claude::ID
+                    && value["methodID"] == claude::METHOD
+                    && let Some(index) = own.iter().rposition(|item| item.value == value)
+                {
+                    let mut own = own;
+                    let existing = own.swap_remove(index);
+                    db.activate_credential(&existing.id)
+                        .map_err(|_| unavailable())?;
+                    return Ok((existing, Vec::new()));
+                }
                 let expired = own.iter().filter(|item| replace && rejected(&item.value));
                 let expired = expired.collect::<Vec<_>>();
                 let label = label

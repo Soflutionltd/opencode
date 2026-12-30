@@ -287,6 +287,12 @@ async fn the_user_connects_the_account_of_the_program() {
     fixture.sign_in();
     server.connect().await;
     let models = server.models(2).await;
+    let restored = server.get("integration/claude-agent").await;
+    assert_eq!(restored["connections"].as_array().unwrap().len(), 1);
+    assert_eq!(
+        restored["connections"][0]["id"],
+        about["connections"][0]["id"]
+    );
     assert_eq!(models[0]["name"], "Claude Opus 5");
     assert_eq!(models[0]["limit"]["context"], 432_000);
     assert_eq!(models[0]["family"], "claude-opus");
