@@ -480,6 +480,7 @@ impl App {
             return;
         }
         let route = rune::Tracked::version(&self.route);
+        let space = crate::view::arc::spaces::stamp(self);
         let server = crate::servers::runtime::active(self).clone();
         let apply = move |s: &mut App, dir: String, tx: &mut rune::Tx| {
             tx.instant();
@@ -500,6 +501,7 @@ impl App {
         self.job_async(move |srv| async move {
             let result = srv.scratch().await;
             Box::new(move |s: &mut App, tx: &mut rune::Tx| {
+                if space != crate::view::arc::spaces::stamp(s) { return; }
                 if route != rune::Tracked::version(&s.route) || crate::servers::runtime::active(s) != &server {
                     return;
                 }

@@ -2,6 +2,10 @@
 
 Release notes for OpenCode V2, newest first.
 
+## Soflution Desktop and iPhone 0.0.187 (2026-12-30)
+
+- Start Arc chats with the desktop composer and browse shared chats and pins. Return to the previous ArcCode tab, including drafts. Earlier local Arc chats remain available separately.
+
 ## Soflution Desktop and iPhone 0.0.186 (2026-12-30)
 
 - Add temporary chats, phone settings, subscription limits, activity and project usage.

@@ -58,6 +58,7 @@ impl Space {
 
 pub(crate) fn register(b: &mut KernelBuilder<App>) {
     b.register_slot(&CHATS);
+    spaces::register(b);
     b.register_overlay(
         OverlayRegistration::<App>::new(CHAT)
             .with_render(crate::overlays::layer::ACTION_DIALOG, render)
@@ -132,7 +133,7 @@ fn save(s: &mut App, index: usize, change: Change) {
     }
 }
 
-fn open(s: &mut App, tx: &mut Tx) {
+pub(super) fn open(s: &mut App, tx: &mut Tx) {
     if !projects::local(s) {
         return;
     }
@@ -222,13 +223,13 @@ pub(super) fn switcher(p: &Pal, arc: bool) -> El {
                 .min_width(290.0)
                 .item(
                     Item::new("chat", "Arc")
-                        .hint(tr("Everyday conversations", "Conversations du quotidien"))
+                        .hint(tr("Chat, write, search", "Discuter, écrire, chercher"))
                         .radio(arc)
                         .enabled(projects::local(s)),
                 )
                 .item(
                     Item::new("code", BRAND)
-                        .hint(tr("Development and projects", "Développement et projets"))
+                        .hint(tr("Work on your projects", "Travailler sur vos projets"))
                         .radio(!arc),
                 );
             popup::open_drawn(
@@ -237,8 +238,12 @@ pub(super) fn switcher(p: &Pal, arc: bool) -> El {
                 anchor.to_owned(),
                 tx,
                 move |s, choice, tx| match choice {
-                    Some("chat") if !arc => open(s, tx),
-                    Some("code") if arc => close(s, tx),
+                    Some("chat") if !arc => spaces::enter(s, tx),
+                    Some("chat") => close(s, tx),
+                    Some("code") if arc => {
+                        close(s, tx);
+                        spaces::leave(s, tx);
+                    }
                     _ => {}
                 },
             )

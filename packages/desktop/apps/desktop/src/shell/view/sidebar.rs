@@ -318,7 +318,7 @@ pub(super) fn region_inputs(s: &App, p: &Pal) -> impl std::hash::Hash {
         crate::plugin_host::sidebar_surfaces_version(s, chrome().layout != crate::layout_state::TabLayout::Horizontal),
         crate::plugin_host::ui::tooltip::slot_version_any(s, &["slot:sidebar.header:", "slot:sidebar.section:", "slot:sidebar.footer:", "titlebar:"]),
         crate::keymap::overrides::version(),
-        (sidebar_sessions_stamp(s), arc::stamp(s), arc::projects::stamp(s), if s.shows_sidebar() { list_stamp::working_jobs_sidebar_digest(s) } else { 0 }),
+        (sidebar_sessions_stamp(s), arc::stamp(s), arc::spaces::stamp(s), arc::projects::stamp(s), if s.shows_sidebar() { list_stamp::working_jobs_sidebar_digest(s) } else { 0 }),
         s.browser_heard_stamp(),
         if s.shows_sidebar() { crate::shell::navigation::drafts::drafts_restore_stamp(s) } else { 0 },
         (
@@ -414,7 +414,8 @@ fn contents(s: &App, p: &Pal, top: f32, peek_shown: bool, inputs: impl std::hash
         .child(rune::region_with("sidebar-list", inputs, || {
             // A region owns its root key. Keep each surface's key below it so switches
             // crossfade and different scrollers never share a node or scroll offset.
-            col().key("sidebar-list").w_full().grow(1.0).shrink().min_h(0.0).child(list(s, p))
+            let rows = if arc::spaces::active(s) { arc::spaces::chats(s, p) } else { list(s, p) };
+            col().key("sidebar-list").w_full().grow(1.0).shrink().min_h(0.0).child(rows)
         }))
         .children(selection::bar(s, p))
         .children({

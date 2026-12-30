@@ -754,11 +754,11 @@ impl App {
         }
     }
 
-    /// `+`, ⌘T and New session: a new "New session" draft tab, as Desktop's `openDraft`, where
-    /// Settings › New sessions start in says (`start_location`): the server's default directory,
-    /// or the open session's or draft's project. On Home and in Settings that's Home's project,
-    /// else a fresh scratch folder when enabled, or the last used or first listed project.
+    /// Arc starts a fresh chat. ArcCode resolves the project using the start location setting.
     pub fn new_session(&mut self, tx: &mut Tx) {
+        if crate::view::arc::spaces::active(self) {
+            return self.start_scratch(start_location::Scratch::New, tx);
+        }
         let home = self.settings_open() || self.route == Route::Home;
         if home && crate::projects::home::is_verifying(self) {
             return;

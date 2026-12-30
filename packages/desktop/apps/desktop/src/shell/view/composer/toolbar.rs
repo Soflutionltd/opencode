@@ -386,7 +386,7 @@ fn fold_for_mic(s: &App, scope: &str, dictating: bool, meta: &ToolbarModelMeta) 
 
 // The review pane can narrow the composer without changing the window or dock width.
 fn approval_layout(s: &App, scope: &str) -> Option<(bool, f32)> {
-    if !arc::enabled() || s.narrow() {
+    if !arc::enabled() || s.narrow() || arc::spaces::chat_surface(s) {
         return None;
     }
     let label = arc::approval_label(s);

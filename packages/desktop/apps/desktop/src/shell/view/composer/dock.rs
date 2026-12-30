@@ -121,6 +121,7 @@ pub(in crate::shell::view) fn composer_chrome_stamp_hash(s: &App) -> u64 {
     let mut h = DefaultHasher::new();
     (id, composing, focused, has_pills, has_newline).hash(&mut h);
     super::super::arc::calling(s).hash(&mut h);
+    super::super::arc::spaces::active(s).hash(&mut h);
     h.finish()
 }
 

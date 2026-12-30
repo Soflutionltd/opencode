@@ -10,6 +10,7 @@ mod usage;
 pub(crate) mod panel;
 pub(crate) mod projects;
 pub(crate) mod chat;
+pub(crate) mod spaces;
 pub(crate) mod access;
 pub(crate) mod resume;
 pub(crate) mod compare;
@@ -244,7 +245,7 @@ pub(crate) fn divider(p: &Pal) -> El {
 }
 
 pub(super) fn brand(s: &App, p: &Pal) -> El {
-    let menu = chat::switcher(p, false);
+    let menu = chat::switcher(p, spaces::active(s));
     let more = button(p, "arc-home", t!("common.moreOptions"))
         .size(24.0,28.0).justify_center()
         .child(icon(&ic::OUTLINE_DOTS,16.0).color(p.muted))
@@ -301,11 +302,11 @@ pub(super) fn brand(s: &App, p: &Pal) -> El {
                 .center_y()
                 .child(menu)
                 .child(spacer())
-                .child(crate::shell::navigation::customize::button(s, p))
+                .children((!spaces::active(s)).then(|| crate::shell::navigation::customize::button(s, p)))
                 .child(titlebar::search_button(p, s.search_label()))
                 .child(more),
         )
-        .child(shortcuts(s, p))
+        .child(if spaces::active(s) { spaces::actions(s, p) } else { shortcuts(s, p) })
         .child(divider(p).key("arc-divider"))
 }
 
