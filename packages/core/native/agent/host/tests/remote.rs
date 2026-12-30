@@ -4781,10 +4781,12 @@ async fn the_browser_of_the_app_is_driven_while_it_is_attached() {
     let first = fixture.log.lock().unwrap()[0].to_string();
     assert!(!first.contains("In-app") && !first.contains("in-app browser"));
 
+    // The attachment is a subscription held until replacement or explicit cancellation.
+    // The ordinary request deadline would disconnect it halfway through a busy test run.
+    let subscription = reqwest::Client::builder().no_proxy().build().unwrap();
     let attach = |name: &str| {
         let path = format!("{}/rpc/experimental.browser/attach", server.base);
-        let own = server
-            .http
+        let own = subscription
             .post(path)
             .basic_auth("opencode", Some(PASSWORD));
         let input = json!({"sessionID":"ses_web","connectionID":name,"version":4});
@@ -4911,6 +4913,7 @@ async fn the_browser_of_the_app_is_driven_while_it_is_attached() {
     server.post("session/ses_web/interrupt", json!({})).await;
     until("cancel").await;
     server.settle("ses_web").await;
+    assert!(!line.is_finished(), "attachment closed before cancellation");
     line.abort();
     for _ in 0..500 {
         if rpc("state", state("two")).await.0 != StatusCode::OK {
