@@ -316,7 +316,12 @@ async fn endpoint() -> (u16, Log, tokio::task::JoinHandle<()>) {
         .route(
             "/experimental/v2.0/api.json",
             axum::routing::get(|| async {
-                Json(json!({"fixture":{"id":"fixture","name":"Fixture","env":[],"models":{}}}))
+                Json(json!({"example":{"id":"example","name":"Example","env":["EXAMPLE_KEY"],
+                    "models":{"local":{"id":"local","type":"chat","name":"Local","release_date":"2026-01-01",
+                        "modalities":{"input":["text"],"output":["text"]},"capabilities":{"tools":{"supported":true}},
+                        "limit":{"context":8192,"output":2048},"cost":{"text":{"input":{"price":1},"output":{"price":1}}},
+                        "api":{"main":{"base_url":"http://127.0.0.1:9/v1","sdk":{"opencodeai":"@opencode/ai/providers/anthropic"}}}
+                    }}}}))
             }),
         )
         .route("/v1/messages", post(provider))
