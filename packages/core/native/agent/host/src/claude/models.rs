@@ -234,6 +234,28 @@ pub fn outdated(ready: &Ready) -> Option<String> {
 }
 
 impl Claude {
+    // A cold start can report missing credentials. Only retry initialization, before any
+    // user message or tool result has been sent, with the exact same account and origin.
+    pub(super) async fn initialize(
+        &self,
+        options: &Options<'_>,
+        system: &System,
+    ) -> Result<(Process, Ready), String> {
+        let mut delays = [250, 1000].into_iter();
+        loop {
+            let mut process = Process::start(options)?;
+            let ready = process.ready(system, "ArcCode").await?;
+            if self.signed_out(&ready).is_none() || outdated(&ready).is_some() {
+                return Ok((process, ready));
+            }
+            let Some(delay) = delays.next() else {
+                return Ok((process, ready));
+            };
+            process.stop().await;
+            tokio::time::sleep(Duration::from_millis(delay)).await;
+        }
+    }
+
     /// Why its account cannot be used.
     pub(super) fn signed_out(&self, ready: &Ready) -> Option<String> {
         let account = &ready.account;
@@ -272,7 +294,7 @@ impl Claude {
         let _turn = self.checking.lock().await;
         let problem = match tokio::time::timeout(LIMIT, self.probe()).await {
             Ok(Ok((ready, windows))) => {
-                let problem = self.signed_out(&ready);
+                let problem = outdated(&ready).or_else(|| self.signed_out(&ready));
                 self.adopt(host, &ready, &windows).await;
                 problem
             }
@@ -296,6 +318,36 @@ impl Claude {
 
     /// Without a list there is nothing to choose, so the first message could never be sent.
     pub async fn begin(self: &Arc<Self>, host: &Shared) {
+        // A login can recover outside the app. Recheck only while an error is visible.
+        let mut problem = self.problem.subscribe();
+        let mut stop = host.feed.stop.subscribe();
+        let (own, shared) = (self.clone(), host.clone());
+        host.accounts.spawn(async move {
+            let recover = async {
+                let mut delay = 3;
+                loop {
+                    if problem.borrow_and_update().is_none() {
+                        delay = 3;
+                        if problem.changed().await.is_err() {
+                            return;
+                        }
+                        continue;
+                    }
+                    tokio::select! {
+                        _ = problem.changed() => continue,
+                        () = tokio::time::sleep(Duration::from_secs(delay)) => {}
+                    }
+                    if matches!(super::sessions::connected(&shared).await, Ok(true)) {
+                        own.refresh(&shared).await;
+                    }
+                    delay = (delay * 4).min(300);
+                }
+            };
+            tokio::select! {
+                _ = stop.wait_for(|stop| *stop) => {}
+                () = recover => {}
+            }
+        });
         if self.models().is_empty() && super::sessions::connected(host).await.unwrap_or(false) {
             self.check(host);
         }
@@ -330,7 +382,7 @@ impl Claude {
     async fn start(&self) -> Result<(Process, Ready), String> {
         let executable = self.executable()?;
         let system = System::After(String::new());
-        let mut process = Process::start(&Options {
+        let options = Options {
             executable: &executable,
             env: &self.launch.env,
             directory: &std::env::temp_dir(),
@@ -339,9 +391,8 @@ impl Claude {
             tools: &[],
             kept: false,
             origin: Origin::New,
-        })?;
-        let ready = process.ready(&system, "ArcCode").await?;
-        Ok((process, ready))
+        };
+        self.initialize(&options, &system).await
     }
 
     async fn probe(&self) -> Result<(Ready, BTreeMap<String, u32>), String> {

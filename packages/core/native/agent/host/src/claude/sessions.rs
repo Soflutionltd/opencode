@@ -434,7 +434,7 @@ impl Claude {
             let executable = self.executable().inspect_err(|problem| {
                 self.report(Some(problem.clone()));
             })?;
-            let mut process = Process::start(&Options {
+            let options = Options {
                 executable: &executable,
                 env: &self.launch.env,
                 directory: &request.directory,
@@ -443,9 +443,9 @@ impl Claude {
                 tools: &request.tools,
                 kept: request.kind == Kind::Answer,
                 origin: origin.clone(),
-            })?;
-            let ready = tokio::time::timeout(START, process.ready(&request.system, "ArcCode"));
-            let ready = ready
+            };
+            let opening = self.initialize(&options, &request.system);
+            let (process, ready) = tokio::time::timeout(START, opening)
                 .await
                 .map_err(|_| "Claude Code did not start within 60 seconds".to_owned())??;
             // Its own error would not say how to sign in.

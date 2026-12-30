@@ -38,6 +38,12 @@ while IFS= read -r line; do
   id=$(printf '%s' "$line" | sed -n 's/.*"request_id":"\([^"]*\)".*/\1/p')
   ok() { say "{\"type\":\"control_response\",\"response\":{\"subtype\":\"success\",\"request_id\":\"$id\",\"response\":$1}}"; }
   case "$line" in
+    *'"subtype":"initialize"'*) if mkdir miss-once/used 2>/dev/null; then
+        ok '{"claude_code_version":"2.1.356","account":{"tokenSource":"none"}}'
+        continue
+      fi;;
+  esac
+  case "$line" in
     *'"subtype":"initialize"'*) ok "{\"claude_code_version\":\"2.1.356\",\"account\":$(cat account),\"models\":[{\"value\":\"default\"},{\"value\":\"opus\",\"displayName\":\"Opus 5\",\"resolvedModel\":\"claude-opus-5\",\"supportedEffortLevels\":[\"low\",\"high\"]},{\"value\":\"haiku\",\"displayName\":\"Haiku\",\"resolvedModel\":\"claude-haiku-5\"}]}";;
     *'"subtype":"get_usage"'*) ok "$(cat limits)";;
     *'"subtype":"get_context_usage"'*) ok '{"rawMaxTokens":500000}';;
@@ -317,6 +323,45 @@ async fn the_user_connects_the_account_of_the_program() {
     let server = fixture.open();
     assert_eq!(server.models(2).await, models);
     assert!(fixture.heard().is_empty());
+}
+
+#[tokio::test]
+async fn a_missing_login_at_startup_does_not_repeat_the_message() {
+    let fixture = Fixture::new();
+    let server = fixture.connected("ses_a").await;
+    fs::create_dir(fixture.own().join("miss-once")).unwrap();
+    let reply = server.ask("ses_a", "once").await;
+    assert_eq!(reply["content"][0]["text"], "fine");
+    let heard = fixture.heard();
+    let (starts, said) = told(&heard);
+    assert_eq!(starts.len(), 2);
+    assert_eq!(said, ["once"]);
+    let about = server.get("integration/claude-agent").await;
+    assert!(about["connections"][0]["status"].is_null());
+}
+
+#[tokio::test]
+async fn a_restored_login_clears_the_error_without_reconnecting_or_resending() {
+    let fixture = Fixture::new();
+    let server = fixture.connected("ses_a").await;
+    fs::write(fixture.own().join("account"), r#"{"tokenSource":"none"}"#).unwrap();
+    server.ask("ses_a", "private").await;
+    let about = server.get("integration/claude-agent").await;
+    assert_eq!(about["connections"][0]["status"]["status"], "needs_auth");
+    let heard = fixture.heard();
+    let (starts, said) = told(&heard);
+    assert_eq!(starts.len(), 3);
+    assert!(said.is_empty());
+    fixture.sign_in();
+    for _ in 0..100 {
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        let about = server.get("integration/claude-agent").await;
+        if about["connections"][0]["status"].is_null() {
+            assert!(told(&fixture.heard()).1.is_empty());
+            return;
+        }
+    }
+    panic!("login was not rechecked");
 }
 
 #[tokio::test]

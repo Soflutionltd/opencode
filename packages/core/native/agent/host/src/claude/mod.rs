@@ -33,7 +33,7 @@ pub struct Claude {
     home: Option<PathBuf>,
     listed: RwLock<Listed>,
     /// Why it cannot answer, as the user is told.
-    problem: RwLock<Option<String>>,
+    problem: tokio::sync::watch::Sender<Option<String>>,
     /// Held while the program is asked what it offers.
     checking: tokio::sync::Mutex<()>,
     /// Whether it was asked how much its models read since a conversation used it.
@@ -53,7 +53,7 @@ impl Claude {
             listed: RwLock::new(Listed::open(saved.as_deref())),
             launch,
             home: std::env::home_dir(),
-            problem: RwLock::default(),
+            problem: tokio::sync::watch::Sender::new(None),
             checking: tokio::sync::Mutex::default(),
             measured: AtomicBool::default(),
             sessions: Mutex::default(),
@@ -68,8 +68,7 @@ impl Claude {
     }
 
     pub fn problem(&self) -> Option<String> {
-        let problem = self.problem.read().unwrap_or_else(PoisonError::into_inner);
-        problem.clone()
+        self.problem.borrow().clone()
     }
 
     fn executable(&self) -> Result<PathBuf, String> {
@@ -90,10 +89,13 @@ impl Claude {
     }
 
     fn report(&self, problem: Option<String>) {
-        let mut own = self.problem.write().unwrap_or_else(PoisonError::into_inner);
-        if *own != problem {
+        if self.problem.send_if_modified(|own| {
+            if *own == problem {
+                return false;
+            }
             *own = problem;
-            drop(own);
+            true
+        }) {
             self.tell(&["integration.updated"]);
         }
     }

@@ -2,6 +2,10 @@
 
 Release notes for OpenCode V2, newest first.
 
+## Soflution Desktop 0.0.183 (2026-12-30)
+
+- ArcCode rechecks missing Claude Code credentials before sending a message and clears stale sign-in errors automatically when access returns. Recovery never replays a prompt.
+
 ## Soflution Desktop 0.0.182 (2026-12-29)
 
 - The settings have a Statistics page: what is left of each plan and whether it lasts, the tokens used per day, model, project and conversation, and how the MCP servers do. The quota ring opens it instead of the site of the provider, and no longer needs CodexBar.
