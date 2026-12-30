@@ -6726,13 +6726,16 @@ async fn the_next_message_is_offered_only_when_asked() {
 }
 
 #[tokio::test]
-async fn the_next_message_knows_what_still_waits_for_the_user() {
+async fn the_next_message_only_acts_on_a_proposal_in_the_final_reply() {
     let fixture = scripted_project().await;
     let server = Server::open(&fixture.home, &fixture.config);
     let point = json!({"question":"Add the dark theme?","context":"I recommend it.","options":["Yes, add it","No"]});
     fixture.run(vec![
         ("to_decide", json!({"add":[point]})),
-        ("say", json!("The build is ready.")),
+        (
+            "say",
+            json!("I propose adding the dark theme. I will wait for your approval."),
+        ),
         ("say", json!("Add the dark theme")),
     ]);
     server.prompt("ses_next", "build it").await;
@@ -6743,7 +6746,28 @@ async fn the_next_message_knows_what_still_waits_for_the_user() {
     let asked = fixture.log.lock().unwrap().last().unwrap().clone();
     let words = asked["messages"].to_string();
     assert!(
-        words.contains("Add the dark theme? I recommend it. Answer: Yes, add it"),
+        words.contains("I propose adding the dark theme."),
+        "{words}"
+    );
+    assert!(!words.contains("I recommend it.") && !words.contains("Yes, add it"));
+
+    fixture.run(vec![
+        (
+            "say",
+            json!("The sign-in fix is ready. It is not installed yet."),
+        ),
+        ("say", json!("NONE")),
+    ]);
+    server.prompt("ses_next", "fix sign-in").await;
+    server.settle("ses_next").await;
+    let (status, said) = server.send("POST", path, json!({})).await;
+    assert_eq!(status, StatusCode::OK);
+    assert!(said["data"].is_null());
+    let asked = fixture.log.lock().unwrap().last().unwrap().clone();
+    let words = asked["messages"].to_string();
+    assert!(words.contains("The sign-in fix is ready."), "{words}");
+    assert!(
+        !words.contains("dark theme") && !words.contains("<waiting>"),
         "{words}"
     );
 }

@@ -2,6 +2,10 @@
 
 Release notes for OpenCode V2, newest first.
 
+## Soflution Desktop 0.0.184 (2026-12-30)
+
+- Reply suggestions focus on questions and proposals awaiting approval in the latest answer. Earlier conversations and pending To do items no longer supply suggestions after a status report.
+
 ## Soflution Desktop 0.0.183 (2026-12-30)
 
 - ArcCode rechecks missing Claude Code credentials before sending a message and clears stale sign-in errors automatically when access returns. Recovery never replays a prompt.

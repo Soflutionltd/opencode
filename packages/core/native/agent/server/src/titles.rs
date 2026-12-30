@@ -22,6 +22,15 @@ pub struct Subject {
 impl Store {
     /// `None` until the user wrote something.
     pub fn naming(&self, sid: &str) -> Result<Option<Subject>> {
+        let mut subject = self.exchange(sid)?;
+        if let Some(subject) = &mut subject {
+            subject.later.retain(|(_, text)| !text.trim().is_empty());
+        }
+        Ok(subject)
+    }
+
+    /// Keep empty messages: a tool-only ending must not uncover an earlier question.
+    pub fn exchange(&self, sid: &str) -> Result<Option<Subject>> {
         let invalid = |_| rusqlite::Error::InvalidQuery;
         let found = self
             .0
@@ -58,7 +67,6 @@ impl Store {
             return Ok(None);
         };
         let (_, first) = said.remove(place);
-        said.retain(|(_, text)| !text.trim().is_empty());
         Ok(Some(Subject {
             title,
             created,
