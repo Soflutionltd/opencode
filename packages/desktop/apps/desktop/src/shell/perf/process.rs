@@ -261,11 +261,11 @@ enum MaintenanceReclaimEvent {
 }
 
 #[cfg(not(target_arch = "wasm32"))]
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 enum MaintenanceReclaimEffect {
     None,
     RequestSample,
-    Record { before: rune_perf_monitor::MemorySample, after: rune_perf_monitor::MemorySample, kind: MaintenanceReclaimKind },
+    Record { samples: Box<[rune_perf_monitor::MemorySample; 2]>, kind: MaintenanceReclaimKind },
 }
 
 #[cfg(not(target_arch = "wasm32"))]
@@ -332,7 +332,7 @@ fn step_maintenance_reclaim(
             if after.at > ready_at =>
         {
             *state = St::Idle;
-            Eff::Record { before, after, kind }
+            Eff::Record { samples: Box::new([before, after]), kind }
         }
         (_, Ev::Sample { .. }) => Eff::None,
     }
@@ -528,11 +528,12 @@ pub(super) fn ingest_outside_lock() {
         ) {
             st.feed.record_rest_reclaim(rest_at, before_rss, after_rss);
         }
-        if let MaintenanceReclaimEffect::Record { before, after, kind } = step_maintenance_reclaim(
+        if let MaintenanceReclaimEffect::Record { samples, kind } = step_maintenance_reclaim(
             &mut st.maintenance_reclaim,
             MaintenanceReclaimEvent::Sample { after: pending },
         ) {
             let prev_count = st.last_maintenance_reclaim.map_or(0, |r| r.count);
+            let [before, after] = *samples;
             if let Some(rec) = build_maintenance_reclaim(before, after, kind, prev_count) {
                 st.last_maintenance_reclaim = Some(rec);
             }

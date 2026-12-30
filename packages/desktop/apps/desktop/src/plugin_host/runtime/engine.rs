@@ -28,6 +28,9 @@ use rune_psychoscript::{Compiled, Data, JsFn, Metrics, Script, ScriptError};
 use super::lifecycle::{self, start};
 use super::{app_half, memory, poll_state, sources};
 use crate::App;
+
+#[cfg(feature = "perf-monitor")]
+type VmBreakdownFn = fn(&dyn LiveVm, &mut HashSet<usize>) -> (AllocatedBytes, usize, usize);
 use crate::palette::Pal;
 use crate::plugin_host::{commands, console, requests, server_sources, services, ui};
 
@@ -250,7 +253,7 @@ pub(crate) struct PsychoscriptEngine {
     pub(crate) collect_garbage_sweep: fn(&mut App, bool, bool) -> bool,
     pub(crate) reset_gc_cursor: fn(&mut App),
     #[cfg(feature = "perf-monitor")]
-    pub(crate) breakdown_vm_bytes: fn(&dyn LiveVm, &mut HashSet<usize>) -> (AllocatedBytes, usize, usize),
+    pub(crate) breakdown_vm_bytes: VmBreakdownFn,
     #[cfg(feature = "perf-monitor")]
     pub(crate) boot_image_bytes: fn(&mut HashSet<usize>) -> usize,
     #[cfg(feature = "perf-monitor")]
