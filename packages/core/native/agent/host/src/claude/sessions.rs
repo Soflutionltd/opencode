@@ -566,7 +566,7 @@ impl Claude {
         {
             live.process.give(&call, outcome);
         }
-        let mut again = Reconnect::default();
+        let mut again = Reconnect::session();
         let ended = loop {
             let message = tokio::select! {
                 biased;

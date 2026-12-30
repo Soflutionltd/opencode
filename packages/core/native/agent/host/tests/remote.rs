@@ -101,6 +101,8 @@ async fn provider(State(log): State<Log>, headers: HeaderMap, Json(body): Json<V
         asked.count() == 1
     };
     match prompt {
+        "network recovery" if seen <= 4 => std::future::pending().await,
+        "offline until stopped" => std::future::pending().await,
         "tools" => reply(
             &[
                 (
@@ -311,6 +313,12 @@ async fn stolen() -> StatusCode {
 async fn endpoint() -> (u16, Log, tokio::task::JoinHandle<()>) {
     let log = Log::default();
     let app = Router::new()
+        .route(
+            "/experimental/v2.0/api.json",
+            axum::routing::get(|| async {
+                Json(json!({"fixture":{"id":"fixture","name":"Fixture","env":[],"models":{}}}))
+            }),
+        )
         .route("/v1/messages", post(provider))
         .route("/stolen", post(stolen))
         .with_state(log.clone());
@@ -342,6 +350,56 @@ fn database(home: &Path) -> String {
         .unwrap()
         .map(Result::unwrap)
         .collect()
+}
+
+#[tokio::test]
+async fn session_resumes_after_four_provider_timeouts_and_can_be_stopped() {
+    let (port, log, task) = endpoint().await;
+    let home = tempfile::tempdir().unwrap();
+    let dir = home.path().canonicalize().unwrap();
+    let folder = dir.join(".config/opencode");
+    std::fs::create_dir_all(&folder).unwrap();
+    let config = json!({"model":"fixture/test","snapshot":false,"providers":{"fixture":{
+        "package":"@opencode/ai/providers/anthropic",
+        "settings":{"apiKey":KEY,"baseURL":format!("http://127.0.0.1:{port}/v1"),"headerTimeout":500},
+        "models":{"test":{"name":"Test"}}
+    }}});
+    std::fs::write(folder.join("opencode.json"), config.to_string()).unwrap();
+    let launch = json!({"database":dir.join("interactive.sqlite"),"dataDir":dir,"password":PASSWORD,
+        "catalog":{"port":port},"interactive":{"directory":dir,"tools":true,
+        "config":{"directory":folder,"system":dir.join("system")}}});
+    let server = Server::open(&dir, &launch);
+    server.prompt("ses_resume", "network recovery").await;
+    let wait = server
+        .http
+        .post(format!(
+            "{}/experimental/session/ses_resume/wait",
+            server.base
+        ))
+        .basic_auth("opencode", Some(PASSWORD))
+        .json(&json!({}))
+        .timeout(Duration::from_secs(60));
+    wait.send().await.unwrap().error_for_status().unwrap();
+    let messages = server.get("session/ses_resume/message?order=asc").await;
+    assert_eq!(messages[1]["content"][0]["text"], "hello", "{messages}");
+    assert_eq!(messages[2]["outcome"], "succeeded");
+    assert_eq!(messages.as_array().unwrap().len(), 3);
+    assert_eq!(log.lock().unwrap().len(), 5);
+    server.prompt("ses_cancel", "offline until stopped").await;
+    tokio::time::timeout(Duration::from_secs(10), async {
+        while log.lock().unwrap().len() < 7 {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    })
+    .await
+    .unwrap();
+    server.post("session/ses_cancel/interrupt", json!({})).await;
+    let stopped = server.settle("ses_cancel").await;
+    assert_eq!(
+        stopped.as_array().unwrap().last().unwrap()["outcome"],
+        "interrupted"
+    );
+    task.abort();
 }
 
 #[tokio::test]

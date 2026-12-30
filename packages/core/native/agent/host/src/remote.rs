@@ -423,7 +423,11 @@ impl Remote {
         }
         // Only an answer is shown as it comes. Anything else can start over.
         let answering = frame.is_none_or(|frame| frame.kind == Kind::Answer);
-        let mut again = Reconnect::default();
+        let mut again = if frame.is_some() {
+            Reconnect::session()
+        } else {
+            Reconnect::default()
+        };
         loop {
             let mut visible = false;
             let mut heard = |piece| {
@@ -488,7 +492,10 @@ impl Remote {
 }
 
 /// How this machine says that it has no way to the provider.
-const OFFLINE: [&str; 6] = [
+const OFFLINE: [&str; 9] = [
+    "connection reset by peer",
+    "connection timed out",
+    "network connection was lost",
     "failed to lookup address",
     "dns error",
     "network is unreachable",

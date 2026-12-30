@@ -1330,7 +1330,7 @@ async fn run(
     let mut too_long = None;
     let mut given = host.live()?.lock().await.answers.remove(sid);
     // Since the last whole reply.
-    let mut again = Reconnect::default();
+    let mut again = Reconnect::session();
     let mut beside = Beside::default();
     'steps: while number <= limit {
         tools.definitions.clone_from(&own);
@@ -1470,7 +1470,7 @@ async fn run(
                 }
                 turn => {
                     let turn = turn?;
-                    again = Reconnect::default();
+                    again = Reconnect::session();
                     break (mid, turn);
                 }
             }

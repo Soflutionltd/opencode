@@ -2,6 +2,10 @@
 
 Release notes for OpenCode V2, newest first.
 
+## Soflution Desktop and iPhone 0.0.189 (2026-12-30)
+
+- Keep ongoing conversations and subagents waiting through network outages and repeated provider timeouts. Resume automatically without submitting another user message. Standalone requests retain their retry limits.
+
 ## Soflution Desktop and iPhone 0.0.188 (2026-12-30)
 
 - Show only edit and delete icons beneath unread outgoing messages, with localized tooltips and screen reader labels.

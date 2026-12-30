@@ -9,11 +9,19 @@ pub struct Decision {
 
 #[derive(Default)]
 pub struct Reconnect {
+    scope: Scope,
     attempts: u32,
     ordinary: u32,
     timeouts: u32,
     offline: u32,
     offline_since: Option<f64>,
+}
+
+#[derive(Default)]
+enum Scope {
+    #[default]
+    Request,
+    Session,
 }
 
 pub fn websocket_timeout(
@@ -34,11 +42,23 @@ pub struct Failure {
 }
 
 impl Reconnect {
+    pub fn session() -> Self {
+        Self {
+            scope: Scope::Session,
+            ..Self::default()
+        }
+    }
+
     /// An offline host has a separate elapsed-time budget. A refused connection
     /// reached a server and uses the ordinary attempt budget.
     pub fn next(&mut self, failure: Failure, random: f64) -> Option<Decision> {
+        let resume = matches!(self.scope, Scope::Session)
+            && failure.retryable
+            && (failure.offline || failure.timeout);
         let offline = failure.offline && failure.retryable;
-        let (counter, cap) = if offline {
+        let (counter, cap) = if resume {
+            (&mut self.offline, 10_000)
+        } else if offline {
             let since = self.offline_since.get_or_insert(failure.now);
             if failure.now - *since > 3_600_000.0 {
                 return None;
@@ -51,10 +71,10 @@ impl Reconnect {
             (&mut self.ordinary, 10_000)
         };
         let base = (2_000_u32 << (*counter).min(4)).min(cap) as f64;
-        *counter += 1;
+        *counter = counter.saturating_add(1);
         // Match Effect's nanosecond rounding before the final millisecond ceiling.
         let jitter = base * 0.8 * (1.0 - random) + base * 1.2 * random;
-        let millis = if offline {
+        let millis = if offline && !resume {
             jitter.min(30_000.0)
         } else {
             jitter.max(
@@ -64,10 +84,12 @@ impl Reconnect {
                     .clamp(0.0, 900_000.0),
             )
         };
-        self.attempts += 1;
-        self.timeouts += u32::from(failure.timeout);
+        self.attempts = self.attempts.saturating_add(1);
+        if failure.timeout && !resume {
+            self.timeouts = self.timeouts.saturating_add(1);
+        }
         Some(Decision {
-            attempt: self.attempts + 1,
+            attempt: self.attempts.saturating_add(1),
             delay: ((millis * 1_000_000.0).round() / 1_000_000.0).ceil() as u32,
             retry: failure.retryable && self.timeouts <= 3,
         })
@@ -147,6 +169,29 @@ mod tests {
             assert_eq!(step.delay, 900_000);
             assert_eq!(step.retry, index < 3);
         }
+    }
+
+    #[test]
+    fn session_recovers_after_repeated_timeouts_and_a_long_network_outage() {
+        let mut policy = Reconnect::session();
+        for index in 0..50 {
+            let mut lost = failure(f64::from(index) * 600_000.0, index % 2 == 0);
+            lost.timeout = !lost.offline;
+            let step = policy.next(lost, 0.5).unwrap();
+            assert!(step.retry);
+            assert_eq!(step.attempt, index + 2);
+            assert!((2000..=10000).contains(&step.delay));
+        }
+        let mut delayed = failure(0.0, true);
+        delayed.retry_after = Some(60_000.0);
+        assert_eq!(policy.next(delayed, 0.5).unwrap().delay, 60_000);
+        let mut refused = failure(0.0, true);
+        refused.retryable = false;
+        assert!(!policy.next(refused, 0.5).unwrap().retry);
+        for _ in 0..9 {
+            assert!(policy.next(failure(0.0, false), 0.5).unwrap().retry);
+        }
+        assert_eq!(policy.next(failure(0.0, false), 0.5), None);
     }
 
     #[test]
