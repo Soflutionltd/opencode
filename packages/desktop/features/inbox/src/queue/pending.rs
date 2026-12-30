@@ -3,46 +3,76 @@
 
 use opencode_kit::model::Delivery;
 use opencode_ui::palette::Pal;
-use opencode_ui::style::UI_SMALL;
-use rune::{El, row, text};
+use rune::{El, Icon, icon, row};
+use rune_theme_opencode::icons as ic;
 
 use super::QueueHost;
-use crate::send_failed::view::action;
 
-/// Whether `id` waits to be read, and is the last one that does: none once the model has it.
-fn waits(host: &dyn QueueHost, session: &str, id: &str) -> Option<bool> {
-    let items = &host.inboxes().get(session)?.items;
-    items.iter().find(|item| item.id == id && item.delivery == Delivery::Steer)?;
-    if host.transcripts().get(session).is_some_and(|t| t.contains_id(id)) {
-        return None;
-    }
-    let last = items.iter().rev().find(|item| item.delivery == Delivery::Steer);
-    Some(last.is_some_and(|item| item.id == id))
+fn waits(host: &dyn QueueHost, session: &str, id: &str) -> bool {
+    host.inboxes().get(session).is_some_and(|inbox| {
+        inbox
+            .items
+            .iter()
+            .any(|item| item.id == id && item.delivery == Delivery::Steer)
+    }) && !host
+        .transcripts()
+        .get(session)
+        .is_some_and(|t| t.contains_id(id))
 }
 
 /// What [`actions`] shows, for the memo of its row.
 pub fn version(host: &dyn QueueHost, session: &str, id: &str) -> u64 {
-    waits(host, session, id).map_or(0, |last| 16 << u64::from(last))
+    16 * u64::from(waits(host, session, id))
 }
 
-/// The line under message `id`. The last one also says what they all wait for.
+/// Keep action names available to assistive technology and on hover.
 pub fn actions<H: QueueHost + 'static>(host: &H, p: &Pal, session: &str, id: &str) -> Option<El> {
-    let last = waits(host, session, id)?;
+    if !waits(host, session, id) {
+        return None;
+    }
     let at = |id: &str| (session.to_owned(), id.to_owned());
     let ((edit_in, edit), (remove_in, remove)) = (at(id), at(id));
-    let why = last.then(|| text(opencode_i18n::t!("ui.message.pending")).key("pending").font(UI_SMALL).color(p.faint));
+    let action = |key: String, label: &str, glyph: &'static Icon| {
+        row()
+            .key(key)
+            .role("button")
+            .label(label.to_owned())
+            .help(label.to_owned())
+            .size(24.0, 20.0)
+            .center_y()
+            .justify_center()
+            .radius(4.0)
+            .hover(p.hover)
+            .press(p.pressed)
+            .child(icon(glyph, 15.0).color(p.icon_muted).a11y_hidden())
+    };
     Some(
         row()
             .key(format!("pending-actions-{id}"))
+            .role("group")
+            .label(opencode_i18n::t!("ui.message.pending").to_owned())
             .h(20.0)
             .gap(4.0)
             .center_y()
-            .children(why)
-            .child(action::<H>(p, &format!("pending-edit-{id}"), opencode_i18n::t!("common.edit"), move |s, _| {
-                super::undo_queued(s, &edit_in, &edit);
-            }))
-            .child(action::<H>(p, &format!("pending-remove-{id}"), opencode_i18n::t!("ui.message.deletePending"), move |s, tx| {
-                super::withdraw(s, &remove_in, &remove, tx);
-            })),
+            .child(
+                action(
+                    format!("pending-edit-{id}"),
+                    opencode_i18n::t!("common.edit"),
+                    &ic::EDIT,
+                )
+                .on_press(move |s: &mut H| {
+                    super::undo_queued(s, &edit_in, &edit);
+                }),
+            )
+            .child(
+                action(
+                    format!("pending-remove-{id}"),
+                    opencode_i18n::t!("ui.message.deletePending"),
+                    &ic::OUTLINE_TRASH,
+                )
+                .on_press(move |s: &mut H, tx: &mut rune::Tx| {
+                    super::withdraw(s, &remove_in, &remove, tx);
+                }),
+            ),
     )
 }

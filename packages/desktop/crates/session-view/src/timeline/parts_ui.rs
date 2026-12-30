@@ -235,15 +235,7 @@ pub(super) fn prompt_footer(
 }
 
 #[inline(never)]
-pub(super) fn pending_footer_row_inner(p: &Pal, status: Option<El>) -> El {
-    // The row owns the entry and exit. Changes inside the slot share a baseline
-    // and never leave two different captions fading over each other.
-    let label = status.unwrap_or_else(|| {
-        text(opencode_i18n::t!("ui.message.pending"))
-            .key("pending")
-            .font(opencode_ui::style::UI_SMALL)
-            .color(p.faint)
-    });
+pub(super) fn pending_footer_row_inner(status: Option<El>) -> El {
     row()
         .key("pending-footer")
         .w_full()
@@ -252,7 +244,7 @@ pub(super) fn pending_footer_row_inner(p: &Pal, status: Option<El>) -> El {
         .justify_end()
         .center_y()
         .instant_changes()
-        .child(label)
+        .children(status)
 }
 
 /// Relative age without falling back to a date (`relativeAge`, `relative-time.ts:29-45`, `opencode#67995`).

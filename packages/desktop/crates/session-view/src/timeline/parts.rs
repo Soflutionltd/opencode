@@ -552,7 +552,7 @@ pub(super) fn pending_tail(proj: &super::Projection) -> Option<&str> {
 /// bubble clears the footer band, subsequent steers glide the already-mounted label smoothly down
 /// at full opacity without blinking out, and delivery unmount fades it smoothly out.
 pub fn pending_footer_row<S: TimelineHost>(s: &S, p: &Pal, id: Option<&str>) -> El {
-    ui::pending_footer_row_inner(p, id.and_then(|id| s.user_status(p, id)))
+    ui::pending_footer_row_inner(id.and_then(|id| s.user_status(p, id)))
 }
 
 /// Whether `s` contains any right-to-left script character or bidi override/isolate mark
