@@ -1,5 +1,8 @@
 //! What a paired phone can reach, and how it knows this computer.
-use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
+use base64::{
+    Engine,
+    engine::general_purpose::{STANDARD, URL_SAFE_NO_PAD},
+};
 use futures_util::{SinkExt, StreamExt};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
@@ -330,10 +333,105 @@ async fn a_phone_chats_without_a_project_and_tidies() {
         .await;
     assert_eq!(gone.0, 204);
     assert_eq!(first().await["sessions"], json!([]));
+    let (status, own) = phone
+        .ask("GET", "/api/experimental/phone/setup", json!({}))
+        .await;
+    assert_eq!(status, 200, "{own}");
+    assert_eq!(own["data"]["access"], "review");
+    assert!(own["data"]["rules"].is_array() && own["data"]["skills"].is_array());
+    let spent = "/api/experimental/spent?days=7";
+    assert_eq!(phone.ask("GET", spent, json!({})).await.0, 200);
     let point = "/api/experimental/point/pnt_1";
     assert_eq!(phone.ask("DELETE", point, json!({})).await.0, 404);
     let waiting = "/api/session/ses_chat/inbox/msg_1";
     assert_eq!(phone.ask("DELETE", waiting, json!({})).await.0, 204);
+}
+
+/// The files of a folder that hold a text.
+fn holding(folder: &Path, text: &str) -> Vec<std::path::PathBuf> {
+    let files = std::fs::read_dir(folder).unwrap();
+    let files = files.flat_map(|own| {
+        let path = own.unwrap().path();
+        if path.is_dir() {
+            return holding(&path, text);
+        }
+        let bytes = std::fs::read(&path).unwrap_or_default();
+        let found = bytes.windows(text.len()).any(|own| own == text.as_bytes());
+        found.then_some(path).into_iter().collect()
+    });
+    files.collect()
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_chat_that_is_not_kept_leaves_nothing() {
+    let home = tempfile::tempdir().unwrap();
+    let service = Service::open(home.path());
+    let shown = service.shown().await;
+    let mut phone = Phone::new(&shown);
+    assert_eq!(phone.pair(&shown["code"]).await, 200);
+    let start = async |sid: &str| {
+        let path = "/api/experimental/location/scratch?passing=true";
+        let place = phone.ask("POST", path, json!({})).await.1;
+        // Another agent cannot be asked for.
+        let chat = json!({"id":sid,"location":place,"agent":"build"});
+        let (status, made) = phone.ask("POST", "/api/session", chat).await;
+        assert_eq!(status, 200, "{made}");
+        assert_eq!(made["data"]["agent"], "arccode-passing");
+        let own = format!("/api/session/{sid}/prompt");
+        let said = json!({"text":"quokkasecret","resume":false});
+        assert_eq!(phone.ask("POST", &own, said).await.0, 200);
+        std::path::PathBuf::from(place["directory"].as_str().unwrap())
+    };
+    let folder = start("ses_gone").await;
+    assert!(folder.is_dir());
+    assert!(!holding(home.path(), "quokkasecret").is_empty());
+
+    let listed = service.ask("GET", "session").await;
+    assert_eq!(listed["data"], json!([]));
+    let path = "/api/experimental/phone/home";
+    let shown = phone.ask("GET", path, json!({})).await.1["data"].take();
+    assert_eq!(shown["sessions"][0]["passing"], true);
+    assert_eq!(shown["sessions"][0]["title"], "");
+    assert!(shown["sessions"][0]["preview"].is_null());
+    let another = service.shown().await;
+    let mut second = Phone::new(&another);
+    assert_eq!(second.pair(&another["code"]).await, 200);
+    let other = second.ask("GET", path, json!({})).await.1;
+    assert_eq!(other["data"]["sessions"], json!([]));
+    let read = second
+        .ask("GET", "/api/session/ses_gone/message", json!({}))
+        .await;
+    assert!(matches!(read.0, 401 | 403 | 404));
+
+    let own = "/api/session/ses_gone";
+    assert_eq!(phone.ask("DELETE", own, json!({})).await.0, 204);
+    assert!(!folder.exists());
+    assert_eq!(
+        holding(home.path(), "quokkasecret"),
+        Vec::<std::path::PathBuf>::new()
+    );
+    assert_eq!(phone.ask("GET", own, json!({})).await.0, 404);
+
+    let folder = start("ses_left").await;
+    let keep = folder.parent().unwrap().join("unrelated");
+    std::fs::create_dir(&keep).unwrap();
+    let link = folder
+        .parent()
+        .unwrap()
+        .join("01234567-1234-4234-8234-012345678901");
+    std::os::unix::fs::symlink(&keep, &link).unwrap();
+    drop(service);
+    let _service = Service::open(home.path());
+    assert!(keep.is_dir() && link.is_symlink());
+    assert_eq!(
+        phone.ask("GET", "/api/session/ses_left", json!({})).await.0,
+        404
+    );
+    assert!(!folder.exists());
+    assert_eq!(
+        holding(home.path(), "quokkasecret"),
+        Vec::<std::path::PathBuf>::new()
+    );
 }
 
 fn git(folder: &Path, asked: &[&str]) {
@@ -676,6 +774,28 @@ async fn a_phone_comes_from_another_network() {
     // Apple does not know this phone any more.
     let kept = std::fs::read_to_string(&file).unwrap();
     assert!(!kept.contains(&"ab".repeat(32)));
+    // Its lock screen follows the same conversation, which the relay cannot read.
+    let live = json!({"session":sid,"token":"cd".repeat(40),"key":STANDARD.encode([7; 32]),"sandbox":true});
+    assert_eq!(phone.ask("PUT", "/live", live).await.0, 200);
+    let bad = json!({"session":sid,"token":"cd".repeat(40),"key":"short"});
+    assert_eq!(phone.ask("PUT", "/live", bad).await.0, 400);
+    for _ in 0..300 {
+        if told.lock().unwrap().len() > 1 {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    let live = told.lock().unwrap()[1].clone();
+    assert_eq!(live["live"], "update");
+    assert_eq!(live["state"]["phase"], "question");
+    let line = STANDARD.decode(live["state"]["line"].as_str().unwrap());
+    assert!(line.unwrap().len() > 28);
+    assert!(
+        !live.to_string().contains(sid),
+        "the relay learns which one"
+    );
+    let kept = std::fs::read_to_string(&file).unwrap();
+    assert!(!kept.contains("cdcd"), "Apple does not know it any more");
     // The relay cannot pass for this computer.
     let mut other = Phone::new(&shown);
     (other.port, other.key) = (phone.port, "A".repeat(43));

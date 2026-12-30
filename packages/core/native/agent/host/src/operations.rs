@@ -215,6 +215,9 @@ async fn clear(
                 terminals.leave(host, &own).await;
             }
         }
+        if place.passing() {
+            super::passing::close(host, place).await?;
+        }
         return Ok(());
     }
 }

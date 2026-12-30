@@ -111,6 +111,10 @@ impl Store {
     /// clients about each.
     pub fn remove_native(&mut self, sid: &str) -> Result<Vec<(Recorded, Value)>> {
         let family = self.family(sid)?;
+        // What is deleted is overwritten, or it could still be read in the file or in its journal.
+        self.0.pragma_update(None, "secure_delete", true)?;
+        self.0
+            .pragma_update_and_check(None, "journal_size_limit", 0, |_| Ok(()))?;
         let tx = self.0.transaction()?;
         let (mut removed, mut unused) = (Vec::new(), Vec::new());
         for kin in family {

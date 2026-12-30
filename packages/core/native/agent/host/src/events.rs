@@ -89,6 +89,7 @@ impl Feed {
 pub async fn subscribe(
     State(host): State<Shared>,
     RawQuery(query): RawQuery,
+    device: Option<axum::Extension<super::phones::Device>>,
 ) -> Result<Response, Failure> {
     let mut types = HashSet::new();
     for (name, value) in
@@ -105,9 +106,12 @@ pub async fn subscribe(
         host.feed.tx.subscribe(),
         host.feed.stop.subscribe(),
         types,
+        host,
+        device,
     );
-    let output =
-        futures_util::stream::unfold(state, |(first, mut rx, mut stop, types)| async move {
+    let output = futures_util::stream::unfold(
+        state,
+        |(first, mut rx, mut stop, types, host, device)| async move {
             let payload = if let Some(frame) = first {
                 frame
             } else {
@@ -119,15 +123,33 @@ pub async fn subscribe(
                         next=rx.recv()=>next.ok()?,
                     };
                     if types.is_empty() || types.contains(kind) {
+                        if frame.contains("/passing/")
+                            && let Some(opener) = &host.places.open
+                        {
+                            let event: Value = serde_json::from_str(&frame).ok()?;
+                            let directory =
+                                std::path::Path::new(event["location"]["directory"].as_str()?);
+                            if directory.starts_with(opener.folders.join(super::passing::FOLDER)) {
+                                let Some(axum::Extension(phone)) = &device else {
+                                    continue;
+                                };
+                                if super::locked(&host.phones.temporary).get(directory)
+                                    != Some(&phone.0)
+                                {
+                                    continue;
+                                }
+                            }
+                        }
                         break frame.to_string();
                     }
                 }
             };
             Some((
                 Ok::<_, Infallible>(Event::default().data(payload)),
-                (None, rx, stop, types),
+                (None, rx, stop, types, host, device),
             ))
-        });
+        },
+    );
     let mut response = Sse::new(output)
         .keep_alive(
             KeepAlive::new()

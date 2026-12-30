@@ -5,7 +5,9 @@ import 'dart:math';
 
 import 'package:flutter/foundation.dart';
 
+import 'live.dart';
 import 'mac.dart';
+import 'voice.dart';
 
 /// What a conversation waits for.
 class Waiting {
@@ -33,6 +35,7 @@ class Conversation {
       project = own['projectID'] as String? ?? '',
       directory = own['directory'] as String? ?? '',
       chat = own['chat'] == true,
+      passing = own['passing'] == true,
       model = own['model'] as Json?,
       updated = (own['updated'] as num? ?? 0).toInt(),
       idle = (own['idle'] as num?)?.toInt(),
@@ -50,6 +53,9 @@ class Conversation {
 
   /// Whether it has no project.
   final bool chat;
+
+  /// Whether it is erased once it is closed.
+  final bool passing;
   final Json? model;
   final int updated;
   final int? idle;
@@ -98,6 +104,9 @@ class Desk extends ChangeNotifier {
   final VoidCallback onForgotten;
 
   List<Conversation> conversations = [];
+
+  /// The chats that are not kept. No list shows them.
+  List<Conversation> _passing = [];
   List<Project> projects = [];
   List<Point> points = [];
 
@@ -116,17 +125,53 @@ class Desk extends ChangeNotifier {
   int _failed = 0;
   bool _shown = false, _loading = false, _stale = false, _over = false;
 
-  Conversation? conversation(String id) => conversations.where((own) => own.id == id).firstOrNull;
+  Conversation? conversation(String id) =>
+      [...conversations, ..._passing].where((own) => own.id == id).firstOrNull;
   Project? project(String id) => projects.where((own) => own.id == id).firstOrNull;
 
-  static const pinned = 'pins';
+  static const pinned = 'pins', chosen = 'choices';
 
   Future<void> _recall() async {
     final text = await shelf?.read(pinned);
-    if (text == null || _over) return;
-    pins.addAll(List<String>.from(jsonDecode(text) as List));
+    final own = await shelf?.read(chosen);
+    if (_over) return;
+    if (text != null) pins.addAll(List<String>.from(jsonDecode(text) as List));
+    if (own != null) _choices.addAll(jsonDecode(own) as Json);
+    Voice.rate = choice<num>('rate')?.toDouble() ?? 1;
     notifyListeners();
   }
+
+  /// What the user chose in the settings of this phone.
+  final _choices = <String, dynamic>{};
+  T? choice<T>(String name) => _choices[name] as T?;
+
+  void choose(String name, Object? own) {
+    own == null ? _choices.remove(name) : _choices[name] = own;
+    notifyListeners();
+    unawaited(shelf?.write(chosen, jsonEncode(_choices)));
+    if (name == 'followed') unawaited(_live());
+    if (name == 'rate') Voice.rate = choice<num>('rate')?.toDouble() ?? 1;
+  }
+
+  /// The kinds of notifications the user does not want.
+  List<String> get muted => List<String>.from(choice<List<dynamic>>('muted') ?? const <dynamic>[]);
+
+  /// Shows the work this phone asked for on its lock screen.
+  late final lock = mac.demo ? null : Lock(mac);
+  final _pendingFollow = <String>{};
+
+  /// Has the lock screen follow a conversation until it is done.
+  Future<void> follow(String sid) async {
+    if (_loading) {
+      _pendingFollow.add(sid);
+      return;
+    }
+    final own = conversation(sid);
+    if (own == null || own.passing || !own.running || choice<bool>('followed') == false) return;
+    await lock?.start(own.id, own.title, project(own.project)?.name ?? '');
+  }
+
+  Future<void> _live() async => lock?.update([if (choice<bool>('followed') != false) ...conversations]);
 
   void pin(String id) {
     if (!pins.remove(id)) pins.add(id);
@@ -182,6 +227,7 @@ class Desk extends ChangeNotifier {
   void _happened(Json event) {
     final kind = event['type'] as String? ?? '';
     if (kind == 'server.connected') {
+      lock?.reconnected();
       _failed = 0;
       line = Line.open;
       refresh();
@@ -207,12 +253,15 @@ class Desk extends ChangeNotifier {
     try {
       final said = await mac.ask('GET', '/api/experimental/phone/home') as Json;
       final own = said['data'] as Json;
-      conversations = [for (final item in own['sessions'] as List) Conversation(item as Json)];
+      final all = [for (final item in own['sessions'] as List) Conversation(item as Json)];
+      conversations = [...all.where((own) => !own.passing)];
+      _passing = [...all.where((own) => own.passing)];
       projects = [for (final item in own['projects'] as List) Project(item as Json)];
       points = [for (final item in own['points'] as List? ?? const <dynamic>[]) Point(item as Json)];
       loaded = true;
       mac.learn(own['relay'] as String?);
       if (!_over) notifyListeners();
+      unawaited(_live());
     } on Refused catch (error) {
       if (error.forgotten) onForgotten();
     } on Unreachable {
@@ -223,6 +272,13 @@ class Desk extends ChangeNotifier {
     if (_stale && !_over) {
       _stale = false;
       await refresh();
+    }
+    if (!_over && !_loading && _pendingFollow.isNotEmpty) {
+      final pending = _pendingFollow.toList();
+      _pendingFollow.clear();
+      for (final sid in pending) {
+        await follow(sid);
+      }
     }
   }
 
@@ -238,8 +294,9 @@ class Desk extends ChangeNotifier {
   }
 
   /// A folder of its own for a chat without a project.
-  Future<String> scratch() async {
-    final said = await mac.ask('POST', '/api/experimental/location/scratch', <String, dynamic>{});
+  Future<String> scratch({bool passing = false}) async {
+    final what = passing ? '?passing=true' : '';
+    final said = await mac.ask('POST', '/api/experimental/location/scratch$what', <String, dynamic>{});
     return (said as Json)['directory'] as String;
   }
 
@@ -329,6 +386,30 @@ class Desk extends ChangeNotifier {
     if (pins.contains(sid)) pin(sid);
     await refresh();
   }
+
+  /// Erases a chat that is not kept. The Mac does so by itself later, if it cannot be asked now.
+  Future<void> forget(String sid) async {
+    try {
+      await mac.ask('DELETE', '/api/session/$sid');
+    } on Exception {
+      return;
+    }
+    if (!_over) await refresh();
+  }
+
+  /// The rules, the servers and the skills of the Mac.
+  Future<Json> setup() async =>
+      (await mac.ask('GET', '/api/experimental/phone/setup') as Json)['data'] as Json;
+
+  /// How much of each subscription is used.
+  Future<List<Json>> limits() async {
+    final said = await mac.ask('GET', '/api/experimental/limits?age=600') as Json;
+    return (said['data'] as List).cast<Json>();
+  }
+
+  /// What was used in the last days.
+  Future<Json> spent(int days) async =>
+      (await mac.ask('GET', '/api/experimental/spent?days=$days') as Json)['data'] as Json;
 
   Future<void> settle(Point point, String? answer) async {
     final path = '/api/experimental/point/${point.id}';

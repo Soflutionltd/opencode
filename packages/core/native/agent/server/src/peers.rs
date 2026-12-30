@@ -269,6 +269,7 @@ impl Store {
         let mut query = self.0.prepare_cached(
             "SELECT s.id,s.title,s.directory,s.project_id,s.time_busy>coalesce(s.time_idle,-1)
             FROM session_v2 s WHERE s.parent_id IS NULL AND s.time_archived IS NULL AND s.title<>''
+            AND s.project_id NOT LIKE 'scratch-passing-%'
             ORDER BY s.time_updated DESC,s.id DESC",
         )?;
         let mut rows = query.query([])?;

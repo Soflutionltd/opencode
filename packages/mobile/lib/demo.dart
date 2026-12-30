@@ -17,7 +17,7 @@ class DemoMac extends Mac {
   late final List<Json> _points;
   var _count = 0;
 
-  static const _shop = 'shop', _app = 'app', _none = 'scratch-demo';
+  static const _shop = 'shop', _app = 'app', _none = 'scratch-demo', _passing = 'scratch-passing-demo';
   static const _opus = {'id': 'opus', 'providerID': 'claude-agent', 'variant': 'medium'};
 
   @override
@@ -34,7 +34,8 @@ class DemoMac extends Mac {
         'title': title,
         'projectID': project,
         'directory': '/demo/$project',
-        'chat': project == _none,
+        'chat': project == _none || project == _passing,
+        'passing': project == _passing,
         'model': _opus,
         'updated': _before(minutes),
         'idle': _before(minutes),
@@ -340,6 +341,75 @@ class DemoMac extends Mac {
     yield* _events.stream;
   }
 
+  Json _setup() => {
+    'access': 'review',
+    'rules': [
+      {
+        'name': '~/.config/opencode/AGENTS.md',
+        'text': tr(
+          '# Rules\n\n- Answer in English, in simple words.\n- Run the tests before saying it is done.',
+          '# Règles\n\n- Réponds en français, avec des mots simples.\n- Lance les tests avant de dire que c’est fini.',
+        ),
+      },
+    ],
+    'servers': [
+      {'name': 'docs', 'title': 'Context7', 'status': 'connected'},
+      {'name': 'design', 'title': 'Figma', 'status': 'needs_auth'},
+    ],
+    'skills': [
+      {
+        'name': 'release-notes',
+        'about': tr('Writes what changed in a version.', 'Écrit ce qui change dans une version.'),
+      },
+    ],
+  };
+
+  List<Json> _limits() {
+    int later(int minutes) => DateTime.now().add(Duration(minutes: minutes)).millisecondsSinceEpoch ~/ 1000;
+    Json window(int minutes, num used, int reset) => {
+      'id': minutes == 10080 ? 'week' : 'session',
+      'minutes': minutes,
+      'used': used,
+      'reset': later(reset),
+      'scope': null,
+    };
+    return [
+      {
+        'provider': 'claude-agent',
+        'maker': 'Anthropic',
+        'windows': [window(300, 41, 130), window(10080, 63, 4300)],
+      },
+      {
+        'provider': 'openai',
+        'maker': 'OpenAI',
+        'windows': [window(300, 12, 200), window(10080, 28, 7100)],
+      },
+    ];
+  }
+
+  Json _spent(int days) {
+    final now = DateTime.now();
+    final first = DateTime(now.year, now.month, now.day - days + 1);
+    return {
+      'total': {'all': days * 1800000, 'conversations': 6},
+      'buckets': [
+        for (var at = 0; at < days; at++)
+          {
+            'at': DateTime(first.year, first.month, first.day + at).millisecondsSinceEpoch,
+            'makers': {
+              if (at % 7 < 5 && at * 7 % 11 > 5 - at * 6 ~/ days)
+                'Anthropic': {'all': 1000 + at * 37 % 90 * (at + 9)},
+            },
+          },
+      ],
+      'projects': [
+        {'name': tr('Shop', 'Boutique'), 'all': 58},
+        {'name': tr('Mobile app', 'App mobile'), 'all': 27},
+        {'name': null, 'all': 15},
+      ],
+    };
+  }
+
   @override
   Future<dynamic> ask(String method, String path, [Object? body]) async {
     final parts = Uri.parse(path).pathSegments;
@@ -376,7 +446,13 @@ class DemoMac extends Mac {
           ],
         };
       case ('POST', [_, 'experimental', 'location', 'scratch']):
-        return {'directory': '/demo/$_none'};
+        return {'directory': '/demo/${path.endsWith('passing=true') ? _passing : _none}'};
+      case ('GET', [_, 'experimental', 'phone', 'setup']):
+        return {'data': _setup()};
+      case ('GET', [_, 'experimental', 'limits']):
+        return {'data': _limits()};
+      case ('GET', [_, 'experimental', 'spent']):
+        return {'data': _spent(int.parse(Uri.parse(path).queryParameters['days']!))};
       case ('GET', [_, _, 'phone', 'project', _, 'branch']):
         return {
           'data': {'git': true, 'branch': 'main'},
@@ -419,6 +495,9 @@ class DemoMac extends Mac {
         return null;
       case ('DELETE', [_, 'session', _]):
         _sessions.remove(_of(id));
+        _messages.remove(id);
+        _inbox.remove(id);
+        _asked.remove(id);
         _tell(id);
         return null;
       case (_, [_, 'experimental', 'point', final own, ...]):

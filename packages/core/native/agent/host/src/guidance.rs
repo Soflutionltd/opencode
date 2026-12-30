@@ -268,6 +268,14 @@ fn files(root: &Root, configured: &Instructions) -> Seen {
     Seen::Value(Value::Array(files))
 }
 
+/// The instruction files that hold in a folder, each with its `path` and `content`.
+pub fn rules(root: &Root, configured: &Instructions) -> Vec<Value> {
+    match files(root, configured) {
+        Seen::Value(Value::Array(files)) => files,
+        _ => vec![],
+    }
+}
+
 fn observe(root: &Root, configured: &Instructions) -> Guidance {
     let repository = repository(&root.directory);
     let platform = match env::consts::OS {

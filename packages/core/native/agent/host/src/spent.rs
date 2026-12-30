@@ -2,7 +2,7 @@
 //! this computer when it is looked at. Subscriptions have no price for each token, so the value is
 //! what the same calls cost with a key, at the public prices.
 use super::{Failure, Reply, Shared, claude, generate::Endpoint, invalid, nearby, unavailable};
-use arccode_server::{spent::Spent, usage::Usage};
+use arccode_server::{places::PASSING, spent::Spent, usage::Usage};
 use axum::{
     Json,
     extract::{Query, State},
@@ -15,7 +15,7 @@ use std::{
     sync::Arc,
 };
 
-const LONGEST: i64 = 90;
+const LONGEST: i64 = 182;
 /// Conversations told, the greediest first.
 const SHOWN: usize = 50;
 
@@ -225,6 +225,9 @@ pub async fn show(State(host): State<Shared>, Query(asked): Query<Asked>) -> Rep
                 .add(own, known);
         }
         models.entry(model.clone()).or_default().add(own, known);
+        if own.project.starts_with(PASSING) {
+            return;
+        }
         let session = sessions.entry(own.session.clone()).or_default();
         session.0.add(own, known);
         project.clone_into(&mut session.1);

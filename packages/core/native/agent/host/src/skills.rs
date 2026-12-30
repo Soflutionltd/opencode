@@ -54,7 +54,7 @@ const REPORT: &str = "Use when the user wants to report an opencode issue or bug
 pub struct Skill {
     pub id: String,
     pub name: String,
-    about: Option<String>,
+    pub about: Option<String>,
     /// Whether the model is told about it. It is unless this says no.
     auto: Option<bool>,
     /// Its `SKILL.md`, at a `skill://` address when it is not a file.

@@ -25,6 +25,9 @@ pub struct Filter {
     pub ascending: bool,
     pub anchor: Option<Anchor>,
     pub limit: Option<i64>,
+    /// Also those that are not kept.
+    #[serde(default)]
+    pub passing: bool,
 }
 
 #[derive(Deserialize)]
@@ -175,6 +178,9 @@ impl Store {
                 query.push_str(&format!(" AND {column}=?"));
                 args.push(value.clone().into());
             }
+        }
+        if !filter.passing && filter.project.is_none() && filter.directory.is_none() {
+            query.push_str(" AND project_id NOT GLOB 'scratch-passing-*'");
         }
         if filter.roots {
             query.push_str(" AND parent_id IS NULL");

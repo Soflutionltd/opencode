@@ -93,6 +93,8 @@ struct Request {
     messages: Vec<sync::Message>,
     /// What is told with a new prompt only.
     beside: Option<String>,
+    /// Neither the program nor the service keeps anything of a chat that is not kept.
+    passing: bool,
 }
 
 struct Refusal {
@@ -234,6 +236,7 @@ pub async fn infer(
             _ => frame.tools.definitions.clone(),
         },
         messages: sync::messages(step),
+        passing: host.passing(),
         beside: step
             .messages
             .iter()
@@ -369,7 +372,12 @@ impl Claude {
                 entry.halt().await;
             }
         }
-        if entry.record.is_none() {
+        if request.passing {
+            // Only the run at work knows it.
+            if entry.live.is_none() {
+                entry.record = None;
+            }
+        } else if entry.record.is_none() {
             entry.record = self.saved(host, &request.sid).await?;
         }
         let mut plan = match sync::decide(messages, entry.record.as_ref()) {
@@ -384,12 +392,14 @@ impl Claude {
             },
             Decision::Changed => {
                 entry.halt().await;
-                Plan::copy(messages, entry.record.take())
+                let known = entry.record.take();
+                Plan::copy(messages, known.filter(|_| !request.passing))
             }
             Decision::Fresh => {
                 entry.halt().await;
                 let source = match entry.record.take() {
                     Some(_) => None,
+                    None if request.passing => None,
                     None => source(host, &request.sid).await?,
                 };
                 match source {
@@ -441,7 +451,7 @@ impl Claude {
                 model: &request.model,
                 effort: request.effort.as_deref(),
                 tools: &request.tools,
-                kept: request.kind == Kind::Answer,
+                kept: request.kind == Kind::Answer && !request.passing,
                 origin: origin.clone(),
             };
             let opening = self.initialize(&options, &request.system);
@@ -615,8 +625,10 @@ impl Claude {
                 };
                 let text = serde_json::to_string(&record).map_err(|error| error.to_string())?;
                 entry.record = Some(record);
-                let saved = keep(host, self.key(&request.sid), text).await;
-                saved.map_err(|_| "Storage unavailable".to_owned())?;
+                if !request.passing {
+                    let saved = keep(host, self.key(&request.sid), text).await;
+                    saved.map_err(|_| "Storage unavailable".to_owned())?;
+                }
             }
             if broken || !known {
                 entry.halt().await;

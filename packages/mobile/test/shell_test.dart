@@ -71,6 +71,43 @@ void main() {
 
   Finder icon(IconData own) => find.byIcon(own).hitTestable();
 
+  for (final look in Brightness.values) {
+    testWidgets('settings and usage on $look', (tester) async {
+      await start(tester, look: look, text: look == Brightness.dark ? 1.4 : 1);
+      await tester.tap(icon(CupertinoIcons.line_horizontal_3));
+      await rest(tester);
+      await tester.tap(find.text(desk.mac.name).hitTestable().first);
+      await rest(tester);
+      expect(find.text(tr('Computers', 'Ordinateurs')), findsOneWidget);
+      await snap(tester, '13-settings-${look.name}');
+      await tester.tap(icon(CupertinoIcons.gauge));
+      await rest(tester);
+      expect(find.text(tr('Activity', 'Activité')), findsOneWidget);
+      await snap(tester, '14-usage-${look.name}');
+      await end(tester);
+    });
+  }
+
+  testWidgets('a temporary chat is private and disappears on closing', (tester) async {
+    await start(tester);
+    final before = desk.conversations.map((own) => own.id).toSet();
+    await tester.tap(icon(CupertinoIcons.eye_slash));
+    await rest(tester);
+    await snap(tester, 'temporary');
+    await tester.enterText(find.byType(CupertinoTextField).hitTestable(), 'Temporary text');
+    await tester.pump();
+    await tester.tap(icon(CupertinoIcons.arrow_up));
+    await rest(tester);
+    expect(find.textContaining('Temporary text'), findsWidgets);
+    expect(desk.conversations.map((own) => own.id).toSet(), before);
+    await tester.tap(icon(CupertinoIcons.xmark).first);
+    await rest(tester);
+    expect(find.textContaining('Temporary text'), findsNothing);
+    final home = await desk.mac.ask('GET', '/api/experimental/phone/home') as Map;
+    expect((home['data']['sessions'] as List).where((own) => own['passing'] == true), isEmpty);
+    await end(tester);
+  });
+
   testWidgets('a chat starts without a project, with the model that was chosen', (tester) async {
     await start(tester);
     await snap(tester, '1-chat');

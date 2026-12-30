@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:cupertino_ui/cupertino_ui.dart';
 import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
@@ -11,7 +13,8 @@ import 'words.dart';
 
 /// A conversation about to start, in a project or without one.
 class Beginning extends ChangeNotifier {
-  Beginning(this.desk, {this.project, this.chat = false}) {
+  Beginning(this.desk, {this.project, this.chat = false, this.passing = false})
+    : asks = desk.choice<bool>('asks') ?? false {
     if (!chat) {
       final last = desk.conversations.map((own) => desk.project(own.project)).nonNulls.firstOrNull;
       project ??= last ?? desk.projects.firstOrNull;
@@ -20,6 +23,9 @@ class Beginning extends ChangeNotifier {
   }
   final Desk desk;
   final bool chat;
+
+  /// The chat is not kept.
+  final bool passing;
   final draft = Draft();
   Project? project;
   Choice? _choice;
@@ -29,7 +35,7 @@ class Beginning extends ChangeNotifier {
   bool apart = false;
 
   /// Asks before every action, instead of what the Mac does by itself.
-  bool asks = false;
+  bool asks;
 
   /// Kept, so that trying again after a cut makes one conversation and sends one message.
   String _sid = Desk.name('ses'), _message = Desk.name('msg');
@@ -41,7 +47,9 @@ class Beginning extends ChangeNotifier {
   /// The one the user took, or the one used last.
   Choice? get choice {
     final last = desk.conversations.where((own) => own.chat == chat).firstOrNull;
-    return _choice ?? Choice.of((last ?? desk.conversations.firstOrNull)?.model);
+    return _choice ??
+        Choice.of(desk.choice<Json>('model')) ??
+        Choice.of((last ?? desk.conversations.firstOrNull)?.model);
   }
 
   set choice(Choice? own) {
@@ -66,19 +74,24 @@ class Beginning extends ChangeNotifier {
     if (busy || draft.empty || (!chat && project == null)) return null;
     busy = true;
     notifyListeners();
-    await draft.mic.stop();
-    HapticFeedback.lightImpact();
     try {
+      await draft.mic.stop();
+      if (_over) return null;
+      HapticFeedback.lightImpact();
       final place = chat
-          ? _place ??= await desk.scratch()
+          ? _place ??= await desk.scratch(passing: passing)
           : apart
           ? _place ??= await desk.copy(project!.id)
           : project!.directory;
+      if (_over) return null;
       final model = choice;
       if (!_made) await desk.start(_sid, place, model?.json);
       _made = true;
-      if (asks) await desk.guard(_sid);
+      if (_over) return null;
+      if (chat ? desk.choice<bool>('asks') ?? false : asks) await desk.guard(_sid);
+      if (_over) return null;
       await desk.send(_sid, _message, draft.words, draft.images);
+      if (_over) return null;
       final sid = _sid;
       _sid = Desk.name('ses');
       _message = Desk.name('msg');
@@ -86,6 +99,11 @@ class Beginning extends ChangeNotifier {
       _made = false;
       draft.clear();
       await desk.refresh();
+      if (passing && (_over || !context.mounted)) {
+        await desk.forget(sid);
+        return null;
+      }
+      unawaited(desk.follow(sid));
       return sid;
     } on Refused catch (error) {
       if (context.mounted) tell(context, error.message);
@@ -95,6 +113,7 @@ class Beginning extends ChangeNotifier {
       }
     } finally {
       busy = false;
+      if (passing && _over && _made) await desk.forget(_sid);
       if (!_over) notifyListeners();
     }
     return null;
@@ -105,6 +124,7 @@ class Beginning extends ChangeNotifier {
   @override
   void dispose() {
     _over = true;
+    if (passing && !busy && _made) unawaited(desk.forget(_sid));
     desk.removeListener(notifyListeners);
     draft.dispose();
     super.dispose();
@@ -194,90 +214,28 @@ class _NewPageState extends State<NewPage> {
   }
 
   Future<void> _where() async {
-    final apart = await _pickOne(
-      tr('Work in', 'Travailler dans'),
-      _own.apart,
+    final apart = await choose(context, tr('Work in', 'Travailler dans'), _own.apart, [
       (
+        false,
         tr('The project', 'Le projet'),
         tr('With the files as they are now.', 'Avec les fichiers dans leur état actuel.'),
       ),
       (
+        true,
         tr('A copy', 'Une copie à part'),
         tr(
           'Your files do not move. It starts from what was last committed.',
           'Vos fichiers ne bougent pas. Elle part du dernier enregistrement.',
         ),
       ),
-    );
+    ]);
     if (apart != null) _own.set(apart: apart);
   }
 
   Future<void> _access() async {
-    final asks = await _pickOne(
-      tr('Access', 'Accès'),
-      _own.asks,
-      (
-        tr('Approve for me', 'Approuver à ma place'),
-        tr(
-          'You are asked only for what may do harm.',
-          'On ne vous demande que ce qui peut faire des dégâts.',
-        ),
-      ),
-      (tr('Always ask', 'Toujours demander'), tr('You approve each action.', 'Vous validez chaque action.')),
-    );
+    final asks = await pickAccess(context, _own.asks);
     if (asks != null) _own.set(asks: asks);
   }
-
-  /// One of two, the second one standing for yes.
-  Future<bool?> _pickOne(String name, bool now, (String, String) no, (String, String) yes) => sheet<bool>(
-    context,
-    (context) => Column(
-      mainAxisSize: MainAxisSize.min,
-      children: [
-        Head(name, closes: true),
-        Flexible(
-          child: SingleChildScrollView(
-            padding: const EdgeInsets.fromLTRB(16, 4, 16, 8),
-            child: Block(
-              children: [
-                for (final (own, (title, about)) in [(false, no), (true, yes)])
-                  Semantics(
-                    selected: own == now,
-                    child: Press(
-                      onTap: () => Navigator.of(context).pop(own),
-                      child: Padding(
-                        padding: const EdgeInsets.symmetric(vertical: 11),
-                        child: Row(
-                          children: [
-                            Expanded(
-                              child: Column(
-                                crossAxisAlignment: CrossAxisAlignment.start,
-                                children: [
-                                  Text(title, style: const TextStyle(fontWeight: FontWeight.w600)),
-                                  Text(
-                                    about,
-                                    style: TextStyle(
-                                      fontSize: 15,
-                                      height: 1.35,
-                                      color: Look.of(context).soft,
-                                    ),
-                                  ),
-                                ],
-                              ),
-                            ),
-                            if (own == now) const Icon(CupertinoIcons.checkmark, size: 18),
-                          ],
-                        ),
-                      ),
-                    ),
-                  ),
-              ],
-            ),
-          ),
-        ),
-      ],
-    ),
-  );
 
   Widget _row(Look look, IconData icon, String name, String now, VoidCallback onTap) => Press(
     onTap: _own.fixed ? null : onTap,
@@ -440,3 +398,17 @@ Future<Project?> pickProject(BuildContext context, Desk desk, String? now) => sh
     ),
   ),
 );
+
+/// Whether an agent asks before every action.
+Future<bool?> pickAccess(BuildContext context, bool now) => choose(context, tr('Access', 'Accès'), now, [
+  (
+    false,
+    tr('Approve for me', 'Approuver à ma place'),
+    tr('You are asked only for what may do harm.', 'On ne vous demande que ce qui peut faire des dégâts.'),
+  ),
+  (
+    true,
+    tr('Always ask', 'Toujours demander'),
+    tr('You approve each action.', 'Vous validez chaque action.'),
+  ),
+]);

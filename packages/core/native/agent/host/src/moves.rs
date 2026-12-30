@@ -63,6 +63,12 @@ pub async fn ask(
     let work = async move {
         let from = directory(&host, &sid).await?;
         let to = resolve(&from, &wanted.directory);
+        if let Some(opener) = &host.places.open {
+            let private = opener.folders.join(super::passing::FOLDER);
+            if from.starts_with(&private) || to.starts_with(&private) {
+                return Err(super::invalid());
+            }
+        }
         let when = wanted.delivery.unwrap_or(When::Steer);
         let mut left = VecDeque::from(carry(&host, &sid, &to, when).await?);
         while let Some(child) = left.pop_front() {

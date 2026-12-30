@@ -1,7 +1,7 @@
 //! Which project a folder belongs to. Behaves as `resolve` in `packages/core/src/project.ts`, so that
 //! both servers give a project the same name.
-use super::vcs::git;
-use arccode_server::places::{Found, folder_id, hashed};
+use super::{passing::FOLDER, vcs::git};
+use arccode_server::places::{Found, PASSING, folder_id, hashed};
 use std::{
     path::{Path, PathBuf},
     process::Stdio,
@@ -138,6 +138,12 @@ pub async fn find(directory: &Path, folders: &Path) -> Found {
     {
         return plain(format!("scratch-{name}"));
     }
+    if directory.parent() == Some(&folders.join(FOLDER))
+        && let Some(name) = directory.file_name().and_then(|name| name.to_str())
+        && uuid(name)
+    {
+        return plain(format!("{PASSING}{name}"));
+    }
     let marked = |folder: &&Path| {
         [".git", ".hg"]
             .iter()
@@ -154,7 +160,7 @@ pub async fn find(directory: &Path, folders: &Path) -> Found {
     plain(folder_id(&directory))
 }
 
-fn uuid(name: &str) -> bool {
+pub(super) fn uuid(name: &str) -> bool {
     name.len() == 36
         && name.bytes().enumerate().all(|(at, byte)| match at {
             8 | 13 | 18 | 23 => byte == b'-',

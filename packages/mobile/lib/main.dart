@@ -93,8 +93,10 @@ class _ArcCodeState extends State<ArcCode> {
   void _leave() {
     final desk = _desk;
     if (desk == null) return;
+    desk.lock?.clear();
     if (!desk.mac.demo) {
       _safe.delete(key: _slot);
+      _safe.delete(key: Desk.chosen);
       _safe.delete(key: Desk.pinned);
     }
     _pages.currentState?.popUntil((page) => page.isFirst);
@@ -112,11 +114,24 @@ class _ArcCodeState extends State<ArcCode> {
   @override
   Widget build(BuildContext context) {
     final desk = _desk;
+    return ListenableBuilder(listenable: Listenable.merge([?desk]), builder: (context, _) => _app(desk));
+  }
+
+  ThemeMode _theme(Desk? desk) => switch (desk?.choice<String>('look')) {
+    'light' => ThemeMode.light,
+    'dark' => ThemeMode.dark,
+    _ => ThemeMode.system,
+  };
+
+  Widget _app(Desk? desk) {
     return MaterialApp(
       title: 'ArcCode',
+      localizationsDelegates: GlobalMaterialLocalizations.delegates,
+      supportedLocales: const [Locale('en'), Locale('fr')],
       navigatorKey: _pages,
       debugShowCheckedModeBanner: false,
       theme: Look.theme(Brightness.light),
+      themeMode: _theme(desk),
       darkTheme: Look.theme(Brightness.dark),
       home: !_ready
           ? const Scaffold()

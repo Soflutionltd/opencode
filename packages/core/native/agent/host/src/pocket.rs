@@ -1,7 +1,7 @@
 //! What the app on a phone does with a project, by its id: a phone names no folder of this computer.
 use super::{
-    Failure, Reply, Shared, failure, files, invalid, moves, read, service, terminal, unavailable,
-    vcs, worktrees,
+    Failure, Reply, Shared, failure, files, guidance, invalid, moves, read, service, skills,
+    terminal, unavailable, vcs, worktrees,
 };
 use arccode_settings::store::{self, Choice};
 use axum::{
@@ -156,4 +156,36 @@ pub async fn guard(
     let done = work.await.map_err(|_| unavailable())?;
     done.map_err(|_| unavailable())?;
     Ok(StatusCode::NO_CONTENT)
+}
+
+/// What the settings of the app show of this computer. They only change here.
+pub async fn setup(State(host): State<Shared>) -> Reply {
+    let host = host.at(None).await?;
+    let skills = skills::all(&host).await?;
+    let skills = skills
+        .iter()
+        .map(|own| json!({"name":own.name,"about":own.about}));
+    let servers = host.mcp.as_ref().map(|own| own.shown());
+    let servers = servers.unwrap_or_default().into_iter().map(|own| {
+        // Why one failed can name files and addresses.
+        json!({"name":own["name"],"title":own["title"],"status":own["status"]["status"]})
+    });
+    let root = host.tools.clone();
+    let setup = host.clone();
+    let rules = tokio::task::spawn_blocking(move || {
+        root.map(|root| guidance::rules(&root, &setup.setup.instructions))
+    });
+    let rules = rules.await.map_err(|_| unavailable())?.unwrap_or_default();
+    let home = std::env::home_dir().unwrap_or_default();
+    let rules = rules.into_iter().map(|own| {
+        let path = Folder::new(own["path"].as_str().unwrap_or_default());
+        let short = path
+            .strip_prefix(&home)
+            .map(|rest| format!("~/{}", rest.display()));
+        let name = short.unwrap_or_else(|_| path.display().to_string());
+        json!({"name":name,"text":own["content"]})
+    });
+    Ok(Json(json!({"data":{"access":Choice::standard().mode,
+        "rules":rules.collect::<Vec<_>>(),"servers":servers.collect::<Vec<_>>(),
+        "skills":skills.collect::<Vec<_>>()}})))
 }

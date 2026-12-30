@@ -49,11 +49,11 @@ checksum = "2cb931c189b85683d69a5cfad41d4d418671e1ac413dd209f3f2fc31e3cfd902"
 
 [[package]]
 name = "arccode-agent-engine"
-version = "0.0.185"
+version = "0.0.186"
 
 [[package]]
 name = "arccode-agent-runtime"
-version = "0.0.185"
+version = "0.0.186"
 dependencies = [
  "futures-util",
  "reqwest",
@@ -64,7 +64,7 @@ dependencies = [
 
 [[package]]
 name = "arccode-extension"
-version = "0.0.185"
+version = "0.0.186"
 dependencies = [
  "arccode-agent-runtime",
  "boa_engine",
@@ -86,7 +86,7 @@ dependencies = [
 
 [[package]]
 name = "arccode-host"
-version = "0.0.185"
+version = "0.0.186"
 dependencies = [
  "arccode-agent-engine",
  "arccode-agent-runtime",
@@ -95,6 +95,7 @@ dependencies = [
  "arccode-server",
  "arccode-settings",
  "arccode-tools",
+ "aws-lc-rs",
  "axum",
  "base64 0.23.1",
  "chrono",
@@ -137,7 +138,7 @@ dependencies = [
 
 [[package]]
 name = "arccode-jsonc"
-version = "0.0.185"
+version = "0.0.186"
 dependencies = [
  "opencode-util",
  "serde_json",
@@ -146,7 +147,7 @@ dependencies = [
 
 [[package]]
 name = "arccode-library"
-version = "0.0.185"
+version = "0.0.186"
 dependencies = [
  "futures-util",
  "reqwest",
@@ -160,7 +161,7 @@ dependencies = [
 
 [[package]]
 name = "arccode-server"
-version = "0.0.185"
+version = "0.0.186"
 dependencies = [
  "base64 0.23.1",
  "getrandom 0.4.4",
@@ -177,7 +178,7 @@ dependencies = [
 
 [[package]]
 name = "arccode-settings"
-version = "0.0.185"
+version = "0.0.186"
 dependencies = [
  "regex",
  "serde",
@@ -190,7 +191,7 @@ dependencies = [
 
 [[package]]
 name = "arccode-tools"
-version = "0.0.185"
+version = "0.0.186"
 dependencies = [
  "grep-matcher",
  "grep-regex",

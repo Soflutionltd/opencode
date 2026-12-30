@@ -3,10 +3,11 @@
 //! fingerprint of the certificate, so it knows this computer without any authority. A phone only
 //! reaches what the app on it needs.
 use super::{
-    Failure, Reply, Shared, denied, failure, invalid, legible, notices, previews, reach, read,
-    relay, unavailable,
+    Failure, Reply, Shared, denied, failure, invalid, legible,
+    lives::{self, Live},
+    notices, previews, reach, read, relay, unavailable,
 };
-use arccode_server::catalog::Filter;
+use arccode_server::{catalog::Filter, places::PASSING};
 use axum::{
     Json, Router,
     body::Body,
@@ -44,7 +45,7 @@ const CONNECTIONS: usize = 64;
 const BODY: usize = 64 * 1024 * 1024;
 /// How many the app lists, and how many with the start of their last reply.
 const CONVERSATIONS: i64 = 200;
-const PREVIEWS: usize = 40;
+pub const PREVIEWS: usize = 40;
 const HOUR: u64 = 3_600_000;
 
 #[derive(Clone, Serialize, Deserialize)]
@@ -88,6 +89,9 @@ struct Phone {
     seen: u64,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     push: Option<Push>,
+    /// The phone renews subscriptions after reconnecting. Never write activity keys to disk.
+    #[serde(skip)]
+    lives: Vec<Live>,
 }
 
 /// How Apple finds a phone to notify it.
@@ -97,17 +101,26 @@ pub struct Push {
     /// The app came from Xcode, not from the App Store.
     pub sandbox: bool,
     pub language: String,
+    /// The kinds of notifications the user does not want there.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub muted: Vec<String>,
 }
 
 pub type Events = tokio::sync::broadcast::Receiver<(&'static str, Arc<str>)>;
 
+#[derive(Clone)]
+pub struct Device(pub String);
+
 pub struct Phones {
+    pub temporary: Mutex<HashMap<PathBuf, String>>,
     file: PathBuf,
     kept: Mutex<Option<Kept>>,
     /// The code on the screen, for one phone.
     code: Mutex<Option<(Instant, String)>>,
     listening: Mutex<Option<tokio::task::AbortHandle>>,
     relaying: Mutex<Vec<tokio::task::AbortHandle>>,
+    /// Wakes what tells lock screens.
+    pub followed: tokio::sync::Notify,
     /// Changes when a phone is removed, which ends every connection. The others come back.
     cut: watch::Sender<u64>,
 }
@@ -200,10 +213,12 @@ impl Phones {
     pub fn new(folder: &std::path::Path) -> Self {
         Self {
             file: folder.join("phones.json"),
+            temporary: Mutex::default(),
             kept: Mutex::default(),
             code: Mutex::default(),
             listening: Mutex::default(),
             relaying: Mutex::default(),
+            followed: tokio::sync::Notify::new(),
             cut: watch::channel(0).0,
         }
     }
@@ -358,9 +373,11 @@ fn follow(host: &Shared) {
     if let Ok(Some(way)) = way {
         let own = Arc::downgrade(host);
         let notices = notices::follow(own.clone(), host.feed.events());
+        let lives = lives::show(own.clone(), host.feed.events());
         *relaying = vec![
             tokio::spawn(relay::keep(own, way)).abort_handle(),
             tokio::spawn(notices).abort_handle(),
+            tokio::spawn(lives).abort_handle(),
         ];
     }
 }
@@ -420,7 +437,8 @@ fn offered(method: &Method, path: &str) -> bool {
                     "message" | "inbox" | "permission" | "form" | "diff"
                 ]
                 | ["experimental", "phone", "project", _, "files" | "branch"]
-                | ["experimental", "phone", "home"]
+                | ["experimental", "phone", "home" | "setup"]
+                | ["experimental", "limits" | "spent"]
         ),
         Method::PATCH => matches!(
             parts[..],
@@ -450,9 +468,37 @@ fn offered(method: &Method, path: &str) -> bool {
 
 async fn admit(State(host): State<Shared>, mut req: Request, next: Next) -> Response {
     let mut response = match enter(&host, &mut req) {
-        Ok(Entry::Use) => legible(next.run(req).await).await,
+        Ok(Entry::Use) => {
+            let path = req.uri().path();
+            let sid = path
+                .strip_prefix("/api/session/")
+                .or_else(|| path.strip_prefix("/api/experimental/phone/session/"));
+            if let Some(sid) = sid.and_then(|path| path.split('/').next()) {
+                if sid.contains('%') {
+                    return denied().into_response();
+                }
+                let owner = sid.to_owned();
+                let home = host
+                    .read(move |db| db.session_home(&owner).map_err(|_| unavailable()))
+                    .await;
+                match home {
+                    Err(error) => return error.into_response(),
+                    Ok(Some((project, directory))) if project.starts_with(PASSING) => {
+                        let caller = req.extensions().get::<Device>().map(|own| &own.0);
+                        if path.ends_with("/project")
+                            || super::locked(&host.phones.temporary).get(&directory) != caller
+                        {
+                            return denied().into_response();
+                        }
+                    }
+                    _ => {}
+                }
+            }
+            legible(next.run(req).await).await
+        }
         Ok(Entry::Join) => join(&host, req).await.into_response(),
         Ok(Entry::Push(id)) => reachable(&host, &id, req).await.into_response(),
+        Ok(Entry::Live(id)) => lives::follow(&host, &id, req).await.into_response(),
         Ok(Entry::Leave(id)) => remove(State(host), Path(id)).await.into_response(),
         Err(refused) => refused.into_response(),
     };
@@ -470,6 +516,8 @@ enum Entry {
     Leave(String),
     /// This one says how to notify it.
     Push(String),
+    /// Its lock screen follows a conversation, or stops.
+    Live(String),
 }
 
 fn enter(host: &Shared, req: &mut Request) -> Result<Entry, Failure> {
@@ -490,7 +538,11 @@ fn enter(host: &Shared, req: &mut Request) -> Result<Entry, Failure> {
     if req.method() == Method::PUT && req.uri().path() == "/push" {
         return Ok(Entry::Push(id));
     }
+    if req.method() == Method::PUT && req.uri().path() == "/live" {
+        return Ok(Entry::Live(id));
+    }
     if offered(req.method(), req.uri().path()) {
+        req.extensions_mut().insert(Device(id));
         return Ok(Entry::Use);
     }
     let text = "Phones cannot do this";
@@ -524,14 +576,15 @@ async fn join(host: &Shared, req: Request<Body>) -> Reply {
         created: now(),
         seen: now(),
         push: None,
+        lives: vec![],
     };
     host.phones.change(|kept| (kept.phones.push(phone), true))?;
     Ok(Json(json!({"id":id,"token":token,"computer":names().0})))
 }
 
 /// Everything the first screen of the app shows, in one answer.
-pub async fn home(State(host): State<Shared>) -> Reply {
-    let mut data = overview(&host, PREVIEWS).await?;
+pub async fn home(State(host): State<Shared>, phone: Option<axum::Extension<Device>>) -> Reply {
+    let mut data = overview(&host, PREVIEWS, phone.map(|own| own.0.0)).await?;
     let points = host.read(|db| db.all_points().map_err(|_| unavailable()));
     data["points"] = json!(points.await?);
     data["relay"] = json!(host.phones.change(|kept| (kept.meeting(), false))?);
@@ -539,7 +592,16 @@ pub async fn home(State(host): State<Shared>) -> Reply {
 }
 
 /// The conversations and what they wait for, the first ones with the start of their last reply.
-pub async fn overview(host: &Shared, previewed: usize) -> Result<Value, Failure> {
+pub async fn overview(
+    host: &Shared,
+    previewed: usize,
+    phone: Option<String>,
+) -> Result<Value, Failure> {
+    let private = super::locked(&host.phones.temporary)
+        .iter()
+        .filter(|(_, owner)| Some(*owner) == phone.as_ref())
+        .map(|(folder, _)| folder.clone())
+        .collect::<HashSet<_>>();
     let (running, mut waiting) = {
         let live = host.live()?.lock().await;
         let running = live.working().into_iter().collect::<HashSet<_>>();
@@ -571,6 +633,7 @@ pub async fn overview(host: &Shared, previewed: usize) -> Result<Value, Failure>
             limit: Some(CONVERSATIONS),
             roots: true,
             archived: Some(false),
+            passing: !private.is_empty(),
             ..Default::default()
         };
         // What a subagent asks waits in the conversation it works for.
@@ -589,10 +652,12 @@ pub async fn overview(host: &Shared, previewed: usize) -> Result<Value, Failure>
             let sid = own["id"].as_str().unwrap_or_default();
             let time = &own["time"];
             let unread = time["idle"].as_i64() > time["viewed"].as_i64();
-            let preview = (at < previewed).then(|| previews::one(db, sid)).transpose()?;
             let project = own["projectID"].as_str().unwrap_or_default();
+            let passing = project.starts_with(PASSING);
+            if passing && !own["location"]["directory"].as_str().is_some_and(|path| private.contains(std::path::Path::new(path))) { continue; }
+            let preview = (!passing && at < previewed).then(|| previews::one(db, sid)).transpose()?;
             sessions.push(json!({"id":sid,"title":own["title"],"projectID":project,
-                "chat":project.starts_with("scratch-"),"model":own["model"],
+                "chat":project.starts_with("scratch-"),"passing":project.starts_with(PASSING),"model":own["model"],
                 "directory":own["location"]["directory"],"updated":time["updated"],"idle":time["idle"],
                 "running":running.contains(sid),"unread":unread && !running.contains(sid),
                 "revert":own["revert"]["messageID"],"waiting":asked.remove(sid).unwrap_or_default(),"preview":preview.flatten()}));
@@ -610,7 +675,9 @@ async fn reachable(host: &Shared, id: &str, req: Request) -> Reply {
     let push: Push = push.ok_or_else(invalid)?;
     let good = (32..=256).contains(&push.token.len())
         && push.token.bytes().all(|own| own.is_ascii_hexdigit())
-        && push.language.len() == 2;
+        && push.language.len() == 2
+        && push.muted.len() < 8
+        && push.muted.iter().all(|own| own.len() < 16);
     if !good {
         return Err(invalid());
     }
@@ -622,19 +689,67 @@ async fn reachable(host: &Shared, id: &str, req: Request) -> Reply {
     Ok(Json(json!({})))
 }
 
+#[derive(PartialEq)]
+pub enum Told {
+    Yes,
+    /// Apple knows nobody there any more.
+    Gone,
+    No,
+}
+
+async fn told(kept: &Kept, http: &reqwest::Client, asked: &Value) -> Told {
+    let url = format!("{}/push", kept.relay.replacen("ws", "http", 1));
+    let asked = http.post(&url).bearer_auth(&kept.secret).json(asked);
+    match asked.send().await.map(|own| own.status()) {
+        Ok(StatusCode::GONE) => Told::Gone,
+        Ok(status) if status.is_success() => Told::Yes,
+        _ => Told::No,
+    }
+}
+
+/// The lock screens that follow a conversation, with their phones.
+pub fn lives(host: &Shared) -> Vec<(String, Live)> {
+    let all = host.phones.change(|kept| {
+        let all = kept.phones.iter();
+        let all = all.flat_map(|own| own.lives.iter().map(|live| (own.id.clone(), live.clone())));
+        (all.collect(), false)
+    });
+    all.unwrap_or_default()
+}
+
+/// Replaces what a phone follows of a conversation. Without `live`, it stops.
+pub fn relive(host: &Shared, id: &str, session: &str, live: Option<Live>) -> Result<(), Failure> {
+    host.phones.change(|kept| {
+        if let Some(own) = kept.phones.iter_mut().find(|own| own.id == id) {
+            own.lives.retain(|own| own.session != session);
+            own.lives.extend(live);
+            // iOS shows no more of one app.
+            let over = own.lives.len().saturating_sub(5);
+            own.lives.drain(..over);
+        }
+        ((), false)
+    })
+}
+
+pub async fn show_live(host: &Shared, http: &reqwest::Client, asked: &Value) -> Told {
+    match host.phones.change(|kept| (kept.clone(), false)) {
+        Ok(kept) => told(&kept, http, asked).await,
+        Err(_) => Told::No,
+    }
+}
+
 /// Has the relay tell the phones one of its sentences.
 pub async fn notify(host: &Shared, http: &reqwest::Client, sentence: &str, session: &str) {
     let Ok(kept) = host.phones.change(|kept| (kept.clone(), false)) else {
         return;
     };
-    let url = format!("{}/push", kept.relay.replacen("ws", "http", 1));
     for phone in &kept.phones {
-        let Some(push) = &phone.push else { continue };
-        let asked = http.post(&url).bearer_auth(&kept.secret);
-        let asked = asked.json(&notices::asked(push, sentence, session));
-        let gone = StatusCode::GONE;
+        let push = phone.push.as_ref();
+        let Some(push) = push.filter(|own| !own.muted.iter().any(|kind| kind == sentence)) else {
+            continue;
+        };
         // The app was removed from the phone, or never notifies again.
-        if asked.send().await.is_ok_and(|own| own.status() == gone) {
+        if told(&kept, http, &notices::asked(push, sentence, session)).await == Told::Gone {
             let _ = host.phones.change(|kept| {
                 let own = kept.phones.iter_mut().find(|own| own.id == phone.id);
                 (own.map(|own| own.push = None), true)

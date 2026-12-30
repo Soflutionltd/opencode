@@ -10,8 +10,12 @@ const PHONES = 16;
 const NAME = /^[A-Za-z0-9_-]{43}$/;
 const LINK = /^[0-9a-f-]{36}$/;
 const APP = "com.soflution.arccode";
-/** Notifications a Mac may ask for in an hour. */
-const HOURLY = 120;
+/** Notifications a Mac may ask for in an hour, and changes on lock screens. */
+const HOURLY = { told: 120, shown: 900 };
+/** All the relay learns of what a lock screen follows. Its line is sealed for the phone. */
+const PHASES = ["working", "approval", "question", "done"];
+/** A lock screen says it has no news after this, in seconds. */
+const OLD = 20 * 60;
 
 /** All a notification can say. */
 const SENTENCES = {
@@ -97,13 +101,13 @@ export class Room extends DurableObject {
     return this.made.proof;
   }
 
-  /** Whether one more notification may leave in this hour. */
-  allowed() {
+  /** Whether one more may leave in this hour. `kind` is a key of `HOURLY`. */
+  allowed(kind) {
     const hour = Math.floor(Date.now() / 3_600_000);
-    const known = this.ctx.storage.kv.get("told");
+    const known = this.ctx.storage.kv.get(kind);
     const count = known?.hour === hour ? known.count + 1 : 1;
-    if (count > HOURLY) return false;
-    this.ctx.storage.kv.put("told", { hour, count });
+    if (count > HOURLY[kind]) return false;
+    this.ctx.storage.kv.put(kind, { hour, count });
     return true;
   }
 
@@ -130,8 +134,47 @@ export class Room extends DurableObject {
   }
 }
 
+/** Has Apple deliver, and says whether it still knows the phone. */
+async function deliver(env, asked, headers, body) {
+  const server = asked.sandbox === true ? "api.sandbox.push.apple.com" : "api.push.apple.com";
+  const answer = await fetch(`https://${server}/3/device/${asked.token}`, {
+    method: "POST",
+    headers: { authorization: `bearer ${await env.ROOM.get(env.ROOM.idFromName("apple")).proof()}`, ...headers },
+    body: JSON.stringify(body),
+  });
+  if (answer.ok) return refuse(200, "");
+  const why = (await answer.json().catch(() => null))?.reason;
+  const gone = answer.status === 410 || ["BadDeviceToken", "DeviceTokenNotForTopic", "ExpiredToken"].includes(why);
+  return refuse(gone ? 410 : 502, why ?? "");
+}
+
+async function show(asked, env, room) {
+  const { live, state, token } = asked;
+  const good =
+    (live === "update" || live === "end") &&
+    PHASES.includes(state?.phase) &&
+    typeof state.line === "string" &&
+    /^[A-Za-z0-9+/]{1,2000}={0,2}$/.test(state.line) &&
+    typeof token === "string" &&
+    /^[0-9a-f]{32,512}$/i.test(token);
+  if (!good) return refuse(400, "");
+  if (!(await room.allowed("shown"))) return refuse(429, "Too many changes");
+  const now = Math.floor(Date.now() / 1000);
+  const aps = { timestamp: now, event: live, "content-state": { phase: state.phase, line: state.line } };
+  if (live === "end") aps["dismissal-date"] = now + Math.min(Number(asked.stays) || 0, 4 * 3600);
+  else aps["stale-date"] = now + OLD;
+  const headers = {
+    "apns-topic": `${APP}.push-type.liveactivity`,
+    "apns-push-type": "liveactivity",
+    "apns-priority": asked.urgent === true ? "10" : "5",
+    "apns-expiration": String(now + OLD),
+  };
+  return deliver(env, asked, headers, { aps });
+}
+
 async function notify(request, env, room) {
   const asked = await request.json().catch(() => null);
+  if (asked?.live !== undefined) return show(asked, env, room);
   const sentence = Object.hasOwn(SENTENCES, asked?.sentence) && SENTENCES[asked.sentence];
   const good =
     sentence &&
@@ -139,25 +182,16 @@ async function notify(request, env, room) {
     typeof asked.session === "string" &&
     asked.session.length < 100;
   if (!good) return refuse(400, "");
-  if (!(await room.allowed())) return refuse(429, "Too many notifications");
-  const server = asked.sandbox === true ? "api.sandbox.push.apple.com" : "api.push.apple.com";
-  const answer = await fetch(`https://${server}/3/device/${asked.token}`, {
-    method: "POST",
-    headers: {
-      authorization: `bearer ${await env.ROOM.get(env.ROOM.idFromName("apple")).proof()}`,
-      "apns-topic": APP,
-      "apns-push-type": "alert",
-      "apns-expiration": String(Math.floor(Date.now() / 1000) + 6 * 3600),
-    },
-    body: JSON.stringify({
-      aps: { alert: { body: asked.language === "fr" ? sentence.fr : sentence.en }, sound: "default", "thread-id": asked.session },
-      session: asked.session,
-    }),
+  if (!(await room.allowed("told"))) return refuse(429, "Too many notifications");
+  const headers = {
+    "apns-topic": APP,
+    "apns-push-type": "alert",
+    "apns-expiration": String(Math.floor(Date.now() / 1000) + 6 * 3600),
+  };
+  return deliver(env, asked, headers, {
+    aps: { alert: { body: asked.language === "fr" ? sentence.fr : sentence.en }, sound: "default", "thread-id": asked.session },
+    session: asked.session,
   });
-  if (answer.ok) return refuse(200, "");
-  const why = (await answer.json().catch(() => null))?.reason;
-  const gone = answer.status === 410 || why === "BadDeviceToken" || why === "DeviceTokenNotForTopic";
-  return refuse(gone ? 410 : 502, why ?? "");
 }
 
 export default {

@@ -12,9 +12,10 @@ import 'words.dart';
 Future<bool> confirmed(String why) async {
   final lock = LocalAuthentication();
   try {
-    // A phone without any code has nothing to ask.
-    if (!await lock.isDeviceSupported()) return true;
-    return await lock.authenticate(localizedReason: why);
+    if (!(await lock.getAvailableBiometrics()).contains(BiometricType.face)) return false;
+    return await lock.authenticate(localizedReason: why, biometricOnly: true);
+  } on PlatformException {
+    return false;
   } on LocalAuthException {
     return false;
   }

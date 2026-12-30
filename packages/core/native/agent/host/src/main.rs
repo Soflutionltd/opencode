@@ -42,6 +42,7 @@ mod jobs;
 mod library;
 mod limits;
 mod live;
+mod lives;
 mod loopback;
 mod mcp;
 mod media;
@@ -52,6 +53,7 @@ mod notices;
 mod openrouter;
 mod operations;
 mod own;
+mod passing;
 mod peers;
 mod permissions;
 mod persistent;
@@ -439,6 +441,7 @@ fn routes(host: &Shared) -> Router<Shared> {
             .route("/api/event", get(events::subscribe))
             .route("/api/experimental/phone", get(phones::list))
             .route("/api/experimental/phone/home", get(phones::home))
+            .route("/api/experimental/phone/setup", get(pocket::setup))
             .route("/api/experimental/phone/code", post(phones::code))
             .route(
                 "/api/experimental/phone/session/{session}",
@@ -1100,6 +1103,12 @@ async fn run() -> Result<(), &'static str> {
     } else {
         Store::reader(&start.database, &start.data_dir).map_err(|_| "database")?
     };
+    if live && !inspect {
+        store.forget_passing().map_err(|_| "passing chats")?;
+        if let Some(opener) = &opener {
+            passing::clear(opener).map_err(|_| "passing chats")?;
+        }
+    }
     let waiting = if live {
         store.recover_native().map_err(|_| "session recovery")?
     } else {
@@ -1233,6 +1242,7 @@ async fn run() -> Result<(), &'static str> {
         following.push(tokio::spawn(resume(host.clone(), waiting)));
         following.push(tokio::spawn(projects::sweep(host.clone())));
         following.push(tokio::spawn(projects::follow(host.clone())));
+        following.push(tokio::spawn(passing::follow(host.clone())));
     } else if let Some(lock) = &host.interactive {
         let mut recovery = Vec::with_capacity(waiting.len());
         for sid in waiting {

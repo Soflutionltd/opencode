@@ -237,6 +237,8 @@ pub async fn create(State(host): State<Shared>, Json(input): Json<Session>) -> R
     };
     let agents = &host.setup.agents;
     let agent = match &input.agent {
+        // One that is not kept only answers, whatever is asked.
+        _ if host.passing() => agents.find(super::passing::AGENT),
         Some(id) => agents.find(id),
         None => agents.usual(),
     };
@@ -874,7 +876,7 @@ async fn drain(first: &Shared, sid: &str, mut stop: watch::Receiver<bool>) -> Re
 /// Names a conversation beside its work, unless that is under way. `again` replaces a name it has.
 fn begin_name(state: &mut StateMap, host: &Shared, sid: &str, again: bool) {
     state.naming.retain(|_, task| !task.is_finished());
-    if state.stopping || state.naming.contains_key(sid) {
+    if state.stopping || host.passing() || state.naming.contains_key(sid) {
         return;
     }
     let (host, owner) = (host.clone(), sid.to_owned());

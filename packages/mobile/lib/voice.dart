@@ -9,6 +9,9 @@ class Voice {
   /// What is being read.
   static final reading = ValueNotifier<String?>(null);
 
+  /// How fast, 1 being the usual.
+  static double rate = 1;
+
   static Future<void> toggle(String id, String text) async {
     if (reading.value == id) return hush();
     // Ends the one before, which says so by itself.
@@ -16,7 +19,7 @@ class Voice {
     _channel.setMethodCallHandler((call) async {
       if (call.method == 'ended') reading.value = null;
     });
-    await _channel.invokeMethod<void>('say', plain(text));
+    await _channel.invokeMethod<void>('say', {'text': plain(text), 'rate': rate});
     reading.value = id;
   }
 

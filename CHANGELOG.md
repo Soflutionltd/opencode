@@ -2,6 +2,12 @@
 
 Release notes for OpenCode V2, newest first.
 
+## Soflution Desktop and iPhone 0.0.186 (2026-12-30)
+
+- Add temporary chats, phone settings, subscription limits, activity and project usage.
+- Require Face ID for approvals, connect reading speed to speech, and add notification preferences.
+- Add an iOS Live Activity with encrypted status updates through the relay.
+
 ## Soflution Desktop 0.0.185 (2026-12-30)
 
 - History results and recalled decisions link to a specific message. ArcCode loads older pages, highlights the target and reports missing messages. Browser addresses preserve the message across reloads.

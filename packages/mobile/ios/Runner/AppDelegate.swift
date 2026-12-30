@@ -9,6 +9,7 @@ import UserNotifications
   /// The conversation of a notification touched before the app was ready.
   private var touched: String?
   private var voice: Voice?
+  private var tracking: FlutterMethodChannel?
 
   override func application(
     _ application: UIApplication,
@@ -40,6 +41,20 @@ import UserNotifications
     }
     notices = channel
     voice = Voice(engineBridge.applicationRegistrar.messenger())
+    let live = FlutterMethodChannel(name: "arccode/live", binaryMessenger: engineBridge.applicationRegistrar.messenger())
+    tracking = live
+    if #available(iOS 16.2, *) {
+      let tracker = Tracker(channel: live, sandbox: Self.sandbox)
+      live.setMethodCallHandler { call, reply in
+        Task { @MainActor in await tracker.handle(call, reply) }
+      }
+    } else {
+      live.setMethodCallHandler { call, reply in
+        if call.method == "resume" { reply([String]()) }
+        else if call.method == "start" { reply(false) }
+        else { reply(nil) }
+      }
+    }
   }
 
   override func application(
@@ -81,7 +96,7 @@ import UserNotifications
 }
 
 /// Reads replies aloud with the voices of the iPhone, and hands a text to another app.
-private final class Voice: NSObject, AVSpeechSynthesizerDelegate {
+@MainActor private final class Voice: NSObject, AVSpeechSynthesizerDelegate {
   private let speaker = AVSpeechSynthesizer()
   private let channel: FlutterMethodChannel
 
@@ -92,7 +107,12 @@ private final class Voice: NSObject, AVSpeechSynthesizerDelegate {
     channel.setMethodCallHandler { [weak self] call, reply in
       let text = call.arguments as? String ?? ""
       switch call.method {
-      case "say": self?.say(text)
+      case "say":
+        guard let args = call.arguments as? [String: Any], let words = args["text"] as? String,
+              let rate = args["rate"] as? NSNumber, rate.floatValue.isFinite else {
+          return reply(FlutterError(code: "voice", message: "Invalid speech request", details: nil))
+        }
+        self?.say(words, rate: rate.floatValue)
       case "hush": self?.speaker.stopSpeaking(at: .immediate)
       case "share": self?.share(text)
       default: return reply(FlutterMethodNotImplemented)
@@ -101,12 +121,13 @@ private final class Voice: NSObject, AVSpeechSynthesizerDelegate {
     }
   }
 
-  private func say(_ text: String) {
+  private func say(_ text: String, rate: Float) {
     speaker.stopSpeaking(at: .immediate)
     // Heard even when the iPhone is on silent, as it was asked for.
     try? AVAudioSession.sharedInstance().setCategory(.playback, mode: .spokenAudio, options: .duckOthers)
     try? AVAudioSession.sharedInstance().setActive(true)
     let words = AVSpeechUtterance(string: text)
+    words.rate = min(AVSpeechUtteranceMaximumSpeechRate, max(AVSpeechUtteranceMinimumSpeechRate, AVSpeechUtteranceDefaultSpeechRate * rate))
     let tagger = NSLinguisticTagger(tagSchemes: [.language], options: 0)
     tagger.string = text
     if let language = tagger.dominantLanguage { words.voice = AVSpeechSynthesisVoice(language: language) }
@@ -129,11 +150,11 @@ private final class Voice: NSObject, AVSpeechSynthesizerDelegate {
     channel.invokeMethod("ended", arguments: nil)
   }
 
-  func speechSynthesizer(_ synthesizer: AVSpeechSynthesizer, didFinish utterance: AVSpeechUtterance) {
-    ended()
+  nonisolated func speechSynthesizer(_ synthesizer: AVSpeechSynthesizer, didFinish utterance: AVSpeechUtterance) {
+    Task { @MainActor in ended() }
   }
 
-  func speechSynthesizer(_ synthesizer: AVSpeechSynthesizer, didCancel utterance: AVSpeechUtterance) {
-    ended()
+  nonisolated func speechSynthesizer(_ synthesizer: AVSpeechSynthesizer, didCancel utterance: AVSpeechUtterance) {
+    Task { @MainActor in ended() }
   }
 }

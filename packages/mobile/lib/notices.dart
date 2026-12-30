@@ -5,7 +5,7 @@ import 'words.dart';
 
 /// The notifications the Mac has the relay send while the app is closed.
 class Notices {
-  Notices(this._mac, this._open) {
+  Notices(this._mac, this._open, this._muted) {
     _channel.setMethodCallHandler((call) async {
       if (call.method == 'token') await _tell((call.arguments as Map).cast<String, Object?>());
       if (call.method == 'touched') await _touched();
@@ -15,6 +15,8 @@ class Notices {
   static const _channel = MethodChannel('arccode/notices');
   final Mac _mac;
   final void Function(String session) _open;
+  final List<String> Function() _muted;
+  Map<String, Object?>? _own;
   bool _asked = false;
 
   /// Asks the user once, as soon as the Mac can notify.
@@ -30,12 +32,19 @@ class Notices {
   }
 
   Future<void> _tell(Map<String, Object?> own) async {
+    _own = own;
     try {
-      await _mac.ask('PUT', '/push', {...own, 'language': tr('en', 'fr')});
+      await _mac.ask('PUT', '/push', {...own, 'language': tr('en', 'fr'), 'muted': _muted()});
     } on Exception {
       // Told again at the next launch.
       _asked = false;
     }
+  }
+
+  /// Tells the Mac what the user wants to hear of now.
+  Future<void> again() async {
+    final own = _own;
+    if (own != null) await _tell(own);
   }
 
   void close() => _channel.setMethodCallHandler(null);

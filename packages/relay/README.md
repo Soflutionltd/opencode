@@ -11,7 +11,7 @@ Lets the ArcCode app on an iPhone reach its Mac when the two are not on the same
 | --- | --- | --- |
 | `/mac` | the Mac, with its secret | The connection it keeps. It hears `{"open": link}` when a phone comes. |
 | `/mac/<link>` | the Mac, with its secret | The other end for that phone |
-| `POST /push` | the Mac, with its secret | Notifies a phone through Apple with one of three fixed sentences, at most 120 times an hour |
+| `POST /push` | the Mac, with its secret | Sends alerts (120 per hour) or Live Activity updates (900 per hour). Each update carries a phase and an encrypted status line. |
 | `/phone/<room>` | the phone | Hears `ready` once the Mac is there, then the bytes go both ways |
 
 The Mac side is `packages/core/native/agent/host/src/relay.rs`, the phone side `Bridge` in `packages/mobile/lib/mac.dart`. Another relay can be written as `relay` in the `phones.json` of the Mac.

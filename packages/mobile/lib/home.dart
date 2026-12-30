@@ -11,7 +11,9 @@ import 'look.dart';
 import 'new.dart';
 import 'notices.dart';
 import 'projects.dart';
+import 'passing.dart';
 import 'rows.dart';
+import 'settings.dart';
 import 'todo.dart';
 import 'words.dart';
 
@@ -28,7 +30,7 @@ class _HomePageState extends State<HomePage> with SingleTickerProviderStateMixin
   static const _chat = 0, _projects = 1, _code = 2, _todo = 3;
   late final _slide = AnimationController(vsync: this, duration: const Duration(milliseconds: 260));
   late final _start = Beginning(_desk, chat: true);
-  late final Notices? _notices = _desk.mac.demo ? null : Notices(_desk.mac, _touched);
+  late final Notices? _notices = _desk.mac.demo ? null : Notices(_desk.mac, _touched, () => _desk.muted);
   int _tab = _chat;
 
   /// The conversation in the first page. Without one, it starts a chat.
@@ -45,6 +47,10 @@ class _HomePageState extends State<HomePage> with SingleTickerProviderStateMixin
 
   void _ready() {
     if (_desk.mac.notifies) _notices?.begin();
+    if (_desk.muted.join() != _told.join()) {
+      _told = _desk.muted;
+      unawaited(_notices?.again());
+    }
     if (_desk.loaded && _desk.known.isEmpty && !_named) {
       _named = true;
       unawaited(_desk.learn(null));
@@ -57,6 +63,14 @@ class _HomePageState extends State<HomePage> with SingleTickerProviderStateMixin
     Navigator.of(context).popUntil((page) => page.isFirst);
     _show(id);
   }
+
+  /// A chat that is not kept.
+  void _pass() => unawaited(
+    Navigator.of(context)
+        .push(CupertinoPageRoute<void>(fullscreenDialog: true, builder: (_) => PassingPage(desk: _desk))),
+  );
+
+  List<String> _told = const [];
 
   @override
   void dispose() {
@@ -114,44 +128,11 @@ class _HomePageState extends State<HomePage> with SingleTickerProviderStateMixin
     ),
   );
 
-  void _mac() => sheet<void>(
-    context,
-    (context) => Padding(
-      padding: const EdgeInsets.fromLTRB(20, 28, 20, 10),
-      child: Column(
-        mainAxisSize: MainAxisSize.min,
-        crossAxisAlignment: CrossAxisAlignment.stretch,
-        children: [
-          Text(_desk.mac.name, style: const TextStyle(fontSize: 22, fontWeight: FontWeight.w700)),
-          const SizedBox(height: 6),
-          Text(
-            _desk.mac.demo
-                ? tr(
-                    'This is a demonstration. Nothing here is real.',
-                    'Ceci est une démonstration. Rien ici n’est réel.',
-                  )
-                : tr(
-                    'The agents work on this Mac. It must be on, with ArcCode open.',
-                    'Les agents travaillent sur ce Mac. Il doit être allumé, avec ArcCode ouvert.',
-                  ),
-            style: TextStyle(color: Look.of(context).soft),
-          ),
-          const SizedBox(height: 22),
-          Wide(
-            _desk.mac.demo
-                ? tr('Leave the demonstration', 'Quitter la démonstration')
-                : tr('Disconnect this iPhone', 'Déconnecter cet iPhone'),
-            () async {
-              Navigator.of(context).pop();
-              try {
-                if (!_desk.mac.demo) await _desk.mac.ask('POST', '/leave');
-              } on Exception {
-                // The Mac may be off. Its settings still list this phone, and can remove it.
-              }
-              widget.onLeave();
-            },
-          ),
-        ],
+  void _mac() => unawaited(
+    Navigator.of(context).push(
+      CupertinoPageRoute<void>(
+        fullscreenDialog: true,
+        builder: (_) => SettingsPage(desk: _desk, onLeave: widget.onLeave),
       ),
     ),
   );
@@ -269,7 +250,10 @@ class _HomePageState extends State<HomePage> with SingleTickerProviderStateMixin
             mainAxisAlignment: MainAxisAlignment.spaceBetween,
             children: [
               Round(CupertinoIcons.line_horizontal_3, tr('Menu', 'Menu'), () => _menu(true)),
-              if (_tab != _chat) Round(CupertinoIcons.search, tr('Search', 'Rechercher'), _search),
+              if (_tab == _chat)
+                Round(CupertinoIcons.eye_slash, tr('Chat that is not kept', 'Chat non conservé'), _pass)
+              else
+                Round(CupertinoIcons.search, tr('Search', 'Rechercher'), _search),
             ],
           ),
         ),

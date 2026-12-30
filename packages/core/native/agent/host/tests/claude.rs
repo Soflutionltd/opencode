@@ -438,6 +438,48 @@ async fn one_program_goes_on_with_a_conversation() {
 }
 
 #[tokio::test]
+async fn nothing_is_kept_of_a_passing_chat() {
+    let mut fixture = Fixture::new();
+    fixture.config["interactive"]["open"] = json!(true);
+    let server = fixture.connected("ses_a").await;
+    let path = "experimental/location/scratch?passing=true";
+    let (_, place) = server.send("POST", path, json!({})).await;
+    let model = json!({"providerID":"claude-agent","id":"opus"});
+    let session = json!({"id":"ses_b","location":place,"model":model});
+    let (status, made) = server.send("POST", "session", session).await;
+    assert_eq!(status, StatusCode::OK, "{made}");
+    fixture.heard();
+    server.ask("ses_b", "one").await;
+    server.ask("ses_b", "two").await;
+    let heard = fixture.heard();
+    let (starts, said) = told(&heard);
+    assert!(starts.len() == 1 && starts[0].contains("--no-session-persistence"));
+    assert_eq!(said, ["one", "two"]);
+
+    // What another program cannot find, it is told.
+    let messages = server.settle("ses_b").await;
+    let back =
+        json!({"messageID":messages.iter().rfind(|own| own["type"] == "user").unwrap()["id"]});
+    let path = "session/ses_b/revert/stage";
+    assert_eq!(server.send("POST", path, back).await.0, StatusCode::OK);
+    server.ask("ses_b", "instead").await;
+    let heard = fixture.heard();
+    let (starts, said) = told(&heard);
+    assert!(starts.len() == 1 && !starts[0].contains("--resume"));
+    assert!(
+        said[0].contains("one") && said[0].ends_with("|instead"),
+        "{said:?}"
+    );
+    drop(server);
+    let db = rusqlite::Connection::open(fixture.home.join("interactive.sqlite")).unwrap();
+    let kept = "SELECT count(*) FROM kv WHERE key LIKE '%ses_b%'";
+    assert_eq!(db.query_row(kept, [], |row| row.get::<_, i64>(0)), Ok(0));
+    let named = "SELECT title FROM session_v2 WHERE id='ses_b'";
+    let named = db.query_row(named, [], |row| row.get::<_, String>(0));
+    assert_eq!(named.as_deref(), Ok(""));
+}
+
+#[tokio::test]
 async fn a_copy_or_a_change_goes_on_from_what_is_shared() {
     let fixture = Fixture::new();
     let server = fixture.connected("ses_a").await;

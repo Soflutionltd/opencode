@@ -1,6 +1,6 @@
 [package]
 name = "arccode-host"
-version = "0.0.185"
+version = "0.0.186"
 edition = "2024"
 publish = false
 license = "MIT"
@@ -22,6 +22,7 @@ arccode-library = { path = "../library" }
 arccode-settings = { path = "../settings" }
 arccode-tools = { path = "../tools" }
 axum = { version = "0.8.9", default-features = false, features = ["http1", "json", "tokio", "query", "ws"] }
+aws-lc-rs = { version = "1.20", default-features = false, features = ["aws-lc-sys"] }
 base64 = "0.23"
 chrono = { version = "0.4", default-features = false, features = ["clock"] }
 getrandom = "0.4"

@@ -38,7 +38,7 @@ pub async fn follow(host: Weak<super::Host>, mut events: phones::Events) {
     let mut first = true;
     loop {
         let Some(own) = host.upgrade() else { return };
-        if let Ok(said) = phones::overview(&own, 0).await {
+        if let Ok(said) = phones::overview(&own, 0, None).await {
             let now = waiting(&said);
             known.retain(|key, _| now.iter().any(|(own, ..)| own == key));
             for (key, sentence, session) in now {
@@ -86,7 +86,7 @@ pub async fn follow(host: Weak<super::Host>, mut events: phones::Events) {
     }
 }
 
-fn matters(kind: &str) -> bool {
+pub fn matters(kind: &str) -> bool {
     kind == "session.status" || kind.starts_with("permission.") || kind.starts_with("form.")
 }
 
@@ -106,7 +106,7 @@ fn waiting(said: &Value) -> Vec<(String, &'static str, String)> {
                 (item["id"].to_string(), sentence, sid.to_owned())
             });
             let idle = own["idle"].as_u64().unwrap_or_default();
-            let done = own["unread"] == true && idle > oldest;
+            let done = own["unread"] == true && own["passing"] != true && idle > oldest;
             let done = done.then(|| (format!("{sid} {idle}"), "done", sid.to_owned()));
             asked.chain(done).collect::<Vec<_>>()
         })

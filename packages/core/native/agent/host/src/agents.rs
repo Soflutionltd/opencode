@@ -30,7 +30,7 @@ pub const SPAWNED: &str = "You are a subagent spawned by another session.";
 const NO_TEXT: &str = "Subagent completed without a text response.";
 
 /// Agents of the main server that sum up conversations for a list. This service does not.
-const INTERNAL: [&str; 1] = ["summary"];
+const INTERNAL: [&str; 2] = ["summary", super::passing::AGENT];
 
 pub struct Agent {
     pub id: String,
@@ -298,6 +298,13 @@ impl Agents {
             mode: Mode::Subagent,
             hidden: true,
             ..Agent::new(super::compare::AGENT)
+        });
+        list.push(Agent {
+            name: "Passing chat".into(),
+            only: Some(&["read", "webfetch", "websearch"]),
+            told: Some([super::passing::PROMPT.into(), String::new()]),
+            hidden: true,
+            ..Agent::new(super::passing::AGENT)
         });
         for (id, entry) in entries {
             if INTERNAL.contains(&id.as_str()) {
@@ -701,7 +708,10 @@ pub async fn list(State(host): State<Shared>, Query(scope): Query<Scope>) -> Rep
     let first = agents.usual();
     let same = |agent: &&Arc<Agent>| first.as_ref().is_some_and(|first| first.id == agent.id);
     let rest = agents.list.iter().filter(|agent| !same(agent));
-    let known = first.iter().chain(rest);
+    let known = first
+        .iter()
+        .chain(rest)
+        .filter(|agent| agent.id != super::passing::AGENT);
     let known = known.map(|agent| agent.describe()).collect::<Vec<_>>();
     Ok(Json(json!({"location":host.location(),"data":known})))
 }
@@ -716,6 +726,9 @@ pub async fn one(
     Query(scope): Query<Scope>,
 ) -> Reply {
     let host = scope.select(&host).await?;
+    if key == super::passing::AGENT {
+        return Err(missing());
+    }
     let agent = host.setup.agents.find(&key).ok_or_else(missing)?;
     Ok(Json(
         json!({"location":host.location(),"data":agent.describe()}),

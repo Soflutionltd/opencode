@@ -18,8 +18,18 @@ import 'said.dart';
 import 'voice.dart';
 import 'words.dart';
 
+/// How a chat that is erased is called.
+String unkept() => tr('Chat not kept', 'Chat non conservé');
+
 class ChatPage extends StatefulWidget {
-  const ChatPage({super.key, required this.desk, required this.id, this.menu, this.onGone});
+  const ChatPage({
+    super.key,
+    required this.desk,
+    required this.id,
+    this.menu,
+    this.onGone,
+    this.passing = false,
+  });
   final Desk desk;
   final String id;
 
@@ -28,6 +38,9 @@ class ChatPage extends StatefulWidget {
 
   /// The conversation was put away.
   final VoidCallback? onGone;
+
+  /// It is erased when the page closes.
+  final bool passing;
   @override
   State<ChatPage> createState() => _ChatPageState();
 }
@@ -259,6 +272,8 @@ class _ChatPageState extends State<ChatPage> {
     HapticFeedback.lightImpact();
     try {
       await _desk.send(widget.id, sent.id, sent.text, sent.images);
+      await _desk.refresh();
+      await _desk.follow(widget.id);
     } on Exception catch (error) {
       if (!mounted) return;
       setState(() => sent.failed = true);
@@ -347,17 +362,24 @@ class _ChatPageState extends State<ChatPage> {
         child: Column(
           children: [
             Head(
-              title.isEmpty ? tr('New conversation', 'Nouvelle conversation') : title,
+              widget.passing
+                  ? unkept()
+                  : title.isEmpty
+                  ? tr('New conversation', 'Nouvelle conversation')
+                  : title,
               under: project,
+              closes: widget.passing,
               before: widget.menu == null
                   ? null
                   : Round(CupertinoIcons.line_horizontal_3, tr('Menu', 'Menu'), widget.menu),
-              after: Round(
-                CupertinoIcons.ellipsis,
-                tr('More', 'Plus'),
-                own == null ? null : _arrange,
-                key: _more,
-              ),
+              after: widget.passing
+                  ? null
+                  : Round(
+                      CupertinoIcons.ellipsis,
+                      tr('More', 'Plus'),
+                      own == null ? null : _arrange,
+                      key: _more,
+                    ),
             ),
             Expanded(child: _talk(own, asked)),
             if (_desk.line == Line.lost)
@@ -399,7 +421,9 @@ class _ChatPageState extends State<ChatPage> {
     if (_gone) {
       return Center(
         child: Text(
-          tr('This conversation was deleted.', 'Cette conversation a été supprimée.'),
+          widget.passing
+              ? tr('This chat was erased.', 'Ce chat a été effacé.')
+              : tr('This conversation was deleted.', 'Cette conversation a été supprimée.'),
           style: TextStyle(color: look.soft),
         ),
       );

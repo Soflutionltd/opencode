@@ -162,12 +162,23 @@ pub async fn limits(
     ))
 }
 
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Place {
+    #[serde(rename = "location[directory]")]
+    directory: Option<std::path::PathBuf>,
+    /// The chat is not kept.
+    #[serde(default)]
+    passing: bool,
+}
+
 /// A folder of its own for a conversation without a project.
 pub async fn scratch(
     State(host): State<Shared>,
-    Query(scope): Query<super::terminal::Scope>,
+    Query(asked): Query<Place>,
+    phone: Option<axum::Extension<super::phones::Device>>,
 ) -> Reply {
-    let place = scope.select(&host).await?;
+    let place = host.at(asked.directory.as_deref()).await?;
     let opener = host.places.open.as_ref();
     let opener = opener.filter(|_| place.setup.flags.no_project != Some(false));
     let opener = opener.ok_or_else(|| {
@@ -190,7 +201,12 @@ pub async fn scratch(
         &text[16..20],
         &text[20..],
     ];
-    let directory = opener.folders.join("scratch").join(parts.join("-"));
+    let group = if asked.passing {
+        super::passing::FOLDER
+    } else {
+        "scratch"
+    };
+    let directory = opener.folders.join(group).join(parts.join("-"));
     let mut builder = std::fs::DirBuilder::new();
     std::os::unix::fs::DirBuilderExt::mode(&mut builder, 0o700);
     let made = builder.recursive(true).create(&directory);
@@ -204,6 +220,11 @@ pub async fn scratch(
         failed.1["service"] = json!("location");
         failed
     })?;
+    if asked.passing
+        && let Some(axum::Extension(device)) = phone
+    {
+        super::locked(&host.phones.temporary).insert(directory.clone(), device.0);
+    }
     Ok(Json(json!({"directory":directory})))
 }
 

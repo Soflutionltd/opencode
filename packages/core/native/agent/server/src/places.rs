@@ -9,6 +9,9 @@ use serde_json::{Value, json};
 use sha1::{Digest, Sha1};
 use std::path::{Path, PathBuf};
 
+/// What the projects of chats that are not kept start with.
+pub const PASSING: &str = "scratch-passing-";
+
 /// The project of what is not in one.
 const GLOBAL: &str = "global";
 
@@ -215,6 +218,30 @@ impl Store {
         }
         tx.commit()?;
         Ok(changed)
+    }
+
+    /// Forgets the project of a chat that is not kept, once nothing works in it. Gives whether it did.
+    pub fn close_passing(&mut self, project: &str) -> Result<bool> {
+        let gone = "DELETE FROM project WHERE id=?1 AND id GLOB 'scratch-passing-*' AND NOT EXISTS (SELECT 1 FROM session_v2 WHERE project_id=?1)";
+        Ok(self.0.execute(gone, [project])? > 0)
+    }
+
+    /// The chats that are not kept and that nobody used since `cutoff`.
+    pub fn passed(&self, cutoff: i64) -> Result<Vec<String>> {
+        self.0
+            .prepare("SELECT id FROM session_v2 WHERE project_id GLOB 'scratch-passing-*' AND parent_id IS NULL AND max(time_updated,coalesce(time_busy,0),coalesce(time_idle,0),coalesce(time_viewed,0))<?")?
+            .query_map([cutoff], |row| row.get(0))?
+            .collect()
+    }
+
+    /// Erases every chat that is not kept: what the service left when it stopped.
+    pub fn forget_passing(&mut self) -> Result<()> {
+        for sid in self.passed(i64::MAX)? {
+            self.remove_native(&sid)?;
+        }
+        self.0
+            .execute("DELETE FROM project WHERE id GLOB 'scratch-passing-*'", [])?;
+        Ok(())
     }
 
     /// The project of a conversation and the folder it works in.

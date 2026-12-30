@@ -26,6 +26,10 @@ class Look extends ThemeExtension<Look> {
   static const green = Color(0xFF2E9E4F);
   static const red = Color(0xFFC0392B);
 
+  /// Behind cards, and the cards.
+  Color get back => this == night ? paper : const Color(0xFFF5F5F7);
+  Color get card => this == night ? fill : paper;
+
   static Look of(BuildContext context) => Theme.of(context).extension<Look>()!;
 
   static ThemeData theme(Brightness brightness) {
@@ -233,15 +237,16 @@ class Pills extends StatelessWidget {
 
 /// Lines that belong together.
 class Block extends StatelessWidget {
-  const Block({super.key, required this.children});
+  const Block({super.key, required this.children, this.color});
   final List<Widget> children;
+  final Color? color;
 
   @override
   Widget build(BuildContext context) {
     final look = Look.of(context);
     return Container(
       padding: const EdgeInsets.symmetric(horizontal: 16),
-      decoration: BoxDecoration(color: look.fill, borderRadius: BorderRadius.circular(22)),
+      decoration: BoxDecoration(color: color ?? look.fill, borderRadius: BorderRadius.circular(22)),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
@@ -392,6 +397,61 @@ Future<bool> agree(BuildContext context, String title, String about, String acti
   );
   return sure == true;
 }
+
+/// One of several, each with its name and what it does. Null when none was taken.
+Future<T?> choose<T>(BuildContext context, String name, T now, List<(T, String, String)> all) => sheet<T>(
+  context,
+  (context) => Column(
+    mainAxisSize: MainAxisSize.min,
+    children: [
+      Head(name, closes: true),
+      Flexible(
+        child: SingleChildScrollView(
+          padding: const EdgeInsets.fromLTRB(16, 4, 16, 8),
+          child: Block(
+            children: [
+              for (final (own, title, about) in all)
+                Semantics(
+                  selected: own == now,
+                  child: Press(
+                    onTap: () => Navigator.of(context).pop(own),
+                    child: ConstrainedBox(
+                      constraints: const BoxConstraints(minHeight: 52),
+                      child: Padding(
+                        padding: const EdgeInsets.symmetric(vertical: 11),
+                        child: Row(
+                          children: [
+                            Expanded(
+                              child: Column(
+                                crossAxisAlignment: CrossAxisAlignment.start,
+                                children: [
+                                  Text(title, style: const TextStyle(fontWeight: FontWeight.w600)),
+                                  if (about.isNotEmpty)
+                                    Text(
+                                      about,
+                                      style: TextStyle(
+                                        fontSize: 15,
+                                        height: 1.35,
+                                        color: Look.of(context).soft,
+                                      ),
+                                    ),
+                                ],
+                              ),
+                            ),
+                            if (own == now) const Icon(CupertinoIcons.checkmark, size: 18),
+                          ],
+                        ),
+                      ),
+                    ),
+                  ),
+                ),
+            ],
+          ),
+        ),
+      ),
+    ],
+  ),
+);
 
 /// A sheet from the bottom, with the round corners of the phone.
 Future<T?> sheet<T>(BuildContext context, WidgetBuilder builder) => showModalBottomSheet<T>(
