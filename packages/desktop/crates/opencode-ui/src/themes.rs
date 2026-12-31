@@ -23,6 +23,7 @@ use serde_json::{Map, Value};
 
 /// Desktop's id for its default theme.
 pub const DEFAULT: &str = "oc-2";
+pub const DEFAULT_NAME: &str = crate::palette::default_oc2::OC2_NAME;
 
 macro_rules! split_fn {
     ($(#[$meta:meta])* $vis:vis fn $name:ident ($($arg:ident : $ty:ty),*) $(-> $ret:ty)? => $imp:ident) => {

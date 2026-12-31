@@ -154,7 +154,7 @@ pub const fn label(cap: Capability) -> &'static str {
         Capability::Network => "Send HTTP and WebSocket network requests",
         Capability::WorkspaceWrite => "Create, edit, delete, or export workspace files",
         Capability::Terminal => "Create and control workspace terminals",
-        Capability::ServerWrite => "Send actions and mutations to OpenCode servers",
+        Capability::ServerWrite => "Send actions and mutations to ArcCode servers",
         Capability::Servers => "Add server sources and switch connected servers",
         Capability::Secrets => "Read and store secrets in the system keychain",
         Capability::Embeds => "Open and control embedded web views and browser tabs",

@@ -22,8 +22,7 @@ fn write_if_changed(path: &Path, bytes: &[u8]) -> io::Result<()> {
     Ok(())
 }
 
-// Brand application copy before indexing, never interpolated values, service
-// names, legal notices or references to the original import source.
+// Brand static copy before indexing, without touching interpolated values or legal notices.
 fn arc_catalog(out: &Path) -> io::Result<PathBuf> {
     let source = Path::new("locales");
     let dest = out.join("arc-locales");
@@ -42,11 +41,27 @@ fn arc_catalog(out: &Path) -> io::Result<PathBuf> {
             if !path.extension().is_some_and(|ext| ext == "json") {
                 continue;
             }
-            let mut messages: BTreeMap<String, String> = serde_json::from_slice(&std::fs::read(path)?)?;
+            let mut messages: BTreeMap<String, String> = serde_json::from_slice(&std::fs::read(&path)?)?;
             for (key, message) in &mut messages {
-                if message.contains("OpenCode") && arc_message(key) {
-                    *message = message.replace("OpenCode", "ArcCode");
+                if key == "settings.about.trademark" || !message.contains("OpenCode") {
+                    continue;
                 }
+                if key.starts_with("rune.storage.seed") {
+                    let source = match path.file_stem().and_then(|s| s.to_str()) {
+                        Some("fr") => "l’ancienne application",
+                        Some("en") => "the previous app",
+                        _ => "Desktop",
+                    };
+                    *message = message.replace("d’OpenCode Desktop", "de l’ancienne application")
+                        .replace("Your OpenCode Desktop data", "Your original data")
+                        .replace("OpenCode Desktop", source).replace("OpenCode", source);
+                    continue;
+                }
+                *message = message.replace("OpenCode (Rune)", "ArcCode")
+                    .replace("d’OpenCode Go", "de Go").replace("d’OpenCode Console", "de Console")
+                    .replace("an OpenCode Go", "a Go").replace("OpenCode Go", "Go")
+                    .replace("OpenCode Console", "Console")
+                    .replace("OpenCode", if provider_message(key) { "Anomaly" } else { "ArcCode" });
             }
             write_if_changed(&dir.join(entry.file_name()), &serde_json::to_vec(&messages)?)?;
         }
@@ -54,18 +69,11 @@ fn arc_catalog(out: &Path) -> io::Result<PathBuf> {
     Ok(dest)
 }
 
-fn arc_message(key: &str) -> bool {
-    if matches!(key, "desktop.menu.documentation" | "plugin.updater.migration.description")
-        || key.starts_with("rune.storage.seed")
-    {
-        return false;
-    }
+fn provider_message(key: &str) -> bool {
     [
-        "desktop.", "rune.", "deepLink.", "dialog.mcp.", "dialog.provider.description", "error.chain.",
-        "error.page.", "plugin.browser.", "plugin.details.", "plugin.terminal.", "plugin.updater.",
-        "project.settings.", "provider.connect.apiKey.", "provider.connect.chatgpt", "provider.connect.oauth.",
-        "provider.connect.remote.", "settings.about.description", "settings.about.notices.",
-        "settings.general.", "settings.workspaces.", "tips.browse.", "voice.assistant",
+        "command.provider.connect.", "command.usage.", "dialog.model.unpaid.", "dialog.usageExceeded.",
+        "model.presets.account.", "provider.connect.console.", "provider.connect.opencode.",
+        "session.go", "settings.extensions.console.", "ui.sessionTurn.go", "usage.",
     ].iter().any(|prefix| key.starts_with(prefix))
 }
 
@@ -97,14 +105,12 @@ fn main() -> io::Result<()> {
             || (is_linux && (packaged || bundle_assets || bundle_i18n) && !embed_i18n));
     println!("cargo:rerun-if-env-changed=OPENCODE_RUNE_BUNDLE_ID");
     println!("cargo:rustc-check-cfg=cfg(arccode)");
-    let locales = if target_os.as_deref() == Some(std::ffi::OsStr::new("macos"))
+    if target_os.as_deref() == Some(std::ffi::OsStr::new("macos"))
         && std::env::var_os("OPENCODE_RUNE_BUNDLE_ID").is_some_and(|v| v == "com.soflution.opencode.live")
     {
         println!("cargo:rustc-cfg=arccode");
-        arc_catalog(&out)?
-    } else {
-        PathBuf::from("locales")
-    };
+    }
+    let locales = arc_catalog(&out)?;
     if !bundled {
         return rune_i18n::codegen::generate(&locales, &out);
     }

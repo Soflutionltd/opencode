@@ -200,7 +200,7 @@ fn handle_request(
                 &rpc_error(
                     id,
                     -32000,
-                    "OpenCode does not accept this from MCP Apps yet",
+                    "ArcCode does not accept this from MCP Apps yet",
                 ),
             );
         }

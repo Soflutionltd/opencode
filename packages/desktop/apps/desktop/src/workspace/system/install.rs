@@ -487,9 +487,9 @@ mod dialog {
         let title = wide(&format!("Uninstall {}", p.name()));
         let instruction = wide(&format!("Uninstall {}?", p.name()));
         let content = wide(&if own_data {
-            "This removes the app and its Start menu and desktop shortcuts. Your OpenCode sessions stay on the server.".to_owned()
+            "This removes the app and its Start menu and desktop shortcuts. Your ArcCode sessions stay on the server.".to_owned()
         } else {
-            format!("This removes the app and its Start menu and desktop shortcuts. Its settings stay for the other {} installed, and your OpenCode sessions stay on the server.", p.name())
+            format!("This removes the app and its Start menu and desktop shortcuts. Its settings stay for the other {} installed, and your ArcCode sessions stay on the server.", p.name())
         });
         let verification = wide("Also delete my settings, tabs, drafts and caches");
         let label = wide("Uninstall");

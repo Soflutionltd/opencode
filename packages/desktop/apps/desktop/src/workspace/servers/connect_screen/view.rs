@@ -33,7 +33,7 @@ fn scan_error_words(e: ScanError) -> &'static str {
 
 /// 160 pt OpenCode wordmark matching `@opencode/ui/wordmark` (`screen.css:19-23`).
 fn brand_wordmark(p: &Pal) -> El {
-    if opencode_i18n::ARCCODE {
+    if t!("desktop.menu.app").starts_with("ArcCode") {
         return row().w_full().justify_center().mb(16.0).child(
             text(t!("desktop.menu.app")).font(TextStyle::new(30.0, 700.0).lh(42.0)).color(p.text),
         );

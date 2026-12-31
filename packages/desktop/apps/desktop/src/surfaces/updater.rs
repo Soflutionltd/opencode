@@ -92,7 +92,7 @@ pub enum MenuItem {
 pub(crate) fn msg(key: &str, fallback: &str) -> String {
     let lang = opencode_i18n::locale().id();
     let message = crate::plugin_host::sources::builtin_message("updater", lang, key).unwrap_or(fallback);
-    if opencode_i18n::ARCCODE && !key.starts_with("migration.") {
+    if opencode_i18n::ARCCODE {
         return message.replace("OpenCode", "ArcCode");
     }
     message.to_owned()
@@ -187,12 +187,12 @@ pub fn check_with_dialog(s: &mut App) {
         let ok_title = msg("dialog.upToDate.title", "No Updates");
         let ok_msg = msg("dialog.upToDate.message", "You're up to date.");
         let installed_title = msg("section.title", "Updates");
-        let installed_tpl = msg("toast.installed.description", "Version {{version}} is installed. It will run the next time you open OpenCode.");
+        let installed_tpl = msg("toast.installed.description", "Version {{version}} is installed. It will run the next time you open ArcCode.");
         let ready_title = msg("dialog.ready.title", "Update Ready");
         let ready_tpl = msg("dialog.ready.message", "Update {{version}} downloaded. Restart now?");
         let avail_title = msg("dialog.available.title", "Update Available");
-        let avail_tpl = msg("dialog.available.message", "OpenCode {{version}} is available to download.");
-        let download_label = msg("action.download", "Download OpenCode");
+        let avail_tpl = msg("dialog.available.message", "ArcCode {{version}} is available to download.");
+        let download_label = msg("action.download", "Download ArcCode");
         let restart_label = msg("dialog.restart", "Restart");
         let later_label = msg("dialog.later", "Later");
         let waker = (*s.waker).clone();

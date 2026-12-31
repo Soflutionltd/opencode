@@ -58,7 +58,7 @@ for k, v in fixed.items():
 
 json.dump(
     {
-        "name": "OpenCode",
+        "name": "ArcCode",
         "blend": {"mode": "srgb", "over": "background-bg-base"},
         "palette": palette,
         "light": dict(sorted(light.items())),

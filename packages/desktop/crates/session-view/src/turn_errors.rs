@@ -298,7 +298,7 @@ fn go_access_meta(e: &StepError) -> Option<GoAccessMeta> {
 }
 
 fn go_product_name(product: GoProduct) -> &'static str {
-    product.opencode_name()
+    product.plan_name()
 }
 
 fn go_window_label(window: GoWindow) -> &'static str {

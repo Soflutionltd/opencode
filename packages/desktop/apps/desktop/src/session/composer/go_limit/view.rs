@@ -59,7 +59,7 @@ fn action_label(kind: GoActionKind, product: GoProduct) -> String {
 
 fn next_title_and_body(next: &GoNext) -> (String, Option<String>) {
     // Titles name OpenCode, as the TUI's notices do; action labels keep short `Go` / `Go Plus` / `Go Teams`.
-    let plan = next.product.opencode_name();
+    let plan = next.product.plan_name();
     match next.kind {
         GoNextKind::EmptyBalance { go_balance, admin_only } => {
             let title = if go_balance {

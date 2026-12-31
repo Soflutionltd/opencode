@@ -154,7 +154,7 @@ fn view_impl<H: SettingsHost + 'static>(s: &H, p: &Pal) -> El {
         .on_press(move |s: &mut H, tx: &mut Tx| copy_version(s, &copy, tx))
         .child(text(label).font(BODY).color(p.muted).group_color(p.text));
     let link_hover = LinkPaint::new().color(p.text).underline(p.text);
-    let site_words = t!("settings.about.website");
+    let site_words = if t!("desktop.menu.app").starts_with("ArcCode") { "Anomaly" } else { t!("settings.about.website") };
     let site = text(site_words)
         .key("settings-about-site")
         .dir(rune::Direction::Ltr)
@@ -205,7 +205,11 @@ fn build_about_page(s: &dyn SettingsHost, p: &Pal, others: u32, parts: [El; 3], 
     let illustrator_links: Vec<(String, String)> = ILLUSTRATORS.iter().map(|w| ((*w).to_owned(), profile(w))).collect();
     let ink = p.muted;
     let (stem, weak) = (ink.alpha(ink.a * 0.2), ink.alpha(ink.a * 0.2 * 0.3));
-    let wordmark = wordmark(&s.settings_pages().wordmark.letters, 178.0 / 234.0, stem, weak).key("settings-about-wordmark");
+    let wordmark = if t!("desktop.menu.app").starts_with("ArcCode") {
+        text(t!("desktop.menu.app")).font(TextStyle::new(26.0, 700.0).lh(32.0)).color(p.text)
+    } else {
+        wordmark(&s.settings_pages().wordmark.letters, 178.0 / 234.0, stem, weak)
+    }.key("settings-about-wordmark");
     let clipped = |key: &str, glyph: rune::IconSource, w: f32, h: f32| el().key(key.to_owned()).size(w, h).clip_soft(0.0).child(icon(glyph, w));
     #[cfg(not(target_arch = "wasm32"))]
     let brush = brush_native::icon().map(|ic| clipped("settings-about-anomaly-brush", ic.into(), 126.72, 48.384));
@@ -247,7 +251,7 @@ fn build_about_page(s: &dyn SettingsHost, p: &Pal, others: u32, parts: [El; 3], 
                 .items_center()
                 .gap(16.0)
                 .child(line("description", t!("settings.about.description"), false))
-                .child(line("trademark", t!("settings.about.trademark"), false))
+                .children((!t!("desktop.menu.app").starts_with("ArcCode")).then(|| line("trademark", t!("settings.about.trademark"), false)))
                 .child(line("typeset", t!("settings.about.typeset"), false))
                 .child(notices),
         )

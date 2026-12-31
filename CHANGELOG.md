@@ -1,6 +1,10 @@
 # Changelog
 
-Release notes for OpenCode V2, newest first.
+Release notes for ArcCode, newest first.
+
+## Soflution Desktop and iPhone 0.0.210 (2026-12-31)
+
+- Show ArcCode in the default theme, appearance settings, window labels and application messages. Existing theme selections and colors are unchanged.
 
 ## Soflution Desktop and iPhone 0.0.209 (2026-12-31)
 

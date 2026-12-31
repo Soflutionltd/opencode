@@ -510,11 +510,11 @@ impl theme_binding::Service for ThemeHost {
         let index = crate::palette::pal(dark).theme;
         // Skip initializing the bundled themes catalog when painting unmodified default `oc-2`.
         if index == 0 && session_view::themes::generation() == 0 {
-            let ver = hash_of((index, dark, Some((session_view::themes::DEFAULT, "OpenCode"))));
+            let ver = hash_of((index, dark, Some((session_view::themes::DEFAULT, session_view::themes::DEFAULT_NAME))));
             return TypedVal::snapshot(ctx, "theme", ver, || {
                 Ok(spec::ThemeInfo {
                     id: session_view::themes::DEFAULT.to_owned(),
-                    name: "OpenCode".to_owned(),
+                    name: session_view::themes::DEFAULT_NAME.to_owned(),
                     scheme: if dark { spec::ColorScheme::Dark } else { spec::ColorScheme::Light },
                 })
             })

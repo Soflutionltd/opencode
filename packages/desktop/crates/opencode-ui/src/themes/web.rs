@@ -79,7 +79,7 @@ fn default_oc2_tokens() -> Tokens {
 }
 
 fn bundled_info_list(default_tokens: Tokens) -> Vec<Arc<Info>> {
-    std::iter::once(Arc::new(Info { id: DEFAULT.into(), name: "OpenCode".into(), source: ThemeSource::Bundled, tokens: default_tokens }))
+    std::iter::once(Arc::new(Info { id: DEFAULT.into(), name: super::DEFAULT_NAME.into(), source: ThemeSource::Bundled, tokens: default_tokens }))
         .chain(BUNDLED_HEADERS.iter().map(|&(id, name)| Arc::new(Info { id: id.into(), name: name.into(), source: ThemeSource::Bundled, tokens: Tokens::Pending })))
         .collect()
 }
@@ -178,7 +178,7 @@ fn parse_fetched(raw: Arc<str>) -> Option<Vec<Arc<Info>>> {
     let asset = |range| Tokens::Asset { json: AssetJson::Fetched { raw: Arc::clone(&raw), range }, read: RwLock::new(None) };
     let default = list.iter().find(|(h, _)| h.id == DEFAULT).map_or_else(default_oc2_tokens, |(_, range)| asset(range.clone()));
     Some(
-        std::iter::once(Arc::new(Info { id: DEFAULT.into(), name: "OpenCode".into(), source: ThemeSource::Bundled, tokens: default }))
+        std::iter::once(Arc::new(Info { id: DEFAULT.into(), name: super::DEFAULT_NAME.into(), source: ThemeSource::Bundled, tokens: default }))
             .chain(list.into_iter().filter(|(h, _)| h.id != DEFAULT).map(|(h, range)| Arc::new(Info { id: h.id, name: h.name, source: ThemeSource::Bundled, tokens: asset(range) })))
             .collect(),
     )

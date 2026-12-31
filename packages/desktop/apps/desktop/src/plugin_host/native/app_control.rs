@@ -30,7 +30,7 @@ pub fn tools() -> Vec<McpTool> {
     list.extend([
         McpTool::new(
             "knobs_list",
-            "List OpenCode (Rune)'s live ⌥⇧⌘K knobs: every panel group with each knob's kind, current value, default, range or choices, and whether it is modified. Reads the running window, so it is what the person sees.",
+            "List ArcCode's live ⌥⇧⌘K knobs: every panel group with each knob's kind, current value, default, range or choices, and whether it is modified. Reads the running window, so it is what the person sees.",
             json!({
                 "type": "object",
                 "properties": {
@@ -43,7 +43,7 @@ pub fn tools() -> Vec<McpTool> {
         ),
         McpTool::new(
             "knobs_set",
-            "Set OpenCode (Rune)'s live ⌥⇧⌘K knobs by name, the same ones the panel edits: numbers are clamped to their range, switches take true/false, and choices take a label or a 0-based index. Each change persists, syncs Settings-mirrored experiments and readable tables, and repaints exactly as a click in the panel does.",
+            "Set ArcCode's live ⌥⇧⌘K knobs by name, the same ones the panel edits: numbers are clamped to their range, switches take true/false, and choices take a label or a 0-based index. Each change persists, syncs Settings-mirrored experiments and readable tables, and repaints exactly as a click in the panel does.",
             json!({
                 "type": "object",
                 "properties": {
@@ -72,7 +72,7 @@ pub fn tools() -> Vec<McpTool> {
         ),
         McpTool::new(
             "knobs_reset",
-            "Reset one OpenCode (Rune) live knob, every knob in a group, or all knobs to their defaults, saving and repainting as the panel's Reset does.",
+            "Reset one ArcCode live knob, every knob in a group, or all knobs to their defaults, saving and repainting as the panel's Reset does.",
             json!({
                 "type": "object",
                 "properties": {
@@ -87,7 +87,7 @@ pub fn tools() -> Vec<McpTool> {
     list.extend([
         McpTool::new(
             "settings_get",
-            "Read OpenCode (Rune)'s live allowlisted settings as structured JSON, with effective defaults populated and non-local server scopes redacted. Pass section to get one dot-separated key path alone.",
+            "Read ArcCode's live allowlisted settings as structured JSON, with effective defaults populated and non-local server scopes redacted. Pass section to get one dot-separated key path alone.",
             json!({
                 "type": "object",
                 "properties": {
@@ -98,7 +98,7 @@ pub fn tools() -> Vec<McpTool> {
         ),
         McpTool::new(
             "settings_set",
-            "Change OpenCode (Rune)'s settings with a JSON merge patch of settings_get's writable keys, through the same path Settings' pages use, so saving and live window updates follow. Pass null for \"language\" to reset to system default. Permission approval policy (\"permissions\"), keyboard shortcuts (\"keybinds\", \"terminal.leaderKey\"), credentials, and remote server addresses cannot be written.",
+            "Change ArcCode's settings with a JSON merge patch of settings_get's writable keys, through the same path Settings' pages use, so saving and live window updates follow. Pass null for \"language\" to reset to system default. Permission approval policy (\"permissions\"), keyboard shortcuts (\"keybinds\", \"terminal.leaderKey\"), credentials, and remote server addresses cannot be written.",
             json!({
                 "type": "object",
                 "properties": {

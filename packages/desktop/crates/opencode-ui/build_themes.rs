@@ -15,7 +15,6 @@ use crate::{
     write_if_changed,
 };
 
-const DEFAULT_THEME_NAME: &str = "OpenCode";
 const FIXED_VAL_LEN: usize = 9;
 
 struct ThemeSpan {
@@ -172,7 +171,7 @@ fn parse_packed_themes(themes_src: &[u8]) -> Result<Vec<ParsedTheme>, String> {
             if oc2.is_none() {
                 oc2 = Some(ParsedTheme {
                     id: DEFAULT_THEME_ID.to_owned(),
-                    name: DEFAULT_THEME_NAME.to_owned(),
+                    name,
                     modes: [light, dark],
                 });
             }

@@ -548,7 +548,7 @@ fn render_default_oc2(base_src: &[u8], themes_src: &[u8]) -> Result<String, Stri
     writeln!(code, "const PAL_NAMES_CONST: &str = {pal_names:?};\nstatic PAL_NAMES: &str = PAL_NAMES_CONST;").ok();
     writeln!(code, "const BASE_NAMES_CONST: &str = {base_names:?};\nstatic BASE_NAMES: &str = BASE_NAMES_CONST;").ok();
     writeln!(code, "const OC2_NAMES_CONST: &str = {oc2_names:?};\nstatic OC2_NAMES: &str = OC2_NAMES_CONST;").ok();
-    writeln!(code, "static BASE_NAME: &str = {base_name:?};\n#[cfg(target_arch = \"wasm32\")]\nstatic OC2_NAME: &str = {oc2_name:?};").ok();
+    writeln!(code, "static BASE_NAME: &str = {base_name:?};\npub const OC2_NAME: &str = {oc2_name:?};").ok();
     writeln!(code, "static NUMBERS_JSON: &str = {numbers_json:?};\nstatic COLORS: [[u8; {}]; 4] = [", colors.len()).ok();
     for ch in 0..4 {
         let plane: Vec<u8> = colors.iter().map(|rgba| rgba[ch]).collect();

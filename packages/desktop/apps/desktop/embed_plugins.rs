@@ -283,7 +283,12 @@ fn embed_js_plugins(
             if let Some(name) = rel.strip_prefix("locales/").and_then(|s| s.strip_suffix(".json")) {
                 println!("cargo:rerun-if-changed={}", path.display());
                 if let Ok(raw) = read_res {
-                    locales.push((name.to_owned(), raw));
+                    let source = String::from_utf8(raw)
+                        .unwrap_or_else(|e| panic!("read built-in plugin locale {id}/{rel}: {e}"));
+                    let branded = if source.contains("OpenCode") {
+                        source.replace("OpenCode", "ArcCode")
+                    } else { source };
+                    locales.push((name.to_owned(), branded.into_bytes()));
                 }
                 continue;
             }

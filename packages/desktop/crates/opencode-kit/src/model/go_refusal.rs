@@ -131,15 +131,6 @@ impl GoProduct {
         }
     }
 
-    /// Full plan name prefixed with `OpenCode`: `"OpenCode Go"`, `"OpenCode Go Plus"`, or
-    /// `"OpenCode Go Teams"`.
-    pub fn opencode_name(self) -> &'static str {
-        match self {
-            Self::Go => "OpenCode Go",
-            Self::GoPlus => "OpenCode Go Plus",
-            Self::GoTeams => "OpenCode Go Teams",
-        }
-    }
 }
 
 /// Decoded `metadata` from OpenCode Console's Go refusal envelope.

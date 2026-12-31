@@ -80,7 +80,7 @@ fn load() -> Option<Arc<str>> {
 pub(super) fn initial_desktop() -> Vec<Arc<Info>> {
     std::iter::once(Arc::new(Info {
         id: DEFAULT.into(),
-        name: "OpenCode".into(),
+        name: super::DEFAULT_NAME.into(),
         source: ThemeSource::Bundled,
         tokens: Tokens::Asset { json: AssetJson::Static(DEFAULT_OC2_JSON), read: RwLock::new(None) },
     }))
