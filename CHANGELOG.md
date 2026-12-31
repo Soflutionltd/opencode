@@ -2,6 +2,11 @@
 
 Release notes for ArcCode, newest first.
 
+## Soflution Desktop and iPhone 0.0.216 (2026-12-31)
+
+- Stop adding a Workspace tab to the desktop when the last conversation closes, and keep closed page tabs closed.
+- Show the drafts row above the desktop composer only when the conversation has saved drafts.
+
 ## Soflution Desktop and iPhone 0.0.215 (2026-12-31)
 
 - Keep subagent conversations out of the desktop sidebar. Open them from the conversation that started them, and running ones from its activity menu. A conversation still shows when one of its subagents needs you.

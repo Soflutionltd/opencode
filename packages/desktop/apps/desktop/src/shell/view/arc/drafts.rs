@@ -284,10 +284,13 @@ pub(crate) fn panel(s: &App, p: &Pal, id: &str) -> Option<El> {
     };
     let raw = storage::text(STORE, &key);
     let items = serde_json::from_str::<Vec<Preview>>(raw.as_deref().unwrap_or("[]"));
+    if items.as_ref().is_ok_and(Vec::is_empty) {
+        return None;
+    }
     let title = tr("Drafts", "Brouillons");
     let caption = match &items {
-        Ok(list) if !list.is_empty() => format!("{title}  {}", list.len()),
-        _ => title.to_owned(),
+        Ok(list) => format!("{title}  {}", list.len()),
+        Err(_) => title.to_owned(),
     };
     let toggle = key.clone();
     let mut body = col()

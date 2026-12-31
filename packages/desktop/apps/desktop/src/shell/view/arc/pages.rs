@@ -53,6 +53,13 @@ fn shown(s: &App) -> Option<Place> {
     }
 }
 
+/// The workspace is what a window without a conversation shows. Reached by closing the last
+/// one, it takes no tab: nobody opened it.
+fn resting(s: &App, place: Place) -> bool {
+    place == Place::Workspace
+        && !s.tabs.iter().any(|tab| s.tab_visible(tab) && !crate::tabs::strip_motion::closing(s, tab))
+}
+
 /// Whatever opened a page, its tab comes with it.
 fn follow(s: &mut App) -> bool {
     if !enabled() || s.window.is_settings() {
@@ -62,7 +69,8 @@ fn follow(s: &mut App) -> bool {
     let page = (now == Some(Place::Settings))
         .then(|| s.kernel.slots.untracked(&crate::settings::SETTINGS_PAGES).page.clone());
     let open = s.kernel.slots.untracked(&OPEN);
-    let known = now.is_none_or(|place| open.tabs.contains(&place));
+    // Only arriving on a page brings its tab: one closed since doesn't come back.
+    let known = now.is_none_or(|place| open.now == now || open.tabs.contains(&place) || resting(s, place));
     let kept = page.is_none() || open.page == page;
     if known && kept && open.now == now {
         return false;
@@ -121,7 +129,7 @@ fn close(s: &mut App, place: Place, tx: &mut Tx) {
     // A page may lie under Settings, its tab closed meanwhile.
     for _ in 0..2 {
         match shown(s) {
-            Some(now) if !s.kernel.slots.untracked(&OPEN).tabs.contains(&now) => leave(s, now, tx),
+            Some(now) if !s.kernel.slots.untracked(&OPEN).tabs.contains(&now) && !resting(s, now) => leave(s, now, tx),
             _ => break,
         }
     }
