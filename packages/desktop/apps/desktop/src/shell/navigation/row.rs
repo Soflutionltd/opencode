@@ -278,6 +278,7 @@ fn render_session_row(
     } else {
         (0.0, false)
     };
+    let away = crate::view::arc::binders::away(s, &info.id);
     #[cfg(not(target_arch = "wasm32"))]
     let marked = marked || crate::dropzone::over_row(s, sr.uid());
     let heard = s.session_browser_heard(&info.server, &info.id);
@@ -294,7 +295,7 @@ fn render_session_row(
             (&*info.directory, info.project_id.as_deref(), &*info.project_name, project_key),
             (info.running_children, info.status, info.activity, info.archived, info.hidden),
             (sr.status, sr.depth, sr.subagents, sr.pinned, selected, sr.archived, sr.hidden_until_reply, ArchiveAction::for_row(sr)),
-            (drag_offset.to_bits(), drag_lifted),
+            (drag_offset.to_bits(), drag_lifted, away),
             (pos, size, under_project, under_server, marked, muted, has_draft, multi_selected, heard),
             (design, actions, server_label.as_deref(), age, folder),
         )
@@ -481,7 +482,12 @@ fn render_session_row(
             } else {
                 crate::dropzone::session_row(row_el, sr.uid(), &info.server, &info.id)
             };
-            let row_el = if draggable { pinned_drag(row_el, sr.uid(), drag_offset, drag_lifted) } else { row_el };
+            // A pinned row moves among the pins instead.
+            let row_el = match () {
+                _ if draggable => pinned_drag(row_el, sr.uid(), drag_offset, drag_lifted),
+                _ if sr.archived || sr.depth > 0 => row_el,
+                _ => crate::view::arc::binders::session_source(row_el, info, away),
+            };
             if muted || has_draft {
                 let tab_status = match sr.status {
                     Status::Working => Some(rune_kit::shell::TabItemStatus::Busy),

@@ -436,6 +436,7 @@ impl App {
             crate::go_limit::on_event(self, ty, sid, data, &done.deleted, done.selected.is_some());
         changed |= crate::view::arc::resume::on_event(self, ty, sid, data, &done.deleted);
         crate::view::arc::decide::on_event(self, ty, &done.deleted);
+        crate::view::arc::binders::on_event(self, ty, &done.deleted);
         if ty == "mcp.looks.changed" {
             crate::view::arc::servers::refresh(self);
         }

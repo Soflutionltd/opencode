@@ -69,8 +69,8 @@ pub mod source {
 
 /// Navigates to `/automations` (loading the split chunk on demand) or back to the prior tab / Home.
 pub fn toggle(s: &mut App, tx: &mut Tx) {
-    // The page of what waits for the user shares the route.
-    if crate::view::arc::todo::leave(s, tx) && !s.settings_open() {
+    // The pages of what waits for the user and of the projects share the route.
+    if crate::view::arc::leave_pages(s, tx) && !s.settings_open() {
         return;
     }
     split::toggle(s, tx);
@@ -78,13 +78,13 @@ pub fn toggle(s: &mut App, tx: &mut Tx) {
 
 /// Opens `/automations` directly, loading the split chunk on demand on split web builds.
 pub fn open(s: &mut App, tx: &mut Tx) {
-    crate::view::arc::todo::leave(s, tx);
+    crate::view::arc::leave_pages(s, tx);
     split::open(s, tx);
 }
 
 /// Opens `/automations` focused on automation `id`, preserving the selection across lazy chunk load.
 pub fn open_by_id(s: &mut App, id: &str, tx: &mut Tx) {
-    crate::view::arc::todo::leave(s, tx);
+    crate::view::arc::leave_pages(s, tx);
     split::open_by_id(s, id, tx);
 }
 

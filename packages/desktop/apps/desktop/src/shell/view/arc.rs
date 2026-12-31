@@ -9,6 +9,7 @@ mod usage;
 #[cfg(target_os = "macos")]
 pub(crate) mod panel;
 pub(crate) mod projects;
+pub(crate) mod binders;
 pub(crate) mod chat;
 pub(crate) mod spaces;
 pub(crate) mod drafts;
@@ -55,6 +56,12 @@ pub(super) fn calling(s: &App) -> Calling {
         _ if call::offered(s) => Calling::Offered,
         _ => Calling::No,
     }
+}
+
+/// Leaves the pages that share the route of the scheduled tasks. Says whether one was there.
+pub(crate) fn leave_pages(s: &mut App, tx: &mut Tx) -> bool {
+    let todo = todo::leave(s, tx);
+    binders::leave(s, tx) || todo
 }
 
 /// Over the composer during a voice call.
@@ -338,7 +345,7 @@ fn shortcuts(s: &App, p: &Pal) -> El {
         "en" | "fr" => (t!("rune.arc.new"), t!("rune.arc.review")),
         _ => (t!("command.session.new"), t!("plugin.review.tab.title")),
     };
-    let scheduled = matches!(rune::Tracked::untracked(&s.route), Route::Automations) && !s.settings_open() && !todo::shown(s);
+    let scheduled = matches!(rune::Tracked::untracked(&s.route), Route::Automations) && !s.settings_open() && !todo::shown(s) && !binders::shown(s);
     let library = Page::Plugin(opencode_feature_settings::LIBRARY.to_owned());
     let extensions = s.settings_open() && s.kernel.slots.get(&crate::settings::SETTINGS_PAGES).page == library;
     col()
@@ -351,6 +358,7 @@ fn shortcuts(s: &App, p: &Pal) -> El {
                 .on_secondary_press(|s: &mut App, press, tx| crate::recently_closed::open(s, press, tx)),
         )
         .children(todo::offered(s).then(|| todo::entry(s, p)))
+        .children(todo::offered(s).then(|| binders::entry(s, p)))
         .child(
             action_row(p, "arc-scheduled", &crate::automations::CLOCK, tasks(), vec![], scheduled)
                 .on_press(crate::automations::toggle),

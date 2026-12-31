@@ -2248,6 +2248,76 @@ async fn the_agent_that_plans_only_writes_plans() {
     );
 }
 
+#[test]
+fn links_open_conversations_messages_and_projects() {
+    let read = |url| message_link::parts(url, &["arc"]);
+    assert_eq!(read("arc://session/ses_1"), Some(("ses_1", None)));
+    let message = "arc://session/ses_1?message=msg_2";
+    assert_eq!(read(message), Some(("ses_1", Some("msg_2"))));
+    assert_eq!(read("arc://session/bnd_3"), Some(("bnd_3", None)));
+    assert_eq!(read("arc://session/bnd_3?message=msg_2"), None);
+    assert_eq!(read("arc://session/bnd_"), None);
+    assert_eq!(read("arc://project/bnd_3"), None);
+    assert_eq!(read("web://session/bnd_3"), None);
+}
+
+#[tokio::test]
+async fn chats_are_filed_in_projects() {
+    let fixture = scripted_project().await;
+    let server = Server::open(&fixture.home, &fixture.config);
+    let kept = async || server.get("experimental/binder").await;
+    fixture.run(vec![]);
+    server.prompt("ses_filed", "go").await;
+    server.settle("ses_filed").await;
+
+    let path = "experimental/binder";
+    let (status, _) = server.send("POST", path, json!({"name":"  "})).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    let new = json!({"name":" Holidays ","sessionID":"ses_filed"});
+    let (status, made) = server.send("POST", path, new).await;
+    assert_eq!(status, StatusCode::OK, "{made}");
+    let own = kept().await["projects"][0].clone();
+    assert_eq!(own["name"], "Holidays");
+    assert_eq!(kept().await["chats"]["ses_filed"], own["id"]);
+
+    // Out of it, then back.
+    let out = json!({"sessionID":"ses_filed","project":null});
+    assert_eq!(server.send("PUT", path, out).await.0, StatusCode::OK);
+    assert_eq!(kept().await["chats"], json!({}));
+    let lost = json!({"sessionID":"ses_filed","project":"bnd_none"});
+    assert_eq!(server.send("PUT", path, lost).await.0, 404);
+    let nobody = json!({"sessionID":"ses_none","project":own["id"]});
+    assert_eq!(server.send("PUT", path, nobody).await.0, 400);
+
+    // A draft is filed by its folder, and the chat it becomes takes its place.
+    let session = server.get("session/ses_filed").await;
+    let folder = &session["location"]["directory"];
+    assert!(folder.is_string(), "{session}");
+    let draft = json!({"directory":"/nowhere/yet","project":own["id"]});
+    assert_eq!(server.send("PUT", path, draft).await.0, StatusCode::OK);
+    assert_eq!(kept().await["drafts"].as_array().unwrap().len(), 1);
+    let draft = json!({"directory":folder,"project":own["id"]});
+    assert_eq!(server.send("PUT", path, draft).await.0, StatusCode::OK);
+    assert_eq!(kept().await["chats"]["ses_filed"], own["id"]);
+    assert_eq!(kept().await["drafts"].as_array().unwrap().len(), 1);
+
+    let one = format!("{path}/{}", own["id"].as_str().unwrap());
+    let edit = json!({"name":"Trips","pinned":true});
+    assert_eq!(server.send("PATCH", &one, edit).await.0, StatusCode::OK);
+    assert_eq!(kept().await["projects"][0]["name"], "Trips");
+    assert_eq!(kept().await["projects"][0]["pinned"], true);
+
+    // Without its project the chat is still there; without the chat nothing is left of it.
+    assert_eq!(server.send("DELETE", &one, json!({})).await.0, 200);
+    assert_eq!(kept().await, json!({"projects":[],"chats":{},"drafts":[]}));
+    assert_eq!(server.get("session/ses_filed").await["id"], "ses_filed");
+    let new = json!({"name":"Home","sessionID":"ses_filed"});
+    server.send("POST", path, new).await;
+    server.send("DELETE", "session/ses_filed", json!({})).await;
+    assert_eq!(kept().await["chats"], json!({}));
+    assert_eq!(kept().await["projects"].as_array().unwrap().len(), 1);
+}
+
 #[tokio::test]
 async fn what_is_left_to_decide_waits_until_it_is_answered() {
     let fixture = scripted_project().await;

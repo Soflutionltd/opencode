@@ -43,6 +43,48 @@ pub(crate) fn side_tabs(s: &mut App) {
     *s.layout = crate::layout_state::Shell::at_rest(s.settings.effective_tab_layout());
 }
 
+/// Arc with some of the fixture's sessions as its chats, filed in three projects.
+#[cfg(not(target_arch = "wasm32"))]
+fn arc_projects(s: &mut App, all: bool) {
+    use serde_json::json;
+    side_tabs(s);
+    let scratch = "/demo/opencode/scratch/560fc64f-cce4-40d2-8f1b-f23716d1f6b6";
+    s.fixture_run.fixture["scratch"] = scratch.into();
+    let folder = |n: usize| format!("/demo/opencode/scratch/560fc64f-cce4-40d2-8f1b-{n:012}");
+    let mut ids = Vec::new();
+    for (n, own) in s.sessions.iter_mut().filter(|own| own.parent.is_none()).take(9).enumerate() {
+        own.directory = opencode_kit::model::intern_directory(&folder(n));
+        ids.push(own.id.to_string());
+    }
+    let project = |id: &str, name: &str, pinned: bool, archived: bool| {
+        json!({ "id": id, "name": name, "pinned": pinned, "archived": archived, "created": 1 })
+    };
+    let chats: serde_json::Map<_, _> = ids
+        .iter()
+        .zip(["bnd_a", "bnd_a", "bnd_b", "bnd_a", "bnd_b"])
+        .map(|(id, project)| (id.clone(), project.into()))
+        .collect();
+    let drafts = if all { json!([]) } else { json!([{ "directory": scratch, "project": "bnd_a" }]) };
+    let kept = json!({
+        "projects": [
+            project("bnd_a", "Tuscany trip", false, false),
+            project("bnd_b", "Italian lessons", true, false),
+            project("bnd_c", "House", false, false),
+            project("bnd_d", "Old plans", false, true),
+        ],
+        "chats": chats,
+        "drafts": drafts,
+    });
+    crate::view::arc::spaces::stage(s);
+    crate::view::arc::binders::seed(s, kept, all);
+    if all {
+        *s.route = Route::Automations;
+    } else {
+        *s.default_dir = scratch.to_owned();
+        s.open_draft_tab();
+    }
+}
+
 /// Pins two of the fixture's sessions.
 #[cfg(not(target_arch = "wasm32"))]
 fn pin_two(s: &mut App) {
@@ -251,6 +293,21 @@ rune_register::register!(SCENE_LIST: Scene = [
         s.settings.new_navigation.sidebar_sort = crate::settings::new_navigation::SidebarSort::Recent;
         s.settings.new_navigation.group_by = crate::settings::new_navigation::GroupBy::Project;
         crate::session::meta::flags::set_fixture(s, None, "no_project", true);
+    }),
+    // Arc's sidebar with projects, on the page of all of them, on one's own page, and before any.
+    ("arc-projects", |s| arc_projects(s, true)),
+    ("arc-project", |s| arc_projects(s, false)),
+    ("arc-no-project", |s| {
+        arc_projects(s, true);
+        crate::view::arc::binders::seed(s, serde_json::json!({ "projects": [], "chats": {}, "drafts": [] }), true);
+    }),
+    // ArcCode's projects.
+    ("code-projects", |s| {
+        side_tabs(s);
+        s.settings.new_navigation.sidebar_sort = crate::settings::new_navigation::SidebarSort::Recent;
+        s.settings.new_navigation.group_by = crate::settings::new_navigation::GroupBy::Project;
+        *s.route = Route::Automations;
+        crate::view::arc::binders::seed(s, serde_json::json!({}), true);
     }),
     // New Navigation with the open session's turn running (its row's radar) and two pinned sessions at the top.
     ("new-navigation-busy", |s| {

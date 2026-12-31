@@ -58,6 +58,8 @@ pub enum DesktopToastAction {
     UndoRewind(UndoRewind),
     /// Puts back what the toast says was done (`crate::undo`): its offer goes with the toast.
     Undo,
+    /// Takes a moved conversation back to its project (`arc::binders`).
+    MoveBack(crate::view::arc::binders::Moved),
     /// A tip's Install (`crate::tips`): the tip is done and its page opens.
     Tip(crate::tips::queue::Tip),
     /// Built-in recovery button (`crate::crash_notice`).
@@ -144,7 +146,7 @@ impl ToastHost for App {
 
     fn custom_action_meta(&self, action: &DesktopToastAction) -> ActionMeta {
         match action {
-            DesktopToastAction::UndoRewind(_) | DesktopToastAction::Undo => ActionMeta {
+            DesktopToastAction::UndoRewind(_) | DesktopToastAction::Undo | DesktopToastAction::MoveBack(_) => ActionMeta {
                 key: "toast-undo",
                 label: opencode_i18n::t!("session.rewind.toast.undo").to_owned(),
                 dedup: "undo".to_owned(),
@@ -187,6 +189,10 @@ impl ToastHost for App {
             DesktopToastAction::UndoRewind(undo) => {
                 dismiss_id(self, id);
                 self.undo_rewind(undo, tx);
+            }
+            DesktopToastAction::MoveBack(moved) => {
+                dismiss_id(self, id);
+                crate::view::arc::binders::move_back(self, moved);
             }
             DesktopToastAction::Tip(tip) => {
                 dismiss_id(self, id);

@@ -2,6 +2,13 @@
 
 Release notes for ArcCode, newest first.
 
+## Soflution Desktop and iPhone 0.0.219 (2026-12-31)
+
+- Add Projects to Arc on the desktop: folders for your chats, in the sidebar and on a page of their own, with search, pins and archives. Deleting a project keeps its chats.
+- Drag a chat onto a project to file it, back to Chats to take it out, or onto the Projects heading to start a new project with it.
+- Add a Projects page to ArcCode, and drag a conversation onto another project to make it work in that folder. A conversation at work stays where it is, and a move can be undone.
+- Give the chats of Arc the same right-click menu as the conversations of ArcCode.
+
 ## Soflution Desktop and iPhone 0.0.218 (2026-12-31)
 
 - Redesign the right-click menus of conversations and projects: icons, one-letter shortcuts, clearer groups, and seldom used actions under More.

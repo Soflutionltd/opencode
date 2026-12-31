@@ -95,6 +95,10 @@ pub(crate) static LOOKUPS: opencode_kernel::Slot<SessionLookups> = opencode_kern
 /// subagents), showing a `session.error.notFound` toast if no server has it or lookup times out.
 #[cfg(not(target_arch = "wasm32"))]
 pub(super) fn open_session(s: &mut App, destination: Destination, tx: &mut Tx) -> bool {
+    if destination.session.starts_with(crate::view::arc::binders::PREFIX) {
+        crate::view::arc::binders::follow(s, &destination.session, tx);
+        return true;
+    }
     if !s.live() {
         let Some(key) = crate::servers::runtime::session_server_key(s, &destination.session) else {
             crate::status_toast::say(s, opencode_i18n::t!("session.error.notFound"), "");

@@ -557,6 +557,8 @@ impl ComposerHost for App {
             t!("prompt.placeholder.shell", example = "git status")
         } else if let Some(words) = super::arc::spoken(self) {
             words.to_owned()
+        } else if let Some(words) = super::arc::binders::hint(self) {
+            words.to_owned()
         } else if self.question_above() {
             super::arc::instead().to_owned()
         } else if self.composer_busy() || queued {

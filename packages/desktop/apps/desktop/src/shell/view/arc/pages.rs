@@ -18,6 +18,7 @@ enum Place {
     Extensions,
     Tasks,
     Todo,
+    Projects,
     Workspace,
 }
 
@@ -47,6 +48,7 @@ fn shown(s: &App) -> Option<Place> {
     }
     match &*s.route {
         Route::Automations if todo::shown(s) => Some(Place::Todo),
+        Route::Automations if binders::shown(s) => Some(Place::Projects),
         Route::Automations => Some(Place::Tasks),
         Route::Home => s.home_shown().then_some(Place::Workspace),
         Route::Session { .. } | Route::Draft(_) => None,
@@ -98,10 +100,11 @@ fn select(s: &mut App, place: Place, tx: &mut Tx) {
         }
         Place::Extensions => crate::settings::open_settings_tx(s, library(), tx),
         Place::Tasks => {
-            todo::leave(s, tx);
+            leave_pages(s, tx);
             crate::automations::open(s, tx);
         }
         Place::Todo => todo::show(s, tx),
+        Place::Projects => binders::show(s, tx),
         Place::Workspace => {
             s.close_settings();
             s.open_home(tx);
@@ -113,8 +116,8 @@ fn select(s: &mut App, place: Place, tx: &mut Tx) {
 fn leave(s: &mut App, place: Place, tx: &mut Tx) {
     match place {
         Place::Settings | Place::Extensions => crate::settings::leave(s, tx),
-        Place::Tasks | Place::Todo => {
-            todo::leave(s, tx);
+        Place::Tasks | Place::Todo | Place::Projects => {
+            leave_pages(s, tx);
             crate::automations::toggle(s, tx);
         }
         Place::Workspace => {
@@ -179,6 +182,7 @@ fn tab(p: &Pal, place: Place, active: bool, short: bool) -> El {
         Place::Extensions => ("arc-tab-extensions", &ic::EXTENSIONS, t!("settings.tab.extensions")),
         Place::Tasks => ("arc-tab-tasks", &crate::automations::CLOCK, tasks()),
         Place::Todo => ("arc-tab-todo", &todo::TRAY, todo::name()),
+        Place::Projects => ("arc-tab-projects", &ic::FOLDER, binders::name()),
         Place::Workspace => ("arc-tab-workspace", &ic::FOLDER, t!("rune.files.workspace")),
     };
     let ink = if active { p.text } else { p.muted };

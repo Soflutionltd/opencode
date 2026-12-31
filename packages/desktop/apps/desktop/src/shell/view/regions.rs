@@ -91,7 +91,7 @@ pub(super) fn home_region(s: &App, p: &Pal, panel_sz: [f32; 2], win_sz: [f32; 2]
 /// Top-level `Route::Draft` cached region.
 pub(super) fn draft_region(s: &App, p: &Pal, panel_sz: (f32, f32)) -> El {
     let inputs = (
-        draft::composer_stamp(s, p),
+        (draft::composer_stamp(s, p), super::arc::binders::page_stamp(s)),
         [panel_sz.0.to_bits(), panel_sz.1.to_bits()],
         crate::plugin_host::ui::slots::slot_surfaces_version(s, opencode_plugin_spec::SlotName::NewSessionComposerAfter),
     );
@@ -113,9 +113,12 @@ pub(super) fn draft_region(s: &App, p: &Pal, panel_sz: (f32, f32)) -> El {
 
 /// Top-level `Route::Automations` cached region.
 pub(super) fn automations_region(s: &App, p: &Pal, panel_sz: [f32; 2]) -> El {
-    // Two pages share the route.
+    // Three pages share the route.
     if super::arc::todo::shown(s) {
         return super::arc::todo::page(s, p);
+    }
+    if super::arc::binders::shown(s) {
+        return super::arc::binders::page(s, p, panel_sz[0]);
     }
     let inputs = (
         shell_region_stamp(p),

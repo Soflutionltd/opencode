@@ -1,7 +1,7 @@
 //! What a client does to a conversation besides writing to it: change what waits, copy it, and
 //! record the commands the user runs in it.
 use super::{
-    Store, attached, claude, compare,
+    Store, attached, binders, claude, compare,
     conversation::{Recorded, event, event_as, id, message, now},
     goals, instructions, permissions, plans, points, pulls, remarks, resume, tasks,
 };
@@ -131,6 +131,7 @@ impl Store {
             remarks::forget(&tx, &kin.id)?;
             tasks::forget(&tx, &kin.id)?;
             points::forget(&tx, &kin.id)?;
+            binders::forget(&tx, &kin.id)?;
             pulls::forget(&tx, &kin.id)?;
             resume::forget(&tx, &kin.id)?;
             permissions::forget(&tx, &kin.id)?;

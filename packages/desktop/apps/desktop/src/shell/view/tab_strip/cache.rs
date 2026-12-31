@@ -72,6 +72,7 @@ pub(super) struct StripDataGateKey {
     session_states_ver: CellVer,
     projects_ver: CellVer,
     new_worktree_ver: CellVer,
+    arc_projects_ver: u64,
     sandboxes_ver: u64,
     checkout_ver: CellVer,
     running_ver: CellVer,
@@ -230,6 +231,7 @@ pub(super) fn data_gate_key(
         session_states_ver: cell_ver(&s.services.session_states),
         projects_ver: crate::session_cost::projects_structural_version(s),
         new_worktree_ver: slot_ver(s, &crate::new_worktree::NEW_WORKTREE),
+        arc_projects_ver: super::super::arc::binders::stamp(s),
         sandboxes_ver: opencode_kit::model::project_sandboxes_version(),
         checkout_ver: cell_ver(s.checkout.tracked()),
         running_ver: cell_ver(&s.running),
@@ -541,9 +543,14 @@ pub(super) fn build_cached_strip_data(
         let draft = t.is_draft();
         let (title_cow, title_cached, dir_session, dir, project, project_cached) = if draft {
             let project = super::draft_project(s, t);
+            // A new chat of one of Arc's projects goes by the project.
+            let (title_cow, title_cached) = match super::super::arc::binders::draft_name(s, &t.directory) {
+                Some(name) => (Cow::Borrowed(name), CachedTitle::Owned(name.into())),
+                None => (Cow::Borrowed(opencode_i18n::t!("session.tab.session")), CachedTitle::Fallback),
+            };
             (
-                Cow::Borrowed(opencode_i18n::t!("session.tab.session")),
-                CachedTitle::Fallback,
+                title_cow,
+                title_cached,
                 None,
                 t.directory.as_str(),
                 project,

@@ -257,6 +257,22 @@ pub(crate) fn action_bar(p: &Pal, target: &ActionRow<'_>, actions: &[RowAction])
     (count > 0).then_some(bar)
 }
 
+/// The menu of a conversation of Arc's own lists, the one its row has in ArcCode.
+pub(crate) fn on_chat(e: El, own: &super::model::NavSession) -> El {
+    let (server, id, uid, activity) = (own.server.clone(), own.id.to_string(), own.uid.to_string(), own.activity);
+    let hidden = own.hidden || super::hide::is_hidden_until_reply(own, own.hidden_at);
+    let archived = own.archived;
+    e.on_secondary_press(move |s: &mut App, press: rune::PointerPress, tx: &mut Tx| {
+        let action = match (archived, hidden) {
+            (true, _) => ArchiveAction::Unarchive,
+            (false, true) => ArchiveAction::ShowAgain,
+            (false, false) => ArchiveAction::Archive,
+        };
+        let pinned = pins::state(s).doc.is_pinned_on(&server, &id);
+        open_session_menu(s, &server, &id, &uid, activity, pinned, archived || hidden, action, press, tx);
+    })
+}
+
 #[allow(clippy::too_many_arguments)]
 pub(super) fn open_session_menu(
     s: &mut App,
@@ -287,7 +303,11 @@ pub(super) fn open_session_menu(
     let muted = crate::session_menu::preferences::muted(server, id);
     let live = crate::view::arc::enabled();
     let pin = Item::new("pin", if pinned { t!("sidebar.recent.unpin") } else { t!("sidebar.recent.pin") });
-    let position = super::pin_drag::position(s, server, id).filter(|&(_, count)| count > 1);
+    let arc = live
+        && crate::servers::runtime::active(s) == server
+        && s.session(id).is_some_and(|own| own.parent.is_none() && opencode_kit::path::is_arc_chat(&own.directory));
+    // Arc's list has neither an order of its own for pins nor sections.
+    let position = super::pin_drag::position(s, server, id).filter(|&(_, count)| count > 1 && !arc);
     // Rune-only (`pin_drag.rs`): official Recent's pinned rows offer these (`sidebar.recent.moveUp`).
     let moves = position.into_iter().flat_map(|(at, count)| {
         [
@@ -297,12 +317,14 @@ pub(super) fn open_session_menu(
     });
     let mute = (!id.is_empty()).then(|| Item::new("mute", if muted { t!("sidebar.recent.unmute") } else { t!("sidebar.recent.mute") }));
     let unhide = (archive_action == ArchiveAction::ShowAgain).then(|| Item::new("unhide", t!("sidebar.recent.unhide")));
-    let sections = (!pinned && !archived && !id.is_empty()).then(|| crate::view::sidebar::sections::session_add_to(s, uid));
+    let sections = (!pinned && !archived && !arc && !id.is_empty()).then(|| crate::view::sidebar::sections::session_add_to(s, uid));
     let rename = Item::new("rename", t!("common.rename")).enabled(!regenerating);
     let delete = Item::new("delete", format!("{}\u{2026}", t!("common.delete"))).danger(true);
     let hide = || hide_menu(t!("rune.navigation.rowAction.hide"), false);
     let export = crate::session_menu::export::submenu(!s.exporting(server, id));
-    let destinations = if live && archive_action == ArchiveAction::Archive {
+    // A chat of Arc is only filed: it keeps the folder it has for itself.
+    let chat = arc && archive_action == ArchiveAction::Archive;
+    let destinations = if live && !chat && archive_action == ArchiveAction::Archive {
         crate::servers::runtime::with_server(s, server, |s| {
             let current = s.session(id).and_then(|chat| s.project_for_session(chat));
             s.projects.iter()
@@ -329,6 +351,7 @@ pub(super) fn open_session_menu(
         }
         projects
     });
+    let projects = if chat { Some(crate::view::arc::binders::choices(s, id)) } else { projects };
     // The folder of a project's conversation, when this computer holds it.
     let folder = (live && crate::servers::runtime::active(s) == server)
         .then(|| s.session(id).map(|own| own.directory.to_string()))
@@ -454,34 +477,19 @@ pub(super) fn open_session_menu(
                 }
             }
             action if action.starts_with("project:") => {
-                let Some((project, directory, _)) = action.strip_prefix("project:")
-                    .and_then(|index| index.parse::<usize>().ok())
-                    .and_then(|index| destinations.get(index)) else { return };
-                let scheduled = crate::servers::runtime::with_server(s, &srv, |s| {
-                    if s.is_project_closed(project) || s.project(project).is_none_or(|p| p.directory != *directory)
-                        || s.session(&sid).is_none_or(|chat| chat.is_archived() || chat.parent.is_some())
-                        || !matches!(&*s.source, crate::Source::Live { writes: Some(_), .. })
-                    {
-                        return false;
-                    }
-                    if s.run_expected(&sid) {
-                        crate::status_toast::fail(s, t!("session.location.moveFailed"), t!("plugin.details.move.running"));
-                        return true;
-                    }
-                    let directory = directory.clone();
-                    s.job_async(move |server| async move {
-                        let moved = server.move_session(&sid, &directory).await;
-                        Box::new(move |s: &mut App, _: &mut Tx| {
-                            if let Err(error) = moved {
-                                crate::status_toast::failed_wire(s, t!("session.location.moveFailed"), &error);
-                            }
-                        }) as crate::jobs::Apply
-                    });
-                    true
+                let picked = action.strip_prefix("project:").and_then(|index| index.parse::<usize>().ok());
+                let Some((project, directory, _)) = picked.and_then(|index| destinations.get(index)) else { return };
+                let known = crate::servers::runtime::with_server(s, &srv, |s| {
+                    !s.is_project_closed(project) && s.project(project).is_some_and(|p| p.directory == *directory)
                 });
-                if scheduled != Some(true) {
+                if known == Some(true) {
+                    crate::view::arc::binders::move_to(s, &srv, &sid, directory);
+                } else {
                     crate::status_toast::fail(s, t!("session.location.moveFailed"), t!("common.retry"));
                 }
+            }
+            choice if choice.starts_with("binder:") => {
+                crate::view::arc::binders::choose(s, &sid, choice.trim_start_matches("binder:"), tx);
             }
             app if app.starts_with("open-in:") => {
                 if let Some(dir) = &folder {

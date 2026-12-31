@@ -10,6 +10,7 @@ mod attached;
 mod auth;
 mod automations;
 mod awake;
+mod binders;
 mod blobs;
 mod browser;
 mod builtin;
@@ -689,6 +690,14 @@ fn routes(host: &Shared) -> Router<Shared> {
             .route(
                 "/api/experimental/session/{session}/pulls/settled",
                 post(vcs::pull::settle),
+            )
+            .route(
+                "/api/experimental/binder",
+                get(binders::list).post(binders::create).put(binders::place),
+            )
+            .route(
+                "/api/experimental/binder/{binder}",
+                axum::routing::patch(binders::edit).delete(binders::remove),
             )
             .route("/api/experimental/point", get(points::list))
             .route(

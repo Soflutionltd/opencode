@@ -4,6 +4,7 @@
 mod asked;
 pub mod attached;
 pub mod automations;
+pub mod binders;
 pub mod blobs;
 pub mod calls;
 pub mod catalog;

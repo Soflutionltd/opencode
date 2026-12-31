@@ -39,7 +39,9 @@ pub fn parts<'a>(url: &'a str, schemes: &[&str]) -> Option<(&'a str, Option<&'a 
     }
     let (host, rest) = rest.split('#').next()?.split_once('/')?;
     let (id, query) = rest.split_once('?').unwrap_or((rest, ""));
-    if !host.eq_ignore_ascii_case("session") || !valid(id, "ses") {
+    // A project of Arc is opened by the same links.
+    let project = valid(id, "bnd_") && query.is_empty();
+    if !host.eq_ignore_ascii_case("session") || !(valid(id, "ses") || project) {
         return None;
     }
     let mut messages = query

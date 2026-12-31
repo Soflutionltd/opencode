@@ -315,7 +315,7 @@ fn strip(
     let touch_controls = session_view::style::touch_controls();
     let hover_none = session_view::style::hover_none();
     let has_trailing = trailing.is_some();
-    let keymap_ver = has_trailing.then(|| crate::keymap::overrides::version() ^ super::arc::pages::stamp(s));
+    let keymap_ver = has_trailing.then(|| crate::keymap::overrides::version() ^ super::arc::pages::stamp(s) ^ super::arc::binders::stamp(s));
     let has_labels = vertical && sections.labels.iter().any(|l| l.as_deref().is_some_and(|x| !x.is_empty()));
     let sidebar_w_bits = has_labels.then(|| {
         match *s.gestures.sidebar_drag {
@@ -625,7 +625,7 @@ pub(super) fn draft_project<'a>(s: &'a App, t: &crate::tabs::Tab) -> Option<&'a 
 
 fn tab_face<'a>(s: &'a App, t: &'a crate::tabs::Tab) -> TabFace<'a> {
     if t.is_draft() {
-        return TabFace { title: tab_title_cow(""), session_title: None, dir: &t.directory, project: draft_project(s, t) };
+        return TabFace { title: tab_title_cow(super::arc::binders::draft_name(s, &t.directory).unwrap_or_default()), session_title: None, dir: &t.directory, project: draft_project(s, t) };
     }
     if t.server != *s.checkout.active_untracked() {
         let known = s.checkout.known(&t.server, &t.id);

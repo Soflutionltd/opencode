@@ -1,7 +1,6 @@
 //! Arc uses the same service sessions as Chat on the phone. Switching spaces never moves a session.
 use super::*;
-use crate::session_menu::{Spot, Target};
-use crate::shell::navigation::{self, model::Status};
+use crate::shell::navigation::{self, model::{NavSession, Status}};
 use opencode_kernel::{KernelBuilder, Slot};
 use opencode_ui::style::{DOT, Dot, status_dot};
 
@@ -58,6 +57,21 @@ pub(super) fn enter(s: &mut App, tx: &mut Tx) {
     s.new_session(tx);
 }
 
+/// Arc comes, without a chat of its own: the caller opens what it shows.
+pub(super) fn show(s: &mut App, tx: &mut Tx) {
+    if projects::local(s) && !active(s) {
+        let previous = s.current_tab();
+        *s.kernel.slots.get_mut(&SPACE) = Workspace::Arc { previous };
+        tx.instant();
+    }
+}
+
+/// Arc in a story.
+#[cfg(all(not(target_arch = "wasm32"), feature = "stories"))]
+pub(crate) fn stage(s: &mut App) {
+    *s.kernel.slots.get_mut(&SPACE) = Workspace::Arc { previous: None };
+}
+
 pub(super) fn leave(s: &mut App, tx: &mut Tx) {
     let previous = std::mem::take(s.kernel.slots.get_mut(&SPACE));
     if let Workspace::Arc { previous } = previous {
@@ -73,7 +87,7 @@ pub(super) fn leave(s: &mut App, tx: &mut Tx) {
 pub(super) fn actions(s: &App, p: &Pal) -> El {
     use sidebar::action_row;
     let tasks_open =
-        matches!(*s.route, Route::Automations) && !s.settings_open() && !todo::shown(s);
+        matches!(*s.route, Route::Automations) && !s.settings_open() && !todo::shown(s) && !binders::shown(s);
     let library = Page::Plugin(opencode_feature_settings::LIBRARY.to_owned());
     let extensions =
         s.settings_open() && s.kernel.slots.get(&crate::settings::SETTINGS_PAGES).page == library;
@@ -88,13 +102,14 @@ pub(super) fn actions(s: &App, p: &Pal) -> El {
                 &ic::EDIT,
                 tr("New chat", "Nouveau chat"),
                 vec![],
-                matches!(*s.route, Route::Draft(_)),
+                matches!(*s.route, Route::Draft(_)) && !binders::on_page(s),
             )
             .child(spacer())
             .child(text("⌘N").font(UI_SMALL).color(p.faint))
             .on_press(|s: &mut App, tx: &mut Tx| s.new_session(tx)),
         )
         .children(todo::offered(s).then(|| todo::entry(s, p)))
+        .children(todo::offered(s).then(|| binders::entry(s, p)))
         .child(
             action_row(
                 p,
@@ -121,113 +136,127 @@ pub(super) fn actions(s: &App, p: &Pal) -> El {
         )
 }
 
-pub(crate) fn chats(s: &App, p: &Pal) -> El {
-    #[derive(PartialEq, Eq, PartialOrd, Ord, Clone, Copy)]
-    enum Group { Pinned, Chats, Hidden }
-    let input = navigation::cached_or_collect_input(s);
-    let here = crate::servers::runtime::active(s);
-    let pins: std::collections::HashSet<&str> = input.pins.iter().map(String::as_str).collect();
-    let mut chats: Vec<_> = input
-        .sessions
-        .iter()
-        .filter(|own| {
-            own.server == *here
-                && !own.archived
-                && own.parent_id.as_deref().is_none()
-                && opencode_kit::path::is_arc_chat(&own.directory)
+/// The dot or the square at the end of a chat's row.
+pub(super) fn marks(p: &Pal, own: &NavSession) -> Vec<El> {
+    let dot = match own.status {
+        Status::Question | Status::Approval => Some(Dot::Attention),
+        Status::Unread => Some(Dot::Unread),
+        Status::Failed => Some(Dot::Failed),
+        Status::Working => return vec![el().size(8.0, 8.0).radius(2.0).fill(p.text)],
+        Status::Idle => None,
+    };
+    dot.map(|dot| status_dot(p, dot, DOT)).into_iter().collect()
+}
+
+/// A chat in the list. `project` when it shows under its project, `hidden` when opening it brings it back.
+fn line(s: &App, p: &Pal, own: &NavSession, project: bool, hidden: bool) -> El {
+    let selected = s.route.is_session(&own.id) && !s.settings_open();
+    let id = own.id.clone();
+    let server = own.server.clone();
+    // A pinned chat also shows in its project.
+    let place = if project { "filed" } else { "shared" };
+    let line = row()
+        .key(format!("arc-{place}-{}", &*id))
+        .role("button")
+        .label(own.title.to_string())
+        .w_full()
+        .h(32.0)
+        .pl(if project { 31.0 } else { 9.0 })
+        .pr(9.0)
+        .gap(7.0)
+        .center_y()
+        .radius(7.0)
+        .focus_inset(p)
+        .hover(p.hover)
+        .fill(if selected {
+            p.row_active
+        } else {
+            Color::TRANSPARENT
         })
-        .map(|own| {
-            let group = if own.hidden || navigation::hide::is_hidden_until_reply(own, own.hidden_at) {
-                Group::Hidden
-            } else if pins.contains(own.key.as_ref()) {
-                Group::Pinned
-            } else {
-                Group::Chats
-            };
-            (group, own)
-        })
-        .collect();
-    chats.sort_by_key(|(group, own)| (*group, std::cmp::Reverse(own.activity)));
-    let mut rows = col().w_full().gap(3.0);
-    let mut section = None;
-    let hidden = *s.kernel.slots.get(&HIDDEN_CHATS);
-    for (group, own) in chats {
-        if section != Some(group) {
-            if section.is_some() {
-                rows = rows.child(divider(p).mt(10.0));
+        .child(
+            text(own.title.to_string())
+                .font(UI)
+                .color(p.text)
+                .grow(1.0)
+                .min_w(0.0)
+                .truncate_fade(),
+        )
+        .children(marks(p, own))
+        .on_press(move |s: &mut App, tx: &mut Tx| {
+            if hidden {
+                navigation::hide::unhide(s, &server, &id);
             }
-            section = Some(group);
-            let label = match group {
-                Group::Pinned => tr("Pinned", "Épinglés"),
-                Group::Chats => "Chats",
-                Group::Hidden => opencode_i18n::t!("rune.navigation.section.hidden"),
-            };
-            let heading = row().px(9.0).pt(14.0).pb(4.0);
-            let heading = if group == Group::Hidden {
-                heading.role("button").label(label).focus_inset(p).hover(p.hover)
-                    .child(text(if hidden == HiddenChats::Open { "▾ " } else { "▸ " }).font(UI_SMALL).color(p.muted))
-                    .on_press(|s: &mut App, tx: &mut Tx| {
-                        let state = s.kernel.slots.get_mut(&HIDDEN_CHATS);
-                        *state = match *state {
-                            HiddenChats::Closed => HiddenChats::Open,
-                            HiddenChats::Open => HiddenChats::Closed,
-                        };
-                        tx.instant();
-                    })
-            } else { heading };
-            rows = rows.child(heading.child(text(label).font(UI_SMALL).color(p.muted)));
+            s.close_settings();
+            s.open(&id, tx);
+        });
+    let line = if hidden { line } else { binders::chat_source(s, line, own) };
+    navigation::row_actions::on_chat(line, own)
+}
+
+pub(crate) fn chats(s: &App, p: &Pal) -> El {
+    let input = navigation::cached_or_collect_input(s);
+    let pins: std::collections::HashSet<&str> = input.pins.iter().map(String::as_str).collect();
+    let (mut pinned, mut loose, mut hidden) = (vec![], vec![], vec![]);
+    for own in binders::chats(s, &input) {
+        if own.hidden || navigation::hide::is_hidden_until_reply(own, own.hidden_at) {
+            hidden.push(own);
+        } else if pins.contains(own.key.as_ref()) {
+            pinned.push(own);
+        } else if !binders::filed(s, &own.id) {
+            loose.push(own);
         }
-        if group == Group::Hidden && hidden == HiddenChats::Closed {
-            continue;
-        }
-        let target = Target::on(here, &own.id, Spot::Row);
-        let selected = s.route.is_session(&own.id) && !s.settings_open();
-        let id = own.id.clone();
-        let server = here.clone();
-        let dot = match own.status {
-            Status::Question | Status::Approval => Some(Dot::Attention),
-            Status::Unread => Some(Dot::Unread),
-            Status::Failed => Some(Dot::Failed),
-            _ => None,
-        };
-        let line = row()
-            .key(format!("arc-shared-{}", &*id))
-            .role("button")
-            .label(own.title.to_string())
-            .w_full()
-            .h(32.0)
+    }
+    for list in [&mut pinned, &mut loose, &mut hidden] {
+        list.sort_by_key(|own| std::cmp::Reverse(own.activity));
+    }
+    let heading = |label: &'static str| {
+        row()
             .px(9.0)
-            .gap(7.0)
-            .center_y()
-            .radius(7.0)
+            .pt(14.0)
+            .pb(4.0)
+            .child(text(label).font(UI_SMALL).color(p.muted))
+    };
+    let mut rows = col().w_full().gap(3.0);
+    if !pinned.is_empty() {
+        rows = rows
+            .child(heading(tr("Pinned", "Épinglés")))
+            .children(pinned.into_iter().map(|own| line(s, p, own, false, false)))
+            .child(divider(p).mt(10.0));
+    }
+    rows = rows.child(binders::section(s, p, &input, |own| line(s, p, own, true, false)));
+    let list = col()
+        .key("arc-loose")
+        .w_full()
+        .mt(6.0)
+        .gap(3.0)
+        .child(heading("Chats"))
+        .children(loose.into_iter().map(|own| line(s, p, own, false, false)));
+    rows = rows.child(binders::loose(s, p, list));
+    if !hidden.is_empty() {
+        let open = *s.kernel.slots.get(&HIDDEN_CHATS) == HiddenChats::Open;
+        let label = opencode_i18n::t!("rune.navigation.section.hidden");
+        let heading = row()
+            .px(9.0)
+            .pt(14.0)
+            .pb(4.0)
+            .role("button")
+            .label(label)
             .focus_inset(p)
             .hover(p.hover)
-            .fill(if selected {
-                p.row_active
-            } else {
-                Color::TRANSPARENT
-            })
-            .child(
-                text(own.title.to_string())
-                    .font(UI)
-                    .color(p.text)
-                    .grow(1.0)
-                    .min_w(0.0)
-                    .truncate_fade(),
-            )
-            .children(dot.map(|dot| status_dot(p, dot, DOT)))
-            .children(
-                (own.status == Status::Working)
-                    .then(|| el().size(8.0, 8.0).radius(2.0).fill(p.text)),
-            )
-            .on_press(move |s: &mut App, tx: &mut Tx| {
-                if group == Group::Hidden {
-                    navigation::hide::unhide(s, &server, &id);
-                }
-                s.close_settings();
-                s.open(&id, tx);
+            .child(text(if open { "▾ " } else { "▸ " }).font(UI_SMALL).color(p.muted))
+            .child(text(label).font(UI_SMALL).color(p.muted))
+            .on_press(|s: &mut App, tx: &mut Tx| {
+                let state = s.kernel.slots.get_mut(&HIDDEN_CHATS);
+                *state = match *state {
+                    HiddenChats::Closed => HiddenChats::Open,
+                    HiddenChats::Open => HiddenChats::Closed,
+                };
+                tx.instant();
             });
-        rows = rows.child(crate::session_menu::on(line, target));
+        rows = rows.child(divider(p).mt(10.0)).child(heading);
+        if open {
+            rows = rows.children(hidden.into_iter().map(|own| line(s, p, own, false, true)));
+        }
     }
     let earlier = tr("Earlier Arc chats", "Anciens chats Arc");
     rows = rows.child(

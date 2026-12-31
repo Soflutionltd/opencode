@@ -570,7 +570,7 @@ pub fn view(s: &App, p: &Pal) -> El {
                 .then_some(p.border_muted);
             let block = crate::view::sidebar::sections::section_block(s, &section.id, above, header, rows, false, 0.0, rail, virtual_band);
             blocks = blocks.child(match section.heading {
-                Some(SectionHeading::Project { .. }) => group_drag::block(block, &section.id, groups_drag),
+                Some(SectionHeading::Project { .. }) => crate::view::arc::binders::target(s, p, group_drag::block(block, &section.id, groups_drag), section),
                 _ => block,
             });
         }

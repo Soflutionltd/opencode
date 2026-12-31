@@ -43,7 +43,7 @@ pub(super) fn composer_stamp(s: &App, p: &Pal) -> u64 {
         super::shell_region_stamp(p),
         session_view::style::dock_w().to_bits(),
         (s.narrow(), s.layout.narrow.sm()),
-        crate::speech::listening(s),
+        (crate::speech::listening(s), super::arc::binders::on_page(s)),
         (super::project_servers_stamp(), super::arc::projects::stamp(s)),
         (
             crate::plugin_host::composer_surfaces_version(s),
@@ -138,7 +138,9 @@ pub(crate) fn draft_page(s: &App, p: &Pal, panel_sz: (f32, f32)) -> El {
     let fallback_h = (panel_h > 0.0).then(|| if *s.diag.debug { (panel_h - 28.0).max(0.0) } else { panel_h });
     let draft_h = rune::memo::layout_with("draft", |r| r[3]).or(fallback_h);
     let chat = super::arc::spaces::chat_surface(s);
-    let above_h = draft_h.map(|h| ((if chat { 0.38 } else { 0.25375 }) * h - 48.0).max(0.0));
+    let project = super::arc::binders::heading(s, p);
+    let in_project = project.is_some();
+    let above_h = draft_h.map(|h| if in_project { 28.0 } else { ((if chat { 0.38 } else { 0.25375 }) * h - 48.0).max(0.0) });
     // Isolate `draft-composer` from raw `panel_sz`: only the folder path visibility
     // (`width > 560.0`) depends on panel width, so wide-window sidebar toggles still update
     // `egg::view::wordmark` with exact `width` (preserving `#3720` splash alignment and egg
@@ -219,7 +221,7 @@ pub(crate) fn draft_page(s: &App, p: &Pal, panel_sz: (f32, f32)) -> El {
         .key("draft-content")
         .w_full()
         .max_w(880.0)
-        .child(if chat { super::arc::spaces::welcome(p) } else { crate::egg::view::wordmark(s, p, width, above_h.map(|a| 48.0 + a), p.dark) })
+        .child(if let Some(project) = project { project } else if chat { super::arc::spaces::welcome(p) } else { crate::egg::view::wordmark(s, p, width, above_h.map(|a| 48.0 + a), p.dark) })
         .children((!draft_pills.is_empty()).then(|| {
             row().key("activity-lane").w_full().mt(16.0).mb(-24.0).gap(6.0).center_y().children(draft_pills)
         }))
@@ -228,7 +230,7 @@ pub(crate) fn draft_page(s: &App, p: &Pal, panel_sz: (f32, f32)) -> El {
             (!before.is_empty()).then(|| col().key("plugin-composer-before").w_full().mt(16.0).mb(-20.0).gap(6.0).children(before))
         })
         .child(wrap)
-        .children((chat && !missing).then(|| super::arc::spaces::suggestions(p, width)))
+        .children((chat && !in_project && !missing).then(|| super::arc::spaces::suggestions(p, width)))
         .children((!after.is_empty()).then(|| col().key("plugin-draft-composer-after").w_full().mt(12.0).gap(8.0).children(after)));
     let above = match above_h {
         Some(h) => el().key("above").h(h).shrink(),
@@ -249,7 +251,7 @@ pub(crate) fn draft_page(s: &App, p: &Pal, panel_sz: (f32, f32)) -> El {
         .child(header)
         .child(above)
         .child(col().key("draft-column").w_full().px(24.0).center().child(content))
-        .child(el().key("below").grow(0.7))
+        .child(super::arc::binders::held(s, p).unwrap_or_else(|| el().key("below").grow(0.7)))
         .children((!chat).then(|| super::home::tip::new_session(s, p, width)).flatten());
     #[cfg(not(target_arch = "wasm32"))]
     let root = root.children(crate::egg::view::over(s, p));
