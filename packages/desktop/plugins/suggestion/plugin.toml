@@ -1,7 +1,7 @@
 #:schema ../plugin.schema.json
 id = "suggestion"
 name = "Suggested message"
-version = "1.0.4"
+version = "1.0.5"
 contract = "1.22"
 description = "Suggest a follow-up locally after a reply. Press Right Arrow or Tab to fill the empty composer."
 entry = "init.js"

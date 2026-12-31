@@ -43,7 +43,7 @@ module.exports = plugin.defineWindow((ctx) => {
         const sid = here();
         const text = current();
         if (text && Composer.IsEmpty()) {
-            Composer.SetGhostText(`${text}  →`);
+            Composer.SetGhostText(text);
         } else {
             Composer.ClearGhostText();
         }
@@ -59,7 +59,8 @@ module.exports = plugin.defineWindow((ctx) => {
         let res;
         try {
             // Older services only implement POST, which can spend tokens. Never fall back to it.
-            res = await Server.RequestAsync("GET", `/api/experimental/session/${Server.EncodeUri(target.id)}/suggestion`, null, { server: target.serverId });
+            const locale = Server.EncodeUri(I18n.Locale().id);
+            res = await Server.RequestAsync("GET", `/api/experimental/session/${Server.EncodeUri(target.id)}/suggestion?locale=${locale}`, null, { server: target.serverId });
         } catch {
             res = null;
         }
@@ -107,6 +108,12 @@ module.exports = plugin.defineWindow((ctx) => {
         transition(sid, { phase: "waiting", attempt: 0 });
     }
     Sessions.RoutedChanged.Connect(restore);
+    I18n.Changed.Connect(() => {
+        for (const sid of Object.keys(states)) {
+            if (states[sid].phase !== "dismissed") delete states[sid];
+        }
+        restore();
+    });
     Server.Connected.Connect((connected) => {
         if (connected) restore();
     });

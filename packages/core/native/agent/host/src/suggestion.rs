@@ -2,7 +2,7 @@
 use super::{Reply, Shared, unavailable};
 use axum::{
     Json,
-    extract::{Path, State},
+    extract::{Path, Query, State},
 };
 use serde_json::json;
 use std::time::Duration;
@@ -47,7 +47,7 @@ fn recent(first: &str, later: &[(&str, String)]) -> (String, String) {
 }
 
 // Match the last actionable sentence. A code example, quote or list of future work is not a request.
-fn follow_up(asked: &str, answer: &str) -> Option<&'static str> {
+fn follow_up(locale: &str, asked: &str, answer: &str) -> Option<&'static str> {
     let mut fence = None;
     let prose = answer
         .lines()
@@ -187,20 +187,39 @@ fn follow_up(asked: &str, answer: &str) -> Option<&'static str> {
         &answer,
         &["feu vert est acquis", "déjà autorisé", "already approved"],
     );
+    // Older clients omit the locale. French phrasing also disambiguates shared words like “compare”.
+    let french = locale
+        .split(['-', '_'])
+        .next()
+        .is_some_and(|lang| lang.eq_ignore_ascii_case("fr"))
+        || has(
+            focus,
+            &[
+                "je ",
+                "mon avis",
+                "prochaine étape",
+                "ma recommandation",
+                "il faudrait",
+            ],
+        );
+    let localized = |en: &'static str, fr: &'static str| if french { fr } else { en };
     // Keep suggestions declarative or investigative for sensitive operations. Never replay raw output.
     let reply = match line {
         _ if has(line, &[" ou ", " or "]) && line.ends_with('?') => return None,
         _ if line.ends_with('?') && approved => return None,
-        "shall i run the tests?" | "should i run the tests?" => "Yes, run them",
+        "shall i run the tests?" | "should i run the tests?" => {
+            localized("Yes, run them", "Lance les tests.")
+        }
         "veux-tu que je lance les tests ?" | "je lance les tests ?" | "je lance les tests?" => {
             "Lance les tests."
         }
         _ if line.ends_with('?') && line.starts_with("veux-tu que je détaille") => {
             "Oui, détaille ce point."
         }
-        _ if line.ends_with('?') && line.starts_with("would you like me to explain") => {
-            "Yes, explain that in more detail."
-        }
+        _ if line.ends_with('?') && line.starts_with("would you like me to explain") => localized(
+            "Yes, explain that in more detail.",
+            "Oui, détaille ce point.",
+        ),
         _ if line.ends_with('?') => return None,
         _ if delivery
             && blocked.is_some()
@@ -228,9 +247,15 @@ fn follow_up(asked: &str, answer: &str) -> Option<&'static str> {
             if access.is_some_and(|s| {
                 s.contains("private repository") && has(s, &["restore", "denied", "blocked"])
             }) {
-                "What’s still blocking access to the private repository?"
+                localized(
+                    "What’s still blocking access to the private repository?",
+                    "Qu’est-ce qui bloque encore l’accès au dépôt privé ?",
+                )
             } else {
-                "What’s still blocking the deployment?"
+                localized(
+                    "What’s still blocking the deployment?",
+                    "Qu’est-ce qui bloque encore la mise en ligne ?",
+                )
             }
         }
         _ if delivery && blocked.is_some() => "Qu’est-ce qui bloque encore la mise en ligne ?",
@@ -257,15 +282,23 @@ fn follow_up(asked: &str, answer: &str) -> Option<&'static str> {
             && focus.contains("client")
             && has(focus, &["selector", "switcher"]) =>
         {
-            "Show me the mockup with the client switcher."
+            localized(
+                "Show me the mockup with the client switcher.",
+                "Montre-moi la maquette avec le sélecteur de client.",
+            )
         }
-        _ if focus.contains("next mockup") => "Show me the mockup.",
+        _ if focus.contains("next mockup") => {
+            localized("Show me the mockup.", "Montre-moi la maquette.")
+        }
         _ if has(focus, &["comparer", "comparaison"]) => {
             "Compare les options avec leurs avantages et leurs limites."
         }
-        _ if has(focus, &["compare", "comparison"]) => "Compare the pros and cons of each option.",
+        _ if has(focus, &["compare", "comparison"]) => localized(
+            "Compare the pros and cons of each option.",
+            "Compare les options avec leurs avantages et leurs limites.",
+        ),
         _ if has(focus, &["check", "diagnose", "investigate"]) && focus.contains("error") => {
-            "What’s causing this error?"
+            localized("What’s causing this error?", "D’où vient cette erreur ?")
         }
         _ if has(focus, &["vérifier", "diagnostiquer", "analyser"]) && focus.contains("erreur") => {
             "D’où vient cette erreur ?"
@@ -294,9 +327,10 @@ fn follow_up(asked: &str, answer: &str) -> Option<&'static str> {
         {
             "Montre-moi sur un exemple comment ta solution évite ce risque."
         }
-        _ if !focus.is_empty() && has(&answer, &["risk:", "risks:", "risk of"]) => {
-            "Show me an example of how your approach avoids that risk."
-        }
+        _ if !focus.is_empty() && has(&answer, &["risk:", "risks:", "risk of"]) => localized(
+            "Show me an example of how your approach avoids that risk.",
+            "Montre-moi sur un exemple comment ta solution évite ce risque.",
+        ),
         _ if has(
             &answer,
             &[
@@ -324,9 +358,10 @@ fn follow_up(asked: &str, answer: &str) -> Option<&'static str> {
         {
             "Identifie la cause de l’échec et explique comment la corriger."
         }
-        _ if has(&answer, &["tests failed", "build failed"]) => {
-            "Identify the cause of the failure and explain how to fix it."
-        }
+        _ if has(&answer, &["tests failed", "build failed"]) => localized(
+            "Identify the cause of the failure and explain how to fix it.",
+            "Identifie la cause de l’échec et explique comment la corriger.",
+        ),
         _ if has(
             &answer,
             &["reste à vérifier", "reste à tester", "pas encore testé"],
@@ -343,12 +378,18 @@ fn follow_up(asked: &str, answer: &str) -> Option<&'static str> {
             ],
         ) =>
         {
-            "How can we verify what remains untested?"
+            localized(
+                "How can we verify what remains untested?",
+                "Comment vérifier ce qui reste à tester ?",
+            )
         }
         _ if has(focus, &["prochaine étape", "je peux ", "il faudrait"]) => {
             "Détaille la prochaine étape et les points à vérifier."
         }
-        _ if focus.contains("next step") => "Walk me through the next step and what to check.",
+        _ if focus.contains("next step") => localized(
+            "Walk me through the next step and what to check.",
+            "Détaille la prochaine étape et les points à vérifier.",
+        ),
         _ if has(
             focus,
             &[
@@ -385,15 +426,28 @@ fn follow_up(asked: &str, answer: &str) -> Option<&'static str> {
             ],
         ) =>
         {
-            "Give me a plan for putting this into practice."
+            localized(
+                "Give me a plan for putting this into practice.",
+                "Propose-moi un plan pour intégrer tout ça.",
+            )
         }
         _ => return None,
     };
     offered(reply).filter(|text| !asked.trim().eq_ignore_ascii_case(text))
 }
 
+#[derive(serde::Deserialize)]
+pub struct Settings {
+    #[serde(default)]
+    locale: String,
+}
+
 /// No provider, usage accounting or write to the conversation.
-pub async fn next(State(host): State<Shared>, Path(sid): Path<String>) -> Reply {
+pub async fn next(
+    State(host): State<Shared>,
+    Path(sid): Path<String>,
+    Query(settings): Query<Settings>,
+) -> Reply {
     let nothing = || Ok(Json(json!({"data":null})));
     let host = host.owner(&sid).await?;
     let ending = host.live()?.lock().await.ending(&sid);
@@ -416,7 +470,9 @@ pub async fn next(State(host): State<Shared>, Path(sid): Path<String>) -> Reply 
         return nothing();
     }
     let (asked, answer) = recent(&subject.first, &subject.later);
-    Ok(Json(json!({"data":follow_up(&asked, &answer)})))
+    Ok(Json(
+        json!({"data":follow_up(&settings.locale, &asked, &answer)}),
+    ))
 }
 
 #[cfg(test)]
@@ -449,18 +505,18 @@ mod tests {
         let plan = "Propose-moi un plan pour intégrer tout ça.";
         let answer =
             "**Mon avis :** je commencerais par la bibliothèque.\nAucune modification effectuée.";
-        assert_eq!(super::follow_up("Ton avis ?", answer), Some(plan));
-        assert_eq!(super::follow_up(plan, answer), None);
+        assert_eq!(super::follow_up("", "Ton avis ?", answer), Some(plan));
+        assert_eq!(super::follow_up("", plan, answer), None);
         assert_eq!(
-            super::follow_up("Et après ?", "Je lance les tests\u{202f}?"),
+            super::follow_up("", "Et après ?", "Je lance les tests\u{202f}?"),
             Some("Lance les tests.")
         );
         assert_eq!(
-            super::follow_up("Et après ?", "Compilation en cours."),
+            super::follow_up("", "Et après ?", "Compilation en cours."),
             None
         );
         assert_eq!(
-            super::follow_up("Et après ?", "Je propose de publier. Tu confirmes ?"),
+            super::follow_up("", "Et après ?", "Je propose de publier. Tu confirmes ?"),
             None
         );
     }
@@ -469,6 +525,7 @@ mod tests {
     fn a_blocker_beats_secondary_work_and_already_granted_approval() {
         assert_eq!(
             super::follow_up(
+                "",
                 "Status?",
                 "Restore access to the private repository. Deployment is blocked."
             ),
@@ -476,6 +533,7 @@ mod tests {
         );
         assert_eq!(
             super::follow_up(
+                "",
                 "Status?",
                 "The next mockup should include the client selector."
             ),
@@ -483,12 +541,13 @@ mod tests {
         );
         let answer = "1. Rétablir l’accès au dépôt privé.\n2. Compiler.\nEnsuite :\n- Rapports\n- Statistiques\n**Risques :** le déploiement reste bloqué par les accès techniques.\n**Mon avis :** priorité absolue à la mise en ligne. Ton feu vert est acquis.";
         assert_eq!(
-            super::follow_up("Où en est le site ?", answer),
+            super::follow_up("", "Où en est le site ?", answer),
             Some("Qu’est-ce qui bloque encore l’accès au dépôt privé ?")
         );
-        assert_eq!(super::follow_up("Pas de suggestion", answer), None);
+        assert_eq!(super::follow_up("", "Pas de suggestion", answer), None);
         assert_eq!(
             super::follow_up(
+                "",
                 "Et ensuite ?",
                 "Le déploiement est terminé. Rien d’autre à faire."
             ),
@@ -500,11 +559,12 @@ mod tests {
     fn the_latest_proposal_survives_examples_and_a_neutral_signoff() {
         let answer = "Je recommande de revoir le menu.\n```text\nJe propose de publier.\n```\nLa prochaine maquette devrait présenter le sélecteur d’espace, la gestion des clients et les comptes multiples.\nJe n’ai rien modifié dans le code pour cette proposition.";
         assert_eq!(
-            super::follow_up("Comment séparer les comptes ?", answer),
+            super::follow_up("", "Comment séparer les comptes ?", answer),
             Some("Montre-moi la maquette avec le sélecteur de client.")
         );
         assert_eq!(
             super::follow_up(
+                "",
                 "Et ensuite ?",
                 "> Je propose de faire une maquette.\nC’est terminé."
             ),
@@ -512,6 +572,7 @@ mod tests {
         );
         assert_eq!(
             super::follow_up(
+                "",
                 "Et ensuite ?",
                 "Je propose de comparer les offres.\nLa prochaine étape est de vérifier les erreurs."
             ),
@@ -522,25 +583,48 @@ mod tests {
     #[test]
     fn suggestions_follow_the_recommendation_above_the_signoff() {
         assert_eq!(
-            super::follow_up("Status?", "Tests failed initially. All tests now pass."),
+            super::follow_up("", "Status?", "Tests failed initially. All tests now pass."),
             None
         );
         let answer = "**Mon avis**\nJe privilégierais :\n- Un seul bouton.\n- Réorienter.\n- `/btw` pour les questions.\n**Risque :** demande ambiguë.\nAucune modification de cette interface pour le moment.";
         assert_eq!(
-            super::follow_up("Fais un audit", answer),
+            super::follow_up("", "Fais un audit", answer),
             Some("Montre-moi sur un exemple comment ta solution évite ce risque.")
         );
         assert_eq!(
-            super::follow_up("Et ensuite ?", "Je propose de comparer les options."),
+            super::follow_up("", "Et ensuite ?", "Je propose de comparer les options."),
             Some("Compare les options avec leurs avantages et leurs limites.")
         );
         assert_eq!(
-            super::follow_up("Status?", "My recommendation is to deploy."),
+            super::follow_up("", "Status?", "My recommendation is to deploy."),
             None
         );
         assert_eq!(
-            super::follow_up("Status?", "The build failed."),
+            super::follow_up("", "Status?", "The build failed."),
             Some("Identify the cause of the failure and explain how to fix it.")
+        );
+    }
+
+    #[test]
+    fn french_suggestions_survive_shared_verbs_and_english_technical_output() {
+        let expected = Some("Compare les options avec leurs avantages et leurs limites.");
+        for locale in ["fr", "fr-CA", "fr_FR"] {
+            assert_eq!(
+                super::follow_up(locale, "Ton avis ?", "I recommend a comparison."),
+                expected
+            );
+            assert_eq!(
+                super::follow_up(locale, "Bilan ?", "Build failed."),
+                Some("Identifie la cause de l’échec et explique comment la corriger.")
+            );
+        }
+        assert_eq!(
+            super::follow_up("", "Ton avis ?", "Je propose qu’on compare les options."),
+            expected
+        );
+        assert_eq!(
+            super::follow_up("en", "Thoughts?", "I recommend a comparison."),
+            Some("Compare the pros and cons of each option.")
         );
     }
 
