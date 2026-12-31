@@ -41,6 +41,8 @@ class Conversation {
       idle = (own['idle'] as num?)?.toInt(),
       revert = own['revert'] as String?,
       running = own['running'] == true,
+      failed = own['failed'] == true,
+      missions = [for (final item in own['missions'] as List? ?? const []) Conversation(item as Json)],
       unread = own['unread'] == true,
       preview = (own['preview'] as Json?)?['text'] as String? ?? '',
       error = (own['preview'] as Json?)?['error'] as String?,
@@ -60,6 +62,8 @@ class Conversation {
   final int updated;
   final int? idle;
   final bool running, unread;
+  final bool failed;
+  final List<Conversation> missions;
   final List<Waiting> waiting;
 }
 
@@ -125,8 +129,11 @@ class Desk extends ChangeNotifier {
   int _failed = 0;
   bool _shown = false, _loading = false, _stale = false, _over = false;
 
-  Conversation? conversation(String id) =>
-      [...conversations, ..._passing].where((own) => own.id == id).firstOrNull;
+  Conversation? conversation(String id) => [
+    ...conversations,
+    ..._passing,
+    ...conversations.expand((own) => own.missions),
+  ].where((own) => own.id == id).firstOrNull;
   Project? project(String id) => projects.where((own) => own.id == id).firstOrNull;
 
   static const pinned = 'pins', chosen = 'choices';

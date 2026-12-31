@@ -34,6 +34,7 @@ class Menu extends StatefulWidget {
 class _MenuState extends State<Menu> {
   static const _few = 4, _chats = 12;
   final _closed = <String>{};
+  final _branches = <String>{};
   final _unfolded = <String>{};
   bool _first = true, _whole = false;
 
@@ -42,10 +43,10 @@ class _MenuState extends State<Menu> {
   @override
   Widget build(BuildContext context) {
     final look = Look.of(context);
-    final all = _desk.conversations;
-    final pinned = _desk.pins.map(_desk.conversation).nonNulls.toList();
-    final chats = all.where((own) => own.chat).toList();
+    final all = _desk.conversations.where((own) => own.chat == widget.chat).toList();
+    final pinned = _desk.pins.map(_desk.conversation).nonNulls.where(all.contains).toList();
     final used = byUse(_desk).where((own) => all.any((chat) => chat.project == own.id)).toList();
+    final chats = all.where((own) => own.chat || !used.any((project) => project.id == own.project)).toList();
     if (_first && used.isNotEmpty) {
       _first = false;
       _unfolded.add(used.first.id);
@@ -65,7 +66,7 @@ class _MenuState extends State<Menu> {
                 for (final own in used) ..._project(look, own),
               ]),
             if (chats.isNotEmpty)
-              ..._section(look, 'chats', tr('Chats', 'Chats'), [
+              ..._section(look, 'chats', widget.chat ? tr('Chats', 'Chats') : tr('Recent', 'Récents'), [
                 for (final own in _whole ? chats : chats.take(_chats)) _chat(look, own),
                 if (!_whole && chats.length > _chats)
                   _line(
@@ -132,7 +133,9 @@ class _MenuState extends State<Menu> {
 
   List<Widget> _project(Look look, Project own) {
     final open = _unfolded.contains(own.id);
-    final all = _desk.conversations.where((chat) => chat.project == own.id).toList();
+    final all = _desk.conversations
+        .where((chat) => chat.chat == widget.chat && chat.project == own.id)
+        .toList();
     // Folded, a project still says what happens in it.
     final waiting = all.any((own) => own.waiting.isNotEmpty);
     final running = all.any((own) => own.running);
@@ -174,6 +177,36 @@ class _MenuState extends State<Menu> {
   }
 
   Widget _chat(Look look, Conversation own, {bool inside = false}) {
+    if (own.missions.isNotEmpty && !widget.chat) {
+      final expanded = _branches.contains(own.id);
+      return Column(
+        children: [
+          Row(
+            children: [
+              Semantics(
+                expanded: expanded,
+                child: Round(
+                  expanded ? CupertinoIcons.chevron_down : CupertinoIcons.chevron_right,
+                  tr('Missions', 'Missions'),
+                  () => setState(() => expanded ? _branches.remove(own.id) : _branches.add(own.id)),
+                ),
+              ),
+              Expanded(child: _entry(look, own, true)),
+            ],
+          ),
+          if (expanded)
+            for (final mission in own.missions)
+              Padding(
+                padding: const EdgeInsets.only(left: 30),
+                child: _line(look, sign(mission), named(mission), () => widget.onOpen(mission.id)),
+              ),
+        ],
+      );
+    }
+    return _entry(look, own, inside);
+  }
+
+  Widget _entry(Look look, Conversation own, bool inside) {
     final quiet = own.waiting.isEmpty && !own.running && !own.unread;
     return Held(
       onTap: () => widget.onOpen(own.id),

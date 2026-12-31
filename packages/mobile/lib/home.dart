@@ -61,7 +61,11 @@ class _HomePageState extends State<HomePage> with SingleTickerProviderStateMixin
 
   void _touched(String id) {
     Navigator.of(context).popUntil((page) => page.isFirst);
-    _show(id);
+    final own = _desk.conversation(id);
+    if (own?.chat == true) return _show(id);
+    if (own != null) setState(() => _tab = _code);
+    _menu(false);
+    _push(id);
   }
 
   /// A chat that is not kept.
@@ -169,7 +173,11 @@ class _HomePageState extends State<HomePage> with SingleTickerProviderStateMixin
                         chat: _tab == _chat,
                         desk: _desk,
                         open: _tab == _chat ? _open : null,
-                        onOpen: _show,
+                        onOpen: (id) {
+                          if (_tab == _chat) return _show(id);
+                          _menu(false);
+                          _push(id);
+                        },
                         onProject: (own) {
                           _menu(false);
                           _project(own);
@@ -178,7 +186,11 @@ class _HomePageState extends State<HomePage> with SingleTickerProviderStateMixin
                           _menu(false);
                           _search();
                         },
-                        onNew: () => _show(null),
+                        onNew: () {
+                          if (_tab == _chat) return _show(null);
+                          _menu(false);
+                          unawaited(_task());
+                        },
                         onMac: _mac,
                       ),
                     ),

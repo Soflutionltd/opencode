@@ -55,6 +55,7 @@ class _Sent {
 
 class _ChatPageState extends State<ChatPage> {
   final _draft = Draft();
+  bool _expandedMissions = false;
   final _more = GlobalKey();
   final _open = <String>{};
   final _sent = <_Sent>[];
@@ -383,6 +384,7 @@ class _ChatPageState extends State<ChatPage> {
                     ),
             ),
             Expanded(child: _talk(own, asked)),
+            if (own != null && !own.chat && !widget.passing && own.missions.isNotEmpty) _missions(own),
             if (_desk.line == Line.lost)
               Padding(
                 padding: const EdgeInsets.all(8),
@@ -399,6 +401,110 @@ class _ChatPageState extends State<ChatPage> {
               Answer(key: ValueKey(asked['id']), desk: _desk, form: asked),
           ],
         ),
+      ),
+    );
+  }
+
+  Widget _missions(Conversation root) {
+    final look = Look.of(context);
+    final count = root.missions.length;
+    final needs = root.missions.where((mission) => mission.waiting.isNotEmpty);
+    final missions = [...needs, ...root.missions.where((mission) => mission.waiting.isEmpty)];
+    final label = count == 1 ? '1 mission' : '$count missions';
+    return Container(
+      margin: const EdgeInsets.symmetric(horizontal: 14, vertical: 4),
+      decoration: BoxDecoration(
+        border: Border.all(color: look.line),
+        borderRadius: BorderRadius.circular(16),
+      ),
+      child: Column(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          Semantics(
+            expanded: _expandedMissions,
+            child: Press(
+              onTap: () => setState(() => _expandedMissions = !_expandedMissions),
+              child: Padding(
+                padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
+                child: Row(
+                  children: [
+                    if (needs.isNotEmpty) ...[sign(needs.first), const SizedBox(width: 8)],
+                    Expanded(
+                      child: Text(label, style: const TextStyle(fontWeight: FontWeight.w600)),
+                    ),
+                    Icon(
+                      _expandedMissions ? CupertinoIcons.chevron_up : CupertinoIcons.chevron_down,
+                      size: 16,
+                    ),
+                  ],
+                ),
+              ),
+            ),
+          ),
+          if (_expandedMissions)
+            ConstrainedBox(
+              constraints: BoxConstraints(maxHeight: MediaQuery.sizeOf(context).height * .22),
+              child: ListView.builder(
+                shrinkWrap: true,
+                itemCount: count + 1,
+                itemBuilder: (context, index) {
+                  if (index == count) {
+                    return ListenableBuilder(
+                      listenable: _draft,
+                      builder: (context, _) => _draft.empty
+                          ? CupertinoButton(
+                              onPressed: () {
+                                setState(() => _expandedMissions = false);
+                                _draft.write(
+                                  tr(
+                                    'Delegate this mission to a subagent in this project: ',
+                                    'Confie cette mission à un sous-agent de ce projet : ',
+                                  ),
+                                );
+                              },
+                              child: Text(tr('＋ New mission', '＋ Nouvelle mission')),
+                            )
+                          : const SizedBox.shrink(),
+                    );
+                  }
+                  final mission = missions[index];
+                  final pending = mission.waiting.firstOrNull;
+                  final status = pending != null
+                      ? (pending.permission
+                            ? tr('Review request', 'Voir la demande')
+                            : tr('Open question', 'Ouvrir la question'))
+                      : mission.running
+                      ? tr('Running', 'En cours')
+                      : mission.failed
+                      ? tr('Failed', 'Échec')
+                      : mission.unread
+                      ? tr('Unread', 'Non lue')
+                      : tr('Finished', 'Terminée');
+                  return Press(
+                    onTap: () => Navigator.of(context).push(
+                      CupertinoPageRoute<void>(
+                        builder: (_) => ChatPage(desk: _desk, id: mission.id),
+                      ),
+                    ),
+                    child: Padding(
+                      padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 13),
+                      child: Row(
+                        children: [
+                          sign(mission),
+                          const SizedBox(width: 10),
+                          Expanded(child: Text(named(mission), maxLines: 1, overflow: TextOverflow.ellipsis)),
+                          const SizedBox(width: 8),
+                          Flexible(
+                            child: Text(status, style: TextStyle(fontSize: 14, color: look.soft)),
+                          ),
+                        ],
+                      ),
+                    ),
+                  );
+                },
+              ),
+            ),
+        ],
       ),
     );
   }

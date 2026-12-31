@@ -222,6 +222,30 @@ impl Phone {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn phone_keeps_missions_under_their_project_conversation() {
+    let home = tempfile::tempdir().unwrap();
+    let service = Service::open(home.path());
+    let shown = service.shown().await;
+    let mut phone = Phone::new(&shown);
+    assert_eq!(phone.pair(&shown["code"]).await, 200);
+    service
+        .send("POST", "session", json!({"id":"ses_root"}))
+        .await;
+    service.send("POST", "experimental/session/import", json!({
+        "info":{"id":"ses_child","parentID":"ses_root","title":"Check","time":{"created":1}},"messages":[]
+    })).await;
+    let (status, page) = phone
+        .ask("GET", "/api/experimental/phone/home", json!({}))
+        .await;
+    assert_eq!(status, 200);
+    let rows = page["data"]["sessions"].as_array().unwrap();
+    assert_eq!(rows.len(), 1);
+    assert_eq!(rows[0]["id"], "ses_root");
+    assert_eq!(rows[0]["missions"][0]["id"], "ses_child");
+    assert_eq!(rows[0]["missions"][0]["title"], "Check");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_phone_is_paired_once_and_reaches_only_what_it_needs() {
     let home = tempfile::tempdir().unwrap();
     let service = Service::open(home.path());

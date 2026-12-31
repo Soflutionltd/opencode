@@ -646,6 +646,19 @@ pub async fn overview(
             asked.entry(sid).or_default().push(item);
         }
         let rows = db.sessions(&filter).map_err(|_| unavailable())?;
+        let mut missions = HashMap::<String, Vec<Value>>::new();
+        for child in db.phone_missions(&rows).map_err(|_| unavailable())? {
+            let Some(parent) = child["parent_id"].as_str() else { continue };
+            let Some(id) = child["id"].as_str() else { continue };
+            let waiting = asked.get(parent).into_iter().flatten().filter(|item|item["sessionID"]==id).collect::<Vec<_>>();
+            let busy = running.contains(id);
+            missions.entry(parent.to_owned()).or_default().push(json!({
+                "id":id,"title":child["title"],"projectID":child["project_id"],"directory":child["directory"],
+                "model":child["model"],"updated":child["time_updated"],"idle":child["time_idle"],"running":busy,
+                "unread":!busy && child["time_idle"].as_i64()>child["time_viewed"].as_i64(),
+                "failed":child["idle_outcome"]=="failed","waiting":waiting
+            }));
+        }
         let mut sessions = Vec::with_capacity(rows.len());
         for (at, row) in rows.into_iter().enumerate() {
             let own = read::session_info(row);
@@ -657,6 +670,7 @@ pub async fn overview(
             if passing && !own["location"]["directory"].as_str().is_some_and(|path| private.contains(std::path::Path::new(path))) { continue; }
             let preview = (!passing && at < previewed).then(|| previews::one(db, sid)).transpose()?;
             sessions.push(json!({"id":sid,"title":own["title"],"projectID":project,
+                "missions":missions.remove(sid),
                 "chat":project.starts_with("scratch-") && !project.starts_with("scratch-code-"),
                 "passing":project.starts_with(PASSING),"model":own["model"],
                 "directory":own["location"]["directory"],"updated":time["updated"],"idle":time["idle"],

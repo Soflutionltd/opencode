@@ -177,11 +177,24 @@ void main() {
 
   testWidgets('the Code menu keeps the ArcCode title', (tester) async {
     await start(tester);
+    final parent = desk.conversation('pay')!;
+    parent.missions.add(Conversation({'id': 'mission', 'title': 'Verify checkout', 'running': true}));
     await tester.tap(icon(CupertinoIcons.chevron_left_slash_chevron_right));
     await rest(tester);
     await tester.tap(icon(CupertinoIcons.line_horizontal_3));
     await rest(tester);
     expect(find.text('ArcCode'), findsOneWidget);
+    expect(find.text(desk.conversation('trip')!.title), findsNothing);
+    expect(find.text('Verify checkout'), findsNothing);
+    await tester.tap(icon(CupertinoIcons.chevron_right).first);
+    await rest(tester);
+    expect(find.text('Verify checkout'), findsOneWidget);
+    await tester.tap(find.text(parent.title).hitTestable().first);
+    await rest(tester);
+    expect(find.text('1 mission'), findsOneWidget);
+    await tester.tap(find.text('1 mission'));
+    await rest(tester);
+    expect(find.text('Verify checkout').hitTestable(), findsOneWidget);
     await end(tester);
   });
 

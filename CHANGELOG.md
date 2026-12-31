@@ -2,6 +2,10 @@
 
 Release notes for OpenCode V2, newest first.
 
+## Soflution Desktop and iPhone 0.0.202 (2026-12-31)
+
+- Show project missions under their conversation on iPhone, with a collapsible summary and direct access to pending questions.
+
 ## Soflution Desktop and iPhone 0.0.201 (2026-12-31)
 
 - Group delegated work in the ArcCode sidebar and show a local mission summary with links to the child conversations on Mac.
