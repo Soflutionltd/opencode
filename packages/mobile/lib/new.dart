@@ -49,11 +49,13 @@ class Beginning extends ChangeNotifier {
     final last = desk.conversations.where((own) => own.chat == chat).firstOrNull;
     return _choice ??
         Choice.of(desk.choice<Json>('model')) ??
+        Choice.of(desk.choice<Json>('lastModel')) ??
         Choice.of((last ?? desk.conversations.firstOrNull)?.model);
   }
 
   set choice(Choice? own) {
     _choice = own;
+    if (own != null && !passing) desk.choose('lastModel', own.json);
     notifyListeners();
   }
 
@@ -97,6 +99,7 @@ class Beginning extends ChangeNotifier {
       _message = Desk.name('msg');
       _place = null;
       _made = false;
+      _choice = null;
       draft.clear();
       await desk.refresh();
       if (passing && (_over || !context.mounted)) {

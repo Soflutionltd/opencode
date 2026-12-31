@@ -481,6 +481,18 @@ impl Pickers {
             || cat.models.has_non_free_for_provider("opencode")
     }
 
+    /// Only an unpinned draft inherits a manual pick. Opening a session never changes Recent.
+    pub fn draft_model_ref(&self) -> Option<(&str, &str, &str)> {
+        let key = self.prefs.recent.first()?;
+        let model = self.catalog.models.find_key(self.standard_key_ref(key))?;
+        let providers = &self.catalog.provider_order;
+        if !providers.is_empty() && !providers.iter().any(|id| id == model.provider()) {
+            return None;
+        }
+        let (provider, id) = self.remembered_speed_parts(model.provider(), model.id());
+        Some((provider, id, ""))
+    }
+
     /// Desktop's model when neither the session nor its agent names one (`selection.tsx:366-404`):
     /// the configured model, else the most recent pick, else the first model of the first
     /// connected provider (preferring non-speed entries), each only while a connected provider

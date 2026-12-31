@@ -230,13 +230,13 @@ impl binding::Service for ComposerServiceHost {
                 None => (String::new(), Effort::Inherited),
             };
             selection.model = opencode_kit::model::ModelRef {
-                provider: provider_id.clone(),
-                id: model_id.clone(),
+                provider: provider_id,
+                id: model_id,
                 variant: var,
             };
             selection.effort = effort;
             crate::model_prefs::ensure_loaded(s);
-            s.composer_ext.pickers.prefs.picked(&format!("{provider_id}:{model_id}"));
+            // A plugin can change this composer, but not the user's default for future drafts.
             commit_picker(s, scope, selection);
         })
     }

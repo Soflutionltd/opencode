@@ -286,6 +286,10 @@ pub trait PickerHost: Sized + 'static {
         if let Some(model) = info.map(|i| i.model).filter(|m| !m.id.is_empty()) {
             return self.with_inherited(Selection { model, agent, effort: Effort::Chosen });
         }
+        if self.picker_draft() && let Some((provider, id, variant)) = pk.draft_model_ref() {
+            let model = ModelRef { provider: provider.to_owned(), id: id.to_owned(), variant: variant.to_owned() };
+            return self.with_inherited(Selection { model, agent, effort: Effort::Inherited });
+        }
         let model = pk
             .catalog
             .agent_models

@@ -299,6 +299,7 @@ class _ChatPageState extends State<ChatPage> {
     setState(() => _taken = own);
     try {
       await _desk.model(widget.id, own.json);
+      if (mounted && _own?.passing == false) _desk.choose('lastModel', own.json);
     } on Exception catch (error) {
       if (!mounted) return;
       setState(() => _taken = before);

@@ -192,7 +192,8 @@ class _SettingsPageState extends State<SettingsPage> {
     ]);
     if (same == null || !mounted) return;
     if (!same) return _desk.choose('model', null);
-    final last = Choice.of(_desk.conversations.firstOrNull?.model);
+    final last =
+        Choice.of(_desk.choice<Json>('lastModel')) ?? Choice.of(_desk.conversations.firstOrNull?.model);
     final own = await pickModel(context, _desk, null, now ?? last) ?? now ?? last;
     if (own != null) _desk.choose('model', own.json);
   }

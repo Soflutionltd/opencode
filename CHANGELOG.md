@@ -2,6 +2,10 @@
 
 Release notes for OpenCode V2, newest first.
 
+## Soflution Desktop and iPhone 0.0.191 (2026-12-31)
+
+- Start new Arc and ArcCode conversations with the last manually selected model. Keep existing conversations on their own models and respect a fixed default on iPhone.
+
 ## Soflution Desktop and iPhone 0.0.190 (2026-12-31)
 
 - Suggest a follow-up from the latest request and reply in English or French, including unresolved blockers and proposed mockups. Recheck the current conversation on return without calling a model.

@@ -345,7 +345,8 @@ impl App {
             );
             return f(agent, &model.provider, &model.id, variant);
         }
-        let (provider, id, raw_variant) = pk
+        let draft = self.picker_draft().then(|| pk.draft_model_ref()).flatten();
+        let (provider, id, raw_variant) = draft.or_else(|| pk
             .catalog
             .agent_models
             .get(agent)
@@ -353,7 +354,7 @@ impl App {
             .map(|m| {
                 let (p, i) = pk.remembered_speed_parts(&m.provider, &m.id);
                 (p, i, m.variant.as_str())
-            })
+            }))
             .or_else(|| pk.fallback_model_ref())
             .unwrap_or(("", "", ""));
         let variant = pk.resolve_variant_ref(

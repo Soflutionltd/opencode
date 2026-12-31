@@ -4,6 +4,7 @@ import 'package:arccode_mobile/demo.dart';
 import 'package:arccode_mobile/desk.dart';
 import 'package:arccode_mobile/home.dart';
 import 'package:arccode_mobile/look.dart';
+import 'package:arccode_mobile/new.dart';
 import 'package:arccode_mobile/review.dart';
 import 'package:arccode_mobile/voice.dart';
 import 'package:arccode_mobile/words.dart';
@@ -119,6 +120,11 @@ void main() {
     await tester.pump();
     await tester.tap(icon(CupertinoIcons.xmark));
     await rest(tester);
+    for (final chat in [true, false]) {
+      final next = Beginning(desk, chat: chat);
+      expect(next.choice?.id, 'sonnet');
+      next.dispose();
+    }
     await tester.enterText(find.byType(CupertinoTextField), 'Hello');
     await tester.pump();
     await tester.tap(icon(CupertinoIcons.arrow_up));
