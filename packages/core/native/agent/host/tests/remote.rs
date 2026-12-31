@@ -660,14 +660,25 @@ async fn scripted(State((script, log)): State<(Script, Log)>, Json(body): Json<V
         return reply(&[text("\n A name \nmore")], "end_turn");
     }
     let child = body["messages"].to_string().contains(SPAWNED);
+    let project_request = body["messages"]
+        .to_string()
+        .contains("[Message from project ");
     log.lock().unwrap().push(body);
     let next = {
         let mut script = script.lock().unwrap();
-        let mine = |(name, _): &(&str, Value)| name.starts_with("child:") == child;
+        let mine = |(name, _): &(&str, Value)| {
+            name.starts_with("child:") == child && !(project_request && name.starts_with("sender:"))
+        };
         let index = script.iter().position(mine);
         index.and_then(|index| script.remove(index))
     };
-    let next = next.map(|(name, input)| (name.trim_start_matches("child:"), input));
+    let next = next.map(|(name, input)| {
+        (
+            name.trim_start_matches("child:")
+                .trim_start_matches("sender:"),
+            input,
+        )
+    });
     let Some((mut name, mut input)) = next else {
         return reply(&[text("done")], "end_turn");
     };
@@ -5159,7 +5170,8 @@ async fn conversations_and_projects_write_to_each_other() {
             json!({"project":"none","text":"x"}),
         ),
         ("opencode_project_message", letter.clone()),
-        ("opencode_project_message", letter.clone()),
+        // The recipient may answer before the sender retries.
+        ("sender:opencode_project_message", letter.clone()),
     ]);
     ask("ses_a", "ask the other project").await;
     let request = server.asked("ses_a").await;
