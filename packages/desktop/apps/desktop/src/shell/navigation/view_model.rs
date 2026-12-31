@@ -75,9 +75,8 @@ impl FlattenCtx<'_> {
         let parent = &self.input.sessions[cur];
         let saved = self.input.subagents.get(&*parent.key);
         let Some(kids) = self.children.get(&cur) else {
-            if !under_fold && let Some(&view) = saved {
-                // They load once it is opened.
-                out[pos].subagents = Some(if view.folded() { view } else { SubagentView::FoldedPreview });
+            if !under_fold && saved.is_some() {
+                out[pos].subagents = Some(SubagentView::FoldedAll);
             }
             return;
         };
@@ -86,7 +85,7 @@ impl FlattenCtx<'_> {
         // Sort only those paths, even for a parent with hundreds of children.
         if under_fold || view.folded() {
             if !under_fold {
-                out[pos].subagents = Some(view);
+                out[pos].subagents = Some(if kids.iter().copied().any(self.listed_below) { view } else { SubagentView::FoldedAll });
             }
             let mut forced: Vec<_> = kids.iter().copied().filter(|&c| self.must_show[c]).collect();
             forced.sort_unstable_by(self.cmp_recent);
@@ -99,15 +98,18 @@ impl FlattenCtx<'_> {
         all.sort_unstable_by(self.cmp_recent);
         let expanded = view == SubagentView::All;
         let filtered: Vec<usize> = all.iter().copied().filter(|&c| (self.listed_below)(c)).collect();
-        // Opened with nothing under way: the latest ones.
-        let shown = if filtered.is_empty() { &all } else { &filtered };
-        let preview = cap_children(shown, |c| self.must_show[c]);
+        let preview = cap_children(&filtered, |c| self.must_show[c]);
         let kept = if expanded { &all } else { &preview };
+        if kept.is_empty() {
+            // Finished children leave the preview, but remain reachable from their parent.
+            out[pos].subagents = Some(SubagentView::FoldedAll);
+            return;
+        }
         out[pos].subagents = Some(view);
         for &child in kept {
             self.push_node(child, depth + 1, false, out);
         }
-        if preview.len() < all.len() && let Some(last) = out.last_mut() {
+        if !preview.is_empty() && preview.len() < all.len() && let Some(last) = out.last_mut() {
             last.more.push(SubagentMore {
                 parent_key: parent.key.to_string(),
                 parent_uid: parent.uid.to_string(),

@@ -328,13 +328,12 @@ pub enum HiddenMark {
     Working,
 }
 
-/// Folding a branch remembers whether it was showing the preview or the full list. One starts folded:
-/// most of what subagents did is only of use to the conversation that started them.
+/// Folding a branch remembers whether it was showing the preview or the full list.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
 pub enum SubagentView {
+    #[default]
     Preview,
     All,
-    #[default]
     FoldedPreview,
     FoldedAll,
 }

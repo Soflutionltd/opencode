@@ -9,21 +9,14 @@ use super::model::SubagentView;
 use super::{state, state_mut};
 use crate::App;
 
-/// Where branches were kept while they started open.
-const OPENED: &str = "navigation.subagents";
-const KEY: &str = "navigation.subagents.folded";
+const KEY: &str = "navigation.subagents";
 const LIMIT: usize = 128;
 const WARM: usize = 8;
 
 pub(crate) fn restore(s: &mut App) {
     let ns = opencode_storage::window_namespace(&s.window.id);
-    let kept = crate::storage::json(&ns, KEY);
-    let opened = kept.is_none();
-    let Some(value) = kept.or_else(|| crate::storage::json(&ns, OPENED)) else { return };
+    let Some(value) = crate::storage::json(&ns, KEY) else { return };
     let Ok(mut rows) = Vec::<(String, SubagentView)>::deserialize(&value) else { return };
-    if opened {
-        rows.iter_mut().for_each(|(_, view)| *view = SubagentView::FoldedPreview);
-    }
     rows.truncate(LIMIT);
     state_mut(s).subagents = rows;
 }
@@ -38,10 +31,10 @@ fn remember(s: &mut App, key: String, view: SubagentView) -> bool {
     let rows = &mut state_mut(s).subagents;
     rows.retain(|(k, _)| *k != key);
     if rows.len() == LIMIT {
-        // A folded preview is the automatic "has children" hint. Only another explicit
+        // Preview is the automatic "has children" hint. Only another explicit
         // choice can displace a fold or View all, even during a burst of creates.
-        let hint = rows.iter().rposition(|(_, v)| *v == SubagentView::FoldedPreview);
-        if hint.is_none() && view == SubagentView::FoldedPreview {
+        let hint = rows.iter().rposition(|(_, v)| *v == SubagentView::Preview);
+        if hint.is_none() && view == SubagentView::Preview {
             return false;
         }
         rows.remove(hint.unwrap_or(LIMIT - 1));
@@ -65,7 +58,7 @@ pub(crate) fn note(s: &mut App, parent: &str, has_children: bool) -> bool {
     let key = nav_key(crate::servers::runtime::active(s), parent);
     let index = state(s).subagents.iter().position(|(k, _)| *k == key);
     match (index, has_children) {
-        (None, true) => remember(s, key, SubagentView::FoldedPreview),
+        (None, true) => remember(s, key, SubagentView::Preview),
         (Some(i), false) => {
             state_mut(s).subagents.remove(i);
             save(s);
@@ -75,9 +68,9 @@ pub(crate) fn note(s: &mut App, parent: &str, has_children: bool) -> bool {
     }
 }
 
-pub(crate) fn set(s: &mut App, key: &str, view: SubagentView) {
+pub(super) fn set(s: &mut App, key: &str, view: SubagentView) {
     remember(s, key.to_owned(), view);
-    if !view.folded() && let Some((server, parent)) = key.split_once('\0') {
+    if view == SubagentView::All && let Some((server, parent)) = key.split_once('\0') {
         crate::servers::runtime::with_server_no_snap(s, &ServerKey::new(server), |s| s.list_children(parent));
     }
 }
@@ -86,7 +79,7 @@ pub(crate) fn expanded<'a>(s: &'a App, server: &'a ServerKey) -> impl Iterator<I
     let nav = s.kernel.slots.try_untracked(&super::NEW_NAV).filter(|_| enabled(s));
     nav.into_iter().flat_map(|n| &n.subagents).filter_map(move |(key, view)| {
         let (owner, id) = key.split_once('\0')?;
-        (!view.folded() && owner == server.as_str()).then_some(id)
+        (*view == SubagentView::All && owner == server.as_str()).then_some(id)
     })
 }
 

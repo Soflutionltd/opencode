@@ -2,6 +2,10 @@
 
 Release notes for ArcCode, newest first.
 
+## Soflution Desktop and iPhone 0.0.215 (2026-12-31)
+
+- Keep subagent conversations out of the desktop sidebar. Open them from the conversation that started them, and running ones from its activity menu. A conversation still shows when one of its subagents needs you.
+
 ## Soflution Desktop and iPhone 0.0.214 (2026-12-31)
 
 - Remove the missions panel above the desktop composer. Running subagents stay in the activity menu.
