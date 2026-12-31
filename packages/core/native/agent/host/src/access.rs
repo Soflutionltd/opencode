@@ -52,6 +52,14 @@ impl Control {
 }
 
 impl Settings {
+    pub fn history_account(&self, directory: &Folder) -> Option<&str> {
+        let routes = self.control.as_ref()?.direct.as_ref()?;
+        let mut accounts = routes
+            .iter()
+            .filter_map(|route| route.account_at(directory));
+        let only = accounts.next()?;
+        accounts.next().is_none().then_some(only)
+    }
     /// Where the choices of the user are, when ArcCode manages them.
     pub fn control(&self) -> Option<&Folder> {
         self.control.as_ref().map(Control::folder)

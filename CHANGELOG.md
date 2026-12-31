@@ -2,6 +2,10 @@
 
 Release notes for ArcCode, newest first.
 
+## Soflution Desktop and iPhone 0.0.211 (2026-12-31)
+
+- Find earlier work on demand in authorized project conversations. Browse messages around a result with direct links, without activating the source conversation.
+
 ## Soflution Desktop and iPhone 0.0.210 (2026-12-31)
 
 - Show ArcCode in the default theme, appearance settings, window labels and application messages. Existing theme selections and colors are unchanged.

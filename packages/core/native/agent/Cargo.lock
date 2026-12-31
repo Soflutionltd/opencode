@@ -49,11 +49,11 @@ checksum = "2cb931c189b85683d69a5cfad41d4d418671e1ac413dd209f3f2fc31e3cfd902"
 
 [[package]]
 name = "arccode-agent-engine"
-version = "0.0.210"
+version = "0.0.211"
 
 [[package]]
 name = "arccode-agent-runtime"
-version = "0.0.210"
+version = "0.0.211"
 dependencies = [
  "futures-util",
  "reqwest",
@@ -64,7 +64,7 @@ dependencies = [
 
 [[package]]
 name = "arccode-extension"
-version = "0.0.210"
+version = "0.0.211"
 dependencies = [
  "arccode-agent-runtime",
  "boa_engine",
@@ -86,7 +86,7 @@ dependencies = [
 
 [[package]]
 name = "arccode-host"
-version = "0.0.210"
+version = "0.0.211"
 dependencies = [
  "arccode-agent-engine",
  "arccode-agent-runtime",
@@ -138,7 +138,7 @@ dependencies = [
 
 [[package]]
 name = "arccode-jsonc"
-version = "0.0.210"
+version = "0.0.211"
 dependencies = [
  "opencode-util",
  "serde_json",
@@ -146,8 +146,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "arccode-language"
+version = "0.0.211"
+dependencies = [
+ "objc2",
+ "objc2-foundation",
+ "objc2-natural-language",
+]
+
+[[package]]
 name = "arccode-library"
-version = "0.0.210"
+version = "0.0.211"
 dependencies = [
  "futures-util",
  "reqwest",
@@ -161,11 +170,13 @@ dependencies = [
 
 [[package]]
 name = "arccode-server"
-version = "0.0.210"
+version = "0.0.211"
 dependencies = [
+ "arccode-language",
  "base64 0.23.1",
  "getrandom 0.4.4",
  "jiff",
+ "regex",
  "rusqlite",
  "rustix",
  "serde",
@@ -173,12 +184,13 @@ dependencies = [
  "sha1 0.10.7",
  "sha2",
  "tempfile",
+ "unicode-normalization",
  "url",
 ]
 
 [[package]]
 name = "arccode-settings"
-version = "0.0.210"
+version = "0.0.211"
 dependencies = [
  "base64 0.23.1",
  "chrono",
@@ -196,7 +208,7 @@ dependencies = [
 
 [[package]]
 name = "arccode-tools"
-version = "0.0.210"
+version = "0.0.211"
 dependencies = [
  "grep-matcher",
  "grep-regex",
@@ -2207,6 +2219,41 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "cabcc654086861f9e1bc5115258de62ef92c79b20f4615a1b0cc57c4e82027d4"
 dependencies = [
  "libc",
+]
+
+[[package]]
+name = "objc2"
+version = "0.6.5"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "08849bbd4767dfae9457696856ae1c84fe4e0281bbe4a7abff2d0e06fb7981f8"
+dependencies = [
+ "objc2-encode",
+]
+
+[[package]]
+name = "objc2-encode"
+version = "4.1.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "ef25abbcd74fb2609453eb695bd2f860d389e457f67dc17cafc8b8cbc89d0c33"
+
+[[package]]
+name = "objc2-foundation"
+version = "0.3.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "e3e0adef53c21f888deb4fa59fc59f7eb17404926ee8a6f59f5df0fd7f9f3272"
+dependencies = [
+ "bitflags 2.13.2",
+ "objc2",
+]
+
+[[package]]
+name = "objc2-natural-language"
+version = "0.3.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "43f3395c4eda23486f1ca42da8256021a99cf94ebe3cf189bfafeb7e197f8a6d"
+dependencies = [
+ "objc2",
+ "objc2-foundation",
 ]
 
 [[package]]

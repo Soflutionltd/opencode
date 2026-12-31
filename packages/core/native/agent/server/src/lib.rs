@@ -13,6 +13,7 @@ pub mod conversation;
 pub mod credentials;
 pub mod daily;
 pub mod goals;
+pub mod history;
 pub mod import;
 pub mod instructions;
 mod kv;

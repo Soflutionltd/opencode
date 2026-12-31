@@ -276,6 +276,17 @@ pub async fn approve(
         let planning = access.agent == super::agents::PLAN;
         let planning = planning && matches!(&*call.name, "edit" | "write" | "patch");
         let verdict = access.verdict(wanted).await?;
+        // A model-supplied path is not a user instruction, even under full access.
+        let verdict = if wanted.action == "history_external" && !matches!(verdict, Verdict::Deny(_))
+        {
+            Verdict::Ask {
+                save: Vec::new(),
+                metadata: json!({"required":true,"input":wanted.metadata}),
+                message: Some("Read conversation history from this other project once?".into()),
+            }
+        } else {
+            verdict
+        };
         let source = json!({"type":"tool","messageID":mid,"id":call.id});
         let key = id("per").map_err(|_| unavailable())?;
         let request = match verdict {

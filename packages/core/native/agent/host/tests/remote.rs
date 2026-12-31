@@ -5511,6 +5511,58 @@ async fn the_user_has_a_task_handed_to_a_conversation_of_another_project() {
 mod message_link;
 
 #[tokio::test]
+async fn history_read_is_on_demand_and_never_activates_the_source() {
+    let mut fixture = scripted_project().await;
+    let folder = fixture.home.join("access");
+    std::fs::create_dir_all(&folder).unwrap();
+    fixture.config["interactive"]["control"] = json!({"folder":folder,"internal":true});
+    fixture.config["interactive"]["permissions"] =
+        json!([{"action":"session_history","resource":"*","effect":"allow"}]);
+    let server = Server::open(&fixture.home, &fixture.config);
+    server
+        .prompt("ses_source", "Analyse du logiciel : studio de dessin")
+        .await;
+    let before = server.settle("ses_source").await;
+    let metadata = server.get("session/ses_source").await;
+    fixture.run(vec![("execute",json!({"code":r#"
+        const api=tools.opencode.session;
+        const list=await api.conversations({otherOnly:true});
+        const found=await api.history({query:'autre logiciel étudié',otherOnly:true});
+        const hit=found.matches[0];
+        const page=await api.messages({sessionID:list.sessions[0].sessionID,messageID:hit.messageID,neighbors:0});
+        return {source:hit.sessionID,body:page.matches[0].snippet,link:hit.link};
+    "#}))]);
+    server
+        .prompt(
+            "ses_lookup",
+            "Retrieve the earlier study from the other chat",
+        )
+        .await;
+    let log = server.settle("ses_lookup").await;
+    let response = log
+        .as_array()
+        .unwrap()
+        .iter()
+        .flat_map(|m| m["content"].as_array().into_iter().flatten())
+        .find(|part| part["type"] == "tool")
+        .unwrap();
+    let state = &response["state"];
+    assert_eq!(state["status"], "completed", "{state}");
+    let answer: Value =
+        serde_json::from_str(state["content"][0]["text"].as_str().unwrap()).unwrap();
+    assert_eq!(answer["source"], "ses_source");
+    assert_eq!(answer["body"], "Analyse du logiciel : studio de dessin");
+    assert!(
+        answer["link"]
+            .as_str()
+            .unwrap()
+            .contains("ses_source?message=msg")
+    );
+    assert_eq!(server.settle("ses_source").await, before);
+    assert_eq!(server.get("session/ses_source").await, metadata);
+}
+
+#[tokio::test]
 async fn history_link_tracks_the_matching_message_across_reload() {
     use message_link::{Destination, Landing, locate};
     let mut fixture = scripted_project().await;

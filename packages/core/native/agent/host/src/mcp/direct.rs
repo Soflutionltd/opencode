@@ -19,6 +19,12 @@ pub struct Route {
     servers: BTreeMap<String, Config>,
 }
 
+impl Route {
+    pub(crate) fn account_at(&self, directory: &Path) -> Option<&str> {
+        (self.root == directory && !self.account.trim().is_empty()).then_some(&self.account)
+    }
+}
+
 impl Settings {
     pub(crate) fn route(&mut self, project: &Path, routes: &[Route]) -> Result<(), &'static str> {
         let current = project.canonicalize().map_err(|_| "MCP project root")?;
