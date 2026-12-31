@@ -538,7 +538,7 @@ mod native {
             let is_pinned = crate::tabs::pins::holds(self, &tab);
             let uid = tab.uid_str();
             if !self.tabs.iter().any(|t| t.uid_eq(uid)) {
-                let index = if is_pinned {
+                let index = if is_pinned && !crate::view::arc::enabled() {
                     let (mut pin_count, mut seen_unpinned, mut partitioned) = (0usize, false, true);
                     for t in self.tabs.iter() {
                         if crate::tabs::pins::holds(self, t) {

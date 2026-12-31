@@ -106,7 +106,7 @@ pub(super) fn strip_tabs(s: &App) -> Vec<TabSummary> {
     }
     s.tabs
         .iter()
-        .filter(|t| !crate::tabs::pins::holds(s, t))
+        .filter(|t| crate::view::arc::enabled() || !crate::tabs::pins::holds(s, t))
         .map(crate::tabs::Tab::summary)
         .collect()
 }

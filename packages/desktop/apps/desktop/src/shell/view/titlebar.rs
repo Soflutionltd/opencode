@@ -172,7 +172,8 @@ pub(super) fn titlebar(s: &App, p: &Pal, cx: &mut Cx<App>) -> Option<El> {
             .child(search_button(p, s.search_label()))
             .child(automations_button(p, auto_open))
     }) };
-    let pinned_bar = super::sidebar::pinned_area::horizontal(s, p);
+    // ArcCode keeps its pins in the sidebar only.
+    let pinned_bar = if super::arc::enabled() { None } else { super::sidebar::pinned_area::horizontal(s, p) };
     let (visible_indices, sections) = crate::shell::navigation::tabs::horizontal_strip_indices(s);
     // Floor-quantize overflowing strip widths to 8 pt steps so the budget never exceeds the
     // real width (or crowds `+` / trailing controls) and most resize ticks stay relayout-only;

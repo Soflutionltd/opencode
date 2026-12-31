@@ -2,6 +2,10 @@
 
 Release notes for ArcCode, newest first.
 
+## Soflution Desktop and iPhone 0.0.212 (2026-12-31)
+
+- Open pinned conversations in regular titled tabs on desktop, instead of initials at the top of the window. Pins stay in the sidebar, and closing a tab keeps its pin.
+
 ## Soflution Desktop and iPhone 0.0.211 (2026-12-31)
 
 - Find earlier work on demand in authorized project conversations. Browse messages around a result with direct links, without activating the source conversation.

@@ -6,6 +6,7 @@ use opencode_ui::palette::Pal;
 use rune::{El, TextStyle, col, row, text};
 
 use crate::tabs::{Tab, pins};
+use crate::view::arc;
 use crate::view::sidebar::pinned_area;
 use crate::view::tab_strip;
 use crate::App;
@@ -14,6 +15,9 @@ const EMPTY_TEXT: TextStyle = TextStyle::new(12.0, 500.0).lh(16.0);
 
 /// Visible tab UIDs in exact rendered order (pins, then the open tabs, a folded section's hidden).
 pub fn visible_uids(s: &App) -> Vec<String> {
+    if arc::enabled() && !s.tab_layout().has_sidebar() {
+        return s.tabs.iter().filter(|t| s.tab_in_strip(t)).map(Tab::uid).collect();
+    }
     let mut out = pins::visible_uids(s);
     let rest = crate::tabs::sections::visible_uids(s)
         .unwrap_or_else(|| s.tabs.iter().filter(|t| s.tab_in_strip(t) && !pins::holds(s, t)).map(Tab::uid).collect());
@@ -42,8 +46,9 @@ pub fn vertical(s: &App, p: &Pal) -> El {
     crate::view::sidebar::sections::list(s, p, lead)
 }
 
-/// Ordered horizontal tab indices for top tabs (no breaks between them).
+/// Ordered horizontal tab indices for top tabs (no breaks between them). In ArcCode an open pinned
+/// session has a tab like any other: its pin stays in the sidebar.
 pub fn horizontal_strip_indices(s: &App) -> (Vec<usize>, tab_strip::Sections) {
-    let shown = s.tabs.iter().enumerate().filter(|(_, t)| s.tab_in_strip(t) && !pins::holds(s, t)).map(|(i, _)| i).collect();
+    let shown = s.tabs.iter().enumerate().filter(|(_, t)| s.tab_in_strip(t) && (arc::enabled() || !pins::holds(s, t))).map(|(i, _)| i).collect();
     (shown, tab_strip::Sections::default())
 }
