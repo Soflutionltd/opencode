@@ -2,6 +2,10 @@
 
 Release notes for OpenCode V2, newest first.
 
+## Soflution Desktop and iPhone 0.0.192 (2026-12-31)
+
+- Give answers in desktop question threads the same background as direct user messages. Keep unanswered items muted.
+
 ## Soflution Desktop and iPhone 0.0.191 (2026-12-31)
 
 - Start new Arc and ArcCode conversations with the last manually selected model. Keep existing conversations on their own models and respect a fixed default on iPhone.

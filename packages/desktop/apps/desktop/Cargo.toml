@@ -1,6 +1,6 @@
 [package]
 name = "opencode-desktop"
-version = "0.0.191"
+version = "0.0.192"
 description = "OpenCode (Rune), the native Rune desktop client for OpenCode"
 edition.workspace = true
 license.workspace = true

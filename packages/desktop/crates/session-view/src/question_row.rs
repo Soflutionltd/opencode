@@ -35,7 +35,7 @@ pub fn answers(input: &Value, metadata: &Value) -> (Vec<String>, Option<Vec<Stri
     if got.is_empty() {
         return (questions, None);
     }
-    let answers = (0..questions.len()).map(|i| got.get(i).map(|a| a.join(", ")).filter(|a| !a.is_empty()).unwrap_or_else(|| opencode_i18n::t!("ui.question.answer.none").into())).collect();
+    let answers = (0..questions.len()).map(|i| got.get(i).map(|a| a.join(", ")).unwrap_or_default()).collect();
     (questions, Some(answers))
 }
 
@@ -222,14 +222,19 @@ fn answered(s: &dyn ops::QuestionOps, p: &Pal, key: &str, payload: &ToolPayload)
     let mut c = col().key(key.to_owned()).w_full().child(trigger);
     if let (true, Some(answers)) = (open || shutting, answers) {
         let items = questions.iter().zip(answers).enumerate().map(|(i, (q, a))| {
+            let answer = if a.trim().is_empty() {
+                readable(p, text(opencode_i18n::t!("ui.question.answer.none")).key("a").font(UI.lh(20.0)).color(p.muted).wrap().w_full())
+            } else {
+                // Match the surface and ink of a delivered user message in either theme.
+                col().key("reply").w_full().px(12.0).pt(8.0).pb(8.0).radius(10.0).fill(p.layer2)
+                    .child(readable(p, text(a.clone()).key("a").dir(rune::Direction::Auto).font(UI.lh(20.0)).color(p.text).wrap_anywhere().w_full()))
+            };
             with_u64_key("qa-", i as u64, |k| col().key(k))
                 .w_full()
-                .gap(2.0)
+                .gap(6.0)
                 .child(readable(p, text(q.clone()).key("q").dir(rune::Direction::Auto).font(UI.lh(20.0)).color(p.muted).wrap().w_full()))
-                .child(readable(p, text(a.clone()).key("a").dir(rune::Direction::Auto).font(UI.lh(20.0)).color(p.text).wrap_anywhere().w_full()))
+                .child(answer)
         });
-        // 8 under the header; 4 under the last answer, whose 20 pt line ends 2 under its words,
-        // so the words end 6 over the row's foot as a closed header's do (`rhythm::block_edges`).
         let answers = crate::disclosure::reveal(s.knobs(), col().key("answers").w_full().pl(12.0).pt(8.0).pb(4.0).gap(12.0).children(items));
         // Shutting, the answers' height drops now so the row springs at once, while they stay
         // painted under its clip until the fold lands.
