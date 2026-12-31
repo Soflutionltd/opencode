@@ -642,24 +642,31 @@ pub async fn overview(
             passing: !private.is_empty(),
             ..Default::default()
         };
-        // What a subagent asks waits in the conversation it works for.
+        let rows = db.sessions(&filter).map_err(|_| unavailable())?;
+        let children = db.phone_missions(&rows).map_err(|_| unavailable())?;
+        let parents = children.iter().filter_map(|row| Some((row["id"].as_str()?,row["parent_id"].as_str()?))).collect::<HashMap<_,_>>();
+        // Bubble requests only along the same links the phone can actually open.
         let mut asked = HashMap::<String, Vec<Value>>::new();
         for item in waiting {
-            let mut sid = item["sessionID"].as_str().unwrap_or_default().to_owned();
-            while let (Some(parent), _) = db.origin(&sid).map_err(|_| unavailable())? {
+            let Some(mut sid) = item["sessionID"].as_str() else {continue};
+            while let Some(&parent) = parents.get(sid) {
+                asked.entry(sid.to_owned()).or_default().push(item.clone());
                 sid = parent;
             }
-            asked.entry(sid).or_default().push(item);
+            asked.entry(sid.to_owned()).or_default().push(item);
         }
-        let rows = db.sessions(&filter).map_err(|_| unavailable())?;
         let mut missions = HashMap::<String, Vec<Value>>::new();
-        for child in db.phone_missions(&rows).map_err(|_| unavailable())? {
+        let mut descendants = HashMap::<String, Vec<Value>>::new();
+        for child in children {
+            let Some(root) = child["root_id"].as_str() else {continue};
             let Some(parent) = child["parent_id"].as_str() else { continue };
             let Some(id) = child["id"].as_str() else { continue };
-            let waiting = asked.get(parent).into_iter().flatten().filter(|item|item["sessionID"]==id).collect::<Vec<_>>();
+            let waiting = asked.remove(id).unwrap_or_default();
             let busy = running.contains(id);
-            missions.entry(parent.to_owned()).or_default().push(json!({
-                "id":id,"title":child["title"],"projectID":child["project_id"],"directory":child["directory"],
+            // Keep the wire format flat and direct missions compatible with earlier phones.
+            let group = if parent == root { &mut missions } else { &mut descendants };
+            group.entry(root.to_owned()).or_default().push(json!({
+                "id":id,"parentID":parent,"title":child["title"],"projectID":child["project_id"],"directory":child["directory"],
                 "model":child["model"],"updated":child["time_updated"],"idle":child["time_idle"],"running":busy,
                 "unread":!busy && child["time_idle"].as_i64()>child["time_viewed"].as_i64(),
                 "failed":child["idle_outcome"]=="failed","waiting":waiting
@@ -677,6 +684,7 @@ pub async fn overview(
             let preview = (!passing && at < previewed).then(|| previews::one(db, sid)).transpose()?;
             sessions.push(json!({"id":sid,"title":own["title"],"projectID":project,
                 "missions":missions.remove(sid),
+                "descendants":descendants.remove(sid),
                 "chat":project.starts_with("scratch-") && !project.starts_with("scratch-code-"),
                 "passing":project.starts_with(PASSING),"model":own["model"],
                 "directory":own["location"]["directory"],"updated":time["updated"],"idle":time["idle"],

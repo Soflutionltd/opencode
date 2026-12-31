@@ -165,19 +165,25 @@ impl Store {
             .query_row([id], row_value)
             .optional()
     }
-    /// Fetch direct missions in one query without displacing roots from the phone's page.
+    /// Only traverse links within the visible root's project, workspace and folder.
     pub fn phone_missions(&self, roots: &[Value]) -> Result<Vec<Value>> {
         let ids = roots
             .iter()
             .filter_map(|row| row["id"].as_str())
             .collect::<Vec<_>>();
-        let query = "SELECT id,parent_id,project_id,directory,title,model,time_updated,time_idle,time_viewed,idle_outcome
-            FROM session_v2 AS child WHERE time_archived IS NULL AND parent_id IN (SELECT value FROM json_each(?))
-            AND EXISTS (SELECT 1 FROM session_v2 AS root WHERE root.id=child.parent_id
-            AND root.project_id=child.project_id AND root.directory=child.directory AND root.parent_id IS NULL
-            AND root.time_archived IS NULL AND root.project_id NOT GLOB 'scratch-passing-*'
-            AND (root.project_id NOT GLOB 'scratch-*' OR root.project_id GLOB 'scratch-code-*'))
-            ORDER BY time_updated DESC,id DESC";
+        let query = "WITH RECURSIVE tree(id, root_id, project_id, directory, workspace_id) AS (
+            SELECT id,id,project_id,directory,workspace_id FROM session_v2
+            WHERE id IN (SELECT value FROM json_each(?)) AND parent_id IS NULL AND time_archived IS NULL
+            AND (project_id NOT GLOB 'scratch-*' OR project_id GLOB 'scratch-code-*')
+            UNION ALL
+            SELECT child.id,tree.root_id,tree.project_id,tree.directory,tree.workspace_id
+            FROM tree JOIN session_v2 child ON child.parent_id=tree.id AND child.time_archived IS NULL
+            AND child.project_id=tree.project_id AND child.directory=tree.directory
+            AND child.workspace_id IS tree.workspace_id)
+            SELECT child.id,tree.root_id,child.parent_id,child.project_id,child.directory,child.title,
+            child.model,child.time_updated,child.time_idle,child.time_viewed,child.idle_outcome
+            FROM tree JOIN session_v2 child ON tree.id=child.id WHERE tree.id<>tree.root_id
+            ORDER BY child.time_updated DESC,child.id DESC";
         self.0
             .prepare_cached(query)?
             .query_map([serde_json::json!(ids).to_string()], row_value)?

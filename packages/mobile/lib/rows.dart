@@ -26,10 +26,10 @@ String about(Conversation own) {
 }
 
 String when(Conversation own) =>
-    own.running && own.waiting.isEmpty ? tr('working', 'en cours') : ago(own.updated);
+    own.familyRunning && own.waiting.isEmpty ? tr('working', 'en cours') : ago(own.updated);
 
 Sign sign(Conversation own) =>
-    Sign(waiting: own.waiting.isNotEmpty, running: own.running, unread: own.unread);
+    Sign(waiting: own.waiting.isNotEmpty, running: own.familyRunning, unread: own.unread);
 
 /// A conversation in a list. Pressed long, it opens what can be done with it.
 class ChatRow extends StatelessWidget {

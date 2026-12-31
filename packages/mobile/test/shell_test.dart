@@ -198,7 +198,24 @@ void main() {
   testWidgets('the Code menu keeps the ArcCode title', (tester) async {
     await start(tester);
     final parent = desk.conversation('pay')!;
-    parent.missions.add(Conversation({'id': 'mission', 'title': 'Verify checkout', 'running': true}));
+    final tree = Conversation({
+      'id': parent.id,
+      'missions': [
+        <String, dynamic>{'id': 'mission', 'title': 'Verify checkout'},
+        <String, dynamic>{'id': 'foreign', 'directory': 'elsewhere'},
+      ],
+      'descendants': [
+        <String, dynamic>{'id': 'leaf', 'parentID': 'branch', 'title': 'Check totals', 'running': true},
+        <String, dynamic>{'id': 'branch', 'parentID': 'mission', 'title': 'Review payment'},
+        <String, dynamic>{'id': 'other', 'parentID': 'branch', 'projectID': 'other'},
+      ],
+    });
+    parent.missions.addAll(tree.missions);
+    expect(desk.conversation('leaf')?.title, 'Check totals');
+    expect(desk.conversation('other'), isNull);
+    expect(desk.conversation('foreign'), isNull);
+    expect(tree.familyRunning, isTrue);
+    expect(tree.running, isFalse);
     await tester.tap(icon(CupertinoIcons.chevron_left_slash_chevron_right));
     await rest(tester);
     await tester.tap(icon(CupertinoIcons.line_horizontal_3));
@@ -209,6 +226,10 @@ void main() {
     await tester.tap(icon(CupertinoIcons.chevron_right).first);
     await rest(tester);
     expect(find.text('Verify checkout'), findsOneWidget);
+    expect(find.text('Review payment'), findsNothing);
+    await tester.tap(icon(CupertinoIcons.chevron_right).first);
+    await rest(tester);
+    expect(find.text('Review payment'), findsOneWidget);
     await tester.tap(find.text(parent.title).hitTestable().first);
     await rest(tester);
     expect(find.text('1 mission'), findsOneWidget);

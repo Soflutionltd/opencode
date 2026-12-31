@@ -176,7 +176,10 @@ class _MenuState extends State<Menu> {
     ];
   }
 
-  Widget _chat(Look look, Conversation own, {bool inside = false}) {
+  Widget _chat(Look look, Conversation own, {bool inside = false, int depth = 0}) {
+    Widget entry() => depth == 0
+        ? _entry(look, own, inside || own.missions.isNotEmpty)
+        : _line(look, sign(own), named(own), () => widget.onOpen(own.id));
     if (own.missions.isNotEmpty && !widget.chat) {
       final expanded = _branches.contains(own.id);
       return Column(
@@ -191,19 +194,19 @@ class _MenuState extends State<Menu> {
                   () => setState(() => expanded ? _branches.remove(own.id) : _branches.add(own.id)),
                 ),
               ),
-              Expanded(child: _entry(look, own, true)),
+              Expanded(child: entry()),
             ],
           ),
           if (expanded)
             for (final mission in own.missions)
               Padding(
-                padding: const EdgeInsets.only(left: 30),
-                child: _line(look, sign(mission), named(mission), () => widget.onOpen(mission.id)),
+                padding: EdgeInsets.only(left: depth < 3 ? 24 : 0),
+                child: _chat(look, mission, depth: depth + 1),
               ),
         ],
       );
     }
-    return _entry(look, own, inside);
+    return entry();
   }
 
   Widget _entry(Look look, Conversation own, bool inside) {

@@ -528,7 +528,7 @@ class _ChatPageState extends State<ChatPage> {
                       ? (pending.permission
                             ? tr('Review request', 'Voir la demande')
                             : tr('Open question', 'Ouvrir la question'))
-                      : mission.running
+                      : mission.familyRunning
                       ? tr('Running', 'En cours')
                       : mission.failed
                       ? tr('Failed', 'Échec')

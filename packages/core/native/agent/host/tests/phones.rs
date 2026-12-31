@@ -234,6 +234,9 @@ async fn phone_keeps_missions_under_their_project_conversation() {
     service.send("POST", "experimental/session/import", json!({
         "info":{"id":"ses_child","parentID":"ses_root","title":"Check","time":{"created":1}},"messages":[]
     })).await;
+    service.send("POST", "experimental/session/import", json!({
+        "info":{"id":"ses_leaf","parentID":"ses_child","title":"Review","time":{"created":2}},"messages":[]
+    })).await;
     let (status, page) = phone
         .ask("GET", "/api/experimental/phone/home", json!({}))
         .await;
@@ -243,6 +246,9 @@ async fn phone_keeps_missions_under_their_project_conversation() {
     assert_eq!(rows[0]["id"], "ses_root");
     assert_eq!(rows[0]["missions"][0]["id"], "ses_child");
     assert_eq!(rows[0]["missions"][0]["title"], "Check");
+    assert_eq!(rows[0]["missions"].as_array().unwrap().len(), 1);
+    assert_eq!(rows[0]["descendants"][0]["parentID"], "ses_child");
+    assert_eq!(rows[0]["descendants"][0]["id"], "ses_leaf");
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

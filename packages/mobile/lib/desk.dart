@@ -46,7 +46,25 @@ class Conversation {
       unread = own['unread'] == true,
       preview = (own['preview'] as Json?)?['text'] as String? ?? '',
       error = (own['preview'] as Json?)?['error'] as String?,
-      waiting = [for (final item in own['waiting'] as List? ?? []) Waiting(item as Json)];
+      waiting = [for (final item in own['waiting'] as List? ?? []) Waiting(item as Json)] {
+    missions.removeWhere((child) => child.project != project || child.directory != directory);
+    final descendants = own['descendants'] as List?;
+    if (descendants == null || descendants.isEmpty) return;
+    final byParent = <String, List<Conversation>>{};
+    for (final item in descendants.cast<Json>()) {
+      final child = Conversation(item);
+      if (child.project != project || child.directory != directory) continue;
+      byParent.putIfAbsent(item['parentID'] as String, () => []).add(child);
+    }
+    final pending = [...missions];
+    while (pending.isNotEmpty) {
+      final parent = pending.removeLast();
+      final children = byParent.remove(parent.id);
+      if (children == null) continue;
+      parent.missions.addAll(children);
+      pending.addAll(children);
+    }
+  }
   final String id, title, project, directory, preview;
   final String? error;
 
@@ -64,6 +82,7 @@ class Conversation {
   final bool running, unread;
   final bool failed;
   final List<Conversation> missions;
+  bool get familyRunning => running || missions.any((mission) => mission.familyRunning);
   final List<Waiting> waiting;
 }
 
@@ -129,11 +148,16 @@ class Desk extends ChangeNotifier {
   int _failed = 0;
   bool _shown = false, _loading = false, _stale = false, _over = false;
 
-  Conversation? conversation(String id) => [
-    ...conversations,
-    ..._passing,
-    ...conversations.expand((own) => own.missions),
-  ].where((own) => own.id == id).firstOrNull;
+  Conversation? conversation(String id) {
+    final pending = [...conversations, ..._passing];
+    while (pending.isNotEmpty) {
+      final own = pending.removeLast();
+      if (own.id == id) return own;
+      pending.addAll(own.missions);
+    }
+    return null;
+  }
+
   Project? project(String id) => projects.where((own) => own.id == id).firstOrNull;
 
   static const pinned = 'pins', chosen = 'choices';

@@ -2,6 +2,10 @@
 
 Release notes for OpenCode V2, newest first.
 
+## Soflution Desktop and iPhone 0.0.205 (2026-12-31)
+
+- Show nested missions on iPhone and route pending requests through visible ancestors in the same project, folder and workspace.
+
 ## Soflution Desktop and iPhone 0.0.204 (2026-12-31)
 
 - Remove the trailing arrow from desktop suggestions and keep suggested replies in French when French is selected.
