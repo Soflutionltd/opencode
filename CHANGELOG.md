@@ -2,6 +2,10 @@
 
 Release notes for OpenCode V2, newest first.
 
+## Soflution Desktop and iPhone 0.0.199 (2026-12-31)
+
+- Show Arc in the iPhone Chat menu and keep ArcCode in the Code menu.
+
 ## Soflution Desktop and iPhone 0.0.198 (2026-12-31)
 
 - Merge project changes into a fresh offline copy, preserve local access counts and keep outgoing edits pending until acknowledged. Refuse conflicts and missing notes.

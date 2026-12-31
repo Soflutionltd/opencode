@@ -153,6 +153,8 @@ void main() {
     await tester.tap(icon(CupertinoIcons.line_horizontal_3));
     await rest(tester);
     await snap(tester, '2-menu');
+    expect(find.text('Arc'), findsOneWidget);
+    expect(find.text('ArcCode'), findsNothing);
     final trip = desk.conversation('trip')!.title;
     await tester.longPress(find.text(trip));
     await rest(tester);
@@ -170,6 +172,16 @@ void main() {
     await tester.tap(icon(CupertinoIcons.archivebox));
     await rest(tester);
     expect(desk.conversation('trip'), isNull);
+    await end(tester);
+  });
+
+  testWidgets('the Code menu keeps the ArcCode title', (tester) async {
+    await start(tester);
+    await tester.tap(icon(CupertinoIcons.chevron_left_slash_chevron_right));
+    await rest(tester);
+    await tester.tap(icon(CupertinoIcons.line_horizontal_3));
+    await rest(tester);
+    expect(find.text('ArcCode'), findsOneWidget);
     await end(tester);
   });
 

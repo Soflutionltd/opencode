@@ -11,6 +11,7 @@ class Menu extends StatefulWidget {
   const Menu({
     super.key,
     required this.desk,
+    required this.chat,
     required this.open,
     required this.onOpen,
     required this.onProject,
@@ -19,6 +20,7 @@ class Menu extends StatefulWidget {
     required this.onMac,
   });
   final Desk desk;
+  final bool chat;
 
   /// The conversation on the screen.
   final String? open;
@@ -82,10 +84,10 @@ class _MenuState extends State<Menu> {
           color: look.paper,
           child: Row(
             children: [
-              const Expanded(
+              Expanded(
                 child: Text(
-                  'ArcCode',
-                  style: TextStyle(fontSize: 27, letterSpacing: -.5, fontWeight: FontWeight.w700),
+                  widget.chat ? 'Arc' : 'ArcCode',
+                  style: const TextStyle(fontSize: 27, letterSpacing: -.5, fontWeight: FontWeight.w700),
                 ),
               ),
               Round(CupertinoIcons.search, tr('Search', 'Rechercher'), widget.onSearch),

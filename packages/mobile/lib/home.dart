@@ -166,6 +166,7 @@ class _HomePageState extends State<HomePage> with SingleTickerProviderStateMixin
                     child: ListenableBuilder(
                       listenable: _desk,
                       builder: (context, _) => Menu(
+                        chat: _tab == _chat,
                         desk: _desk,
                         open: _tab == _chat ? _open : null,
                         onOpen: _show,
