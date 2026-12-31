@@ -126,7 +126,7 @@ pub struct NavigationSettings {
     pub show_count: bool,
     pub row_actions: Vec<RowAction>,
     pub hide_action: HideAction,
-    /// Always off: the menu doesn't offer subagents, so a saved value is ignored.
+    /// ArcCode groups delegated sessions under the conversation that started them.
     pub subagents: bool,
     /// Archived sessions and the running shelf are always off: the menu doesn't offer them.
     pub archived: bool,
@@ -149,7 +149,7 @@ impl Default for NavigationSettings {
             show_count: true,
             row_actions: Vec::new(),
             hide_action: HideAction::Ask,
-            subagents: false,
+            subagents: opencode_i18n::ARCCODE,
             archived: false,
             running_at_bottom: false,
         }
@@ -253,7 +253,7 @@ impl NavigationSettings {
             row_layout: RowLayout::from_json(&v["rowLayout"]),
             row_actions: actions,
             hide_action: HideAction::parse(v["hideAction"].as_str()),
-            subagents: false,
+            subagents: d.subagents,
             archived: false,
             running_at_bottom: false,
         }

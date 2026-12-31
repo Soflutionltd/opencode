@@ -2,6 +2,10 @@
 
 Release notes for OpenCode V2, newest first.
 
+## Soflution Desktop and iPhone 0.0.201 (2026-12-31)
+
+- Group delegated work in the ArcCode sidebar and show a local mission summary with links to the child conversations on Mac.
+
 ## Soflution Desktop and iPhone 0.0.200 (2026-12-31)
 
 - Preview and import selected ChatGPT and Claude export conversations as separate Arc chats on Mac. Skip duplicates and flag unavailable attachments before importing.

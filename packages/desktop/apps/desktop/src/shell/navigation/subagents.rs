@@ -68,7 +68,7 @@ pub(crate) fn note(s: &mut App, parent: &str, has_children: bool) -> bool {
     }
 }
 
-pub(super) fn set(s: &mut App, key: &str, view: SubagentView) {
+pub(crate) fn set(s: &mut App, key: &str, view: SubagentView) {
     remember(s, key.to_owned(), view);
     if view == SubagentView::All && let Some((server, parent)) = key.split_once('\0') {
         crate::servers::runtime::with_server_no_snap(s, &ServerKey::new(server), |s| s.list_children(parent));

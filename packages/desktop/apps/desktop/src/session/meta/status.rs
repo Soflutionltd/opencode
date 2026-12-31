@@ -326,7 +326,7 @@ impl App {
 
     /// The permission and the form waiting on a person in `id`'s own subtree (itself and its
     /// descendants, `sessionRequests(..., root: false)`).
-    fn subtree_requests(&self, id: &str) -> (Option<&str>, Option<&str>) {
+    pub(crate) fn subtree_requests(&self, id: &str) -> (Option<&str>, Option<&str>) {
         self.requests_matching(|session| self.descends(session, id))
     }
 
