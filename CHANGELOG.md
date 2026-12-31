@@ -2,6 +2,10 @@
 
 Release notes for OpenCode V2, newest first.
 
+## Soflution Desktop and iPhone 0.0.207 (2026-12-31)
+
+- Keep subagent creation, resumption, moves, scheduled retries, activity tracking and reports inside the parent conversation's project, directory and workspace.
+
 ## Soflution Desktop and iPhone 0.0.206 (2026-12-31)
 
 - Set aside multiple drafts with Command-S in a desktop conversation. Resuming a draft saves the current message and its attachments without sending either message.

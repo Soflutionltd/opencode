@@ -447,7 +447,7 @@ async fn start(host: &Shared, sid: &str, mid: &str, call: &Call) -> Result<Strin
             return Err(refused(format!("Subagent session not found: {key}")));
         }
         (Some(key), Some(child)) => {
-            if child["parent_id"] != sid || child["project_id"] != parent["project_id"] {
+            if !same_family(&parent, &child) {
                 return Err(refused(format!(
                     "Session {key} is not a child of the current session"
                 )));
@@ -473,6 +473,14 @@ async fn start(host: &Shared, sid: &str, mid: &str, call: &Call) -> Result<Strin
     live::progress(&host.feed, sid, call, &about);
     begin(host, child.clone(), json!({"text":text})).await?;
     Ok(child)
+}
+
+pub fn same_family(parent: &Value, child: &Value) -> bool {
+    child["parent_id"] == parent["id"]
+        && child["project_id"] == parent["project_id"]
+        && child["directory"] == parent["directory"]
+        && child["workspace_id"] == parent["workspace_id"]
+        && parent["time_archived"].is_null()
 }
 
 /// A session that works for this one.

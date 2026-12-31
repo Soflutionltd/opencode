@@ -74,7 +74,7 @@ pub(super) fn row_value(row: &Row<'_>) -> Result<Value> {
 }
 
 // Do not read summary_diffs here. It can dwarf the entire public history page.
-const FIELDS:&str="id,project_id,parent_id,fork_session_id,fork_boundary,directory,path,title,
+const FIELDS:&str="id,project_id,workspace_id,parent_id,fork_session_id,fork_boundary,directory,path,title,
     metadata,cost,tokens_input,tokens_output,tokens_reasoning,tokens_cache_read,tokens_cache_write,
     revert,permission,agent,model,time_created,time_updated,time_busy,time_idle,time_viewed,idle_outcome,time_archived";
 

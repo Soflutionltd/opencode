@@ -226,7 +226,7 @@ impl Store {
     /// When a conversation or one that works for it last said something.
     pub fn last_said(&self, sid: &str) -> Result<i64> {
         self.0
-            .prepare_cached("WITH RECURSIVE family(id) AS (SELECT ?1 UNION SELECT s.id FROM session_v2 s JOIN family ON s.parent_id=family.id) SELECT coalesce(max(m.time_updated),0) FROM session_message m JOIN family ON m.session_id=family.id")?
+            .prepare_cached(&format!("WITH RECURSIVE family(id) AS (SELECT ?1 UNION SELECT c.id FROM {} JOIN family ON p.id=family.id) SELECT coalesce(max(m.time_updated),0) FROM session_message m JOIN family ON m.session_id=family.id",super::subagents::LINK))?
             .query_row([sid], |row| row.get(0))
     }
 

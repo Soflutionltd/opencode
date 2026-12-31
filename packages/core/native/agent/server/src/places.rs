@@ -261,6 +261,89 @@ mod tests {
     use crate::conversation::Home;
 
     #[test]
+    fn child_work_stays_in_its_parents_location() {
+        let temp = tempfile::tempdir().unwrap();
+        let dir = temp.path().canonicalize().unwrap();
+        let mut store =
+            Store::interactive_open(&dir.join("interactive.sqlite"), &dir, &[]).unwrap();
+        let found = Found {
+            id: folder_id(&dir),
+            previous: None,
+            directory: dir.clone(),
+            canonical: dir.clone(),
+            vcs: None,
+        };
+        store.resolve_project(&found).unwrap();
+        let home = || Home {
+            project: &found.id,
+            directory: &dir,
+            path: Some(""),
+        };
+        let model = json!({"providerID":"local","id":"chat"});
+        store
+            .create_in_project(home(), "ses_owner", "", &model, &json!({}))
+            .unwrap();
+        store
+            .0
+            .execute(
+                "UPDATE session_v2 SET workspace_id='private' WHERE id='ses_owner'",
+                [],
+            )
+            .unwrap();
+        let attrs = json!({"parentID":"ses_owner"});
+        let (child, _) = store
+            .create_in_project(home(), "ses_task", "", &model, &attrs)
+            .unwrap();
+        assert_eq!(child["workspace_id"], "private");
+        assert_eq!(store.family("ses_owner").unwrap().len(), 2);
+        assert!(store.is_child_of("ses_task", "ses_owner").unwrap());
+        assert!(store.job("ses_task").unwrap().is_some());
+        for change in [
+            "workspace_id=NULL",
+            "workspace_id='private',directory='other'",
+        ] {
+            store
+                .0
+                .execute(
+                    &format!("UPDATE session_v2 SET {change} WHERE id='ses_task'"),
+                    [],
+                )
+                .unwrap();
+            assert!(!store.is_child_of("ses_task", "ses_owner").unwrap());
+            assert!(
+                store
+                    .create_in_project(home(), "ses_task", "", &model, &attrs)
+                    .is_err()
+            );
+            assert_eq!(store.family("ses_owner").unwrap().len(), 1);
+            assert!(
+                store
+                    .standing("ses_task")
+                    .unwrap()
+                    .unwrap()
+                    .ancestors
+                    .is_empty()
+            );
+            assert!(store.job("ses_task").unwrap().is_none());
+            assert!(store.children_beside("ses_owner").unwrap().is_empty());
+            assert!(
+                crate::resume::again(&store.0, "ses_task", None, "private")
+                    .unwrap()
+                    .is_none()
+            );
+            assert!(
+                crate::subagents::report(
+                    &store.0,
+                    "ses_task",
+                    &crate::subagents::Report::stopped()
+                )
+                .unwrap()
+                .is_none()
+            );
+        }
+    }
+
+    #[test]
     fn conversations_follow_their_folder_and_projects_come_and_go() {
         let data = tempfile::tempdir().unwrap();
         let data = data.path().canonicalize().unwrap();

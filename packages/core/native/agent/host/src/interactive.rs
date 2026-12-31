@@ -293,6 +293,7 @@ pub async fn open(
         if !open && row["project_id"]!=project {return Err(super::failure(StatusCode::CONFLICT,"ConflictError","Session belongs to another project"))}
         if let Some(record)=created{
             let mut body=json!({"sessionID":sid,"projectID":project,"location":{"directory":feed.directory},"slug":sid,"title":title,"model":model,"agent":"build","version":env!("CARGO_PKG_VERSION")});
+            if let Some(workspace)=row["workspace_id"].as_str() {body["location"]["workspaceID"]=json!(workspace);}
             if let Some(path)=&path {body["subpath"]=json!(path);}
             if let Some(fields)=attributes.as_object(){for (name,value) in fields{body[name]=value.clone();}}
             feed.committed(&sid,record,body);

@@ -45,9 +45,12 @@ pub struct Standing {
     pub ancestors: Vec<String>,
 }
 
+pub(super) const LINK: &str = "session_v2 c JOIN session_v2 p ON p.id=c.parent_id
+    AND c.project_id=p.project_id AND c.directory=p.directory AND c.workspace_id IS p.workspace_id";
+
 /// The session this one works for, unless it still has something to do.
 fn waiting(db: &Connection, sid: &str) -> Result<Option<Kin>> {
-    db.prepare_cached("SELECT id,parent_id,coalesce(agent,'build'),coalesce(title,'') FROM session_v2 WHERE id=?1 AND parent_id IS NOT NULL AND NOT EXISTS (SELECT 1 FROM session_inbox WHERE session_id=?1)")?
+    db.prepare_cached(&format!("SELECT c.id,c.parent_id,coalesce(c.agent,'build'),coalesce(c.title,'') FROM {LINK} WHERE c.id=?1 AND p.time_archived IS NULL AND NOT EXISTS (SELECT 1 FROM session_inbox WHERE session_id=?1)"))?
         .query_row([sid], kin)
         .optional()
 }
@@ -104,10 +107,14 @@ pub(super) fn report(
 }
 
 impl Store {
+    pub fn is_child_of(&self, child: &str, parent: &str) -> Result<bool> {
+        self.0.prepare_cached(&format!("SELECT EXISTS(SELECT 1 FROM {LINK} WHERE c.id=? AND p.id=? AND c.time_archived IS NULL AND p.time_archived IS NULL)"))?
+            .query_row([child,parent], |row| row.get(0))
+    }
     /// The session, then every session that works for it, directly or not.
     pub fn family(&self, sid: &str) -> Result<Vec<Kin>> {
         self.0
-            .prepare_cached("WITH RECURSIVE family(id,depth) AS (SELECT ?1,0 UNION SELECT s.id,depth+1 FROM session_v2 s JOIN family ON s.parent_id=family.id) SELECT s.id,s.parent_id,coalesce(s.agent,'build'),coalesce(s.title,'') FROM family JOIN session_v2 s ON s.id=family.id ORDER BY depth,s.time_created")?
+            .prepare_cached(&format!("WITH RECURSIVE family(id,depth) AS (SELECT ?1,0 UNION SELECT c.id,depth+1 FROM {LINK} JOIN family ON p.id=family.id) SELECT s.id,s.parent_id,coalesce(s.agent,'build'),coalesce(s.title,'') FROM family JOIN session_v2 s ON s.id=family.id ORDER BY depth,s.time_created"))?
             .query_map([sid], kin)?
             .collect()
     }
@@ -115,7 +122,7 @@ impl Store {
     /// The work under way of a session that works for another one, as clients list it.
     pub fn job(&self, sid: &str) -> Result<Option<Value>> {
         self.0
-            .prepare_cached("SELECT id,parent_id,coalesce(agent,'build'),coalesce(title,''),coalesce(time_busy,time_updated) FROM session_v2 WHERE id=? AND parent_id IS NOT NULL AND id NOT GLOB 'ses_aut_*'")?
+            .prepare_cached(&format!("SELECT c.id,c.parent_id,coalesce(c.agent,'build'),coalesce(c.title,''),coalesce(c.time_busy,c.time_updated) FROM {LINK} WHERE c.id=? AND c.id NOT GLOB 'ses_aut_*'"))?
             .query_row([sid], |row| {
                 let started = row.get::<_, i64>(4)?;
                 let Kin { id, parent, agent, title } = kin(row)?;
@@ -142,7 +149,7 @@ impl Store {
         })?;
         let ancestors = self
             .0
-            .prepare_cached("WITH RECURSIVE line(id,depth) AS (SELECT parent_id,1 FROM session_v2 WHERE id=?1 UNION SELECT s.parent_id,depth+1 FROM session_v2 s JOIN line ON s.id=line.id WHERE depth<64) SELECT id FROM line WHERE id IS NOT NULL ORDER BY depth")?
+            .prepare_cached(&format!("WITH RECURSIVE line(id,depth) AS (SELECT ?1,0 UNION SELECT p.id,depth+1 FROM {LINK} JOIN line ON c.id=line.id WHERE depth<64) SELECT id FROM line WHERE depth>0 ORDER BY depth"))?
             .query_map([sid], |row| row.get(0))?
             .collect::<Result<_>>()?;
         Ok(Some(Standing {

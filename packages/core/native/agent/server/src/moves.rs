@@ -135,7 +135,10 @@ impl Store {
     /// The conversations started by this one in the folder it works in.
     pub fn children_beside(&self, sid: &str) -> Result<Vec<String>> {
         self.0
-            .prepare_cached("SELECT child.id FROM session_v2 child JOIN session_v2 parent ON parent.id=child.parent_id AND parent.directory=child.directory WHERE parent.id=?")?
+            .prepare_cached(&format!(
+                "SELECT c.id FROM {} WHERE p.id=?",
+                super::subagents::LINK
+            ))?
             .query_map([sid], |row| row.get(0))?
             .collect()
     }

@@ -56,6 +56,8 @@ pub fn abandon(db: &mut Connection, marker: Option<&str>, keep: &[String]) -> Re
                 (CASE WHEN json_valid(s.metadata) THEN json_type(s.metadata,?3) END) IN ('true','false')))
         UNION
         SELECT child.id FROM session_v2 child JOIN dead_tree ON child.parent_id=dead_tree.id
+        JOIN session_v2 parent ON parent.id=dead_tree.id AND child.directory=parent.directory
+            AND child.project_id=parent.project_id AND child.workspace_id IS parent.workspace_id
         WHERE NOT EXISTS (SELECT 1 FROM json_each(?1) k WHERE k.value=child.id)
     )
     SELECT s.id FROM session_v2 s WHERE s.id IN (SELECT id FROM dead_tree)

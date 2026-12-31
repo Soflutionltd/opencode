@@ -734,7 +734,10 @@ async fn target(main: &Shared, own: &Automation, to: &Target) -> Result<Owner, S
             session(main, &sid).await?.ok_or_else(unavailable)?
         }
     };
-    if row["parent_id"] != *parent.sid || row["agent"] != *agent.id {
+    if !agents::same_family(&parent.row, &row)
+        || !row["time_archived"].is_null()
+        || row["agent"] != *agent.id
+    {
         return Err(wrong(format!(
             "Run child {sid} has a different parent, agent, model or project"
         )));

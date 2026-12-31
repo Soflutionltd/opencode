@@ -657,6 +657,14 @@ impl Store {
         attributes: &Value,
     ) -> Result<(Value, Option<Recorded>)> {
         if let Some(record) = self.session(sid)? {
+            if let Some(parent) = attributes["parentID"].as_str()
+                && (record["parent_id"] != parent
+                    || record["project_id"] != home.project
+                    || record["directory"].as_str() != home.directory.to_str()
+                    || !self.is_child_of(sid, parent)?)
+            {
+                return Err(rusqlite::Error::InvalidQuery);
+            }
             return Ok((record, None));
         }
         let tx = self.0.transaction()?;
@@ -666,13 +674,22 @@ impl Store {
         body["model"] = model.clone();
         body["projectID"] = json!(home.project);
         body["location"] = json!({"directory":home.directory});
+        let workspace = if let Some(parent) = attributes["parentID"].as_str() {
+            tx.query_row("SELECT workspace_id FROM session_v2 WHERE id=? AND project_id=? AND directory=? AND time_archived IS NULL",
+                params![parent,home.project,home.directory.to_str()], |row| row.get::<_,Option<String>>(0))?
+        } else {
+            None
+        };
+        if let Some(workspace) = &workspace {
+            body["location"]["workspaceID"] = json!(workspace);
+        }
         if let Some(path) = home.path {
             body["subpath"] = json!(path);
         }
         let recorded = event(&tx, sid, "session.created", at, &body)?;
         let directory = home.directory.to_str();
         let directory = directory.ok_or(rusqlite::Error::InvalidQuery)?;
-        tx.execute("INSERT INTO session_v2(id,project_id,slug,directory,path,title,model,agent,version,time_created,time_updated,parent_id) VALUES(?1,?2,?1,?3,?4,?5,?6,?7,?8,?9,?9,?10)",params![sid,home.project,directory,home.path,title,model.to_string(),attributes["agent"].as_str().unwrap_or("build"),env!("CARGO_PKG_VERSION"),at,attributes["parentID"].as_str()])?;
+        tx.execute("INSERT INTO session_v2(id,project_id,slug,directory,path,title,model,agent,version,time_created,time_updated,parent_id,workspace_id) VALUES(?1,?2,?1,?3,?4,?5,?6,?7,?8,?9,?9,?10,?11)",params![sid,home.project,directory,home.path,title,model.to_string(),attributes["agent"].as_str().unwrap_or("build"),env!("CARGO_PKG_VERSION"),at,attributes["parentID"].as_str(),workspace])?;
         if attributes.get("metadata").is_some() || attributes.get("permissions").is_some() {
             tx.execute(
                 "UPDATE session_v2 SET metadata=?1,permission=?2 WHERE id=?3",
