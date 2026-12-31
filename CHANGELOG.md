@@ -2,6 +2,11 @@
 
 Release notes for ArcCode, newest first.
 
+## Soflution Desktop and iPhone 0.0.214 (2026-12-31)
+
+- Remove the missions panel above the desktop composer. Running subagents stay in the activity menu.
+- Fold subagent conversations in the desktop sidebar until you open them, then show the three latest first. Requests that need you still appear.
+
 ## Soflution Desktop and iPhone 0.0.213 (2026-12-31)
 
 - Accept a queued message sent with another model or agent while a conversation is working, and use that choice when its turn comes. It was refused on every attempt and returned to the composer.
