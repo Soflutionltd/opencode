@@ -1043,8 +1043,16 @@ async fn run() -> Result<(), &'static str> {
         let loaded = shared.load(&directory, permissions, servers)?;
         setup = loaded.setup;
         // Any folder is opened as the others, this one too.
-        if !inspect && !profile.open {
+        if !inspect
+            && (!profile.open
+                || shared
+                    .control
+                    .as_ref()
+                    .is_some_and(|control| control.direct.is_some()))
+        {
             settings = loaded.mcp;
+        }
+        if !inspect && !profile.open {
             sources = extensions::sources(&profile.extensions, &setup.policies)?;
         }
         if (!profile.extensions.is_empty()

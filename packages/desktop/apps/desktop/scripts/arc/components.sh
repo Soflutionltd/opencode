@@ -72,6 +72,14 @@ core="$work/pilot/crates/memorypilot-core"
 # Use the upstream inference pipeline with immutable, offline model files.
 cp "$here/model-pin.rs" "$core/src/model_pin.rs"
 cp "$here/memory.rs" "$work/pilot/src/main.rs"
+cp "$here/transfer.rs" "$work/pilot/src/transfer.rs"
+# Expose the pinned engine's own indexing and deduplication routines to the offline adapter.
+cat >> "$core/src/db.rs" <<'RUST'
+
+pub fn arc_index_fields(text: &str) -> (String, String) {
+    (content_hash(text), Database::fts_index_content(text))
+}
+RUST
 for name in pilot hub; do
   bin=MemoryPilot
   if [[ $name == hub ]]; then bin=McpHub; fi

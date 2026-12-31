@@ -40,6 +40,8 @@ mod access;
 mod ask;
 mod client;
 mod content;
+mod direct;
+pub use direct::Route;
 pub mod guidance;
 pub mod hosted;
 pub mod known;
@@ -148,6 +150,10 @@ impl Config {
 #[derive(Deserialize, Default, Clone)]
 #[serde(deny_unknown_fields)]
 pub struct Settings {
+    #[serde(skip)]
+    direct: Option<String>,
+    #[serde(skip)]
+    credentials: BTreeMap<String, String>,
     #[serde(default)]
     pub timeout: Timeouts,
     #[serde(default)]
@@ -162,6 +168,8 @@ impl Settings {
         Self {
             timeout: self.timeout.over(base.timeout),
             servers,
+            direct: None,
+            credentials: BTreeMap::new(),
         }
     }
 
@@ -358,6 +366,8 @@ impl Server {
 
 pub struct Servers {
     feed: Feed,
+    direct: Option<PathBuf>,
+    credentials: BTreeMap<String, String>,
     account_scope: Option<String>,
     forms: Forms,
     home: Option<PathBuf>,
@@ -455,12 +465,20 @@ impl Servers {
         // A managed folder must never silently inherit a sign-in from another folder.
         let account_scope = control.map(|profile| {
             use sha2::{Digest, Sha256};
-            let digest = Sha256::new()
+            let mut digest = Sha256::new()
                 .chain_update(profile.as_os_str().as_encoded_bytes())
                 .chain_update([0])
                 .chain_update(feed.directory.as_os_str().as_encoded_bytes());
+            if let Some(account) = &settings.direct {
+                digest.update([0]);
+                digest.update(account);
+            }
             format!("{:x}", digest.finalize())
         });
+        let direct = settings
+            .direct
+            .and(control.zip(account_scope.as_ref()))
+            .map(|(root, scope)| root.join("direct").join(scope));
         let servers = settings.servers.into_iter();
         let servers = servers.filter(|(name, _)| !policies.denies(Action::Mcp, name));
         let entries = servers
@@ -473,6 +491,8 @@ impl Servers {
             .collect();
         Arc::new(Self {
             feed,
+            direct,
+            credentials: settings.credentials,
             account_scope,
             forms,
             home,
@@ -584,7 +604,7 @@ impl Servers {
         ));
         let opened = match &server.config {
             Config::Local { .. } => {
-                let launch = self.launch(&server.config, desk)?;
+                let launch = self.launch(server, desk)?;
                 timeout(limit, client::open(&launch)).await
             }
             Config::Remote {
@@ -602,6 +622,19 @@ impl Servers {
                     (Some(target), Some(host)) => Some(Access::new(host, target.clone()).await),
                     _ => None,
                 };
+                if self.direct.is_some() && server.login().is_some() {
+                    let expected = self
+                        .credentials
+                        .get(&server.name)
+                        .filter(|key| !key.is_empty());
+                    if expected.is_none()
+                        || access.as_ref().and_then(Access::credential) != expected
+                    {
+                        return Err(Refused::Login(
+                            "A matching project account is required".into(),
+                        ));
+                    }
+                }
                 let site = web::Site {
                     name: server.name.clone(),
                     url: target.url.clone(),
@@ -629,14 +662,14 @@ impl Servers {
         }
     }
 
-    fn launch(&self, config: &Config, desk: Arc<Desk>) -> Result<Launch, Refused> {
+    fn launch(&self, server: &Server, desk: Arc<Desk>) -> Result<Launch, Refused> {
         let Config::Local {
             command,
             cwd,
             environment,
             protocol,
             ..
-        } = config
+        } = &server.config
         else {
             return Err(Refused::Missing("Not a local server".into()));
         };
@@ -649,11 +682,17 @@ impl Servers {
             (Some(path), Some(home)) if path.starts_with("~/") => home.join(&path[2..]),
             (Some(path), _) => self.feed.directory.join(path),
         };
+        let mut environment = environment.clone();
+        let directory = match &self.direct {
+            Some(root) => direct::isolate(root, &server.name, &mut environment)?,
+            None => directory,
+        };
         Ok(Launch {
             program: program.clone(),
             arguments: arguments.to_vec(),
             directory,
-            environment: environment.clone(),
+            environment,
+            isolated: self.direct.is_some(),
             protocol: protocol.unwrap_or(Protocol::Auto),
             desk,
         })
@@ -1233,7 +1272,7 @@ pub async fn add(
     Json(addition): Json<Addition>,
 ) -> Result<StatusCode, Failure> {
     let servers = servers(&host, &scope).await?;
-    if name.is_empty() || name.len() > 128 {
+    if servers.direct.is_some() || name.is_empty() || name.len() > 128 {
         return Err(invalid());
     }
     if host.setup.policies.denies(Action::Mcp, &name) {
@@ -1277,6 +1316,9 @@ pub async fn remove(
     Query(scope): Query<Scope>,
 ) -> Result<StatusCode, Failure> {
     let servers = servers(&host, &scope).await?;
+    if servers.direct.is_some() {
+        return Err(invalid());
+    }
     whole(async move {
         let (server, _guard) = servers.locked(&name).await.ok_or_else(|| missing(&name))?;
         servers

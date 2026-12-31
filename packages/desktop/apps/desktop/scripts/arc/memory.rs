@@ -6,17 +6,35 @@ use memorypilot_core::{
 use serde_json::{json, Value};
 use std::io::{self, BufRead, Write};
 use std::time::{Duration, Instant};
+mod transfer;
+
+fn restricted(value: &Value) -> bool {
+    match value {
+        Value::Array(values) => values.iter().any(restricted),
+        Value::Object(fields) => fields.iter().any(|(key, value)| {
+            matches!(key.as_str(), "enc" | "session_id" | "thread_id" | "window_id" | "transcript_id" | "conversation_id" | "sessionID" | "conversationID") || restricted(value)
+        }),
+        Value::String(text) => !secrets::findings(text).is_empty(),
+        _ => false,
+    }
+}
+
+fn safe_text(text: &str) -> bool {
+    text.len() <= 4096 && !text.lines().any(|line| {
+        let line = line.trim_start().to_lowercase();
+        ["user:", "assistant:", "system:", "utilisateur :", "assistant :", "<conversation", "<background-result"]
+            .iter().any(|marker| line.starts_with(marker))
+    }) && secrets::findings(text).is_empty()
+}
 
 fn visible(note: &Memory) -> bool {
     note.project.as_deref() == Some("workspace")
-        && !matches!(note.kind.as_str(), "transcript" | "conversation")
+        && !matches!(note.kind.as_str(), "credential" | "session" | "transcript" | "transcript_chunk" | "conversation")
         && !note.tags.iter().any(|tag| tag == "transcript" || tag.starts_with("role:"))
-        && !note.metadata.as_ref().is_some_and(|metadata| {
-            ["session_id", "thread_id", "window_id", "transcript_id", "conversation_id"]
-                .iter().any(|key| metadata.get(*key).is_some())
-        })
+        && !note.metadata.as_ref().is_some_and(restricted)
         && secrets::findings(&json!(note).to_string()).is_empty()
-        && secrets::findings(&note.content).is_empty()
+        && note.expires_at.as_ref().is_none_or(|date| chrono::DateTime::parse_from_rfc3339(date).is_ok_and(|at| at > chrono::Utc::now()))
+        && safe_text(&note.content)
 }
 
 fn notes(db: &Database, name: &str, args: &Value) -> Result<Value, String> {
@@ -69,8 +87,8 @@ fn notes(db: &Database, name: &str, args: &Value) -> Result<Value, String> {
         }
         "add_memory" => {
             let content = field("content")?;
-            if !secrets::findings(content).is_empty() {
-                return Err("Sensitive content refused".into());
+            if !safe_text(content) {
+                return Err("Sensitive content or conversation text refused".into());
             }
             embedding::prefetch()?;
             let (note, _) = db.add_memory(&NewMemory {
@@ -103,6 +121,9 @@ fn notes(db: &Database, name: &str, args: &Value) -> Result<Value, String> {
 }
 
 fn main() -> Result<(), String> {
+    if matches!(std::env::args().nth(1).as_deref(), Some("--stage-project" | "--compare-project")) {
+        return transfer::stage().map_err(|error| error.to_string());
+    }
     std::env::set_var("MEMORYPILOT_CROSS_RERANK", "0");
     std::env::set_var("MEMORYPILOT_EMBED_MODEL", "default");
     std::env::set_var("MEMORYPILOT_EMBED_POOL_SIZE", "1");

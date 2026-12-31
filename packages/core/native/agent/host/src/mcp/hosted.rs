@@ -325,6 +325,9 @@ impl Named {
         }
         let host = host.at(self.directory.as_deref()).await?;
         let servers = host.mcp.clone().ok_or_else(invalid)?;
+        if servers.direct.is_some() {
+            return Err(invalid());
+        }
         Ok((host, servers))
     }
 }

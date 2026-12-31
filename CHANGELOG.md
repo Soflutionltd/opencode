@@ -2,6 +2,12 @@
 
 Release notes for OpenCode V2, newest first.
 
+## Soflution Desktop and iPhone 0.0.197 (2026-12-31)
+
+- Explain managed memory in Arc and distinguish project recall from temporary chats.
+- Add opt-in direct MCP project bindings with isolated local environments and pinned OAuth credentials. Reject unassigned connections and runtime overrides.
+- Stage a separate copy of eligible project notes and links and compare changes in both directions without writing to the original database.
+
 ## Soflution Desktop and iPhone 0.0.196 (2026-12-31)
 
 - Show Arc in the memory scope for the RustCode folder. Keep MCP usage and failure details in global statistics and remove agent repair drafts.

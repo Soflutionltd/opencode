@@ -744,13 +744,21 @@ function editor(key, heading) {
 }
 function memory() {
   if (db.internal) {
+    const managed = node("div", "memory-managed")
+    managed.append(
+      node("strong", "", t("Memory managed by your organization", "Mémoire gérée par ton organisation")),
+      paragraph(t("Saved memories aren’t listed in this panel.", "Ce panneau ne donne pas accès à la liste des souvenirs enregistrés.")),
+    )
     body.append(
-      paragraph(
-        t(
-          "Your organization manages memory. No second vault is connected.",
-          "Votre organisation gère la mémoire. Aucun deuxième coffre n’est connecté.",
-        ),
-      ),
+      paragraph(t("Arc can recall relevant project decisions when you ask a question.", "Arc peut reprendre les décisions utiles du projet quand tu poses une question.")),
+      managed,
+      node("h2", "", t("When Arc uses memory", "Quand Arc utilise la mémoire")),
+      node("h3", "memory-topic", isProject() ? t("In this project", "Dans ce projet") : t("Across projects", "Tous les projets")),
+      paragraph(isProject()
+        ? t("Arc looks for decisions related to your request in the selected folder.", "Arc recherche les décisions liées à ta demande dans le dossier sélectionné.")
+        : t("Arc looks for relevant decisions in the folder where you ask your question.", "Arc recherche les décisions utiles dans le dossier où tu poses ta question.")),
+      node("h3", "memory-topic", t("In a temporary chat", "Dans un chat non conservé")),
+      paragraph(t("Arc neither reads nor updates memory.", "Arc ne consulte pas la mémoire et n’y ajoute rien.")),
     )
     return
   }

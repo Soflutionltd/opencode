@@ -30,6 +30,8 @@ use std::{
 #[serde(deny_unknown_fields)]
 pub struct Control {
     folder: PathBuf,
+    /// Only the launch profile may bind direct MCP accounts to project roots.
+    pub direct: Option<Vec<super::mcp::Route>>,
     /// The profile whose MCP servers are managed for the user, so their tools need no approval.
     #[serde(default)]
     internal: bool,
@@ -161,7 +163,7 @@ impl Controlled {
             choice,
             holder,
             project: folder,
-            internal: control.internal,
+            internal: control.internal && control.direct.is_none(),
             folder: control.folder,
         })
     }

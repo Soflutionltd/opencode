@@ -251,6 +251,10 @@ pub fn load(project: &Path, given: Given) -> Result<Loaded, &'static str> {
         let folder = control.folder();
         [folder.to_owned(), store::folder(folder, project)]
     });
+    let mut mcp = given.mcp.over(settings);
+    if let Some(routes) = given.control.and_then(|profile| profile.direct.as_deref()) {
+        mcp.route(project, routes)?;
+    }
     Ok(Loaded {
         setup: Setup {
             policies: Policies::new(policies)?,
@@ -276,7 +280,7 @@ pub fn load(project: &Path, given: Given) -> Result<Loaded, &'static str> {
             stamp: stamp.unwrap_or_default(),
         },
         permissions,
-        mcp: given.mcp.over(settings),
+        mcp,
     })
 }
 

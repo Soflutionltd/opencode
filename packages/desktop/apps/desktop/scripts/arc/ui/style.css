@@ -11,6 +11,8 @@
   --selected: #e9eaec;
   --ok: #077650;
   --alert: #bd2522;
+  --memory: #5844ad;
+  --memory-bg: #f6f5fc;
 }
 @media (prefers-color-scheme: dark) {
   :root {
@@ -22,6 +24,8 @@
     --selected: #32333a;
     --ok: #57d3a8;
     --alert: #ff7977;
+    --memory: #c8baff;
+    --memory-bg: #302c42;
   }
 }
 body {
@@ -118,6 +122,25 @@ h1 {
   font-size: 26px;
   letter-spacing: -1px;
   margin: 0 auto 0 0;
+}
+.memory-managed {
+  background: var(--memory-bg);
+  border-radius: 12px;
+  padding: 20px 22px;
+  margin: 28px 0 42px;
+  color: var(--memory);
+}
+.memory-managed p {
+  color: var(--ink);
+  margin: 10px 0 0;
+}
+.memory-topic {
+  margin: 24px 0 0;
+  font-size: 14px;
+}
+.memory-topic ~ .memory-topic {
+  border-top: 1px solid var(--line);
+  padding-top: 24px;
 }
 h2 {
   font-size: 16px;

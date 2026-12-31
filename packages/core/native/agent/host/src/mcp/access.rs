@@ -48,6 +48,10 @@ fn due(account: &Value) -> bool {
 }
 
 impl Access {
+    pub(super) fn credential(&self) -> Option<&String> {
+        self.credential.as_ref()
+    }
+
     /// With the account in use now, if there is one.
     pub async fn new(host: &Weak<Host>, target: Arc<Target>) -> Self {
         let credential = match host.upgrade() {

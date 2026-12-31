@@ -65,6 +65,7 @@ pub enum Kind {
 }
 
 pub struct Launch {
+    pub isolated: bool,
     pub program: String,
     pub arguments: Vec<String>,
     pub directory: PathBuf,
@@ -338,7 +339,11 @@ async fn attempt(
     launch: &Launch,
     mode: ClientLifecycleMode,
 ) -> Result<(Client, mpsc::UnboundedReceiver<Kind>), Refused> {
-    let mut child = Command::new(&launch.program)
+    let mut command = Command::new(&launch.program);
+    if launch.isolated {
+        command.env_clear();
+    }
+    let mut child = command
         .args(&launch.arguments)
         .current_dir(&launch.directory)
         .envs(&launch.environment)
