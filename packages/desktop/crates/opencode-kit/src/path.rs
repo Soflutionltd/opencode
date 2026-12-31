@@ -30,7 +30,12 @@ pub fn is_scratch(path: &str) -> bool {
         8 | 13 | 18 | 23 => b == b'-',
         14 => b == b'4',
         _ => b.is_ascii_hexdigit(),
-    }) && basename(parent(path)) == "scratch" && basename(parent(parent(path))) == "opencode"
+    }) && matches!(basename(parent(path)), "scratch" | "scratch-code") && basename(parent(parent(path))) == "opencode"
+}
+
+/// Older projectless sessions already belong to Chat on the phone.
+pub fn is_arc_chat(path: &str) -> bool {
+    is_scratch(path) && basename(parent(path)) == "scratch"
 }
 
 /// Movie types the desktop file viewer and chat recognize (util/src/artifact.ts).

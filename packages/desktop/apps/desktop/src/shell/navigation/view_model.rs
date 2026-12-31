@@ -138,7 +138,9 @@ pub fn project(input: &ViewInput, settings: &NavigationSettings, prev: Option<&L
     let needs_you = |idx: usize| requests.contains_key(&idx);
     let is_hidden = |s: &NavSession| s.hidden || super::hide::is_hidden_until_reply(s, s.hidden_at);
     let status_of = |idx: usize, s: &NavSession| requests.get(&idx).map_or(s.status, |r| r.kind);
-    let listed = |s: &NavSession| settings.subagents || s.parent_id.is_none();
+    let separate = crate::view::arc::enabled();
+    let listed = |s: &NavSession| (settings.subagents || s.parent_id.is_none())
+        && !(separate && s.server.is_sidecar() && opencode_kit::path::is_arc_chat(&s.directory));
 
     let need_by_key = settings.subagents || !input.pins.is_empty();
     let by_key: FxHashMap<&str, usize> = if need_by_key {

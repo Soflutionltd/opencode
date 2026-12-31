@@ -619,8 +619,8 @@ impl Server {
         self.write("POST", &format!("/api/session/{session}/background"), None).await.map(|_| ())
     }
 
-    pub async fn scratch(&self) -> Result<String, WireError> {
-        let path = "/api/experimental/location/scratch";
+    pub async fn scratch(&self, code: bool) -> Result<String, WireError> {
+        let path = if code { "/api/experimental/location/scratch?code=true" } else { "/api/experimental/location/scratch" };
         let result = self.write("POST", path, None).await?;
         result["directory"].as_str().filter(|d| !d.is_empty()).map(str::to_owned)
             .ok_or_else(|| WireError::new("POST", path, WireKind::Shape("no directory in the reply".into())))

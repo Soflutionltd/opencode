@@ -271,6 +271,7 @@ pub(crate) fn draft_ids(s: &App) -> Vec<String> {
         .filter(|t| {
             t.is_draft()
                 && s.tab_visible(t)
+                && !(crate::view::arc::enabled() && t.server.is_sidecar() && opencode_kit::path::is_arc_chat(&t.directory))
                 && ((!crate::view::arc::enabled() && matches!(&*s.route, Route::Draft(id) if *id == t.id))
                     || draft_has_content_untracked(s, &t.id))
         })

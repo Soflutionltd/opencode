@@ -1,6 +1,6 @@
 [package]
 name = "arccode-library"
-version = "0.0.193"
+version = "0.0.194"
 edition = "2024"
 publish = false
 license = "MIT"

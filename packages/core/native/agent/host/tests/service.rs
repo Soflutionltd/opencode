@@ -114,6 +114,30 @@ async fn one_service_runs_until_it_is_told_to_end() {
     let (_, found) = ask(&known, &path).await;
     let id = found["project"]["id"].as_str().unwrap();
     assert!(id.starts_with("scratch-"), "{found}");
+    assert!(!id.starts_with("scratch-code-"));
+    let code = client
+        .post(format!(
+            "http://127.0.0.1:{port}/api/experimental/location/scratch?code=true"
+        ))
+        .basic_auth("opencode", known["password"].as_str())
+        .send()
+        .await
+        .unwrap()
+        .json::<Value>()
+        .await
+        .unwrap();
+    let directory = code["directory"].as_str().unwrap();
+    assert_eq!(
+        Path::new(directory).parent(),
+        Some(&*home.join(".local/share/opencode/scratch-code"))
+    );
+    let (_, found) = ask(&known, &format!("location?location[directory]={directory}")).await;
+    assert!(
+        found["project"]["id"]
+            .as_str()
+            .unwrap()
+            .starts_with("scratch-code-")
+    );
 
     // Another one sees it and leaves it alone.
     assert!(start(&home, port).ends());

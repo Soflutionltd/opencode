@@ -657,7 +657,8 @@ pub async fn overview(
             if passing && !own["location"]["directory"].as_str().is_some_and(|path| private.contains(std::path::Path::new(path))) { continue; }
             let preview = (!passing && at < previewed).then(|| previews::one(db, sid)).transpose()?;
             sessions.push(json!({"id":sid,"title":own["title"],"projectID":project,
-                "chat":project.starts_with("scratch-"),"passing":project.starts_with(PASSING),"model":own["model"],
+                "chat":project.starts_with("scratch-") && !project.starts_with("scratch-code-"),
+                "passing":project.starts_with(PASSING),"model":own["model"],
                 "directory":own["location"]["directory"],"updated":time["updated"],"idle":time["idle"],
                 "running":running.contains(sid),"unread":unread && !running.contains(sid),
                 "revert":own["revert"]["messageID"],"waiting":asked.remove(sid).unwrap_or_default(),"preview":preview.flatten()}));

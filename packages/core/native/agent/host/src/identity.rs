@@ -132,11 +132,13 @@ pub async fn find(directory: &Path, folders: &Path) -> Found {
         canonical: directory.clone(),
         vcs: None,
     };
-    if directory.parent() == Some(&folders.join("scratch"))
+    if let Some(group) = ["scratch", "scratch-code"]
+        .into_iter()
+        .find(|group| directory.parent() == Some(&folders.join(group)))
         && let Some(name) = directory.file_name().and_then(|name| name.to_str())
         && uuid(name)
     {
-        return plain(format!("scratch-{name}"));
+        return plain(format!("{group}-{name}"));
     }
     if directory.parent() == Some(&folders.join(FOLDER))
         && let Some(name) = directory.file_name().and_then(|name| name.to_str())

@@ -498,8 +498,9 @@ impl App {
             }
             return;
         }
+        let code = crate::view::arc::projects::local(self) && !crate::view::arc::spaces::active(self);
         self.job_async(move |srv| async move {
-            let result = srv.scratch().await;
+            let result = srv.scratch(code).await;
             Box::new(move |s: &mut App, tx: &mut rune::Tx| {
                 if space != crate::view::arc::spaces::stamp(s) { return; }
                 if route != rune::Tracked::version(&s.route) || crate::servers::runtime::active(s) != &server {

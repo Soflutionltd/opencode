@@ -2,6 +2,10 @@
 
 Release notes for OpenCode V2, newest first.
 
+## Soflution Desktop and iPhone 0.0.194 (2026-12-31)
+
+- Keep Arc chats out of the ArcCode sidebar. Give new standalone coding sessions their own location and identify them as Code on iPhone. Preserve existing conversations and background work.
+
 ## Soflution Desktop and iPhone 0.0.193 (2026-12-31)
 
 - Filter project decisions locally against the latest request, skip ambiguous continuations and exclude temporary chats. Recheck memory access before reusing a reminder.

@@ -170,6 +170,8 @@ pub struct Place {
     /// The chat is not kept.
     #[serde(default)]
     passing: bool,
+    #[serde(default)]
+    code: bool,
 }
 
 /// A folder of its own for a conversation without a project.
@@ -203,6 +205,8 @@ pub async fn scratch(
     ];
     let group = if asked.passing {
         super::passing::FOLDER
+    } else if asked.code {
+        "scratch-code"
     } else {
         "scratch"
     };
