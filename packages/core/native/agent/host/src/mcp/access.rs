@@ -52,11 +52,27 @@ impl Access {
         self.credential.as_ref()
     }
 
-    /// With the account in use now, if there is one.
-    pub async fn new(host: &Weak<Host>, target: Arc<Target>) -> Self {
-        let credential = match host.upgrade() {
-            Some(host) => connect::active(&host, &target.integration).await,
-            None => None,
+    /// A project binding selects its own account without switching the user's active one.
+    pub async fn new(host: &Weak<Host>, target: Arc<Target>, pinned: Option<&String>) -> Self {
+        let credential = match (host.upgrade(), pinned) {
+            (Some(owner), Some(key)) => {
+                let key = key.clone();
+                let integration = target.integration.clone();
+                owner
+                    .persist(move |db| {
+                        let found = db.credential(&key).map_err(|_| unavailable())?;
+                        Ok(found
+                            .filter(|row| {
+                                row.integration == integration && !connect::rejected(&row.value)
+                            })
+                            .map(|row| row.id))
+                    })
+                    .await
+                    .ok()
+                    .flatten()
+            }
+            (Some(owner), None) => connect::active(&owner, &target.integration).await,
+            (None, _) => None,
         };
         Self {
             host: host.clone(),
@@ -76,7 +92,11 @@ impl Access {
     async fn read(&self) -> Option<Value> {
         let (host, key) = (self.host.upgrade()?, self.credential.clone()?);
         let found = host.persist(move |db| db.credential(&key).map_err(|_| unavailable()));
-        found.await.ok()?.map(|found| found.value)
+        found
+            .await
+            .ok()?
+            .filter(|found| found.integration == self.target.integration)
+            .map(|found| found.value)
     }
 
     pub async fn token(&self) -> Option<String> {
@@ -146,7 +166,12 @@ async fn renew(
     let _turn = turn.lock().await;
     let id = key.clone();
     let found = host.persist(move |db| db.credential(&id).map_err(|_| unavailable()));
-    let before = found.await.map_err(later)?.ok_or(Denied::Login)?.value;
+    let before = found
+        .await
+        .map_err(later)?
+        .filter(|row| row.integration == target.integration)
+        .ok_or(Denied::Login)?
+        .value;
     if !stale(&before) {
         return Ok(before);
     }

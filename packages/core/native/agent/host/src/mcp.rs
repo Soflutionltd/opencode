@@ -618,22 +618,26 @@ impl Servers {
             } => {
                 let target = server.target.clone().unwrap_or(Err("No address".into()));
                 let target = target.map_err(Refused::Missing)?;
+                let expected = self
+                    .credentials
+                    .get(&server.name)
+                    .filter(|key| !key.is_empty());
+                if self.direct.is_some() && server.login().is_some() && expected.is_none() {
+                    return Err(Refused::Login("A project account is required".into()));
+                }
                 let access = match (server.login(), self.host.get()) {
-                    (Some(target), Some(host)) => Some(Access::new(host, target.clone()).await),
+                    (Some(target), Some(host)) => {
+                        Some(Access::new(host, target.clone(), expected).await)
+                    }
                     _ => None,
                 };
-                if self.direct.is_some() && server.login().is_some() {
-                    let expected = self
-                        .credentials
-                        .get(&server.name)
-                        .filter(|key| !key.is_empty());
-                    if expected.is_none()
-                        || access.as_ref().and_then(Access::credential) != expected
-                    {
-                        return Err(Refused::Login(
-                            "A matching project account is required".into(),
-                        ));
-                    }
+                if self.direct.is_some()
+                    && server.login().is_some()
+                    && access.as_ref().and_then(Access::credential) != expected
+                {
+                    return Err(Refused::Login(
+                        "A matching project account is required".into(),
+                    ));
                 }
                 let site = web::Site {
                     name: server.name.clone(),

@@ -20,7 +20,7 @@ fn fingerprint(value: impl AsRef<[u8]>) -> String {
 }
 
 fn notes(db: &Connection, project: &str) -> Checked<Notes> {
-    let mut statement = db.prepare("SELECT id,content,kind,tags,source,importance,expires_at,created_at,updated_at,metadata,last_accessed_at,access_count FROM memories WHERE project=?1 AND kind NOT IN ('credential','session','conversation','transcript','transcript_chunk')")?;
+    let mut statement = db.prepare("SELECT id,content,kind,tags,source,importance,expires_at,created_at,updated_at,metadata,last_accessed_at,access_count FROM memories WHERE project=?1 AND kind IN ('fact','decision','preference','pattern','milestone','bug')")?;
     let mut rows = statement.query([project])?;
     let mut kept = Notes::new();
     while let Some(row) = rows.next()? {
@@ -86,7 +86,13 @@ fn check(db: &Connection) -> Checked<()> {
 
 pub(super) fn stage() -> Checked<()> {
     let args: Vec<PathBuf> = std::env::args_os().skip(2).map(PathBuf::from).collect();
-    let [source, folder, destination] = args.as_slice() else {
+    let mode = std::env::args().nth(1).ok_or("Missing transfer mode")?;
+    let (args, merged) = match (mode.as_str(), args.as_slice()) {
+        ("--merge-project", [first @ .., output]) => (first, Some(output)),
+        ("--stage-project" | "--compare-project", fields) => (fields, None),
+        _ => return Err("Invalid transfer mode".into()),
+    };
+    let [source, folder, destination] = args else {
         return Err("Expected source, project folder and new staging directory".into());
     };
     let mut input = Connection::open_with_flags(source, OpenFlags::SQLITE_OPEN_READ_ONLY)?;
@@ -108,7 +114,7 @@ pub(super) fn stage() -> Checked<()> {
         return Err("Invalid project".into());
     }
     let selected = notes(&input, name)?;
-    if std::env::args().nth(1).as_deref() == Some("--compare-project") {
+    if mode != "--stage-project" {
         let mut arc = Connection::open_with_flags(
             destination.join("notes.sqlite"),
             OpenFlags::SQLITE_OPEN_READ_ONLY,
@@ -131,11 +137,82 @@ pub(super) fn stage() -> Checked<()> {
         for action in changes.values() {
             *counts.entry(action).or_insert(0usize) += 1;
         }
+        if let Some(output) = merged {
+            // Never install a partial result. The two originals retain both sides of any conflict.
+            if changes
+                .values()
+                .any(|action| matches!(*action, "review" | "conflict"))
+            {
+                return Err(
+                    "Unresolved conflicts or missing records; both originals retained".into(),
+                );
+            }
+            let mut combined = selected.clone();
+            for (id, (note, _)) in &mut combined {
+                if let Some((existing, _)) = local.get(id) {
+                    note.access_count = existing.access_count;
+                    note.last_accessed_at.clone_from(&existing.last_accessed_at);
+                }
+            }
+            let mut from_arc = BTreeSet::new();
+            for (id, action) in &changes {
+                if *action != "toPilot" {
+                    continue;
+                }
+                if !selected.contains_key(id) && occupied(&input, id)? {
+                    return Err("Source identifier belongs to an excluded record".into());
+                }
+                from_arc.insert(id.clone());
+                combined.insert(
+                    id.clone(),
+                    local.get(id).ok_or("Missing local note")?.clone(),
+                );
+            }
+            for id in selected.keys().filter(|id| !local.contains_key(*id)) {
+                if occupied(&arc, id)? {
+                    return Err("Local identifier belongs to an excluded record".into());
+                }
+            }
+            let sources = Sources {
+                pilot: &input,
+                local: Some(&arc),
+                from_arc,
+            };
+            write_copy(output, name, path, &combined, &selected, &sources)?;
+        }
         println!("{}", serde_json::to_string(&counts)?);
         return Ok(());
     }
+    let sources = Sources {
+        pilot: &input,
+        local: None,
+        from_arc: BTreeSet::new(),
+    };
+    write_copy(destination, name, path, &selected, &selected, &sources)?;
+    println!("{}", serde_json::json!({"copied":selected.len()}));
+    Ok(())
+}
+
+fn occupied(db: &Connection, id: &str) -> Checked<bool> {
+    Ok(db.prepare("SELECT 1 FROM memories WHERE id=?1 UNION ALL SELECT 1 FROM memories_archive WHERE id=?1")?.exists([id])?)
+}
+
+struct Sources<'a> {
+    pilot: &'a Connection,
+    local: Option<&'a Connection>,
+    from_arc: BTreeSet<String>,
+}
+
+fn write_copy(
+    destination: &std::path::Path,
+    name: &str,
+    path: &str,
+    selected: &Notes,
+    baseline: &Notes,
+    sources: &Sources<'_>,
+) -> Checked<()> {
     DirBuilder::new().mode(0o700).create(destination)?;
-    let file = destination.join("notes.sqlite");
+    let file = destination.join("pending.sqlite");
     Database::check_schema_at(&file)?;
     let mut output = Connection::open_with_flags(&file, OpenFlags::SQLITE_OPEN_READ_WRITE)?;
     output.execute_batch("PRAGMA foreign_keys=ON")?;
@@ -146,16 +223,25 @@ pub(super) fn stage() -> Checked<()> {
         params![name, fingerprint(path)],
     )?;
     tx.execute_batch("PRAGMA defer_foreign_keys=ON")?;
-    for (note, hash) in selected.values() {
+    // Only records already present on both sides are acknowledged. Outgoing changes
+    // remain pending until the next comparison observes them in MemoryPilot.
+    for (note, hash) in baseline.values() {
+        tx.execute(
+            "INSERT INTO arc_baseline VALUES(?1,?2)",
+            params![note.id, hash],
+        )?;
+    }
+    for (note, _) in selected.values() {
         let tags = serde_json::to_string(&note.tags)?;
         let meta = note.metadata.as_ref().map(Value::to_string);
         let (dedup, indexed) = memorypilot_core::db::arc_index_fields(&note.content);
         tx.execute("INSERT INTO memories(id,content,kind,project,tags,source,importance,expires_at,created_at,updated_at,metadata,last_accessed_at,access_count,content_hash) VALUES(?1,?2,?3,'workspace',?4,?5,?6,?7,?8,?9,?10,?11,?12,?13)",params![note.id,note.content,note.kind,tags,note.source,note.importance,note.expires_at,note.created_at,note.updated_at,meta,note.last_accessed_at,note.access_count,dedup])?;
         tx.execute("INSERT INTO memories_fts(rowid,content,tags,kind,project) VALUES(?1,?2,?3,?4,'workspace')", params![tx.last_insert_rowid(),indexed,tags,note.kind])?;
-        tx.execute(
-            "INSERT INTO arc_baseline VALUES(?1,?2)",
-            params![note.id, hash],
-        )?;
+        let input = if sources.from_arc.contains(&note.id) {
+            sources.local.ok_or("Missing local database")?
+        } else {
+            sources.pilot
+        };
         let mut links = input.prepare_cached("SELECT target_id,relation_type,valid_from,valid_to,confidence,created_at FROM memory_links WHERE source_id=?1")?;
         let mut rows = links.query([&note.id])?;
         while let Some(row) = rows.next()? {
@@ -168,12 +254,18 @@ pub(super) fn stage() -> Checked<()> {
         }
     }
     let copied = notes(&tx, "workspace")?;
-    if !delta(&tx, &selected, &copied)?.is_empty() {
+    if !selected
+        .iter()
+        .map(|(id, (_, hash))| (id, hash))
+        .eq(copied.iter().map(|(id, (_, hash))| (id, hash)))
+    {
         return Err("Memory copy mismatch".into());
     }
     check(&tx)?;
     tx.commit()?;
-    println!("{}", serde_json::json!({"copied":copied.len()}));
+    output.execute_batch("PRAGMA wal_checkpoint(TRUNCATE); PRAGMA journal_mode=DELETE")?;
+    drop(output);
+    std::fs::rename(file, destination.join("notes.sqlite"))?;
     Ok(())
 }
 

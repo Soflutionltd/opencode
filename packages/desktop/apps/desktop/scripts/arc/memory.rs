@@ -121,7 +121,7 @@ fn notes(db: &Database, name: &str, args: &Value) -> Result<Value, String> {
 }
 
 fn main() -> Result<(), String> {
-    if matches!(std::env::args().nth(1).as_deref(), Some("--stage-project" | "--compare-project")) {
+    if matches!(std::env::args().nth(1).as_deref(), Some("--stage-project" | "--compare-project" | "--merge-project")) {
         return transfer::stage().map_err(|error| error.to_string());
     }
     std::env::set_var("MEMORYPILOT_CROSS_RERANK", "0");

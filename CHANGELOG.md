@@ -2,6 +2,11 @@
 
 Release notes for OpenCode V2, newest first.
 
+## Soflution Desktop and iPhone 0.0.198 (2026-12-31)
+
+- Merge project changes into a fresh offline copy, preserve local access counts and keep outgoing edits pending until acknowledged. Refuse conflicts and missing notes.
+- Match related French and English project terms locally. Select the bound MCP credential independently of the active account and check its integration before each read and refresh.
+
 ## Soflution Desktop and iPhone 0.0.197 (2026-12-31)
 
 - Explain managed memory in Arc and distinguish project recall from temporary chats.

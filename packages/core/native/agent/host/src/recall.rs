@@ -191,6 +191,15 @@ fn terms(text: &str) -> HashSet<String> {
                         | "tout"
                 )
         })
+        .map(|term| match term {
+            "typographie" | "typography" | "polices" | "font" | "fonts" | "typeface" => "police",
+            "theme" | "themes" | "apparence" | "appearance" => "theme",
+            "couleurs" | "colors" | "colours" => "palette",
+            "notifications" | "notification" | "alertes" => "notification",
+            "raccourcis" | "shortcut" | "shortcuts" => "raccourci",
+            "sauvegardes" | "backup" | "backups" => "sauvegarde",
+            _ => term,
+        })
         .map(str::to_owned)
         .collect()
 }
@@ -229,7 +238,11 @@ fn relevant<'a>(prompt: &str, noted: &'a [Value]) -> Vec<&'a Value> {
         }
         let subject = terms(text);
         let current = subject.is_disjoint(&matched);
-        let requested = !subject.is_disjoint(&query);
+        let requested = !subject.is_disjoint(&query)
+            || (query.contains("palette")
+                && subject.contains("theme")
+                && !subject.is_disjoint(&terms("sombre clair dark light"))
+                && !matched.contains("palette"));
         matched.extend(subject);
         if !current || !requested {
             continue;
@@ -297,6 +310,27 @@ async fn gather(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn localized_terms_keep_the_latest_choice() {
+        let notes = [
+            json!({"text":"Je valide la police Inter."}),
+            json!({"text":"Je valide la typographie Helvetica."}),
+            json!({"text":"Je valide le thème sombre."}),
+        ];
+        for prompt in ["Quelle typographie ?", "Which font?", "Police ?"] {
+            assert_eq!(relevant(prompt, &notes), [&notes[0]]);
+        }
+        assert!(relevant("Helvetica ?", &notes).is_empty());
+        assert_eq!(relevant("Quelle palette ?", &notes), [&notes[2]]);
+        assert!(
+            relevant(
+                "Palette ?",
+                &[json!({"text":"Je valide le thème musical."})]
+            )
+            .is_empty()
+        );
+    }
 
     #[test]
     fn select_only_current_subjects() {
