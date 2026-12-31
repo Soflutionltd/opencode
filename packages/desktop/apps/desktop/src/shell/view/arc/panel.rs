@@ -19,7 +19,12 @@ pub(crate) fn open(s: &mut App, directory: &str, page: &str, tx: &mut Tx) -> boo
     if s.kernel.slots.untracked(&VIEW).is_some() {
         return true;
     }
-    let Some(view) = arc_settings_macos::panel(directory, opencode_i18n::locale().id(), page)
+    let server = crate::servers::runtime::own_server().filter(|server| server.is_local());
+    let connection = server
+        .as_ref()
+        .and_then(|server| Some((server.base.as_str(), server.auth_header()?)));
+    let Some(view) =
+        arc_settings_macos::panel(directory, opencode_i18n::locale().id(), page, connection)
     else {
         return false;
     };

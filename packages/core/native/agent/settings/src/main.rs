@@ -1,6 +1,7 @@
 //! Single-request macOS settings service. The build, never WebKit, selects the profile.
 #![forbid(unsafe_code)]
 mod catalog;
+mod chats;
 mod hub;
 mod policy;
 
@@ -217,7 +218,10 @@ async fn run() -> Reply<Value> {
     if buf.len() >= 1 << 20 {
         return Err("settings");
     }
-    let request = serde_json::from_slice(&buf).map_err(|_| "settings")?;
+    let request: Request = serde_json::from_slice(&buf).map_err(|_| "settings")?;
+    if request.op == "archive" {
+        return chats::run(serde_json::from_slice(&buf).map_err(|_| "archive")?).await;
+    }
     Context::new(folder.into())?.dispatch(request).await
 }
 

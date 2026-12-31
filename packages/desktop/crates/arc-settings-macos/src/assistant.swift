@@ -1,11 +1,33 @@
 import AppKit
 import WebKit
+import UniformTypeIdentifiers
+
+private final class ArchiveView: WKWebView {
+    weak var bridge: Assistant?
+    override func draggingEntered(_ sender: NSDraggingInfo) -> NSDragOperation {
+        sender.draggingPasteboard.types?.contains(.fileURL) == true ? .copy : super.draggingEntered(sender)
+    }
+    override func draggingUpdated(_ sender: NSDraggingInfo) -> NSDragOperation {
+        sender.draggingPasteboard.types?.contains(.fileURL) == true ? .copy : super.draggingUpdated(sender)
+    }
+    override func prepareForDragOperation(_ sender: NSDraggingInfo) -> Bool {
+        sender.draggingPasteboard.types?.contains(.fileURL) == true || super.prepareForDragOperation(sender)
+    }
+    override func performDragOperation(_ sender: NSDraggingInfo) -> Bool {
+        guard sender.draggingPasteboard.types?.contains(.fileURL) == true else { return super.performDragOperation(sender) }
+        guard let urls = sender.draggingPasteboard.readObjects(forClasses:[NSURL.self], options:[.urlReadingFileURLsOnly:true]) as? [URL], urls.count == 1 else { return false }
+        bridge?.dropped = urls[0]
+        evaluateJavaScript("archiveDropped()", completionHandler:nil)
+        return true
+    }
+}
 
 // This entry point receives only the container belonging to the initiating Rune window.
 // AppKit retains the child, WebKit retains its message handler, and neither retains the host.
 @_cdecl("arc_settings_attach")
 public func attach(_ pointer: UnsafeMutableRawPointer, _ directory: UnsafePointer<CChar>,
-                   _ language: UnsafePointer<CChar>, _ section: UnsafePointer<CChar>) -> Bool {
+                   _ language: UnsafePointer<CChar>, _ section: UnsafePointer<CChar>,
+                   _ server: UnsafePointer<CChar>, _ auth: UnsafePointer<CChar>) -> Bool {
     guard Thread.isMainThread, let executable = Bundle.main.executableURL else { return false }
     let host = Unmanaged<NSView>.fromOpaque(pointer).takeUnretainedValue()
     let resources = executable.deletingLastPathComponent().deletingLastPathComponent()
@@ -14,7 +36,7 @@ public func attach(_ pointer: UnsafeMutableRawPointer, _ directory: UnsafePointe
     let ui = resources.appendingPathComponent("Arc")
     let index = ui.appendingPathComponent("index.html")
     let page = String(cString: section)
-    guard ["extensions", "rules", "memory", "browser"].contains(page),
+    guard ["extensions", "rules", "memory", "browser", "archive"].contains(page),
           FileManager.default.isReadableFile(atPath: index.path),
           FileManager.default.isExecutableFile(atPath: settings.path)
     else { return false }
@@ -23,7 +45,10 @@ public func attach(_ pointer: UnsafeMutableRawPointer, _ directory: UnsafePointe
     let config = WKWebViewConfiguration()
     config.websiteDataStore = .nonPersistent()
     config.userContentController.addScriptMessageHandler(bridge, contentWorld: .page, name: "arc")
-    let web = WKWebView(frame: host.bounds, configuration: config)
+    bridge.connection = (String(cString:server), String(cString:auth))
+    let web = ArchiveView(frame: host.bounds, configuration: config)
+    web.bridge = bridge
+    web.registerForDraggedTypes([.fileURL])
     web.navigationDelegate = bridge
     web.autoresizingMask = [.width, .height]
     host.addSubview(web)
@@ -38,6 +63,9 @@ private final class Assistant: NSObject, WKScriptMessageHandlerWithReply, WKNavi
     private var folder: String
     private let french: Bool
     private let page: String
+    var connection = ("", "")
+    var dropped: URL?
+    private var archive: URL?
 
     init(resources: URL, settings: URL, folder: String, french: Bool, page: String) {
         self.resources = resources
@@ -83,9 +111,35 @@ private final class Assistant: NSObject, WKScriptMessageHandlerWithReply, WKNavi
             }
             return
         }
-        guard let payload = try? JSONSerialization.data(withJSONObject:cmd), payload.count < 1048576 else {
+        if op == "chooseArchive" {
+            guard let window = message.webView?.window else { return replyHandler(nil,"window") }
+            let panel = NSOpenPanel()
+            panel.allowedContentTypes = [.zip, .json]
+            panel.beginSheetModal(for: window) { answer in
+                self.archive = answer == .OK ? panel.url : nil
+                replyHandler(self.archive?.lastPathComponent ?? "", nil)
+            }
+            return
+        }
+        if op == "dropArchive" {
+            defer { dropped = nil }
+            guard let file = dropped, ["zip","json"].contains(file.pathExtension.lowercased()) else { return replyHandler(["failure":"archive"],nil) }
+            archive = file
+            return replyHandler(file.lastPathComponent,nil)
+        }
+        var request = cmd
+        if op == "archive" {
+            guard let file = archive else { return replyHandler(["failure":"archive"],nil) }
+            request = ["op":op,"local":false,"path":file.path,"server":connection.0,"authorization":connection.1]
+            if let ids = cmd["selection"] as? [String], let fingerprint = cmd["fingerprint"] as? String {
+                request["selection"] = ids
+                request["fingerprint"] = fingerprint
+            }
+        }
+        guard let payload = try? JSONSerialization.data(withJSONObject:request), payload.count < 1048576 else {
             return replyHandler(nil,"payload")
         }
+        if request["selection"] != nil { archive = nil }
         let task = Process()
         task.executableURL = settings
         task.arguments = ["--arc-settings",folder]

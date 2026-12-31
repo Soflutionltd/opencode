@@ -368,3 +368,15 @@ dialog select {
     transition: background 0.12s;
   }
 }
+.archive-step { color:var(--memory); overflow-wrap:anywhere }
+.archive-drop { background:var(--memory-bg); border:1px dashed var(--memory); border-radius:14px; padding:48px 16px; text-align:center; margin:30px 0 }
+button.archive-action { background:#5844ad; color:white; padding:12px 24px; border-radius:10px; height:auto }
+.archive-list { overflow:auto; max-height:40vh; border:1px solid var(--line); border-radius:12px }
+.archive-list label, .archive-bar { display:flex; align-items:center; gap:14px; padding:16px; flex-wrap:wrap }
+.archive-bar { padding:18px 0; color:var(--memory) }
+.archive-bar > :first-child { margin-right:auto }
+.archive-list label + label { border-top:1px solid var(--line) }
+.archive-list input { accent-color:var(--memory); width:17px; height:17px; appearance:auto }
+.archive-list span { flex:1; overflow-wrap:anywhere }
+.archive-list small { display:block; color:var(--alert) }
+.archive-list time, .archive-list label:has(:disabled) { color:var(--muted) }

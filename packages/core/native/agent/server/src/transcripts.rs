@@ -102,7 +102,11 @@ impl Store {
         let directory = home.directory.to_str();
         let directory = directory.ok_or(rusqlite::Error::InvalidQuery)?;
         let tx = self.0.transaction()?;
-        let at = now();
+        let at = if attributes["metadata"]["arcImport"].is_string() {
+            info["time"]["idle"].as_i64().unwrap_or_else(now)
+        } else {
+            now()
+        };
         let mut body = attributes.clone();
         body["projectID"] = json!(home.project);
         body["location"] = json!({"directory":directory});

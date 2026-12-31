@@ -1,6 +1,6 @@
 [package]
 name = "arccode-settings"
-version = "0.0.199"
+version = "0.0.200"
 edition = "2024"
 publish = false
 license = "MIT"
@@ -16,3 +16,8 @@ sha2 = "0.10"
 tempfile = "3"
 tokio = { version = "1.55", features = ["rt", "macros", "process", "io-util", "time"] }
 url = "2"
+base64 = "0.23"
+chrono = { version = "0.4", default-features = false, features = ["std"] }
+mime_guess = "2"
+reqwest = { version = "0.13.5", default-features = false }
+zip = { version = "9", default-features = false, features = ["deflate"] }

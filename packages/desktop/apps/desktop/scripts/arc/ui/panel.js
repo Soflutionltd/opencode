@@ -29,6 +29,11 @@ async function run(fn) {
   } catch (error) {
     if (modal.open) modal.close()
     const reason = {
+      archive: t("Choose a Claude or ChatGPT ZIP or JSON with readable chats.", "Choisis un ZIP ou JSON Claude ou ChatGPT contenant des discussions lisibles."),
+      large: t("Archive exceeds the 256 MiB limit.", "L’archive dépasse la limite de 256 Mio."),
+      changed: t("File changed. Preview it again.", "Le fichier a changé. Vérifie à nouveau l’aperçu."),
+      offline: t("Arc’s local service is unavailable. Reopen settings and check the preview.", "Service local indisponible. Rouvre les réglages et vérifie l’aperçu."),
+      partial: t("Import interrupted. Preview again to check which chats were saved.", "Import interrompu. Relance l’aperçu pour vérifier les discussions enregistrées."),
       url: t(
         "Enter a public HTTPS URL without credentials or query parameters.",
         "Saisissez une adresse HTTPS publique sans identifiants ni paramètres.",
@@ -143,6 +148,7 @@ const pages = () => ({
   extensions: t("Browser", "Navigateur"),
   memory: t("Memory", "Mémoire"),
   rules: t("Rules", "Règles"),
+  archive: t("Import chats", "Importer des chats"),
 })
 const kinds = () => ({
   mcp: "MCP",
@@ -212,7 +218,7 @@ function render() {
   sidebar.replaceChildren(node("small", "", t("Assistant settings", "Paramètres de l’assistant")))
   for (const [key, name] of Object.entries(pages())) {
     const entry = button(name, () => switchPage(key), key === page ? "current" : "")
-    entry.prepend(node("span", "", { extensions: "◫", memory: "◎", rules: "◇" }[key]))
+    entry.prepend(node("span", "", { extensions: "◫", memory: "◎", rules: "◇", archive: "⇩" }[key]))
     sidebar.append(entry)
   }
   const scopes = { global: t("All projects", "Tous les projets") }
@@ -249,6 +255,77 @@ function draw() {
   if (page === "extensions") extensions()
   if (page === "rules") rules()
   if (page === "memory") memory()
+  if (page === "archive") archivePage()
+}
+
+function archiveDropped() {
+  if (page === "archive" && get(".archive-drop")) run(() => previewArchive("dropArchive"))
+}
+function archivePage() {
+  get("header").replaceChildren(node("h1", "", t("Import chats into Arc", "Importer des chats dans Arc")))
+  const drop = node("div", "archive-drop")
+  drop.append(node("h2", "", t("Drop your Claude or ChatGPT export here", "Dépose ici ton export Claude ou ChatGPT")),
+    paragraph(t("ZIP or JSON, processed on this Mac (256 MiB max, 16 MiB per attachment)", "ZIP ou JSON analysé sur ce Mac (256 Mio maximum, 16 Mio par pièce jointe)")),
+    button(t("Choose file…", "Choisir un fichier…"), () => previewArchive("chooseArchive"), "archive-action"))
+  body.replaceChildren(node("b", "archive-step", t("Step 1 of 2 · Choose an archive", "Étape 1 sur 2 · Choisir une archive")), drop,
+    node("h3", "", t("Where to find your export", "Où trouver ton archive ?")),
+    paragraph(t("ChatGPT: Settings → Data Controls → Export Data", "ChatGPT : Paramètres → Gestion des données → Exporter les données")),
+    paragraph(t("Claude: Settings → Privacy → Export data", "Claude : Paramètres → Confidentialité → Exporter les données")),
+    paragraph(t("Review the chats before confirming.", "Tu pourras vérifier la liste avant de confirmer l’import.")))
+}
+async function previewArchive(op) {
+  const filename = await call(op)
+  if (!filename) return
+  notice(t("Reading archive…", "Lecture de l’archive…"))
+  const { rows, fingerprint, skipped } = await call("archive")
+  notice()
+  get("header").replaceChildren(node("h1", "", t("Review chats", "Vérifier les discussions")))
+  const list = node("div", "archive-list"), toolbar = node("div", "archive-bar"), footer = node("div", "archive-bar")
+  const selected = new Set()
+  const confirm = button("", async () => {
+    const selection = [...selected]
+    archivePage()
+    notice(t("Importing…", "Import en cours…"))
+    const { count } = await call("archive", { selection, fingerprint })
+    notice(t(`Chats imported into Arc: ${count} / ${selection.length}`, `Discussions importées dans Arc : ${count} / ${selection.length}`))
+  }, "archive-action")
+  function update() {
+    const n = selected.size
+    confirm.disabled = !n || n > 13000
+    confirm.textContent = n > 13000 ? t("Select up to 13,000 chats", "Sélectionne 13 000 discussions au maximum") : t(`Import ${n} chat${n === 1 ? "" : "s"}`, `Importer ${n} discussion${n > 1 ? "s" : ""}`)
+  }
+  function choose(all) {
+    for (const box of list.querySelectorAll("input:enabled")) {
+      box.checked = all
+      if (all) selected.add(box.value)
+      else selected.delete(box.value)
+    }
+    update()
+  }
+  const dates = new Intl.DateTimeFormat(fr ? "fr" : "en", { dateStyle: "medium" })
+  for (const row of rows) {
+    const line = node("label"), box = node("input"), name = node("span", "", row.title)
+    box.type = "checkbox"
+    box.value = row.id
+    box.disabled = row.known
+    box.onchange = () => {
+      if (box.checked) selected.add(row.id)
+      else selected.delete(row.id)
+      update()
+    }
+    if (row.missing) name.append(node("small", "", t(`Unavailable attachments: ${row.missing}`, `Pièces jointes indisponibles : ${row.missing}`)))
+    line.append(box, name, node("time", "", row.known ? t("Already imported", "Déjà importée") : dates.format(row.date)))
+    list.append(line)
+  }
+  choose(true)
+  const known = rows.length - selected.size
+  toolbar.append(node("b", "", t(`New: ${selected.size} · Already imported: ${known}`, `Nouvelles : ${selected.size} · Déjà importées : ${known}`)),
+    button(t("Select all", "Tout sélectionner"), () => choose(true)), button(t("None", "Aucune"), () => choose(false)))
+  footer.append(button(t("‹ Back", "‹ Retour"), archivePage), confirm)
+  const sources = [...new Set(rows.map(row => row.source))].join(", ")
+  body.replaceChildren(node("b", "archive-step", t("Step 2 of 2", "Étape 2 sur 2") + ` · ${sources} / ${filename}`), toolbar, list,
+    paragraph(t("Only in Arc on Mac and iPhone. Nothing is added to memory automatically.", "Uniquement dans Arc sur Mac et iPhone. Aucun ajout automatique à la mémoire.")), footer)
+  if (skipped) notice(t(`Unreadable or empty chats: ${skipped}`, `Discussions illisibles ou vides : ${skipped}`), true)
 }
 function catalog() {
   const skills = [
