@@ -1,4 +1,4 @@
-// How the user's extensions do: what is called, what fails, why, and what to do about it.
+// How the user's extensions do: what is called, what fails, why.
 
 const ui = require("@opencode/ui");
 
@@ -22,10 +22,10 @@ exports.create = (model, base, look) => {
         ...(reason.text === "tool_error" ? [] : [quiet(reason.text, { wrap: true, selectable: true })]),
     ])));
 
-    function repair(own, at) {
+    function failure(own, at) {
         const open = state.shownReasons === own.key;
         const reason = own.reasons[0];
-        return ui.col({ key: `repair-${own.key}`, w: "full" }, [
+        return ui.col({ key: `failure-${own.key}`, w: "full" }, [
             ...(at === 0 ? [look.rule({ fill: "border-base" })] : []),
             ui.row({ w: "full", gap: 12, py: 10, align: "center", minW: 0 }, [
                 face(own, 34),
@@ -34,7 +34,6 @@ exports.create = (model, base, look) => {
                     quiet(`${t(`reason.${reason.kind}.about`)} ${t("figures.failed", { count: own.failures })}`, { wrap: true }),
                 ]),
                 ui.button({ text: t(open ? "figures.hide" : "figures.look"), label: `${t(open ? "figures.hide" : "figures.look")} ${title(own)}`, variant: "outline", shrink: false, onPress: () => show({ shownReasons: open ? null : own.key }) }),
-                ui.button({ text: t("figures.repair"), label: `${t("figures.repair")} ${title(own)}`, variant: "contrast", shrink: false, onPress: () => task.spawn(model.repair, own, title(own)) }),
             ]),
             ...(open ? [reasons(own)] : []),
             look.rule(),
@@ -58,7 +57,7 @@ exports.create = (model, base, look) => {
         }
         const tools = all.extensions.filter((own) => own.kind === "mcp");
         const skills = all.extensions.filter((own) => own.kind === "skill");
-        const broken = tools.filter((own) => own.broken).sort((a, b) => b.failures - a.failures);
+        const failures = tools.filter((own) => own.reasons.length > 0).sort((a, b) => b.failures - a.failures);
         const date = (day) => I18n.Date(Date.parse(`${day}T12:00:00`), "monthDay");
         const label = (own) => ui.row({ grow: 1, shrink: true, minW: 0, gap: 9, align: "center" }, [face(own, 22), words(title(own), 13, { weight: "medium", ...line })]);
         const failed = (own) => {
@@ -94,7 +93,7 @@ exports.create = (model, base, look) => {
             ui.col({ w: "full", gap: 12 }, [look.title(t("figures.day"), [quiet(t("figures.red"))]), look.bars(days, date(all.days[0].day), date(all.days[all.days.length - 1].day))]),
             ui.col({ w: "full", gap: 4 }, [
                 look.title(t("figures.broken")),
-                ...(broken.length === 0 ? [ui.row({ gap: 7, align: "center" }, [ui.icon("circle-check", { size: 15, color: "status-success" }), quiet(t("figures.fine"))])] : broken.map(repair)),
+                ...(failures.length === 0 ? [ui.row({ gap: 7, align: "center" }, [ui.icon("circle-check", { size: 15, color: "status-success" }), quiet(t("figures.fine"))])] : failures.map(failure)),
             ]),
             ...(beside ? [ui.row({ w: "full", gap: 40, align: "start" }, [ui.col({ w: "62%", shrink: true, minW: 0 }, [servers]), ui.col({ w: "38%", shrink: true, minW: 0 }, [used])])] : [servers, ...(used == null ? [] : [used])]),
             quiet(t("figures.private"), { wrap: true }),

@@ -67,7 +67,7 @@ exports.create = (model, base) => {
             return quiet(t("status.blocked"), { color: "status-warning", ...line });
         }
         if (wrong != null) {
-            const press = wrong.look ? { role: "button", focusable: true, cursor: "pointer", onPress: () => show({ tab: "figures", open: [] }) } : {};
+            const press = wrong.look ? { role: "button", focusable: true, cursor: "pointer", onPress: () => model.failures(row.key) } : {};
             return ui.row({ minW: 0, label: wrong.text, ...press }, [quiet(wrong.text, { color: "status-danger", ...line })]);
         }
         const works = row.live != null ? row.live.status.status === "connected" : own != null && own.calls > 0;

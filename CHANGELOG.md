@@ -2,6 +2,10 @@
 
 Release notes for OpenCode V2, newest first.
 
+## Soflution Desktop and iPhone 0.0.196 (2026-12-31)
+
+- Show Arc in the memory scope for the RustCode folder. Keep MCP usage and failure details in global statistics and remove agent repair drafts.
+
 ## Soflution Desktop and iPhone 0.0.195 (2026-12-31)
 
 - Keep the quota ring in the sidebar while idle. Resolve missing picker information through the local limits service and verify the active subscription before displaying cached usage.

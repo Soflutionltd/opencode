@@ -216,7 +216,7 @@ function render() {
     sidebar.append(entry)
   }
   const scopes = { global: t("All projects", "Tous les projets") }
-  if (db.folder) scopes.project = db.folder
+  if (db.folder) scopes.project = page === "memory" && db.folder === "RustCode" ? "Arc" : db.folder
   scopes.choose = t("Choose a folder…", "Choisir un dossier…")
   const scope = options(scopes, local ? "project" : "global", async (key) => {
     if (key === "choose" && !(await call("folder"))) return render()

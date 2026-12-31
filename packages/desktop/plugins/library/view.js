@@ -366,7 +366,7 @@ exports.create = (model) => {
     return {
         header() {
             drawn.Version();
-            const tabs = [["home", t("discover")], ["mcp", "MCP"], ["skill", "Skills"], ["plugin", "Plugins"], ["figures", t("figures")]];
+            const tabs = [["home", t("discover")], ["mcp", "MCP"], ["skill", "Skills"], ["plugin", "Plugins"]];
             return ui.row({ w: "full", gap: 16, align: "center" }, [
                 ui.tabs({
                     items: tabs.map(([id, label]) => ({ id, label })),
@@ -386,9 +386,6 @@ exports.create = (model) => {
             const shown = () => {
                 if (open != null) {
                     return detail(open, width);
-                }
-                if (state.tab === "figures") {
-                    return figures.page(width);
                 }
                 if (state.tab === "home") {
                     return state.text === "" ? home(width) : list(null, width);

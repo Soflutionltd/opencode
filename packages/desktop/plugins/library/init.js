@@ -403,18 +403,12 @@ module.exports = plugin.defineWindow((ctx) => {
         }
     }
 
-    // The agent looks into it in a new conversation. The user reads what is asked, then sends it.
-    async function repair(own, title) {
-        const place = folder() || (await Workspace.PickDirectoryAsync({ title: I18n.T("figures.where") }));
-        if (place == null) {
-            return;
-        }
-        const failures = own.reasons.map((reason) => `- ${reason.tool} (${reason.count}): ${reason.text}`).join("\n");
-        Layout.NewDraft(place, I18n.T("figures.prompt", { name: title, calls: own.calls, failed: own.failures, failures }));
-    }
-
     const model = {
-        make, rename, discard, move, repair, limits, spent, save,
+        make, rename, discard, move, limits, spent, save,
+        failures(key) {
+            show({ stats: "calls", days: 30, project: false, shownReasons: key });
+            Layout.OpenSettings("statistics");
+        },
         renew: () => task.spawn(renew, 5),
         visit: (sessionId) => Tabs.Open({ sessionId }),
         I18n, state, drawn, search, name, address, fields, System, read, show, folder, ask, confirm, remove, turn, own, pick,
@@ -467,7 +461,7 @@ module.exports = plugin.defineWindow((ctx) => {
         description: I18n.T("about"),
         icon: "extensions",
         wide: true,
-        entries: [{ id: "library", title: I18n.T("title"), keywords: "skills mcp plugins extensions store connectors folders statistics" }],
+        entries: [{ id: "library", title: I18n.T("title"), keywords: "skills mcp plugins extensions store connectors folders" }],
         renderActions: () => views().header(),
         render: (_view, props) => views().page(props.width || 1120),
     });
