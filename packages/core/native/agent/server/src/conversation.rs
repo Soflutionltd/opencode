@@ -480,6 +480,15 @@ fn steered(payload: &str) -> Result<String> {
 /// Without it, a model may take the message for all there is to do and forget its work.
 const STEERED: &str = "The next message came while you were working. Answer it first, in the same reply. Then go on with the work that was under way until it is finished, unless the message changes it or asks you to stop.";
 
+/// What a run at rest takes next. Notices come with the prompt that follows them, instead of costing
+/// a model call each.
+fn ordering() -> String {
+    let before = moves::BEFORE;
+    format!(
+        "SELECT id,payload,time_created,type FROM session_inbox WHERE session_id=?1 AND type<>'compaction' AND wake_on_restart<>{HELD} AND {before} ORDER BY type='synthetic' DESC,delivery='steer' DESC,enqueued_seq"
+    )
+}
+
 fn waiting(db: &Connection, query: &str, sid: &str) -> Result<Vec<(String, String, i64, String)>> {
     db.prepare_cached(query)?
         .query_map([sid], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)))?
@@ -907,21 +916,59 @@ impl Store {
         Ok((recorded, body))
     }
 
+    /// Gives the conversation the agent and model the message about to be delivered was sent with:
+    /// a queued one could not change them for the work it waited behind. `mid` names a message that
+    /// no longer waits its turn.
+    pub fn take_choice(&mut self, sid: &str, mid: Option<&str>) -> Result<Vec<(Recorded, Value)>> {
+        let next = match mid {
+            Some(mid) => self
+                .0
+                .query_row(
+                    "SELECT payload FROM session_inbox WHERE session_id=? AND id=? AND type='user'",
+                    [sid, mid],
+                    |row| row.get::<_, String>(0),
+                )
+                .optional()?,
+            None => {
+                if revert::staged(&self.0, sid)?.is_some()
+                    || compaction::due(&self.0, sid, true)?.is_some()
+                {
+                    return Ok(vec![]);
+                }
+                let items = waiting(&self.0, &ordering(), sid)?.into_iter();
+                let mut items = items.filter(|item| item.3 == "user");
+                items.next().map(|item| item.1)
+            }
+        };
+        let Some(payload) = next else {
+            return Ok(vec![]);
+        };
+        let payload: Value =
+            serde_json::from_str(&payload).map_err(|_| rusqlite::Error::InvalidQuery)?;
+        let sent = &payload["metadata"];
+        let own = &sent["model"];
+        let model = own["providerID"].as_str().zip(own["modelID"].as_str());
+        let model = model.map(|(provider, id)| {
+            let variant = own["variant"].as_str().unwrap_or("default");
+            json!({"providerID":provider,"id":id,"variant":variant})
+        });
+        let agent = sent["agent"].as_str();
+        if agent.is_none() && model.is_none() {
+            return Ok(vec![]);
+        }
+        self.switch_native(sid, agent, model.as_ref())
+    }
+
     pub fn next_native(&mut self, sid: &str, guidance: Option<&Guidance>) -> Result<Option<Step>> {
         let tx = self.0.transaction()?;
         // Until the user keeps or gives up what was taken back.
         if revert::staged(&tx, sid)?.is_some() {
             return Ok(None);
         }
-        // Notices come with the prompt that follows them, instead of costing a model call each.
-        let before = moves::BEFORE;
-        let ordering = format!(
-            "SELECT id,payload,time_created,type FROM session_inbox WHERE session_id=?1 AND type<>'compaction' AND wake_on_restart<>{HELD} AND {before} ORDER BY type='synthetic' DESC,delivery='steer' DESC,enqueued_seq"
-        );
         let asked = compaction::due(&tx, sid, true)?;
         let waiting = match &asked {
             Some(_) => vec![],
-            None => waiting(&tx, &ordering, sid)?,
+            None => waiting(&tx, &ordering(), sid)?,
         };
         // A skill the user activated is something to act on until a run ends after it.
         let activated = "SELECT 1 FROM session_message WHERE session_id=?1 AND type='skill' AND seq>(SELECT coalesce(max(seq),0) FROM session_message WHERE session_id=?1 AND type='idle')";

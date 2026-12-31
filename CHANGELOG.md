@@ -2,6 +2,11 @@
 
 Release notes for ArcCode, newest first.
 
+## Soflution Desktop and iPhone 0.0.213 (2026-12-31)
+
+- Accept a queued message sent with another model or agent while a conversation is working, and use that choice when its turn comes. It was refused on every attempt and returned to the composer.
+- Show message delivery errors in French.
+
 ## Soflution Desktop and iPhone 0.0.212 (2026-12-31)
 
 - Open pinned conversations in regular titled tabs on desktop, instead of initials at the top of the window. Pins stay in the sidebar, and closing a tab keeps its pin.

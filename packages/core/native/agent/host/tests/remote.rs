@@ -7092,6 +7092,83 @@ async fn a_steered_message_is_read_at_once_and_the_work_goes_on() {
 }
 
 #[tokio::test]
+async fn a_queued_message_runs_with_the_model_it_was_sent_with() {
+    let mut set = scripted_project().await;
+    let mut other = set.config["localModels"][0].clone();
+    other["id"] = json!("claude-two");
+    set.config["localModels"]
+        .as_array_mut()
+        .unwrap()
+        .push(other);
+    let server = Server::open(&set.home, &set.config);
+    let asked = || {
+        let log = set.log.lock().unwrap();
+        let names = log
+            .iter()
+            .map(|body| body["model"].as_str().unwrap().to_owned());
+        names.collect::<Vec<_>>()
+    };
+    let until = async |count: usize| {
+        while asked().len() < count {
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+    };
+    let route = "session/ses_pick/prompt";
+    let with = |id: &str, model: &str, delivery: &str| {
+        let model = json!({"providerID":"anthropic","modelID":model});
+        json!({"id":id,"text":id,"delivery":delivery,"metadata":{"model":model}})
+    };
+    set.run(vec![("late", json!({}))]);
+    server.prompt("ses_pick", "work").await;
+    until(1).await;
+    // A model nobody has is still refused, and so is a message for now that skipped the switch.
+    for refused in [
+        with("msg_none", "nobody", "queue"),
+        with("msg_steer", "claude-two", "steer"),
+    ] {
+        let (status, _) = server.send("POST", route, refused).await;
+        assert_eq!(status, StatusCode::CONFLICT);
+    }
+    let queued = with("msg_two", "claude-two", "queue");
+    let (status, _) = server.send("POST", route, queued.clone()).await;
+    assert_eq!(status, StatusCode::OK);
+    // Sending it again adds nothing.
+    let (status, _) = server.send("POST", route, queued).await;
+    assert_eq!(status, StatusCode::OK);
+    // The work it waits behind keeps its model.
+    let info = server.get("session/ses_pick").await;
+    assert_eq!(info["model"]["id"], "claude-test");
+    set.run(vec![("say", json!("first"))]);
+    until(2).await;
+    let messages = server.settle("ses_pick").await;
+    assert_eq!(asked(), ["claude-test", "claude-two"], "{messages}");
+    let info = server.get("session/ses_pick").await;
+    assert_eq!(info["model"]["id"], "claude-two");
+    let sent = messages.as_array().unwrap().iter();
+    assert_eq!(sent.filter(|own| own["id"] == "msg_two").count(), 1);
+
+    // One that is moved ahead switches the session too, from the next run on.
+    set.run(vec![("late", json!({}))]);
+    server.prompt("ses_pick", "more").await;
+    until(3).await;
+    let queued = with("msg_back", "claude-test", "queue");
+    server.post(route, queued).await;
+    let steer = json!({"delivery":"steer"});
+    let path = "session/ses_pick/inbox/msg_back";
+    let (status, _) = server.send("PATCH", path, steer).await;
+    assert_eq!(status, StatusCode::NO_CONTENT);
+    let info = server.get("session/ses_pick").await;
+    assert_eq!(info["model"]["id"], "claude-test");
+    set.run(vec![("say", json!("second")), ("say", json!("third"))]);
+    until(4).await;
+    server.settle("ses_pick").await;
+    // As for a message sent to be read now, the run under way ends with its model.
+    server.prompt("ses_pick", "after").await;
+    server.settle("ses_pick").await;
+    assert_eq!(asked().last().unwrap(), "claude-test");
+}
+
+#[tokio::test]
 async fn what_waits_stays_when_a_reply_fails_or_the_service_restarts() {
     let fixture = scripted_project().await;
     let server = Server::open(&fixture.home, &fixture.config);

@@ -158,8 +158,8 @@ impl Prompt {
             metadata.insert("comments".into(), comments.into());
             metadata.insert("attachments".into(), attachments.into());
         }
-        // The choice the prompt was sent with, as Desktop records it: a queued prompt runs with
-        // the session's choice when it's delivered, so only here does it say what was meant.
+        // The choice the prompt was sent with, as Desktop records it: a queued prompt can't switch
+        // the session while it waits, so the service takes the choice from here at its turn.
         if let Some(agent) = &self.agent {
             metadata.insert("agent".into(), agent.clone().into());
         }

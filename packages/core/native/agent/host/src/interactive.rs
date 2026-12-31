@@ -330,6 +330,19 @@ struct SelectedModel {
     variant: Option<String>,
 }
 
+impl Selection {
+    fn known(&self, host: &Shared) -> bool {
+        let agent = self.agent.as_ref();
+        let model = self.model.as_ref().map(|own| generate::Model {
+            provider: own.provider.clone(),
+            id: own.id.clone(),
+            variant: own.variant.clone(),
+        });
+        agent.is_none_or(|id| host.setup.agents.find(id).is_some())
+            && model.is_none_or(|own| generate::select(host, Some(own)).is_ok())
+    }
+}
+
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Prompt {
@@ -478,10 +491,12 @@ pub async fn admit(
         selection,
         resume,
     } = terms;
+    // A queued message says what it runs with: the session takes it on when its turn comes.
+    let later = delivery == "queue" && selection.as_ref().is_some_and(|own| own.known(host));
     let admission = host
         .read(move |db| {
             read::require_session(db, &owner)?;
-            if let Some(selected) = selection {
+            if let Some(selected) = selection.filter(|_| !later) {
                 let session = db
                     .session(&owner)
                     .map_err(|_| unavailable())?
@@ -707,6 +722,19 @@ async fn drain(first: &Shared, sid: &str, mut stop: watch::Receiver<bool>) -> Re
                     host.feed.committed(sid, recorded, body);
                 }
                 continue;
+            }
+            if idle {
+                let owner = sid.to_owned();
+                let chosen =
+                    host.persist(move |db| db.take_choice(&owner, None).map_err(|_| unavailable()));
+                let chosen = chosen.await?;
+                if !chosen.is_empty() {
+                    for (recorded, body) in chosen {
+                        host.feed.committed(sid, recorded, body);
+                    }
+                    // The guidance above was for the agent and model before.
+                    continue;
+                }
             }
             let owner = sid.to_owned();
             let Some(mut step) = host

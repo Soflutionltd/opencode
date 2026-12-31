@@ -113,16 +113,24 @@ pub async fn redeliver(
         let changed = host.persist(move |db| {
             require_session(db, &owner)?;
             let changed = db.redeliver_native(&owner, &mid, steer);
-            changed.map_err(|_| unavailable())?.ok_or_else(|| {
+            let changed = changed.map_err(|_| unavailable())?.ok_or_else(|| {
                 let way = if steer { "steer" } else { "queue" };
                 let text = format!("Pending input cannot change to {way}: {mid}");
                 let mut error = failure(StatusCode::CONFLICT, "ConflictError", &text);
                 error.1["resource"] = json!(mid);
                 error
-            })
+            })?;
+            let chosen = match steer {
+                true => db.take_choice(&owner, Some(&mid)),
+                false => Ok(vec![]),
+            };
+            Ok((changed, chosen.map_err(|_| unavailable())?))
         });
-        let (recorded, body) = changed.await?;
+        let ((recorded, body), chosen) = changed.await?;
         host.feed.committed(&sid, recorded, body);
+        for (recorded, body) in chosen {
+            host.feed.committed(&sid, recorded, body);
+        }
         if steer {
             interactive::wake(&mut state, &host, sid.clone());
             drop(state);
