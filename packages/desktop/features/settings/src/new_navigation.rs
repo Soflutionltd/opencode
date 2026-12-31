@@ -69,6 +69,8 @@ named_enum! {
         Pin => "pin", "navigation.rowAction.pin",
         MarkRead => "markRead", "navigation.rowAction.markRead",
         HideUntilReply => "hideUntilReply", "rune.navigation.rowAction.hide",
+        // "archive" is the saved name of what Hide replaced.
+        Archive => "archiveSession", "common.archive",
     } optional
 }
 

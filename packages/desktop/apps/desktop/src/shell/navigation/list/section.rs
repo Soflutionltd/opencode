@@ -271,23 +271,38 @@ pub(super) fn render_section_header(s: &App, p: &Pal, sec: &Section, options: bo
                 if let Some(id) = &named_id
                     && let Some(group) = crate::view::arc::projects::groups(s).iter().find(|g| &g.id == id).cloned() {
                     let key = format!("project:{}\0{}", server.as_str(), id);
-                    let sections = crate::tabs::sections::state(s);
-                    let pinned = sections.pinned_groups.contains(&key);
-                    let mut destinations = Menu::new(t!("rune.arc.sectionChats"))
-                        .item(Item::new("section-new", t!("rune.sections.new")));
-                    for section in &sections.doc.sections {
-                        destinations = destinations.item(Item::new(format!("section:{}", section.id), section.name.clone()));
+                    let pinned = crate::tabs::sections::state(s).pinned_groups.contains(&key);
+                    let mut menu = Menu::new(group.name.clone())
+                        .item(project_head::pin_item("pin", pinned))
+                        .item(Item::new("edit", t!("rune.arc.manageFolders")).slot_icon(&ic::SETTINGS_GEAR).letter("E"))
+                        .separator()
+                        .submenu_icon("section", t!("rune.arc.sectionChats"), &ic::BULLET_LIST, project_head::section_menu(s));
+                    if s.can_reveal_outside() {
+                        let label = crate::view::location_card::reveal_label();
+                        menu = match group.folders.as_slice() {
+                            [] => menu,
+                            [_] => menu.item(Item::new("reveal:0", label).slot_icon(&ic::FOLDER).letter("O")),
+                            folders => {
+                                let names = folders.iter().map(|dir| crate::view::arc::projects::label(folders, dir));
+                                let sub = names.enumerate().fold(Menu::new(label), |sub, (n, name)| sub.item(Item::new(format!("reveal:{n}"), name)));
+                                menu.submenu_icon("reveal", label, &ic::FOLDER, sub)
+                            }
+                        };
                     }
-                    let menu = Menu::new(group.name.clone())
-                        .item(Item::new("pin", if pinned { t!("rune.arc.unpinProject") } else { t!("rune.arc.pinProject") }))
-                        .item(Item::new("edit", t!("rune.arc.manageFolders")))
-                        .submenu("section", t!("rune.arc.sectionChats"), destinations)
-                        .separator()
-                        .item(Item::new("archive", t!("rune.arc.archiveChats")))
+                    let more = Menu::new(t!("rune.arc.more"))
                         .item(Item::new("restore", t!("rune.arc.restoreChats")))
-                        .separator()
                         .item(Item::new("fold", if folded { t!("rune.navigation.section.expand") } else { t!("rune.navigation.section.collapse") }));
-                    return popup::open(s, menu, press, tx, move |s: &mut App, picked, tx| match picked {
+                    let menu = menu
+                        .submenu_icon("more", t!("rune.arc.more"), &ic::OUTLINE_DOTS, more)
+                        .separator()
+                        .item(project_head::archive_item());
+                    return popup::open_drawn(s, menu, press, tx, move |s: &mut App, picked, tx| match picked {
+                        Some(action) if action.starts_with("reveal:") => {
+                            let at = action.trim_start_matches("reveal:").parse::<usize>().ok();
+                            if let Some(dir) = at.and_then(|at| group.folders.get(at)) {
+                                crate::view::location_card::reveal_folder(s, None, dir);
+                            }
+                        }
                         Some("edit") => crate::view::arc::projects::edit(s, Some(group), tx),
                         Some("pin") => crate::tabs::sections::sessions::toggle_project_pin(s, key),
                         Some("archive") => apply_group(s, group, Action::Archive, tx),

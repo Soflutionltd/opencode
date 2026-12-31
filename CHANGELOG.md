@@ -2,6 +2,12 @@
 
 Release notes for ArcCode, newest first.
 
+## Soflution Desktop and iPhone 0.0.218 (2026-12-31)
+
+- Redesign the right-click menus of conversations and projects: icons, one-letter shortcuts, clearer groups, and seldom used actions under More.
+- Open a conversation beside another one, or its folder in Finder or a terminal, from its menu.
+- Pin or archive a conversation from its row, under the pointer.
+
 ## Soflution Desktop and iPhone 0.0.217 (2026-12-31)
 
 - Keep an unanswered question as it is when the service restarts, without asking the model again. Your answer starts the conversation again.

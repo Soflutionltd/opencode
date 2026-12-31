@@ -5,7 +5,7 @@ use opencode_feature_settings::new_navigation::{HideAction, RowAction};
 use opencode_i18n::t;
 use opencode_ui::focus::FocusExt;
 use opencode_ui::palette::Pal;
-use opencode_ui::popup::{self, Item, Menu};
+use opencode_ui::popup::{self, BACKSPACE, Item, Menu};
 use rune::{El, Tx, el, icon, row};
 use rune_theme_opencode::icons as ic;
 
@@ -73,6 +73,7 @@ impl<'a> ActionRow<'a> {
 fn action_visible(row: &ActionRow<'_>, act: RowAction) -> bool {
     match act {
         RowAction::HideUntilReply => row.hideable || row.unhide,
+        RowAction::Archive => row.hideable,
         RowAction::Pin | RowAction::MarkRead => true,
     }
 }
@@ -104,6 +105,13 @@ pub(crate) static EYE: rune::Icon = rune::Icon {
     name: "eye",
     view: 16.0,
     body: r#"<path d="M1.5 8C2.5 6.5 4.5 4 8 4C11.5 4 13.5 6.5 14.5 8C13.5 9.5 11.5 12 8 12C4.5 12 2.5 9.5 1.5 8ZM10 8A2 2 0 1 1 6 8A2 2 0 0 1 10 8Z" stroke-linecap="round" stroke-linejoin="round" stroke="currentColor"/>"#,
+};
+
+/// A conversation with something new in it.
+pub(crate) static UNREAD: rune::Icon = rune::Icon {
+    name: "unread",
+    view: 16.0,
+    body: r#"<path d="M9 2.5H1.5V10.5H5.5L8 13.5L10.5 10.5H14.5V7.5" stroke-linecap="round" stroke-linejoin="round" stroke="currentColor"/><circle cx="13" cy="3.5" r="2" fill="currentColor"/>"#,
 };
 
 /// Resolves the live `recent_page` activity time (derived from `time.idle`) for `(server, id)` at
@@ -195,6 +203,7 @@ pub(crate) fn action_bar(p: &Pal, target: &ActionRow<'_>, actions: &[RowAction])
             RowAction::MarkRead => (&ic::CHECK, if unread { t!("navigation.rowAction.markRead") } else { t!("navigation.rowAction.undo.markRead") }),
             RowAction::HideUntilReply if unhide => (&EYE, t!("sidebar.recent.unhide")),
             RowAction::HideUntilReply => (&EYE_OFF, t!("rune.navigation.rowAction.hide")),
+            RowAction::Archive => (&ic::ARCHIVE, t!("common.archive")),
         };
         let btn_key = format!("nav-act-{}-{}", act.name(), target.uid);
         let anchor = btn_key.clone();
@@ -221,6 +230,7 @@ pub(crate) fn action_bar(p: &Pal, target: &ActionRow<'_>, actions: &[RowAction])
                         let target = Target::on(&srv, &id, Spot::Row);
                         crate::session_menu::run(s, &target, if unread { "read" } else { "unread" }, tx);
                     }
+                    RowAction::Archive => super::archive::set_archived(s, &srv, &id, true, tx),
                     RowAction::HideUntilReply if unhide => super::hide::unhide(s, &srv, &id),
                     RowAction::HideUntilReply if s.settings.new_navigation.hide_action != HideAction::Ask => {
                         let picked = format!("hide:{}", s.settings.new_navigation.hide_action.name());
@@ -263,7 +273,7 @@ pub(super) fn open_session_menu(
     crate::session_menu::hydrate(s);
     let target = Target::on(server, id, Spot::Row);
     let regenerating = s.kernel.slots.get(&crate::session_menu::MENUS).generating(server, id);
-    let (mut read, copy_sub, plugins) = crate::servers::runtime::with_server(s, server, |s| {
+    let (read, copy_sub, plugins) = crate::servers::runtime::with_server(s, server, |s| {
         (
             crate::session_menu::read_toggle_line(s, &target).and_then(|line| match line {
                 crate::session_menu::Line::Item(i) => Some(Item::new(i.id, i.title)),
@@ -277,34 +287,21 @@ pub(super) fn open_session_menu(
     let muted = crate::session_menu::preferences::muted(server, id);
     let live = crate::view::arc::enabled();
     let pin = Item::new("pin", if pinned { t!("sidebar.recent.unpin") } else { t!("sidebar.recent.pin") });
-    let mut menu = Menu::new(t!("command.category.session"));
-    if live {
-        menu = menu.item(pin.clone());
-    }
-    menu = menu.item(Item::new("rename", t!("common.rename")).enabled(!regenerating));
-    if let Some(crate::session_menu::Line::Sub { id: sid, title, enabled, menu: sub }) = copy_sub {
-        menu = menu.submenu_enabled(sid, title, enabled, sub);
-    }
-    if let crate::session_menu::Line::Sub { id: sid, title, enabled, menu: sub } =
-        crate::session_menu::export::submenu(!s.exporting(server, id))
-    {
-        menu = menu.submenu_enabled(sid, title, enabled, sub);
-    }
-    if !plugins.is_empty() {
-        menu = menu.separator().items(plugins);
-    }
-    menu = menu.separator();
-    if live {
-        menu = menu.items(read.take());
-    } else {
-        menu = menu.item(pin);
-    }
+    let position = super::pin_drag::position(s, server, id).filter(|&(_, count)| count > 1);
     // Rune-only (`pin_drag.rs`): official Recent's pinned rows offer these (`sidebar.recent.moveUp`).
-    if let Some((at, count)) = super::pin_drag::position(s, server, id).filter(|&(_, count)| count > 1) {
-        menu = menu
-            .item(Item::new("pin-up", t!("sidebar.recent.moveUp")).enabled(at > 0))
-            .item(Item::new("pin-down", t!("sidebar.recent.moveDown")).enabled(at + 1 < count));
-    }
+    let moves = position.into_iter().flat_map(|(at, count)| {
+        [
+            Item::new("pin-up", t!("sidebar.recent.moveUp")).enabled(at > 0),
+            Item::new("pin-down", t!("sidebar.recent.moveDown")).enabled(at + 1 < count),
+        ]
+    });
+    let mute = (!id.is_empty()).then(|| Item::new("mute", if muted { t!("sidebar.recent.unmute") } else { t!("sidebar.recent.mute") }));
+    let unhide = (archive_action == ArchiveAction::ShowAgain).then(|| Item::new("unhide", t!("sidebar.recent.unhide")));
+    let sections = (!pinned && !archived && !id.is_empty()).then(|| crate::view::sidebar::sections::session_add_to(s, uid));
+    let rename = Item::new("rename", t!("common.rename")).enabled(!regenerating);
+    let delete = Item::new("delete", format!("{}\u{2026}", t!("common.delete"))).danger(true);
+    let hide = || hide_menu(t!("rune.navigation.rowAction.hide"), false);
+    let export = crate::session_menu::export::submenu(!s.exporting(server, id));
     let destinations = if live && archive_action == ArchiveAction::Archive {
         crate::servers::runtime::with_server(s, server, |s| {
             let current = s.session(id).and_then(|chat| s.project_for_session(chat));
@@ -317,7 +314,7 @@ pub(super) fn open_session_menu(
     } else {
         Vec::new()
     };
-    if !destinations.is_empty() {
+    let projects = (!destinations.is_empty()).then(|| {
         let title = t!("rune.arc.moveProject");
         let mut projects = Menu::new(title);
         for (index, (_, directory, name)) in destinations.iter().enumerate() {
@@ -330,39 +327,82 @@ pub(super) fn open_session_menu(
             };
             projects = projects.item(Item::new(format!("project:{index}"), label));
         }
-        menu = menu.submenu("project", title, projects);
-    }
-    if !pinned && !archived && !id.is_empty() {
-        menu = menu.submenu("sec:add", t!("rune.sections.addTo"), crate::view::sidebar::sections::session_add_to(s, uid));
-    }
-    if !live {
-        menu = menu.items(read);
-    }
-    menu = menu
-        .items((!id.is_empty()).then(|| Item::new("mute", if muted { t!("sidebar.recent.unmute") } else { t!("sidebar.recent.mute") })));
-    if archive_action == ArchiveAction::ShowAgain {
-        menu = menu.item(Item::new("unhide", t!("sidebar.recent.unhide")));
-    }
-    if !archived {
-        menu = menu.submenu("hide", t!("rune.navigation.rowAction.hide"), hide_menu(t!("rune.navigation.rowAction.hide"), false));
-    }
-    if live && archive_action == ArchiveAction::Archive {
-        menu = menu.separator();
-        let mut fork = Menu::new(t!("rune.arc.fork")).item(Item::new("fork-all", t!("dialog.fork.full")));
-        if s.active_session_id() == Some(id) && crate::servers::runtime::active(s) == server && s.can_fork_session() {
-            fork = fork.item(Item::new("fork-message", t!("command.session.fork")));
+        projects
+    });
+    // The folder of a project's conversation, when this computer holds it.
+    let folder = (live && crate::servers::runtime::active(s) == server)
+        .then(|| s.session(id).map(|own| own.directory.to_string()))
+        .flatten()
+        .filter(|dir| !dir.is_empty() && !opencode_kit::path::is_arc_chat(dir));
+    let mut menu = Menu::new(t!("command.category.session"));
+    if live {
+        menu = menu
+            .item(pin.slot_icon(&PIN).letter("P"))
+            .item(rename.slot_icon(&ic::PENCIL_LINE).letter("R"));
+        if let Some(crate::session_menu::Line::Sub { id: sid, title, menu: sub, .. }) = copy_sub {
+            menu = menu.submenu_icon(sid, title, &ic::COPY, sub);
         }
-        menu = menu.submenu("fork", t!("rune.arc.fork"), fork);
-        menu = menu.item(Item::new("window", t!("rune.arc.newWindow")).enabled(s.persists()));
-        menu = menu.separator().item(Item::new("archive", t!("common.archive")));
-    } else if live && archive_action == ArchiveAction::Unarchive {
-        menu = menu.item(Item::new("unarchive", t!("sidebar.inbox.unarchive")));
+        menu = menu.separator().items(read.map(|item| item.slot_icon(&UNREAD).letter("U")));
+        if let Some(projects) = projects {
+            menu = menu.submenu_icon("project", t!("rune.arc.moveProject"), &ic::FOLDER, projects);
+        }
+        if let Some(sections) = sections {
+            menu = menu.submenu_icon("sec:add", t!("rune.sections.addTo"), &ic::BULLET_LIST, sections);
+        }
+        menu = menu.items(unhide.map(|item| item.slot_icon(&EYE)));
+        menu = menu.separator();
+        if archive_action == ArchiveAction::Archive {
+            let mut fork = Menu::new(t!("rune.arc.fork")).item(Item::new("fork-all", t!("dialog.fork.full")));
+            if s.active_session_id() == Some(id) && crate::servers::runtime::active(s) == server && s.can_fork_session() {
+                fork = fork.item(Item::new("fork-message", t!("command.session.fork")));
+            }
+            menu = menu
+                .submenu_icon("fork", t!("rune.arc.fork"), &ic::FORK, fork)
+                .item(Item::new("window", t!("rune.arc.newWindow")).enabled(s.persists()).slot_icon(&ic::WINDOW_ANALYTICS).letter("W"));
+        }
+        menu = menu.items(plugins.into_iter().map(|item| if item.id().contains("beside") { item.slot_icon(&ic::SPLIT) } else { item }));
+        if let Some(places) = folder.as_ref().and_then(|_| crate::open_in::folder_menu(s)) {
+            menu = menu.submenu_icon("open-in", t!("plugin.file.open.in"), &ic::OPEN_FILE, places);
+        }
+        // What is seldom needed.
+        let mut more = Menu::new(t!("rune.arc.more")).items(moves).items(mute);
+        if !archived {
+            more = more.submenu("hide", t!("rune.navigation.rowAction.hide"), hide());
+        }
+        if let crate::session_menu::Line::Sub { id: sid, title, enabled, menu: sub } = export {
+            more = more.submenu_enabled(sid, title, enabled, sub);
+        }
+        menu = menu.submenu_icon("more", t!("rune.arc.more"), &ic::OUTLINE_DOTS, more).separator();
+        menu = match archive_action {
+            ArchiveAction::Archive => menu.item(Item::new("archive", t!("common.archive")).slot_icon(&ic::ARCHIVE).letter("A")),
+            ArchiveAction::Unarchive => menu.item(Item::new("unarchive", t!("sidebar.inbox.unarchive")).slot_icon(&ic::ARCHIVE).letter("A")),
+            ArchiveAction::None | ArchiveAction::ShowAgain => menu,
+        };
+        menu = menu.item(delete.icon(&ic::TRASH).letter(BACKSPACE));
+    } else {
+        menu = menu.item(rename);
+        for line in copy_sub.into_iter().chain([export]) {
+            if let crate::session_menu::Line::Sub { id: sid, title, enabled, menu: sub } = line {
+                menu = menu.submenu_enabled(sid, title, enabled, sub);
+            }
+        }
+        if !plugins.is_empty() {
+            menu = menu.separator().items(plugins);
+        }
+        menu = menu.separator().item(pin).items(moves);
+        if let Some(sections) = sections {
+            menu = menu.submenu("sec:add", t!("rune.sections.addTo"), sections);
+        }
+        menu = menu.items(read).items(mute).items(unhide);
+        if !archived {
+            menu = menu.submenu("hide", t!("rune.navigation.rowAction.hide"), hide());
+        }
+        menu = menu.item(delete);
     }
-    menu = menu.item(Item::new("delete", format!("{}\u{2026}", t!("common.delete"))).danger(true));
     let (srv, sid, suid) = (server.clone(), id.to_owned(), uid.to_owned());
     s.kernel.slots.get_mut(&crate::session_menu::MENUS).on = Some(target.clone());
     tx.instant();
-    popup::open(s, menu, press, tx, move |s: &mut App, picked, tx| {
+    let pick = move |s: &mut App, picked: Option<&str>, tx: &mut Tx| {
         s.kernel.slots.get_mut(&crate::session_menu::MENUS).on = None;
         tx.instant();
         let Some(picked) = picked else { return };
@@ -443,9 +483,20 @@ pub(super) fn open_session_menu(
                     crate::status_toast::fail(s, t!("session.location.moveFailed"), t!("common.retry"));
                 }
             }
+            app if app.starts_with("open-in:") => {
+                if let Some(dir) = &folder {
+                    crate::open_in::open_folder(s, dir, app.trim_start_matches("open-in:"));
+                }
+            }
             "delete" => s.ask_delete_on(&srv, &sid),
             other => crate::session_menu::run(s, &target, other, tx),
         }
         super::archive::animate_unless_switched(s, &before, tx);
-    });
+    };
+    // The system's own menus have neither icons nor lone letters.
+    if live {
+        popup::open_drawn(s, menu, press, tx, pick);
+    } else {
+        popup::open(s, menu, press, tx, pick);
+    }
 }

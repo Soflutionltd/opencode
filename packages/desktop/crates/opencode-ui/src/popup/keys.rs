@@ -6,7 +6,8 @@ use super::menu::{Menu, key_at};
 use super::state::ops::{PopupOps, choose_at, focus_lit, open_sub_at};
 use super::{PopupHost, focus};
 
-/// The drawn menu's keys: Up/Down/Home/End light a row, a letter lights the next one it starts,
+/// The drawn menu's keys: Up/Down/Home/End light a row, a letter picks the row that shows it
+/// ([`super::Item::letter`]) or lights the next one it starts,
 /// Right or Enter opens a submenu and Left closes it, Enter or Space picks, Esc and Tab dismiss.
 /// It takes every key while it's open.
 pub fn key<S: PopupHost + 'static>(s: &mut S, ev: &KeyEvent, tx: &mut Tx) -> bool {
@@ -97,6 +98,16 @@ fn key_ops(s: &mut dyn PopupOps, ev: &KeyEvent, tx: &mut Tx) -> bool {
             return true;
         }
         _ => {}
+    }
+    let plain = !ev.mods.ctrl && !ev.mods.cmd && !ev.mods.alt;
+    let letter = match &ev.key {
+        Key::Text(t) if plain => Some(t.as_str()),
+        Key::Backspace | Key::Delete if plain => Some(super::menu::BACKSPACE),
+        _ => None,
+    };
+    if let Some(n) = letter.and_then(|t| s.menu_at(level)?.lettered(t)) {
+        choose_at(s, level, n, tx);
+        return true;
     }
     let next_move = s.menu_at(level).and_then(|menu| {
         let next = step(menu, lit, ev, nav_step)?;

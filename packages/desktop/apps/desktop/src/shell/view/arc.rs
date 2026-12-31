@@ -122,6 +122,16 @@ pub(crate) fn initialize(s: &mut App) {
     }
     #[cfg(target_os = "macos")]
     call::recover(s);
+    // Once: rows offer Pin and Archive under the pointer.
+    if crate::storage::text("arc.live", ROW_ACTIONS).is_none() {
+        use opencode_feature_settings::new_navigation::RowAction;
+        if s.settings.new_navigation.row_actions.is_empty() {
+            s.change_settings(|x| x.new_navigation.row_actions = vec![RowAction::Pin, RowAction::Archive]);
+        }
+        if s.persists() {
+            crate::storage::set_json("arc.live", ROW_ACTIONS, &serde_json::Value::Bool(true));
+        }
+    }
     *s.sidebar_w = (*s.sidebar_w).max(MIN_WIDTH);
     // Once: a message sent while the agent works waits in the queue tray, and the sidebar lists
     // conversations by project. A later choice stays. `follow-up.v1` and `navigation.v4` were set
@@ -148,6 +158,8 @@ pub(crate) fn initialize(s: &mut App) {
 
 /// Set once the first settings are saved.
 const FIRST: &str = "first-settings.v1";
+/// Set once the row buttons got their first choice.
+const ROW_ACTIONS: &str = "row-actions.v1";
 
 pub(crate) static FILTER: Icon = Icon {
     name: "arc-filter",

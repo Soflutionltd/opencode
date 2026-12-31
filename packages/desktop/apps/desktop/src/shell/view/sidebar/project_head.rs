@@ -10,11 +10,12 @@ use opencode_kit::model::{Project, SharedStr};
 use opencode_kit::servers::ServerKey;
 use opencode_ui::focus::FocusExt;
 use opencode_ui::palette::Pal;
-use opencode_ui::popup::{self, Item, Menu};
+use opencode_ui::popup::{self, BACKSPACE, Item, Menu};
 use rune::{El, PopupAnchor, Tx, icon, row};
 use rune_theme_opencode::icons as ic;
 
 use crate::App;
+use crate::shell::navigation::row_actions::{PIN, UNREAD};
 use super::selection::projects::{self, Action};
 
 /// Where a group's new session starts.
@@ -83,84 +84,95 @@ fn can_reveal(s: &App, server: &ServerKey) -> bool {
     crate::servers::runtime::active(s) == server && matches!(&*s.source, crate::Source::Live { server, .. } if server.is_local())
 }
 
+/// Pins or unpins a project.
+pub(crate) fn pin_item(id: &'static str, pinned: bool) -> Item {
+    Item::new(id, if pinned { t!("rune.arc.unpinProject") } else { t!("rune.arc.pinProject") }).slot_icon(&PIN).letter("P")
+}
+
+/// Archives a project's conversations.
+pub(crate) fn archive_item() -> Item {
+    Item::new("archive", t!("rune.arc.archiveChats")).slot_icon(&ic::ARCHIVE).letter("A")
+}
+
+/// The sections a project's conversations move to; picks come back as `section:<id>` or `section-new`.
+pub(crate) fn section_menu(s: &App) -> Menu {
+    crate::tabs::sections::state(s).doc.sections.iter().fold(
+        Menu::new(t!("rune.arc.sectionChats")).item(Item::new("section-new", t!("rune.sections.new"))),
+        |menu, section| menu.item(Item::new(format!("section:{}", section.id), section.name.clone())),
+    )
+}
+
 /// Opens project group `g`'s menu at `at`.
 pub(crate) fn open_menu(s: &mut App, g: Group, at: PopupAnchor, tx: &mut Tx) {
-    let mut menu = Menu::new(g.name.clone()).min_width(192.0);
+    let arc = crate::view::arc::enabled();
     let mut group_key = None;
-    let mut chats = Vec::new();
-    let mut archived = Vec::new();
-    if crate::view::arc::enabled() && let Some(Place::Project(project)) = &g.place {
+    let fold = Item::new("fold", if g.collapsed { t!("rune.navigation.section.expand") } else { t!("rune.navigation.section.collapse") });
+    let read = (!g.unread.is_empty()).then(|| Item::new("read", t!("navigation.section.markAllRead")));
+    let clear = |menu: Menu| match &g.clear {
+        Clear::Hide(keys) if !keys.is_empty() => {
+            let hide = t!("rune.navigation.section.hideAll");
+            menu.submenu("hide", hide, crate::shell::navigation::hide_menu(hide, false))
+        }
+        Clear::Close(uids) if !uids.is_empty() => {
+            menu.item(Item::new("close-all", opencode_i18n::plural!("rune.sections.closeAll", uids.len())))
+        }
+        _ => menu,
+    };
+    let reveal = can_reveal(s, &g.server).then(|| Item::new("reveal", crate::view::location_card::reveal_label()));
+    let mut menu = Menu::new(g.name.clone()).min_width(192.0);
+    if arc && let Some(Place::Project(project)) = &g.place {
         let sections = crate::tabs::sections::state(s);
         let key = format!("project:{}\0{}", g.server.as_str(), project.id);
         let pinned = sections.pinned_groups.contains(&key);
         group_key = Some(key);
         // Membership comes from the full model, including folded, pinned and hidden roots.
         let (input, _) = crate::shell::navigation::cached_view(s);
-        for chat in input.sessions.iter().filter(|chat| {
-            chat.server == g.server && chat.parent_id.is_none() && chat.project_id.as_deref() == Some(project.id.as_str())
-        }) {
-            if chat.archived {
-                archived.push(chat.id.clone());
-            } else {
-                chats.push(chat.id.clone());
-            }
-        }
+        let (archived, chats): (Vec<_>, Vec<_>) = input
+            .sessions
+            .iter()
+            .filter(|chat| {
+                chat.server == g.server && chat.parent_id.is_none() && chat.project_id.as_deref() == Some(project.id.as_str())
+            })
+            .partition(|chat| chat.archived);
         menu = menu
-            .item(Item::new("pin-project", if pinned { t!("rune.arc.unpinProject") } else { t!("rune.arc.pinProject") }))
-            .item(Item::new("edit", t!("rune.arc.projectSettings")))
-            .separator();
+            .item(pin_item("pin-project", pinned))
+            .item(Item::new("edit", t!("rune.arc.projectSettings")).slot_icon(&ic::SETTINGS_GEAR).letter("E"))
+            .separator()
+            .items(read.map(|item| item.slot_icon(&UNREAD).letter("U")));
+        if !chats.is_empty() && matches!(&g.clear, Clear::Hide(_)) {
+            menu = menu.submenu_icon("section", t!("rune.arc.sectionChats"), &ic::BULLET_LIST, section_menu(s));
+        }
+        menu = menu.items(reveal.map(|item| item.slot_icon(&ic::FOLDER).letter("O")));
+        let mut more = Menu::new(t!("rune.arc.more"));
         if g.server.is_sidecar() && crate::view::arc::projects::local(s)
             && crate::view::arc::projects::find(crate::view::arc::projects::groups(s), &project.directory).is_none() {
-            menu = menu.item(Item::new("folders", t!("rune.arc.manageFolders")));
-        }
-        if !chats.is_empty() && matches!(&g.clear, Clear::Hide(_)) {
-            let mut destinations = Menu::new(t!("rune.arc.sectionChats"))
-                .item(Item::new("section-new", t!("rune.sections.new")));
-            for section in &sections.doc.sections {
-                destinations = destinations.item(Item::new(format!("section:{}", section.id), section.name.clone()));
-            }
-            menu = menu.submenu("section", t!("rune.arc.sectionChats"), destinations);
-        }
-        if !chats.is_empty() || s.persists() {
-            menu = menu.item(Item::new("archive", t!("rune.arc.archiveChats")));
+            more = more.item(Item::new("folders", t!("rune.arc.manageFolders")));
         }
         if !archived.is_empty() || s.persists() {
-            menu = menu.item(Item::new("restore", t!("rune.arc.restoreChats")));
+            more = more.item(Item::new("restore", t!("rune.arc.restoreChats")));
         }
-        menu = menu.separator();
-    }
-    if g.place.is_some() && !crate::view::arc::enabled() {
-        menu = menu.item(Item::new("new", t!("command.session.new"))).separator();
-    }
-    if !g.unread.is_empty() {
-        menu = menu.item(Item::new("read", t!("navigation.section.markAllRead")));
-    }
-    let fold = if g.collapsed { t!("rune.navigation.section.expand") } else { t!("rune.navigation.section.collapse") };
-    menu = menu.item(Item::new("fold", fold));
-    match &g.clear {
-        Clear::Hide(keys) if !keys.is_empty() => {
-            let hide = t!("rune.navigation.section.hideAll");
-            menu = menu.submenu("hide", hide, crate::shell::navigation::hide_menu(hide, false));
+        more = clear(more.item(fold)).item(Item::new("close", t!("common.close")));
+        menu = menu.submenu_icon("more", t!("rune.arc.more"), &ic::OUTLINE_DOTS, more).separator();
+        if !chats.is_empty() || s.persists() {
+            menu = menu.item(archive_item());
         }
-        Clear::Close(uids) if !uids.is_empty() => {
-            menu = menu.item(Item::new("close-all", opencode_i18n::plural!("rune.sections.closeAll", uids.len())));
+        menu = menu.item(Item::new("delete-project", t!("rune.arc.deleteProject")).danger(true).icon(&ic::TRASH).letter(BACKSPACE));
+    } else {
+        if g.place.is_some() && !arc {
+            menu = menu.item(Item::new("new", t!("command.session.new"))).separator();
         }
-        _ => {}
-    }
-    if let Some(Place::Project(_)) = &g.place {
-        if group_key.is_none() {
-            menu = menu.separator().item(Item::new("edit", t!("dialog.project.edit.title")));
-        }
-        if can_reveal(s, &g.server) {
-            menu = menu.item(Item::new("reveal", crate::view::location_card::reveal_label()));
-        }
-        menu = menu.separator().item(Item::new("close", t!("common.close")));
-        if group_key.is_some() {
-            menu = menu.item(Item::new("delete-project", t!("rune.arc.deleteProject")).danger(true));
+        menu = clear(menu.items(read).item(fold));
+        if let Some(Place::Project(_)) = &g.place {
+            menu = menu
+                .separator()
+                .item(Item::new("edit", t!("dialog.project.edit.title")))
+                .items(reveal)
+                .separator()
+                .item(Item::new("close", t!("common.close")));
         }
     }
     tx.instant();
-    popup::open(s, menu, at, tx, move |s: &mut App, picked, tx| {
+    let pick = move |s: &mut App, picked: Option<&str>, tx: &mut Tx| {
         let Some(picked) = picked else { return };
         tx.instant();
         let before = (*s.route).clone();
@@ -232,7 +244,13 @@ pub(crate) fn open_menu(s: &mut App, g: Group, at: PopupAnchor, tx: &mut Tx) {
             }
         }
         crate::shell::navigation::archive::animate_unless_switched(s, &before, tx);
-    });
+    };
+    // The system's own menus have neither icons nor lone letters.
+    if arc {
+        popup::open_drawn(s, menu, at, tx, pick);
+    } else {
+        popup::open(s, menu, at, tx, pick);
+    }
 }
 
 /// Hides each of `keys` for `picked`'s while (`hide:<choice>`); each comes back as Hide says.

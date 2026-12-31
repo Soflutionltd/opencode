@@ -23,6 +23,9 @@ pub enum Indicator {
     Incompatible,
 }
 
+/// [`Item::letter`] of the row that a delete key picks.
+pub const BACKSPACE: &str = "\u{232b}";
+
 /// One choice. Enabled, unchecked and in the text colour unless set.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Item {
@@ -49,6 +52,8 @@ pub struct Item {
     pub(super) hint: Option<String>,
     /// A faint word at the row's end (the server switcher's "Unreachable"; drawn menus only).
     pub(super) note: Option<String>,
+    /// The lone key that picks the row while its menu is open ([`Item::letter`]).
+    pub(super) letter: Option<&'static str>,
     /// Medium-weight (530) label, as the session location card's project title uses.
     pub(super) medium: bool,
     /// Picking it leaves the menu open, its rows built again ([`open_drawn_live`](super::open_drawn_live)).
@@ -118,6 +123,7 @@ impl Item {
             diff: None,
             hint: None,
             note: None,
+            letter: None,
             medium: false,
             keep_open: false,
         }
@@ -162,6 +168,13 @@ impl Item {
     /// A faint word at the row's end, as a server's "Unreachable".
     #[inline] pub fn note(self, note: impl Into<String>) -> Item { self.note_in(note.into()) }
     #[inline(never)] fn note_in(mut self, note: String) -> Item { self.note = Some(note); self }
+
+    /// The lone key that picks it while the menu is open, faint at the row's end ("P", or
+    /// [`BACKSPACE`] for either delete key; drawn menus only).
+    pub fn letter(mut self, key: &'static str) -> Item {
+        self.letter = Some(key);
+        self.note(key)
+    }
 
     pub fn enabled(mut self, on: bool) -> Item {
         self.enabled = on;
@@ -661,6 +674,13 @@ impl Menu {
             Entry::Sub(sub) if sub.enabled => Some(&sub.menu),
             _ => None,
         }
+    }
+
+    /// The enabled row that `key` picks ([`Item::letter`]).
+    pub(super) fn lettered(&self, key: &str) -> Option<usize> {
+        self.entries.iter().position(|e| {
+            matches!(e, Entry::Item(i) if i.enabled && i.letter.is_some_and(|own| own.eq_ignore_ascii_case(key)))
+        })
     }
 
     /// Row `n`'s title, for a letter that lights it: an item's or a submenu's.

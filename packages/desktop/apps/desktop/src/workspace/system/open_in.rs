@@ -179,6 +179,44 @@ pub(crate) fn reveal_abs(s: &mut App, abs_path: String) {
     let _ = (s, abs_path);
 }
 
+/// Where a local folder opens from a context menu: the file manager, then the installed
+/// terminals. Picks come back as `open-in:<app>`, for [`open_folder`].
+pub(crate) fn folder_menu(s: &App) -> Option<opencode_ui::popup::Menu> {
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        if !s.can_open_in() {
+            return None;
+        }
+        let apps = s.kernel.slots.get(&OPEN_IN).options();
+        let apps = apps.into_iter().filter(|(id, _)| matches!(*id, FINDER | "terminal" | "iterm2" | "ghostty" | "warp"));
+        Some(apps.fold(Menu::new(opencode_i18n::t!("plugin.file.open.in")), |menu, (id, label)| {
+            menu.item(Item::new(format!("open-in:{id}"), label).app_icon(icon_of(id)))
+        }))
+    }
+    #[cfg(target_arch = "wasm32")]
+    {
+        let _ = s;
+        None
+    }
+}
+
+/// Opens local folder `dir` in `app`, one of [`folder_menu`]'s.
+pub(crate) fn open_folder(s: &mut App, dir: &str, app: &str) {
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        if app == FINDER {
+            return crate::view::location_card::reveal_folder(s, None, dir);
+        }
+        let home = (!s.home.is_empty()).then_some(s.home.as_str());
+        let Some(root) = opencode_feature_open_in::pinned_open_in_root(dir, home) else {
+            return crate::status_toast::fail(s, opencode_i18n::t!("common.requestFailed"), opencode_i18n::t!("rune.files.root.refused"));
+        };
+        s.kernel.slots.get_mut(&OPEN_IN).launch(app, root, None, false);
+    }
+    #[cfg(target_arch = "wasm32")]
+    let _ = (s, dir, app);
+}
+
 impl App {
     /// Opening only works where the server shares this machine's files.
     pub fn can_open_in(&self) -> bool {
