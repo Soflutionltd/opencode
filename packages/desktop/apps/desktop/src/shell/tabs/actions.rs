@@ -255,7 +255,7 @@ impl App {
 
     fn parent_here<'a>(&'a self, cur: &str) -> Option<&'a str> {
         match self.session_untracked(cur) {
-            Some(info) => info.parent.as_deref(),
+            Some(info) => info.parent.as_deref().filter(|id| self.session_untracked(id).is_none_or(|parent| info.same_location(parent))),
             None => crate::session_state::known_parent_here(self, cur),
         }
         .filter(|p| !p.is_empty() && *p != cur)

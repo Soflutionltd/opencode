@@ -123,13 +123,17 @@ impl<'a> SessionIndex<'a> {
         }
     }
 
+    fn parent(&self, child: &'a SessionInfo) -> Option<&'a str> {
+        child.parent.as_deref().filter(|id| self.get(id).is_none_or(|parent| child.same_location(parent)))
+    }
+
     fn root_of<'b>(&self, id: &'b str) -> &'b str
     where
         'a: 'b,
     {
         let mut cur = id;
         for _ in 0..32 {
-            let Some(parent) = self.get(cur).and_then(|i| i.parent.as_deref()) else { break };
+            let Some(parent) = self.get(cur).and_then(|i| self.parent(i)) else { break };
             if parent == cur { break; }
             cur = parent;
         }
@@ -279,7 +283,7 @@ fn collect_server<'a>(
     for rid in snap.running {
         busy_ids.insert(rid.as_str());
         busy_ids.insert(index.root_of(rid));
-        if let Some(p) = index.get(rid).and_then(|i| i.parent.as_deref()) {
+        if let Some(p) = index.get(rid).and_then(|i| index.parent(i)) {
             *running_by_parent.entry(p).or_default() += 1;
         }
     }
@@ -358,6 +362,8 @@ fn collect_server<'a>(
         if crate::view::is_automation(&info.title) {
             continue;
         }
+        // A moved mission still owns its requests, but is no longer nested under its former parent.
+        let parent = index.parent(info);
         let (has_perm, has_form) = requests_by_id.get(info.id.as_str()).copied().unwrap_or((false, false));
         let st = if has_perm {
             Status::Approval
@@ -394,7 +400,7 @@ fn collect_server<'a>(
             Status::Working
         } else if in_sessions
             && !info.is_archived()
-            && info.parent.is_none()
+            && parent.is_none()
             && (info.unread() || crate::session_menu::unread::manual(s, snap.server, &info.id))
         {
             if crate::session_menu::preferences::muted(snap.server, &info.id) {
@@ -438,7 +444,7 @@ fn collect_server<'a>(
                 continue;
             }
             if c.nav.title == info.title
-                && c.nav.parent_id == info.parent
+                && c.nav.parent_id.as_deref() == parent
                 && c.nav.branch.as_deref() == branch_str
                 && c.nav.detached == detached
                 && c.nav.running_children == running_children
@@ -456,7 +462,7 @@ fn collect_server<'a>(
             let branch = if c.nav.branch.as_deref() == branch_str { c.nav.branch.clone() } else { branch_str.map(Rc::from) };
             let updated = Rc::new(NavSession {
                 key: Rc::clone(&c.nav.key), uid: Rc::clone(&c.nav.uid), server: snap.server.clone(),
-                id: c.nav.id.clone(), parent_id: info.parent.clone(), title: info.title.clone(),
+                id: c.nav.id.clone(), parent_id: parent.map(|_| info.parent.clone()).unwrap_or_default(), title: info.title.clone(),
                 directory: c.nav.directory.share(), project_id: c.nav.project_id.clone(),
                 project_name: Rc::clone(&c.nav.project_name), branch, detached, worktree: c.nav.worktree.clone(),
                 running_children, status: st, request_since, run_since, activity, archived, hidden, hidden_at,
@@ -506,7 +512,7 @@ fn collect_server<'a>(
             uid,
             server: snap.server.clone(),
             id: info.id.clone(),
-            parent_id: info.parent.clone(),
+            parent_id: parent.map(|_| info.parent.clone()).unwrap_or_default(),
             title: info.title.clone(),
             directory: info.directory.share(),
             project_id, project_name, branch: branch_str.map(Rc::from), detached, worktree,

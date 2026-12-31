@@ -88,7 +88,7 @@ pub(super) fn session_info(mut row: Value) -> Value {
         "id":row["id"],"parentID":row["parent_id"],"projectID":row["project_id"],"agent":row["agent"],
         "fork":(!row["fork_session_id"].is_null() && !row["fork_boundary"].is_null()).then(||json!({"sessionID":row["fork_session_id"],"boundary":row["fork_boundary"]})),
         "model":model.is_object().then(||json!({"id":model["id"],"providerID":model["providerID"],"variant":model["variant"].as_str().unwrap_or("default")})),
-        "title":row["title"],"subpath":row["path"].as_str().filter(|s|!s.is_empty()),"location":{"directory":row["directory"]},
+        "title":row["title"],"subpath":row["path"].as_str().filter(|s|!s.is_empty()),"location":compact(json!({"directory":row["directory"],"workspaceID":row["workspace_id"]})),
         "metadata":metadata,"cost":row["cost"],"permissions":row["permission"],"outcome":row["idle_outcome"],"revert":revert,
         "tokens":{"input":row["tokens_input"],"output":row["tokens_output"],"reasoning":row["tokens_reasoning"],
             "cache":{"read":row["tokens_cache_read"],"write":row["tokens_cache_write"]}},

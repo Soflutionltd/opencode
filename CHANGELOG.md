@@ -2,6 +2,10 @@
 
 Release notes for OpenCode V2, newest first.
 
+## Soflution Desktop and iPhone 0.0.208 (2026-12-31)
+
+- Preserve workspace IDs when reloading conversations and exclude mismatched mission links from desktop navigation, activity and requests.
+
 ## Soflution Desktop and iPhone 0.0.207 (2026-12-31)
 
 - Keep subagent creation, resumption, moves, scheduled retries, activity tracking and reports inside the parent conversation's project, directory and workspace.

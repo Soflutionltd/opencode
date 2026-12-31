@@ -38,6 +38,7 @@ pub(crate) fn summary(s: &App, p: &Pal, id: &str) -> Option<El> {
         .filter_map(|i| sessions.get(i))
         .filter(|own| {
             own.parent.as_deref() == Some(id)
+                && own.same_location(parent)
                 && !own.is_archived()
                 && !is_automation(&own.title)
                 && !opencode_kit::path::is_arc_chat(&own.directory)

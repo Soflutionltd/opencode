@@ -562,7 +562,11 @@ impl App {
 
     /// Whether `id` is `ancestor` or a session below it.
     pub fn descends(&self, id: &str, ancestor: &str) -> bool {
-        std::iter::successors(Some(id), |cur| self.session_untracked(cur)?.parent.as_deref()).take(32).any(|cur| cur == ancestor)
+        std::iter::successors(Some(id), |cur| {
+            let child = self.session_untracked(cur)?;
+            let parent = child.parent.as_deref()?;
+            self.session_untracked(parent).filter(|own| child.same_location(own)).map(|_| parent)
+        }).take(32).any(|cur| cur == ancestor)
     }
 
     /// Whether `id` or anything below it is running.

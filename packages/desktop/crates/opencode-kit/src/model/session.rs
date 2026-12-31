@@ -294,6 +294,10 @@ impl SessionInfo {
         self.update_rare(custom, |r| &mut r.custom_outcome);
     }
 
+    pub fn same_location(&self, other: &Self) -> bool {
+        self.project == other.project && self.directory == other.directory && self.workspace_id() == other.workspace_id()
+    }
+
     pub fn workspace_id(&self) -> Option<&str> {
         self.cold()?.rare.as_ref()?.workspace_id.as_deref()
     }

@@ -407,7 +407,7 @@ pub(crate) fn ancestors_here<'a>(s: &'a App, id: &'a str) -> impl Iterator<Item 
         len += 1;
         if len < seen.len() {
             let parent = match s.session_untracked(cur) {
-                Some(info) => info.parent.as_deref(),
+                Some(info) => info.parent.as_deref().filter(|id| s.session_untracked(id).is_none_or(|parent| info.same_location(parent))),
                 None => known_parent_here(s, cur),
             };
             next = parent.filter(|p| !p.is_empty() && !seen[..len].contains(p));
