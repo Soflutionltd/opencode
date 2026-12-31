@@ -1,6 +1,6 @@
 //! Single-owner native sessions. Never open an existing desktop profile for writing.
 use super::{
-    Store, attached, claude,
+    Store, asked, attached, claude,
     compaction::{self, Checkpoint},
     instructions::{self, Guidance},
     moves, operations, peers, recovery, resume, revert,
@@ -609,6 +609,8 @@ impl Store {
         let mut cut = Vec::new();
         for sid in interrupted {
             compaction::abandon(&tx, &sid)?;
+            // Its questions are not in the conversation, so its model asks again.
+            asked::forget(&tx, &sid)?;
             let tries = resume::tries(&tx, &sid)?;
             idle(&tx, &sid, "interrupted", now())?;
             tx.execute(
@@ -630,6 +632,7 @@ impl Store {
         }
         resume::commands(&tx)?;
         operations::abandon_shells(&tx)?;
+        asked::recover(&tx)?;
         let waiting = tx
             .prepare("SELECT DISTINCT session_id FROM session_inbox WHERE wake_on_restart=1")?
             .query_map([], |r| r.get(0))?

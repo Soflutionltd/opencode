@@ -76,7 +76,7 @@ pub fn action(name: &str, input: &Value) -> String {
 
 /// The conversation of the user a session works for, which may be itself. None when something else
 /// decides what comes next, such as an automation or a comparison.
-fn root(db: &Connection, sid: &str) -> Result<Option<String>> {
+pub(super) fn root(db: &Connection, sid: &str) -> Result<Option<String>> {
     let line = format!("WITH RECURSIVE line(id,parent) AS (SELECT id,parent_id FROM session_v2 WHERE id=?1 UNION SELECT p.id,p.parent_id FROM {} JOIN line ON c.id=line.id)
         SELECT id FROM line WHERE parent IS NULL AND NOT EXISTS (SELECT 1 FROM line WHERE id GLOB 'ses_aut_*' OR id GLOB 'ses_rev_*' OR id GLOB 'ses_cmp_*')",super::subagents::LINK);
     db.prepare_cached(&line)?

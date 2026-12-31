@@ -2427,6 +2427,109 @@ async fn the_model_can_ask_the_user() {
 }
 
 #[tokio::test]
+async fn a_question_waits_across_a_restart_without_its_model() {
+    let mut fixture = scripted_project().await;
+    let options = json!({"permission":"allow"});
+    std::fs::write(fixture.project.join("opencode.json"), options.to_string()).unwrap();
+    fixture.config["interactive"]["config"] = json!({"system":fixture.home.join("system")});
+    let asked = || fixture.log.lock().unwrap().len();
+    let question = json!({"questions":[
+        {"question":"The red one is warm.\n\nWhich color?","header":"Color","options":[{"label":"Red","description":"warm"}]},
+        {"question":"Which sizes?","header":"Sizes","multiple":true,"options":[{"label":"S","description":"small"}]}]});
+    let waiting = async |server: &Server, sid: &str| {
+        for _ in 0..500 {
+            let forms = server.get(&format!("session/{sid}/form")).await;
+            if forms[0]["id"].is_string() {
+                assert_eq!(forms.as_array().unwrap().len(), 1);
+                return forms[0].clone();
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        panic!("no form")
+    };
+    let said = |messages: &Value| {
+        let own = messages.as_array().unwrap().iter();
+        let own = own.filter(|own| own["type"] == "user");
+        own.map(|own| own["text"].as_str().unwrap().to_owned())
+            .collect::<Vec<_>>()
+    };
+    let restarts = |messages: &Value| {
+        messages
+            .to_string()
+            .matches("\"notice\":\"restart\"")
+            .count()
+    };
+
+    let mut server = Server::open(&fixture.home, &fixture.config);
+    fixture.run(vec![("question", question.clone())]);
+    server.prompt("ses_ask", "go").await;
+    let first = waiting(&server, "ses_ask").await;
+    let later = json!({"text":"for later","delivery":"queue"});
+    server.post("session/ses_ask/prompt", later).await;
+    let before = asked();
+    // As often as the service restarts, and with nothing sent to a provider.
+    for _ in 0..2 {
+        drop(server);
+        server = Server::open(&fixture.home, &fixture.config);
+        let form = waiting(&server, "ses_ask").await;
+        assert_ne!(form["id"], first["id"]);
+        for part in ["title", "metadata", "fields"] {
+            assert_eq!(form[part], first[part]);
+        }
+    }
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    assert_eq!(asked(), before);
+    let form = waiting(&server, "ses_ask").await;
+    fixture.run(vec![("say", json!("Blue it is")), ("say", json!("Done"))]);
+    let path = format!(
+        "session/ses_ask/form/{}/reply",
+        form["id"].as_str().unwrap()
+    );
+    let answer = json!({"answer":{"q0":"Blue","q1":["S","XL"]}});
+    let (status, _) = server.send("POST", &path, answer).await;
+    assert_eq!(status, StatusCode::NO_CONTENT);
+    while asked() < before + 2 {
+        tokio::time::sleep(Duration::from_millis(5)).await;
+    }
+    let messages = server.settle("ses_ask").await;
+    assert_eq!(
+        said(&messages),
+        ["go", "Color: Blue\nSizes: S, XL", "for later"]
+    );
+    assert_eq!(restarts(&messages), 0);
+    let told = fixture.log.lock().unwrap()[before].to_string();
+    assert!(told.contains("Which color?") && told.contains("Color: Blue"));
+
+    // It is over, and a message instead of an answer takes the next one back.
+    fixture.run(vec![("question", question.clone())]);
+    server.prompt("ses_ask", "again").await;
+    waiting(&server, "ses_ask").await;
+    drop(server);
+    server = Server::open(&fixture.home, &fixture.config);
+    waiting(&server, "ses_ask").await;
+    fixture.run(vec![("say", json!("Fine"))]);
+    server.prompt("ses_ask", "something else").await;
+    server.settle("ses_ask").await;
+    assert_eq!(server.get("session/ses_ask/form").await, json!([]));
+    drop(server);
+    server = Server::open(&fixture.home, &fixture.config);
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    assert_eq!(server.get("session/ses_ask/form").await, json!([]));
+
+    // Work that was cut short beside the question needs the model, which asks again.
+    let command = json!({"command":"echo began; sleep 60","background":true});
+    fixture.run(vec![("shell", command), ("question", question.clone())]);
+    server.prompt("ses_both", "go").await;
+    waiting(&server, "ses_both").await;
+    drop(server);
+    fixture.run(vec![("question", question)]);
+    let server = Server::open(&fixture.home, &fixture.config);
+    waiting(&server, "ses_both").await;
+    let messages = server.get("session/ses_both/message").await;
+    assert_eq!(restarts(&messages), 1, "{messages}");
+}
+
+#[tokio::test]
 async fn the_model_searches_the_web_where_the_user_allows() {
     use axum::{body::Bytes, http::Uri, response::IntoResponse};
     let mut fixture = scripted_project().await;
@@ -6992,10 +7095,7 @@ async fn the_next_message_only_acts_on_a_proposal_in_the_final_reply() {
     let calls = || fixture.log.lock().unwrap().len();
     let before = calls();
     let (_, said) = server.send("POST", path, json!({})).await;
-    assert_eq!(
-        said["data"],
-        "Give me a plan for putting this into practice."
-    );
+    assert_eq!(said["data"], "Go ahead with adding the dark theme.");
     assert_eq!(calls(), before);
     let points = server.get("session/ses_next/message?order=asc").await;
     assert!(

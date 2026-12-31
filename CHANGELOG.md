@@ -2,6 +2,11 @@
 
 Release notes for ArcCode, newest first.
 
+## Soflution Desktop and iPhone 0.0.217 (2026-12-31)
+
+- Keep an unanswered question as it is when the service restarts, without asking the model again. Your answer starts the conversation again.
+- Suggest the next message in the words of the latest recommendation, and more often when a reply waits for you. Vague recommendations and risky actions suggest nothing.
+
 ## Soflution Desktop and iPhone 0.0.216 (2026-12-31)
 
 - Stop adding a Workspace tab to the desktop when the last conversation closes, and keep closed page tabs closed.

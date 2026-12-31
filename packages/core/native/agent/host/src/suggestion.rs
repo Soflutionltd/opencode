@@ -46,8 +46,234 @@ fn recent(first: &str, later: &[(&str, String)]) -> (String, String) {
     (shortened(asked.trim(), ASKED), shortened(answer, ANSWER))
 }
 
+/// What a suggestion never says for the user, as it cannot be taken back or others see it.
+const GRAVE: [&str; 22] = [
+    "publi",
+    "déplo",
+    "deploy",
+    "release",
+    "mise en ligne",
+    "mettre en ligne",
+    "production",
+    "supprim",
+    "effac",
+    "vider",
+    "delete",
+    "remove",
+    "erase",
+    "wipe",
+    "drop ",
+    "pay",
+    "achet",
+    "rembours",
+    "refund",
+    "révoqu",
+    "revoke",
+    "force",
+];
+
+/// How far from its end an answer still says what it waits for.
+const LAST: usize = 14;
+
+/// Whether the words after a recommendation can be said back as they are.
+fn plain(words: &str) -> bool {
+    let lower = words.to_lowercase();
+    let mut all = lower.split_whitespace();
+    let first = all.next().unwrap_or_default();
+    // One that begins with a pronoun, or speaks of the writer, needs another sentence.
+    let verb = ["er", "ir", "re", "ing"]
+        .iter()
+        .any(|end| first.ends_with(end));
+    let person = |word: &str| {
+        let word = word.trim_matches(|own: char| !own.is_alphanumeric() && own != '\'');
+        [
+            "je", "me", "moi", "mon", "ma", "mes", "te", "toi", "i", "me", "my",
+        ]
+        .contains(&word)
+            || ["j'", "m'", "t'", "i'"]
+                .iter()
+                .any(|start| word.starts_with(start))
+    };
+    verb && !first.starts_with("l'")
+        && first.chars().count() > 3
+        && lower.split_whitespace().count() > 1
+        && !lower.split_whitespace().any(person)
+}
+
+/// The words of a recommendation, said by the user.
+fn back(words: &str) -> String {
+    let words = words.split(' ').map(|word| match word {
+        "ton" => "mon",
+        "ta" => "ma",
+        "tes" => "mes",
+        "your" => "my",
+        word => word,
+    });
+    words.collect::<Vec<_>>().join(" ")
+}
+
+/// The answer the last sentences wait for, in their own words. Nothing when they are not clear.
+fn awaited(prose: &str) -> Option<String> {
+    let text = prose
+        .replace(['*', '_', '`'], "")
+        .replace(['\u{a0}', '\u{202f}'], " ")
+        .replace('’', "'")
+        .replace(". ", ".\n")
+        .replace("! ", "!\n");
+    let lines = text
+        .lines()
+        .map(|line| line.trim().trim_start_matches("- "));
+    let lines = lines.filter(|line| !line.is_empty()).collect::<Vec<_>>();
+    let lines = &lines[lines.len().saturating_sub(LAST)..];
+    let grave = |text: &str| GRAVE.iter().any(|word| text.to_lowercase().contains(word));
+    let asks = lines.last()?.ends_with('?');
+    if asks {
+        let line = lines.last()?.to_lowercase();
+        let starts = [
+            "veux-tu que je ",
+            "tu veux que je ",
+            "je continue",
+            "on continue",
+            "shall i ",
+            "should i ",
+            "would you like me to ",
+            "do you want me to ",
+        ];
+        let open = [" ou ", " or ", "quel", "which", "comment", "how"];
+        let simple = starts.iter().any(|start| line.starts_with(start))
+            && !open.iter().any(|word| line.contains(word))
+            && !grave(&line);
+        let french = [" je ", " que ", "je ", "on "];
+        let french = french.iter().any(|word| line.contains(word));
+        let reply = if french {
+            "Oui, vas-y."
+        } else {
+            "Yes, go ahead."
+        };
+        return simple.then(|| reply.to_owned());
+    }
+    // What it tells the user to say.
+    for line in lines.iter().rev() {
+        let lower = line.to_lowercase();
+        let said = ["dis « ", "dis-moi « ", "réponds « ", "say \"", "reply \""];
+        let found = said.iter().find_map(|start| lower.split_once(start));
+        let words = found.and_then(|(_, rest)| rest.split(['»', '"']).next());
+        if let Some(words) = words.map(str::trim)
+            && !words.is_empty()
+            && words.chars().count() <= 40
+            && !grave(words)
+        {
+            let mut letters = words.chars();
+            let first = letters.next()?.to_uppercase();
+            return Some(format!(
+                "{first}{}.",
+                letters.as_str().trim_end_matches('.')
+            ));
+        }
+    }
+    let advice = [
+        ("je te conseille de ", "D'accord pour "),
+        ("je te conseille d'", "D'accord pour "),
+        ("je conseille de ", "D'accord pour "),
+        ("je conseille d'", "D'accord pour "),
+        ("je te recommande de ", "D'accord pour "),
+        ("je te recommande d'", "D'accord pour "),
+        ("je recommande de ", "D'accord pour "),
+        ("je recommande d'", "D'accord pour "),
+        ("je te propose de ", "D'accord pour "),
+        ("je te propose d'", "D'accord pour "),
+        ("je propose de ", "D'accord pour "),
+        ("je propose d'", "D'accord pour "),
+        ("je suggère de ", "D'accord pour "),
+        ("je suggère d'", "D'accord pour "),
+        ("i recommend ", "Go ahead with "),
+        ("i'd recommend ", "Go ahead with "),
+        ("i suggest ", "Go ahead with "),
+        ("i propose ", "Go ahead with "),
+    ];
+    let listed = [
+        "je te conseille ",
+        "je te propose ",
+        "je te recommande ",
+        "je conseille ",
+        "je propose ",
+        "je recommande ",
+    ];
+    for line in lines.iter().rev() {
+        let lower = line.to_lowercase();
+        // The positions below are of the text itself.
+        if lower.len() != line.len() {
+            continue;
+        }
+        let direct = advice.iter().find_map(|(start, lead)| {
+            lower
+                .find(start)
+                .map(|at| (&line[at + start.len()..], *lead))
+        });
+        let list = || {
+            let at = listed.iter().find_map(|start| lower.find(start))?;
+            let (_, rest) = line[at..].split_once(" : ")?;
+            Some((rest, "D'accord pour "))
+        };
+        let noun = || {
+            let start = "je commencerais par ";
+            let at = lower.find(start)? + start.len();
+            Some((&line[at..], "Commence par "))
+        };
+        let found = direct.filter(|(words, _)| plain(words));
+        let found = found.or_else(|| list().filter(|(words, _)| plain(words)));
+        let Some((words, lead)) = found.or_else(noun) else {
+            continue;
+        };
+        // An explanation after the advice is not part of it.
+        let words = words
+            .split([':', ';', '(', '«', '?'])
+            .next()
+            .unwrap_or_default();
+        let words = words.trim().trim_end_matches(['.', '!', ',']);
+        let fits = |text: &str| lead.len() + text.chars().count() < LONGEST;
+        let words = match fits(words) {
+            true => words,
+            false => words.split(", ").next().unwrap_or_default(),
+        };
+        let count = words.split_whitespace().count();
+        if count < 2 || !fits(words) || grave(words) {
+            return None;
+        }
+        return Some(format!("{lead}{}.", back(words)));
+    }
+    let last = lines[lines.len().saturating_sub(3)..]
+        .join("\n")
+        .to_lowercase();
+    if grave(&last) {
+        return None;
+    }
+    let has = |phrases: &[&str]| phrases.iter().any(|phrase| last.contains(phrase));
+    if has(&["je le ferais", "je te le conseille", "je le recommande"]) {
+        return Some("Vas-y, fais-le.".into());
+    }
+    if has(&["i would do it", "i'd do it"]) {
+        return Some("Go ahead and do it.".into());
+    }
+    let whole = lines.join("\n").to_lowercase();
+    let favors = ["mon avis", "conseille", "recommand", "recommend"];
+    let favors = favors.iter().any(|word| whole.contains(word));
+    let waits = has(&[
+        "choix t'attend",
+        "à toi de choisir",
+        "j'attends ta réponse",
+        "j'attends ton choix",
+        "j'attends surtout ta réponse",
+    ]);
+    if waits && favors {
+        return Some("Vas-y avec ce que tu recommandes.".into());
+    }
+    let waits = has(&["it's your call", "up to you", "waiting for your answer"]);
+    (waits && favors).then(|| "Go ahead with what you recommend.".into())
+}
+
 // Match the last actionable sentence. A code example, quote or list of future work is not a request.
-fn follow_up(locale: &str, asked: &str, answer: &str) -> Option<&'static str> {
+fn follow_up(locale: &str, asked: &str, answer: &str) -> Option<String> {
     let mut fence = None;
     let prose = answer
         .lines()
@@ -203,6 +429,7 @@ fn follow_up(locale: &str, asked: &str, answer: &str) -> Option<&'static str> {
             ],
         );
     let localized = |en: &'static str, fr: &'static str| if french { fr } else { en };
+    let own = awaited(&prose);
     // Keep suggestions declarative or investigative for sensitive operations. Never replay raw output.
     let reply = match line {
         _ if has(line, &[" ou ", " or "]) && line.ends_with('?') => return None,
@@ -220,7 +447,7 @@ fn follow_up(locale: &str, asked: &str, answer: &str) -> Option<&'static str> {
             "Yes, explain that in more detail.",
             "Oui, détaille ce point.",
         ),
-        _ if line.ends_with('?') => return None,
+        _ if line.ends_with('?') => own.as_deref()?,
         _ if delivery
             && blocked.is_some()
             && access.is_some_and(|s| {
@@ -314,6 +541,7 @@ fn follow_up(locale: &str, asked: &str, answer: &str) -> Option<&'static str> {
             return None;
         }
         _ if delivery || approved => return None,
+        _ if let Some(own) = &own => own,
         _ if has(
             focus,
             &[
@@ -390,50 +618,11 @@ fn follow_up(locale: &str, asked: &str, answer: &str) -> Option<&'static str> {
             "Walk me through the next step and what to check.",
             "Détaille la prochaine étape et les points à vérifier.",
         ),
-        _ if has(
-            focus,
-            &[
-                "je privilégierais",
-                "je choisirais",
-                "je partirais",
-                "ma recommandation",
-                "la meilleure option",
-                "je te conseille",
-                "je suggère",
-                "je recommande de ",
-                "je te recommande de ",
-                "je propose de ",
-                "je commencerais par ",
-                "je garderais ",
-                "les trois priorités",
-                "les améliorations que je propose",
-            ],
-        ) =>
-        {
-            "Propose-moi un plan pour intégrer tout ça."
-        }
-        _ if has(
-            focus,
-            &[
-                "i recommend ",
-                "i propose ",
-                "i would start with ",
-                "i'd choose",
-                "i'd use",
-                "i would choose",
-                "my recommendation",
-                "my top priorities",
-            ],
-        ) =>
-        {
-            localized(
-                "Give me a plan for putting this into practice.",
-                "Propose-moi un plan pour intégrer tout ça.",
-            )
-        }
         _ => return None,
     };
-    offered(reply).filter(|text| !asked.trim().eq_ignore_ascii_case(text))
+    offered(reply)
+        .filter(|text| !asked.trim().eq_ignore_ascii_case(text))
+        .map(str::to_owned)
 }
 
 #[derive(serde::Deserialize)]
@@ -479,6 +668,60 @@ pub async fn next(
 mod tests {
     use super::{ANSWER, ASKED, offered, recent};
 
+    fn follow_up(locale: &str, asked: &str, answer: &str) -> Option<&'static str> {
+        super::follow_up(locale, asked, answer).map(|text| &*text.leak())
+    }
+
+    #[test]
+    fn a_clear_recommendation_is_said_back_in_its_own_words() {
+        let cases = [
+            (
+                "Pour la prochaine version, je te conseille deux améliorations : garder la question exactement telle quelle, sans nouvel appel au modèle, et raccourcir les 23 minutes de compilation.",
+                Some(
+                    "D'accord pour garder la question exactement telle quelle, sans nouvel appel au modèle, et raccourcir les 23 minutes de compilation.",
+                ),
+            ),
+            (
+                "**Ce que je te propose :** reprendre les mots exacts du conseil. Ici, tu aurais lu autre chose.\n## Mon avis\nJe le ferais : une suggestion vague ne sert à rien. Je n'ai rien modifié, le choix t'attend dans « À traiter ».",
+                Some("D'accord pour reprendre les mots exacts du conseil."),
+            ),
+            (
+                "Tout est corrigé dans le code. Dis « build » pour les installer.",
+                Some("Build."),
+            ),
+            ("Dis « publie » pour la mettre en ligne.", None),
+            (
+                "Je te conseille de relire ton texte.",
+                Some("D'accord pour relire mon texte."),
+            ),
+            ("Je te conseille de l'ajouter à la prochaine version.", None),
+            ("Je te conseille de supprimer les anciens comptes.", None),
+            (
+                "## Mon avis\nJe le ferais, c'est utile.",
+                Some("Vas-y, fais-le."),
+            ),
+            (
+                "## Mon avis\nLa première est plus simple. À toi de choisir.",
+                Some("Vas-y avec ce que tu recommandes."),
+            ),
+            (
+                "Veux-tu que je corrige aussi l'iPhone ?",
+                Some("Oui, vas-y."),
+            ),
+            ("Veux-tu que je supprime l'ancien dossier ?", None),
+            ("Quelle version veux-tu ?", None),
+            (
+                "I recommend adding a retry to the upload.",
+                Some("Go ahead with adding a retry to the upload."),
+            ),
+            ("Shall I fix the other page too?", Some("Yes, go ahead.")),
+            ("C'est installé et vérifié.", None),
+        ];
+        for (answer, wanted) in cases {
+            assert_eq!(follow_up("", "Et ensuite ?", answer), wanted, "{answer}");
+        }
+    }
+
     #[test]
     fn a_long_answer_keeps_what_was_asked_its_start_and_its_end() {
         let answer = format!(
@@ -502,21 +745,18 @@ mod tests {
 
     #[test]
     fn recommendations_can_invite_a_plan_without_approving_an_action() {
-        let plan = "Propose-moi un plan pour intégrer tout ça.";
+        let plan = "Commence par la bibliothèque.";
         let answer =
             "**Mon avis :** je commencerais par la bibliothèque.\nAucune modification effectuée.";
-        assert_eq!(super::follow_up("", "Ton avis ?", answer), Some(plan));
-        assert_eq!(super::follow_up("", plan, answer), None);
+        assert_eq!(follow_up("", "Ton avis ?", answer), Some(plan));
+        assert_eq!(follow_up("", plan, answer), None);
         assert_eq!(
-            super::follow_up("", "Et après ?", "Je lance les tests\u{202f}?"),
+            follow_up("", "Et après ?", "Je lance les tests\u{202f}?"),
             Some("Lance les tests.")
         );
+        assert_eq!(follow_up("", "Et après ?", "Compilation en cours."), None);
         assert_eq!(
-            super::follow_up("", "Et après ?", "Compilation en cours."),
-            None
-        );
-        assert_eq!(
-            super::follow_up("", "Et après ?", "Je propose de publier. Tu confirmes ?"),
+            follow_up("", "Et après ?", "Je propose de publier. Tu confirmes ?"),
             None
         );
     }
@@ -524,7 +764,7 @@ mod tests {
     #[test]
     fn a_blocker_beats_secondary_work_and_already_granted_approval() {
         assert_eq!(
-            super::follow_up(
+            follow_up(
                 "",
                 "Status?",
                 "Restore access to the private repository. Deployment is blocked."
@@ -532,7 +772,7 @@ mod tests {
             Some("What’s still blocking access to the private repository?")
         );
         assert_eq!(
-            super::follow_up(
+            follow_up(
                 "",
                 "Status?",
                 "The next mockup should include the client selector."
@@ -541,12 +781,12 @@ mod tests {
         );
         let answer = "1. Rétablir l’accès au dépôt privé.\n2. Compiler.\nEnsuite :\n- Rapports\n- Statistiques\n**Risques :** le déploiement reste bloqué par les accès techniques.\n**Mon avis :** priorité absolue à la mise en ligne. Ton feu vert est acquis.";
         assert_eq!(
-            super::follow_up("", "Où en est le site ?", answer),
+            follow_up("", "Où en est le site ?", answer),
             Some("Qu’est-ce qui bloque encore l’accès au dépôt privé ?")
         );
-        assert_eq!(super::follow_up("", "Pas de suggestion", answer), None);
+        assert_eq!(follow_up("", "Pas de suggestion", answer), None);
         assert_eq!(
-            super::follow_up(
+            follow_up(
                 "",
                 "Et ensuite ?",
                 "Le déploiement est terminé. Rien d’autre à faire."
@@ -559,11 +799,11 @@ mod tests {
     fn the_latest_proposal_survives_examples_and_a_neutral_signoff() {
         let answer = "Je recommande de revoir le menu.\n```text\nJe propose de publier.\n```\nLa prochaine maquette devrait présenter le sélecteur d’espace, la gestion des clients et les comptes multiples.\nJe n’ai rien modifié dans le code pour cette proposition.";
         assert_eq!(
-            super::follow_up("", "Comment séparer les comptes ?", answer),
+            follow_up("", "Comment séparer les comptes ?", answer),
             Some("Montre-moi la maquette avec le sélecteur de client.")
         );
         assert_eq!(
-            super::follow_up(
+            follow_up(
                 "",
                 "Et ensuite ?",
                 "> Je propose de faire une maquette.\nC’est terminé."
@@ -571,7 +811,7 @@ mod tests {
             None
         );
         assert_eq!(
-            super::follow_up(
+            follow_up(
                 "",
                 "Et ensuite ?",
                 "Je propose de comparer les offres.\nLa prochaine étape est de vérifier les erreurs."
@@ -583,24 +823,24 @@ mod tests {
     #[test]
     fn suggestions_follow_the_recommendation_above_the_signoff() {
         assert_eq!(
-            super::follow_up("", "Status?", "Tests failed initially. All tests now pass."),
+            follow_up("", "Status?", "Tests failed initially. All tests now pass."),
             None
         );
         let answer = "**Mon avis**\nJe privilégierais :\n- Un seul bouton.\n- Réorienter.\n- `/btw` pour les questions.\n**Risque :** demande ambiguë.\nAucune modification de cette interface pour le moment.";
         assert_eq!(
-            super::follow_up("", "Fais un audit", answer),
+            follow_up("", "Fais un audit", answer),
             Some("Montre-moi sur un exemple comment ta solution évite ce risque.")
         );
         assert_eq!(
-            super::follow_up("", "Et ensuite ?", "Je propose de comparer les options."),
+            follow_up("", "Et ensuite ?", "Je propose de comparer les options."),
             Some("Compare les options avec leurs avantages et leurs limites.")
         );
         assert_eq!(
-            super::follow_up("", "Status?", "My recommendation is to deploy."),
+            follow_up("", "Status?", "My recommendation is to deploy."),
             None
         );
         assert_eq!(
-            super::follow_up("", "Status?", "The build failed."),
+            follow_up("", "Status?", "The build failed."),
             Some("Identify the cause of the failure and explain how to fix it.")
         );
     }
@@ -610,20 +850,20 @@ mod tests {
         let expected = Some("Compare les options avec leurs avantages et leurs limites.");
         for locale in ["fr", "fr-CA", "fr_FR"] {
             assert_eq!(
-                super::follow_up(locale, "Ton avis ?", "I recommend a comparison."),
+                follow_up(locale, "Ton avis ?", "I recommend a comparison."),
                 expected
             );
             assert_eq!(
-                super::follow_up(locale, "Bilan ?", "Build failed."),
+                follow_up(locale, "Bilan ?", "Build failed."),
                 Some("Identifie la cause de l’échec et explique comment la corriger.")
             );
         }
         assert_eq!(
-            super::follow_up("", "Ton avis ?", "Je propose qu’on compare les options."),
+            follow_up("", "Ton avis ?", "Je propose qu’on compare les options."),
             expected
         );
         assert_eq!(
-            super::follow_up("en", "Thoughts?", "I recommend a comparison."),
+            follow_up("en", "Thoughts?", "I recommend a comparison."),
             Some("Compare the pros and cons of each option.")
         );
     }

@@ -1126,6 +1126,11 @@ async fn run() -> Result<(), &'static str> {
     } else {
         vec![]
     };
+    let asked = if live && !inspect {
+        store.questions().map_err(|_| "kept questions")?
+    } else {
+        vec![]
+    };
     if let Some(launch) = start.claude {
         let saved = store.setting(&arccode_server::claude::models());
         let saved = saved.map_err(|_| "Claude Code models")?;
@@ -1271,6 +1276,7 @@ async fn run() -> Result<(), &'static str> {
         }
     }
     if live && !inspect {
+        following.push(tokio::spawn(question::reopen(host.clone(), asked)));
         following.push(tokio::spawn(automations::follow(host.clone())));
         following.push(tokio::spawn(watches::follow(host.clone())));
         following.push(tokio::spawn(studio::recover(host.clone())));

@@ -89,6 +89,8 @@ pub struct StateMap {
     waiting: BTreeMap<String, AbortHandle>,
     /// Answers the user already has, for the next run of a session.
     answers: BTreeMap<String, String>,
+    /// The questions that waited when the service was asked to stop.
+    asked: BTreeMap<String, Vec<Value>>,
 }
 
 impl StateMap {
@@ -453,10 +455,10 @@ pub async fn compose(
 
 /// How a prompt joins its conversation.
 pub struct Terms {
-    delivery: String,
-    selection: Option<Selection>,
+    pub delivery: String,
+    pub selection: Option<Selection>,
     /// Without it the message waits for the next time the session works.
-    resume: bool,
+    pub resume: bool,
 }
 
 impl<T: Into<String>> From<T> for Terms {
@@ -759,6 +761,9 @@ async fn drain(first: &Shared, sid: &str, mut stop: watch::Receiver<bool>) -> Re
             }
             if let Some(started) = step.started.take() {
                 host.feed.committed(sid, started, json!({"sessionID":sid}));
+                // One shown again after a restart: whatever begins now goes on without its answer.
+                host.forms
+                    .release(sid, super::question::NAME, super::question::REPLACED);
                 job = super::jobs::of(host, sid).await?;
                 if let Some(job) = &job {
                     super::jobs::tell(host, job.clone(), "running");
@@ -856,12 +861,19 @@ async fn drain(first: &Shared, sid: &str, mut stop: watch::Receiver<bool>) -> Re
             "interrupted" if state.stopping => Next::Restart,
             _ => Next::Follow,
         };
+        let asked = state.asked.remove(sid).filter(|_| next == Next::Restart);
         let (owner, resume) = (
             sid.to_owned(),
             report.as_ref().is_some_and(|told| told.resume),
         );
         let finished = host
             .persist(move |db| {
+                let kept = db.keep_questions(&owner, &asked.unwrap_or_default());
+                // The question is all it waits for, so what follows it waits too.
+                let next = match kept.map_err(|_| unavailable())? {
+                    true => Next::Held,
+                    false => next,
+                };
                 db.finish_native(&owner, outcome, text, report.as_ref(), next)
                     .map_err(|_| unavailable())
             })
@@ -2038,6 +2050,13 @@ pub async fn stop(host: &Shared) {
     if let Some(lock) = &host.interactive {
         let mut state = lock.lock().await;
         state.stopping = true;
+        state.asked.clear();
+        for form in host.forms.all() {
+            let sid = form["sessionID"].as_str().unwrap_or_default().to_owned();
+            if form["metadata"]["kind"] == super::question::NAME && state.runs(&sid) {
+                state.asked.entry(sid).or_default().push(form);
+            }
+        }
         for sender in state.running.values() {
             sender.send_replace(true);
         }
