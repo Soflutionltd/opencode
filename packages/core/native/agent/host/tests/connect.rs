@@ -486,6 +486,20 @@ async fn accounts_connect_renew_expire_and_leave() {
         "{told}"
     );
     assert_eq!(told[0]["windows"][0]["used"], 12.0);
+    // The idle sidebar only asks for the selected provider, without sending a prompt.
+    let before = openai.asked.lock().unwrap().len();
+    let idle = server
+        .get("experimental/limits?age=300&provider=openai")
+        .await;
+    assert_eq!(idle[0]["credentialID"], oauth);
+    assert_eq!(idle[0]["windows"][0]["used"], 12.0);
+    assert_eq!(
+        server
+            .get("experimental/limits?provider=claude-agent")
+            .await,
+        json!([])
+    );
+    assert_eq!(openai.asked.lock().unwrap().len(), before);
     server.send("POST", &path, Value::Null).await;
     assert_eq!(server.get("experimental/limits?age=5").await, json!([]));
     server.ask("ses_key", "hi").await;

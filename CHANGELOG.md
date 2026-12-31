@@ -2,6 +2,10 @@
 
 Release notes for OpenCode V2, newest first.
 
+## Soflution Desktop and iPhone 0.0.195 (2026-12-31)
+
+- Keep the quota ring in the sidebar while idle. Resolve missing picker information through the local limits service and verify the active subscription before displaying cached usage.
+
 ## Soflution Desktop and iPhone 0.0.194 (2026-12-31)
 
 - Keep Arc chats out of the ArcCode sidebar. Give new standalone coding sessions their own location and identify them as Code on iPhone. Preserve existing conversations and background work.

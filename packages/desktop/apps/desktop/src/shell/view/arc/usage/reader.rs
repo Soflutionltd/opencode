@@ -5,22 +5,36 @@ use serde_json::Value;
 
 #[derive(PartialEq)]
 pub(super) enum Account {
-    ChatGpt(String),
-    Claude(String),
+    ChatGpt,
+    Claude,
 }
 
 #[derive(PartialEq)]
 pub(super) struct Target {
     pub directory: String,
     pub account: Account,
+    pub credential: Credential,
+}
+
+#[derive(PartialEq)]
+pub(super) enum Credential {
+    Known(String),
+    Discover((u64, u64)),
 }
 
 #[derive(Default)]
 pub(super) struct Snapshot {
     pub profile: String,
     pub target: Option<Target>,
-    /// When it was read, in seconds.
-    pub usage: Option<(u64, Usage)>,
+    pub usage: Reading,
+}
+#[derive(Default)]
+pub(super) enum Reading {
+    #[default]
+    Unavailable,
+    NoSubscription,
+    Identified(String),
+    Measured(Kept),
 }
 #[derive(Clone, Serialize, Deserialize)]
 pub(super) struct Usage {
@@ -49,23 +63,30 @@ pub(super) struct Kept {
     pub usage: Usage,
 }
 impl Snapshot {
+    pub(super) fn verified_id(&self) -> Option<&str> {
+        match &self.usage {
+            Reading::Identified(id) => Some(id),
+            Reading::Measured(kept) => Some(&kept.account),
+            _ => None,
+        }
+    }
     pub(super) fn kept(&self) -> Option<(&'static str, Kept)> {
         let account = &self.target.as_ref()?.account;
-        let (at, usage) = self.usage.clone()?;
-        let kept = Kept { account: account.id().to_owned(), at, usage };
-        Some((account.family(), kept))
+        let Reading::Measured(kept) = &self.usage else { return None };
+        Some((account.family(), kept.clone()))
     }
 }
 impl Account {
-    pub(super) fn id(&self) -> &str {
+    pub(super) fn provider(&self) -> &'static str {
         match self {
-            Account::ChatGpt(id) | Account::Claude(id) => id,
+            Account::ChatGpt => "openai",
+            Account::Claude => "claude-agent",
         }
     }
     pub(super) fn family(&self) -> &'static str {
         match self {
-            Account::ChatGpt(_) => "chatgpt",
-            Account::Claude(_) => "claude",
+            Account::ChatGpt => "chatgpt",
+            Account::Claude => "claude",
         }
     }
 }
@@ -108,11 +129,21 @@ fn usage(told: &Value) -> Option<(u64, Usage)> {
     Some((told["at"].as_u64()?, Usage { plan, windows, free_reset }))
 }
 
-fn asked(target: &Target, server: &opencode_kit::client::Server) -> Option<(u64, Usage)> {
-    let path = format!("/api/experimental/limits?age={AGE}");
+fn asked(target: &Target, server: &opencode_kit::client::Server) -> Option<Reading> {
+    let path = format!("/api/experimental/limits?age={AGE}&provider={}", target.account.provider());
     let told = opencode_kit::async_task::block_on_fast(server.get_within(&path, LIMIT)).ok()?;
     let accounts = told["data"].as_array()?;
-    accounts.iter().find(|own| own["credentialID"] == target.account.id()).and_then(usage)
+    // The local service only reports the active subscription. Never guess between accounts.
+    let mut matching = accounts.iter().filter(|own| own["provider"] == target.account.provider());
+    let Some(row) = matching.next() else { return Some(Reading::NoSubscription) };
+    let id = row["credentialID"].as_str().filter(|id| !id.is_empty())?;
+    if matching.next().is_some() || matches!(&target.credential, Credential::Known(expected) if expected != id) {
+        return Some(Reading::NoSubscription);
+    }
+    Some(match usage(row) {
+        Some((at, usage)) => Reading::Measured(Kept { account: id.to_owned(), at, usage }),
+        None => Reading::Identified(id.to_owned()),
+    })
 }
 
 pub(super) fn read(
@@ -133,6 +164,6 @@ pub(super) fn read(
     Snapshot {
         profile: profile.trim().chars().take(80).collect(),
         target,
-        usage: read,
+        usage: read.unwrap_or_default(),
     }
 }

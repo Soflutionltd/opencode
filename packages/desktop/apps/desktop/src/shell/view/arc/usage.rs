@@ -9,7 +9,7 @@ mod profile;
 mod reader;
 #[cfg(feature = "stories")]
 mod stories;
-use reader::{Account, FreeReset, Kept, Snapshot, Target, Usage, Window};
+use reader::{Account, Credential, FreeReset, Kept, Snapshot, Target, Usage, Window};
 
 /// How often limits are read again: while the details show, while a chat runs, and at rest.
 const OPEN: Duration = Duration::from_secs(30);
@@ -78,40 +78,43 @@ fn target(s: &App) -> Option<Target> {
         return None;
     }
     let directory = s.composer_directory();
-    let integrations = s
-        .integrations(Some(&directory))
-        .or_else(|| s.integrations(None))?;
-    let account = s.with_selection(|_, provider, _, _| {
+    let (account, credential) = s.with_selection(|_, provider, _, _| {
+        let account = match provider {
+            "openai" | "openai-plan" | "chatgpt" => Account::ChatGpt,
+            "claude-agent" => Account::Claude,
+            _ => return None,
+        };
         let integration = s
             .composer_ext
             .pickers
             .catalog
             .provider_integrations
             .get(provider)
-            .map_or(provider, String::as_str);
-        let conn = integrations
-            .iter()
-            .find(|item| item.id == integration)?
-            .connections
-            .first()?;
-        if !conn.credential || conn.status.is_some() || conn.id.is_empty() {
+            .map_or(account.provider(), String::as_str);
+        if integration != account.provider() {
             return None;
         }
-        match (provider, integration, conn.method.as_str()) {
-            ("openai" | "openai-plan" | "chatgpt", "openai", "oauth") => {
-                Some(Account::ChatGpt(conn.id.clone()))
-            }
-            ("claude-agent", "claude-agent", "external") => Some(Account::Claude(conn.id.clone())),
-            _ => None,
+        // Idle sessions may have no picker catalog. The limits service can identify
+        // the active subscription without starting a conversation or a model call.
+        let connection = s.integrations(Some(&directory))
+            .and_then(|items| items.iter().find(|item| item.id == integration))
+            .and_then(|item| item.connections.first());
+        let Some(conn) = connection else {
+            return Some((account, Credential::Discover(s.catalogs_stamp())));
+        };
+        let method = match account { Account::ChatGpt => "oauth", Account::Claude => "external" };
+        if !conn.credential || conn.status.is_some() || conn.id.is_empty() || conn.method != method {
+            return None;
         }
+        Some((account, Credential::Known(conn.id.clone())))
     })?;
-    Some(Target { directory, account })
+    Some(Target { directory, account, credential })
 }
 
 /// How long `reading` stands before the next one.
 fn remaining(s: &App, reading: &Reading) -> Duration {
     let running = working(s);
-    let interval = if reading.snapshot.target.is_some() && reading.snapshot.usage.is_none() {
+    let interval = if reading.snapshot.target.is_some() && matches!(reading.snapshot.usage, reader::Reading::Unavailable | reader::Reading::Identified(_)) {
         RETRY
     } else if reading.working && !running {
         Duration::ZERO
@@ -164,7 +167,14 @@ fn step(s: &mut App, event: Event, tx: &mut Tx) {
             };
             Cache::Fetching { reply, shown }
         }
-        Event::Complete(reading) => {
+        Event::Complete(mut reading) => {
+            if matches!(reading.snapshot.usage, reader::Reading::Unavailable)
+                && let Some(previous) = s.kernel.slots.untracked(&CACHE).snapshot()
+                && previous.target == reading.snapshot.target
+                && let Some(id) = previous.verified_id()
+            {
+                reading.snapshot.usage = reader::Reading::Identified(id.to_owned());
+            }
             tx.wake_after(remaining(s, &reading));
             if let Some((family, kept)) = reading.snapshot.kept() {
                 s.kernel.slots.get_mut(&KEPT).0.insert(family, kept);
@@ -254,18 +264,22 @@ fn matched(s: &App, provider: &str, id: &str) -> Result<Quota, &'static str> {
         "claude-agent" => ("claude", "Claude", "Anthropic", "https://claude.ai/settings/usage"),
         _ => return Err(t!("rune.arc.missing")),
     };
-    let selected = target(s);
-    // The accounts load after the window: until then the last one stands.
-    if selected.is_none() && s.integrations(None).is_some() {
+    let selected = target(s).ok_or(t!("rune.arc.missing"))?;
+    let snapshot = s.kernel.slots.get(&CACHE).snapshot().filter(|snapshot| snapshot.target.as_ref() == Some(&selected));
+    if snapshot.is_some_and(|snapshot| matches!(snapshot.usage, reader::Reading::NoSubscription)) {
         return Err(t!("rune.arc.missing"));
     }
+    let account = match &selected.credential {
+        Credential::Known(id) => id.as_str(),
+        Credential::Discover(_) => snapshot.and_then(Snapshot::verified_id).ok_or(t!("rune.arc.unknown"))?,
+    };
     let kept = s
         .kernel
         .slots
         .get(&KEPT)
         .0
         .get(family)
-        .filter(|kept| selected.is_none_or(|target| target.account.id() == kept.account))
+        .filter(|kept| account == kept.account)
         .ok_or(t!("rune.arc.unknown"))?;
     let now = u64::try_from(crate::wall_ms() / 1000).unwrap_or_default();
     let mut usage = kept.usage.clone();
@@ -517,15 +531,6 @@ pub(in crate::shell::view) fn footer(s: &App, p: &Pal) -> El {
         }
         Err(reason) => format!("{name} · {reason}"),
     };
-    let quota_status = |reason: &'static str| {
-        if reason == t!("rune.arc.missing") {
-            return icon(&ic::CIRCLE_BAN_SIGN, 21.0)
-                .color(p.icon_muted)
-                .label(reason);
-        }
-        // The very first reading fills the same ring in.
-        ring(p, 0.0)
-    };
     let mut trigger = button(p, "arc-quota", &summary)
         .h(32.0)
         .px(7.0)
@@ -535,8 +540,8 @@ pub(in crate::shell::view) fn footer(s: &App, p: &Pal) -> El {
         // The figure is in what a press opens.
         Ok(info) => trigger.child(ring(p, info.limit.used)),
         Err(reason) => trigger
-            .help(title)
-            .child(quota_status(reason))
+            .help(*reason)
+            .child(ring(p, 0.0))
             .shrink()
             .min_w(0.0),
     };

@@ -433,6 +433,8 @@ async fn read(host: &Shared, own: &Of) -> Result<Reading, Problem> {
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Asked {
+    /// The sidebar only needs the selected subscription.
+    provider: Option<String>,
     /// Seconds a reading may have. Without it, the last one is told as it is.
     age: Option<i64>,
     /// Also says which projects used the week.
@@ -442,7 +444,10 @@ pub struct Asked {
 
 pub async fn show(State(host): State<Shared>, Query(asked): Query<Asked>) -> Reply {
     let limits = &host.limits;
-    let accounts = accounts(&host).await?;
+    let mut accounts = accounts(&host).await?;
+    if let Some(provider) = asked.provider {
+        accounts.retain(|account| account.provider == provider);
+    }
     let mut problems = BTreeMap::new();
     if let Some(age) = asked.age {
         let _turn = limits.turn.lock().await;
