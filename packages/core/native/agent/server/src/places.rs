@@ -261,6 +261,51 @@ mod tests {
     use crate::conversation::Home;
 
     #[test]
+    fn project_inbox_requires_the_approved_folder_and_default_workspace() {
+        let temp = tempfile::tempdir().unwrap();
+        let dir = temp.path().canonicalize().unwrap();
+        let mut store =
+            Store::interactive_open(&dir.join("interactive.sqlite"), &dir, &[]).unwrap();
+        let project = folder_id(&dir);
+        let found = Found {
+            id: project.clone(),
+            previous: None,
+            directory: dir.clone(),
+            canonical: dir.clone(),
+            vcs: None,
+        };
+        store.resolve_project(&found).unwrap();
+        let home = Home {
+            project: &project,
+            directory: &dir,
+            path: Some(""),
+        };
+        store
+            .create_in_project(
+                home,
+                "ses_box",
+                "",
+                &json!({"providerID":"local","id":"chat"}),
+                &json!({"metadata":{"projectInbox":true}}),
+            )
+            .unwrap();
+        let folder = dir.to_str().unwrap();
+        assert_eq!(
+            store.project_inbox(&project, folder).unwrap().as_deref(),
+            Some("ses_box")
+        );
+        assert!(store.project_inbox(&project, "another").unwrap().is_none());
+        store
+            .0
+            .execute(
+                "UPDATE session_v2 SET workspace_id='private' WHERE id='ses_box'",
+                [],
+            )
+            .unwrap();
+        assert!(store.project_inbox(&project, folder).unwrap().is_none());
+    }
+
+    #[test]
     fn child_work_stays_in_its_parents_location() {
         let temp = tempfile::tempdir().unwrap();
         let dir = temp.path().canonicalize().unwrap();

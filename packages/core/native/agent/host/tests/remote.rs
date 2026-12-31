@@ -5159,6 +5159,7 @@ async fn conversations_and_projects_write_to_each_other() {
             json!({"project":"none","text":"x"}),
         ),
         ("opencode_project_message", letter.clone()),
+        ("opencode_project_message", letter.clone()),
     ]);
     ask("ses_a", "ask the other project").await;
     let request = server.asked("ses_a").await;
@@ -5175,9 +5176,17 @@ async fn conversations_and_projects_write_to_each_other() {
         "No other project is named \"none\". Check opencode.project.list."
     );
     let sent = serde_json::from_str::<Value>(&told[2]).unwrap();
+    let duplicate = serde_json::from_str::<Value>(&told[3]).unwrap();
+    assert_eq!(duplicate["duplicate"], true);
+    assert_eq!(sent["messageID"], duplicate["messageID"]);
+    assert!(matches!(
+        sent["status"].as_str(),
+        Some("queued" | "delivered")
+    ));
     let inbox = sent["sessionID"].as_str().unwrap();
     let there = server.settle(inbox).await;
     let received = from(&there, "request");
+    assert_eq!(received.len(), 1);
     assert_eq!(received[0]["text"], "[one] how is it?");
     let info = server.get(&format!("session/{inbox}")).await;
     assert_eq!(info["title"], "Messages");

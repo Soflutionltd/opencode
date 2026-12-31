@@ -2,6 +2,10 @@
 
 Release notes for OpenCode V2, newest first.
 
+## Soflution Desktop and iPhone 0.0.209 (2026-12-31)
+
+- Deduplicate project messages within a user request, return delivery receipts and check the recipient folder and workspace.
+
 ## Soflution Desktop and iPhone 0.0.208 (2026-12-31)
 
 - Preserve workspace IDs when reloading conversations and exclude mismatched mission links from desktop navigation, activity and requests.

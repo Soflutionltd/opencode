@@ -348,6 +348,7 @@ fn near(one: &Value, other: &Value) -> bool {
         && other["time_archived"].is_null()
         && same("project_id")
         && same("directory")
+        && same("workspace_id")
 }
 
 /// The recorded state of a direct call.
@@ -547,8 +548,9 @@ async fn message(host: &Shared, sid: &str, mid: &str, call: &Call) -> Result<Val
             "This conversation only answers other projects. Use opencode.project.reply.",
         );
     }
-    if restricted(&from) {
-        return refused(RESTRICTED);
+    let asked = request(host, &from).await?;
+    if !from.row["workspace_id"].is_null() {
+        return refused("Project inboxes are local to the default workspace.");
     }
     let (name, mut all) = others(host, &from).await?;
     if all.iter().any(|own| own.directory == Path::new(&project)) {
@@ -581,7 +583,8 @@ async fn message(host: &Shared, sid: &str, mid: &str, call: &Call) -> Result<Val
     };
     approve(host, sid, mid, call, &wanted).await?;
     let key = target.id.clone();
-    let inbox = host.persist(move |db| db.project_inbox(&key).map_err(|_| unavailable()));
+    let folder = place[0].clone();
+    let inbox = host.persist(move |db| db.project_inbox(&key, &folder).map_err(|_| unavailable()));
     // Only the user makes conversations in another project.
     let Some(inbox) = inbox.await? else {
         return refused(format!(
@@ -589,12 +592,24 @@ async fn message(host: &Shared, sid: &str, mid: &str, call: &Call) -> Result<Val
             target.name
         ));
     };
-    // The user must not mistake this for a message of their own.
-    let text = format!("[{name}] {text}");
-    let about = json!({"sessionOrigin":{"sessionID":from.root()},
-        "projectMessage":{"kind":"request","project":name}});
-    send(host, &inbox, fresh("msg")?, &text, about, "queue").await?;
-    Ok(json!({"project":target.name,"sessionID":inbox}))
+    let task = lasting(&json!(["request", from.root(), inbox, asked, text]).to_string());
+    let (owner, own) = (inbox.clone(), task.clone());
+    let sent = host
+        .persist(move |db| db.holds_message(&owner, &own).map_err(|_| unavailable()))
+        .await?;
+    if !sent {
+        let text = format!("[{name}] {text}");
+        let about = json!({"sessionOrigin":{"sessionID":from.root()},
+            "projectMessage":{"kind":"request","project":name}});
+        send(host, &inbox, task.clone(), &text, about, "queue").await?;
+    }
+    let mut told = receipt(host, from.root(), task).await?;
+    told["project"] = json!(target.name);
+    told["sessionID"] = json!(inbox);
+    if sent {
+        told["duplicate"] = true.into();
+    }
+    Ok(told)
 }
 
 async fn reply(host: &Shared, sid: &str, call: &Call) -> Result<Value, Halt> {
@@ -614,7 +629,11 @@ async fn reply(host: &Shared, sid: &str, call: &Call) -> Result<Value, Halt> {
     if answered.await? {
         return refused("This message was already answered.");
     }
-    if !row(host, &target).await?["time_archived"].is_null() {
+    let destination = row(host, &target).await?;
+    if destination["workspace_id"] != from.row["workspace_id"] {
+        return refused("This conversation belongs to a different workspace.");
+    }
+    if !destination["time_archived"].is_null() {
         return refused("The conversation that sent this message is archived.");
     }
     let (name, _) = others(host, &from).await?;
@@ -746,6 +765,9 @@ async fn hand(
 ) -> Result<Value, Halt> {
     let from = sender(host, sid).await?;
     let asked = request(host, &from).await?;
+    if from.row["workspace_id"] != target["workspace_id"] {
+        return refused("This conversation belongs to a different workspace.");
+    }
     let folder = PathBuf::from(target["directory"].as_str().unwrap_or_default());
     let there = target["id"].as_str().unwrap_or_default().to_owned();
     if there == from.root() || from.ancestors.contains(&there) || there == sid {
@@ -771,8 +793,7 @@ async fn hand(
     };
     approve(host, sid, mid, call, &wanted).await?;
     // The same words for the same request of the user are one task, even after a restart.
-    let words = text.split_whitespace().collect::<Vec<_>>().join(" ");
-    let task = lasting(&json!(["task", from.root(), there, asked, words]).to_string());
+    let task = lasting(&json!(["task", from.root(), there, asked, text]).to_string());
     let (owner, own) = (there.clone(), task.clone());
     let sent = host.persist(move |db| db.holds_message(&owner, &own).map_err(|_| unavailable()));
     let sent = sent.await?;

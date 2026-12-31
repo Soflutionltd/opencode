@@ -316,11 +316,11 @@ impl Store {
             .collect()
     }
 
-    /// Where a project receives messages from the others.
-    pub fn project_inbox(&self, project: &str) -> Result<Option<String>> {
+    /// Only the exact folder presented for approval can receive a project message.
+    pub fn project_inbox(&self, project: &str, directory: &str) -> Result<Option<String>> {
         self.0
-            .prepare_cached("SELECT id FROM session_v2 WHERE project_id=? AND parent_id IS NULL AND time_archived IS NULL AND json_type(metadata,'$.projectInbox')='true' ORDER BY time_updated DESC,id DESC LIMIT 1")?
-            .query_row([project], |row| row.get(0))
+            .prepare_cached("SELECT id FROM session_v2 WHERE project_id=? AND directory=? AND workspace_id IS NULL AND parent_id IS NULL AND time_archived IS NULL AND json_type(metadata,'$.projectInbox')='true' ORDER BY time_updated DESC,id DESC LIMIT 1")?
+            .query_row([project,directory], |row| row.get(0))
             .optional()
     }
 
