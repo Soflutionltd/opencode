@@ -79,6 +79,15 @@ class Beginning extends ChangeNotifier {
     try {
       await draft.mic.stop();
       if (_over) return null;
+      if (draft.sideQuestion) {
+        if (context.mounted) {
+          tell(
+            context,
+            tr('Use /btw in an existing conversation.', 'Utilisez /btw dans une conversation existante.'),
+          );
+        }
+        return null;
+      }
       HapticFeedback.lightImpact();
       final place = chat
           ? _place ??= await desk.scratch(passing: passing)

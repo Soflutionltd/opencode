@@ -139,12 +139,32 @@ void main() {
     await tester.tap(icon(CupertinoIcons.arrow_up));
     await rest(tester);
     await snap(tester, '7-waiting');
-    final edit = find.textContaining(RegExp(r'^(Edit|Modifier)$'));
+    final edit = find.bySemanticsLabel(RegExp(r'^(Edit|Modifier)$'));
+    expect(icon(CupertinoIcons.pencil), findsOneWidget);
+    expect(icon(CupertinoIcons.trash), findsOneWidget);
+    expect(find.text(tr('Steer', 'Réorienter')), findsOneWidget);
     expect(edit, findsOneWidget);
     await tester.tap(edit);
     await rest(tester);
     expect(edit, findsNothing);
     expect(find.widgetWithText(CupertinoTextField, 'And then'), findsOneWidget);
+    await end(tester);
+  });
+
+  testWidgets('side questions leave both pending messages intact and only one is steered', (tester) async {
+    await start(tester);
+    final sid = desk.conversation('trip')!.id;
+    final before = await desk.messages(sid);
+    expect(await desk.aside(sid, 'Why?'), contains(tr('Demo:', 'Démo :')));
+    expect(await desk.messages(sid), before);
+    await desk.send(sid, 'msg_start', 'Start', []);
+    await desk.send(sid, 'msg_first', 'First', [], queue: true);
+    await desk.send(sid, 'msg_second', 'Second', [], queue: true);
+    await desk.aside(sid, 'Status?');
+    expect((await desk.pending(sid)).map((item) => item['id']), ['msg_first', 'msg_second']);
+    await desk.steer(sid, 'msg_second');
+    expect((await desk.pending(sid)).single['id'], 'msg_first');
+    expect((await desk.messages(sid)).last['id'], 'msg_second');
     await end(tester);
   });
 

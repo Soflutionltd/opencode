@@ -485,6 +485,25 @@ class DemoMac extends Mac {
         return null;
       case ('GET', [_, 'session', _, 'inbox']):
         return {'data': _inbox[id] ?? const <dynamic>[]};
+      case ('POST', [_, 'experimental', 'phone', 'session', final session, 'btw']):
+        _of(session);
+        return {
+          'data': {
+            'text': tr(
+              'Demo: side questions stay outside the conversation.',
+              'Démo : les questions parallèles restent en dehors de la conversation.',
+            ),
+          },
+        };
+      case ('PATCH', [_, 'session', _, 'inbox', final selected]):
+        final pending = _inbox[id];
+        final index = pending?.indexWhere((message) => message['id'] == selected) ?? -1;
+        if (pending == null || index < 0 || said['delivery'] != 'steer') _missing();
+        final item = pending.removeAt(index);
+        if (pending.isEmpty) _inbox.remove(id);
+        _messages[id]!.add({..._user((item['payload'] as Json)['text'] as String), 'id': selected});
+        _tell(id);
+        return null;
       case ('DELETE', [_, 'session', _, 'inbox', final own]):
         _inbox[id]?.removeWhere((message) => message['id'] == own);
         _tell(id);
@@ -529,6 +548,7 @@ class DemoMac extends Mac {
         if (own['running'] == true) {
           _inbox.putIfAbsent(id, () => []).add({
             'id': said['id'],
+            'delivery': said['delivery'] ?? 'queue',
             'type': 'user',
             'payload': {'text': text},
           });

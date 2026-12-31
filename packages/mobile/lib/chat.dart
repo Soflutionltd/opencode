@@ -65,6 +65,7 @@ class _ChatPageState extends State<ChatPage> {
 
   /// What the agent has not read yet.
   List<Json> _pending = const [];
+  String? _aside;
 
   /// The files its last work changed, and the message that work answers.
   List<Change> _changes = const [];
@@ -261,7 +262,55 @@ class _ChatPageState extends State<ChatPage> {
 
   Future<void> _send([_Sent? again]) async {
     await _draft.mic.stop();
+    if (!mounted) return;
     if (again == null && _draft.empty) return;
+    if (again == null && _draft.sideQuestion) {
+      final words = _draft.words;
+      final question = words.substring(4).trim();
+      if (question.isEmpty || _draft.images.isNotEmpty) {
+        tell(
+          context,
+          tr(
+            'After /btw, enter a question without images.',
+            'Après /btw, saisissez une question sans image.',
+          ),
+        );
+        return;
+      }
+      if (_aside != null) {
+        tell(context, tr('A side question is already running.', 'Une question parallèle est déjà en cours.'));
+        return;
+      }
+      _aside = words;
+      try {
+        await _do(() async {
+          final answer = await _desk.aside(widget.id, question);
+          if (!mounted) return;
+          if (answer.trim().isEmpty) {
+            tell(context, tr('No answer received.', 'Aucune réponse reçue.'));
+            return;
+          }
+          if (_draft.words == words && _draft.images.isEmpty) _draft.clear();
+          await showCupertinoDialog<void>(
+            context: context,
+            useRootNavigator: false,
+            builder: (context) => CupertinoAlertDialog(
+              title: Text(question),
+              content: Text(answer),
+              actions: [
+                CupertinoDialogAction(
+                  onPressed: () => Navigator.pop(context),
+                  child: Text(tr('Close', 'Fermer')),
+                ),
+              ],
+            ),
+          );
+        });
+      } finally {
+        _aside = null;
+      }
+      return;
+    }
     final sent = again ?? _Sent(Desk.name('msg'), _draft.words, [..._draft.images]);
     setState(() {
       sent.failed = false;
@@ -272,7 +321,13 @@ class _ChatPageState extends State<ChatPage> {
     });
     HapticFeedback.lightImpact();
     try {
-      await _desk.send(widget.id, sent.id, sent.text, sent.images);
+      await _desk.send(
+        widget.id,
+        sent.id,
+        sent.text,
+        sent.images,
+        queue: _own?.running == true && _own!.waiting.isEmpty,
+      );
       await _desk.refresh();
       await _desk.follow(widget.id);
     } on Exception catch (error) {
@@ -690,9 +745,17 @@ class _ChatPageState extends State<ChatPage> {
             Flexible(
               child: Text(tr('Waiting', 'En attente'), style: TextStyle(fontSize: 14, color: look.soft)),
             ),
-            // Written again, a message would lose its pictures.
-            if (pictures == 0) _act(tr('Edit', 'Modifier'), () => _withdraw(waiting, true)),
-            _act(tr('Delete', 'Supprimer'), () => _withdraw(waiting, false)),
+            if (waiting['delivery'] == 'queue')
+              _act(
+                tr('Steer', 'Réorienter'),
+                () => _do(() async {
+                  await _desk.steer(widget.id, waiting['id'] as String);
+                  if (mounted) await _load();
+                }),
+              ),
+            if (pictures == 0)
+              _icon(tr('Edit', 'Modifier'), CupertinoIcons.pencil, () => _withdraw(waiting, true)),
+            _icon(tr('Delete', 'Supprimer'), CupertinoIcons.trash, () => _withdraw(waiting, false)),
           ],
         ),
       if (sent != null && sent.failed)
@@ -707,6 +770,12 @@ class _ChatPageState extends State<ChatPage> {
           ),
         ),
     ],
+  );
+
+  Widget _icon(String label, IconData icon, VoidCallback onTap) => Press(
+    label: label,
+    onTap: onTap,
+    child: SizedBox(width: 44, height: 44, child: Icon(icon, size: 18, color: Look.of(context).ink)),
   );
 
   Widget _act(String text, VoidCallback onTap) => Press(

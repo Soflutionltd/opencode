@@ -2,6 +2,11 @@
 
 Release notes for OpenCode V2, newest first.
 
+## Soflution Desktop and iPhone 0.0.203 (2026-12-31)
+
+- Enable local desktop follow-up suggestions by default, respect explicit opt-outs and recognize more recommendations and verification requests.
+- Queue iPhone follow-ups during work, steer a selected message and ask a text-only /btw question outside the main conversation.
+
 ## Soflution Desktop and iPhone 0.0.202 (2026-12-31)
 
 - Show project missions under their conversation on iPhone, with a collapsible summary and direct access to pending questions.

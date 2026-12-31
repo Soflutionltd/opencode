@@ -20,6 +20,7 @@ class Draft extends ChangeNotifier {
   final images = <File>[];
 
   String get words => text.text.trim();
+  bool get sideQuestion => RegExp(r'^/btw(?:\s|$)').hasMatch(words);
   bool get empty => words.isEmpty && images.isEmpty;
 
   void write(String own) {

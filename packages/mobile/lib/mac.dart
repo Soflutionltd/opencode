@@ -191,7 +191,8 @@ class RealMac extends Mac {
         // The Mac may have another address since. What was asked carries its own id, so that asking
         // twice does it once.
         _host = null;
-        if (again) throw Unreachable();
+        // A side answer may already have consumed quota before the connection failed.
+        if (again || path.endsWith('/btw')) throw Unreachable();
       }
     }
   }

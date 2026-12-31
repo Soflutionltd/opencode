@@ -129,7 +129,7 @@ pub(in crate::plugin_host::runtime) fn save_record(
 /// `Power.KeepAwake` lives in `app.js` and boots `app_half`-only via `first_screen`.
 pub(in crate::plugin_host::runtime) fn background(id: &str) -> bool {
     (id == "updater" && crate::updater::needs_whats_new())
-        || (id == "suggestion" && crate::storage::text("plugin.suggestion", "on").as_deref() == Some("true"))
+        || (id == "suggestion" && crate::storage::text("plugin.suggestion", "on").as_deref() != Some("false"))
         || (id == "privacy" && crate::attended() && crate::storage::text("plugin.privacy", "asked").as_deref() != Some("true"))
 }
 

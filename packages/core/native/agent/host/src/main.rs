@@ -441,6 +441,10 @@ fn routes(host: &Shared) -> Router<Shared> {
             .route("/api/event", get(events::subscribe))
             .route("/api/experimental/phone", get(phones::list))
             .route("/api/experimental/phone/home", get(phones::home))
+            .route(
+                "/api/experimental/phone/session/{session}/btw",
+                post(aside::btw),
+            )
             .route("/api/experimental/phone/setup", get(pocket::setup))
             .route("/api/experimental/phone/code", post(phones::code))
             .route(

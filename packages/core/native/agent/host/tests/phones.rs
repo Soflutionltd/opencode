@@ -246,6 +246,26 @@ async fn phone_keeps_missions_under_their_project_conversation() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn phone_side_questions_cannot_attach_paths_or_request_skills() {
+    let home = tempfile::tempdir().unwrap();
+    let service = Service::open(home.path());
+    let shown = service.shown().await;
+    let mut phone = Phone::new(&shown);
+    assert_eq!(phone.pair(&shown["code"]).await, 200);
+    let path = "/api/experimental/phone/session/ses_root/btw";
+    for key in ["files", "skills"] {
+        let body = json!({"question":"Status?",(key):[]});
+        let (status, error) = phone.ask("POST", path, body).await;
+        assert_eq!(status, 400);
+        assert!(error.to_string().contains(key), "{error}");
+    }
+    assert_eq!(
+        phone.ask("POST", path, json!({"question":" "})).await.0,
+        400
+    );
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_phone_is_paired_once_and_reaches_only_what_it_needs() {
     let home = tempfile::tempdir().unwrap();
     let service = Service::open(home.path());

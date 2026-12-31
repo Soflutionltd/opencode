@@ -1,4 +1,4 @@
-// Local suggestions are opt-in. Accepting one only fills the composer.
+// Local suggestions respect an explicit opt-out. Accepting one only fills the composer.
 
 const plugin = require("@opencode/plugin");
 const ui = require("@opencode/ui");
@@ -8,7 +8,7 @@ module.exports = plugin.defineWindow((ctx) => {
     const Sessions = ctx.GetService("Sessions");
     const Server = ctx.GetService("Server");
     const Composer = ctx.GetService("Composer");
-    const on = ctx.GetService("Store").Value("on", false);
+    const on = ctx.GetService("Store").Value("on", true);
     const states = Object.create(null);
     let focused = true;
 
@@ -118,8 +118,10 @@ module.exports = plugin.defineWindow((ctx) => {
     });
     ctx.FocusChanged.Connect((now) => {
         focused = now;
-        if (now) refresh();
+        if (now && !states[here()]) restore();
+        else if (now) refresh();
     });
+    restore();
 
     // Anywhere else, or once something is written, the key keeps its usual work.
     function take() {

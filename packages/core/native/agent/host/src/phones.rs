@@ -451,7 +451,7 @@ fn offered(method: &Method, path: &str) -> bool {
                 | ["session", _, "permission" | "form", _, "reply"]
                 | ["session", _, "revert", "stage"]
                 | ["experimental", "location", "scratch"]
-                | ["experimental", "phone", "session", _, "guard" | "project"]
+                | ["experimental", "phone", "session", _, "guard" | "project" | "btw"]
                 | ["experimental", "phone", "project", _, "copy"]
                 | ["experimental", "point", _, "answer"]
         ),

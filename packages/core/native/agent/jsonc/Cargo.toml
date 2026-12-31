@@ -1,6 +1,6 @@
 [package]
 name = "arccode-jsonc"
-version = "0.0.202"
+version = "0.0.203"
 edition = "2024"
 publish = false
 license = "MIT"

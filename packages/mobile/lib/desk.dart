@@ -380,6 +380,15 @@ class Desk extends ChangeNotifier {
 
   Future<void> withdraw(String sid, String id) => mac.ask('DELETE', '/api/session/$sid/inbox/$id');
 
+  Future<void> steer(String sid, String id) =>
+      mac.ask('PATCH', '/api/session/$sid/inbox/$id', {'delivery': 'steer'});
+
+  Future<String> aside(String sid, String question) async {
+    final reply =
+        await mac.ask('POST', '/api/experimental/phone/session/$sid/btw', {'question': question}) as Json;
+    return (reply['data'] as Json)['text'] as String;
+  }
+
   Future<void> rename(String sid, String title) => _tidy(sid, {'title': title});
   Future<void> archive(String sid, bool away) => _tidy(sid, {'archived': away});
 
@@ -433,7 +442,7 @@ class Desk extends ChangeNotifier {
     return ((said as Json)['data'] as Json)['id'] as String;
   }
 
-  Future<void> send(String sid, String id, String text, List<File> images) async {
+  Future<void> send(String sid, String id, String text, List<File> images, {bool queue = false}) async {
     final files = <Json>[];
     for (final image in images) {
       final kind = image.path.toLowerCase().endsWith('.png') ? 'png' : 'jpeg';
@@ -441,6 +450,7 @@ class Desk extends ChangeNotifier {
       files.add({'uri': 'data:image/$kind;base64,$bytes', 'name': image.path.split('/').last});
     }
     await mac.ask('POST', '/api/session/$sid/prompt', {
+      if (queue) 'delivery': 'queue',
       'id': id,
       'text': text,
       if (files.isNotEmpty) 'files': files,

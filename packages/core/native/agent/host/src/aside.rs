@@ -166,6 +166,29 @@ pub struct Question {
     skills: Vec<super::skills::Named>,
 }
 
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct SideQuestion {
+    question: String,
+}
+
+/// A paired phone can ask for text, never attach paths or skills through this route.
+pub async fn btw(
+    host: State<Shared>,
+    session: Path<String>,
+    Json(input): Json<SideQuestion>,
+) -> Reply {
+    let question = input.question.trim();
+    if question.is_empty() {
+        return Err(invalid());
+    }
+    generate(host, session, Json(Question {
+        prompt: format!("Answer this side question briefly from the existing conversation. Do not use tools or take actions.\n\n{question}"),
+        files: Vec::new(),
+        skills: Vec::new(),
+    })).await
+}
+
 /// One answer that knows the conversation and leaves no trace in it but its cost.
 pub async fn generate(
     State(host): State<Shared>,

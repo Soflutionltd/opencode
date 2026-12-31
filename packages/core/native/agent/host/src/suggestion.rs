@@ -129,6 +129,15 @@ fn follow_up(asked: &str, answer: &str) -> Option<&'static str> {
                 "je propose",
                 "je commencerais",
                 "je garderais",
+                "je privilégierais",
+                "je choisirais",
+                "je partirais",
+                "ma recommandation",
+                "la meilleure option",
+                "i'd choose",
+                "i'd use",
+                "i would choose",
+                "my recommendation",
                 "je peux ",
                 "prochaine étape",
                 "prochaine maquette",
@@ -251,12 +260,12 @@ fn follow_up(asked: &str, answer: &str) -> Option<&'static str> {
             "Show me the mockup with the client switcher."
         }
         _ if focus.contains("next mockup") => "Show me the mockup.",
+        _ if has(focus, &["comparer", "comparaison"]) => {
+            "Compare les options avec leurs avantages et leurs limites."
+        }
         _ if has(focus, &["compare", "comparison"]) => "Compare the pros and cons of each option.",
         _ if has(focus, &["check", "diagnose", "investigate"]) && focus.contains("error") => {
             "What’s causing this error?"
-        }
-        _ if has(focus, &["comparer", "comparaison"]) => {
-            "Compare les options avec leurs avantages et leurs limites."
         }
         _ if has(focus, &["vérifier", "diagnostiquer", "analyser"]) && focus.contains("erreur") => {
             "D’où vient cette erreur ?"
@@ -271,9 +280,85 @@ fn follow_up(asked: &str, answer: &str) -> Option<&'static str> {
         {
             return None;
         }
+        _ if delivery || approved => return None,
         _ if has(
             focus,
             &[
+                "je privilégierais",
+                "je choisirais",
+                "je partirais",
+                "ma recommandation",
+                "mon avis",
+            ],
+        ) && has(&answer, &["risque :", "risques :", "risque de"]) =>
+        {
+            "Montre-moi sur un exemple comment ta solution évite ce risque."
+        }
+        _ if !focus.is_empty() && has(&answer, &["risk:", "risks:", "risk of"]) => {
+            "Show me an example of how your approach avoids that risk."
+        }
+        _ if has(
+            &answer,
+            &[
+                "all tests now pass",
+                "tests passed",
+                "build succeeded",
+                "tests réussis",
+                "tests passent",
+                "compilation réussie",
+                "aucun test échoué",
+                "0 tests failed",
+            ],
+        ) =>
+        {
+            return None;
+        }
+        _ if has(
+            &answer,
+            &[
+                "tests échoués",
+                "tests ont échoué",
+                "la compilation a échoué",
+            ],
+        ) =>
+        {
+            "Identifie la cause de l’échec et explique comment la corriger."
+        }
+        _ if has(&answer, &["tests failed", "build failed"]) => {
+            "Identify the cause of the failure and explain how to fix it."
+        }
+        _ if has(
+            &answer,
+            &["reste à vérifier", "reste à tester", "pas encore testé"],
+        ) =>
+        {
+            "Comment vérifier ce qui reste à tester ?"
+        }
+        _ if has(
+            &answer,
+            &[
+                "still needs testing",
+                "remains to be verified",
+                "not yet tested",
+            ],
+        ) =>
+        {
+            "How can we verify what remains untested?"
+        }
+        _ if has(focus, &["prochaine étape", "je peux ", "il faudrait"]) => {
+            "Détaille la prochaine étape et les points à vérifier."
+        }
+        _ if focus.contains("next step") => "Walk me through the next step and what to check.",
+        _ if has(
+            focus,
+            &[
+                "je privilégierais",
+                "je choisirais",
+                "je partirais",
+                "ma recommandation",
+                "la meilleure option",
+                "je te conseille",
+                "je suggère",
                 "je recommande de ",
                 "je te recommande de ",
                 "je propose de ",
@@ -292,6 +377,10 @@ fn follow_up(asked: &str, answer: &str) -> Option<&'static str> {
                 "i recommend ",
                 "i propose ",
                 "i would start with ",
+                "i'd choose",
+                "i'd use",
+                "i would choose",
+                "my recommendation",
                 "my top priorities",
             ],
         ) =>
@@ -427,6 +516,31 @@ mod tests {
                 "Je propose de comparer les offres.\nLa prochaine étape est de vérifier les erreurs."
             ),
             Some("D’où vient cette erreur ?")
+        );
+    }
+
+    #[test]
+    fn suggestions_follow_the_recommendation_above_the_signoff() {
+        assert_eq!(
+            super::follow_up("Status?", "Tests failed initially. All tests now pass."),
+            None
+        );
+        let answer = "**Mon avis**\nJe privilégierais :\n- Un seul bouton.\n- Réorienter.\n- `/btw` pour les questions.\n**Risque :** demande ambiguë.\nAucune modification de cette interface pour le moment.";
+        assert_eq!(
+            super::follow_up("Fais un audit", answer),
+            Some("Montre-moi sur un exemple comment ta solution évite ce risque.")
+        );
+        assert_eq!(
+            super::follow_up("Et ensuite ?", "Je propose de comparer les options."),
+            Some("Compare les options avec leurs avantages et leurs limites.")
+        );
+        assert_eq!(
+            super::follow_up("Status?", "My recommendation is to deploy."),
+            None
+        );
+        assert_eq!(
+            super::follow_up("Status?", "The build failed."),
+            Some("Identify the cause of the failure and explain how to fix it.")
         );
     }
 
