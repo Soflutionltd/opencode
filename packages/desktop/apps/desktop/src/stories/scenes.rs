@@ -44,7 +44,7 @@ pub(crate) fn side_tabs(s: &mut App) {
 }
 
 /// Arc with some of the fixture's sessions as its chats, filed in three projects.
-#[cfg(not(target_arch = "wasm32"))]
+#[cfg(all(not(target_arch = "wasm32"), feature = "stories"))]
 fn arc_projects(s: &mut App, all: bool) {
     use serde_json::json;
     side_tabs(s);
@@ -295,13 +295,17 @@ rune_register::register!(SCENE_LIST: Scene = [
         crate::session::meta::flags::set_fixture(s, None, "no_project", true);
     }),
     // Arc's sidebar with projects, on the page of all of them, on one's own page, and before any.
+    #[cfg(all(not(target_arch = "wasm32"), feature = "stories"))]
     ("arc-projects", |s| arc_projects(s, true)),
+    #[cfg(all(not(target_arch = "wasm32"), feature = "stories"))]
     ("arc-project", |s| arc_projects(s, false)),
+    #[cfg(all(not(target_arch = "wasm32"), feature = "stories"))]
     ("arc-no-project", |s| {
         arc_projects(s, true);
         crate::view::arc::binders::seed(s, serde_json::json!({ "projects": [], "chats": {}, "drafts": [] }), true);
     }),
     // ArcCode's projects.
+    #[cfg(all(not(target_arch = "wasm32"), feature = "stories"))]
     ("code-projects", |s| {
         side_tabs(s);
         s.settings.new_navigation.sidebar_sort = crate::settings::new_navigation::SidebarSort::Recent;
