@@ -712,7 +712,7 @@ fn routes(host: &Shared) -> Router<Shared> {
             )
             .route(
                 "/api/experimental/session/{session}/suggestion",
-                post(suggestion::next),
+                get(suggestion::next).post(suggestion::next),
             )
             .route(
                 "/api/experimental/session/{session}/access",

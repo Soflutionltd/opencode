@@ -1,6 +1,6 @@
 {
   "section": "Composer",
   "title": "Suggest the next message",
-  "about": "After a reply, a message is offered in gray in the empty composer. The right arrow or Tab takes it, then Enter sends it. Each one asks a small model of the same provider, which uses a little of your quota.",
+  "about": "Suggestions use the latest exchange without calling a model or consuming tokens. Press Right Arrow or Tab to accept, then Enter to send.",
   "take": "Take the suggested message"
 }

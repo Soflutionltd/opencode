@@ -2,6 +2,10 @@
 
 Release notes for OpenCode V2, newest first.
 
+## Soflution Desktop and iPhone 0.0.190 (2026-12-31)
+
+- Suggest a follow-up from the latest request and reply in English or French, including unresolved blockers and proposed mockups. Recheck the current conversation on return without calling a model.
+
 ## Soflution Desktop and iPhone 0.0.189 (2026-12-30)
 
 - Keep ongoing conversations and subagents waiting through network outages and repeated provider timeouts. Resume automatically without submitting another user message. Standalone requests retain their retry limits.

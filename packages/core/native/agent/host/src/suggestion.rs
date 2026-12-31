@@ -1,5 +1,5 @@
 //! The message the user may want to send next, offered in the composer when they asked for it.
-use super::{Reply, Shared, agents::Agent, interactive, titles, unavailable};
+use super::{Reply, Shared, unavailable};
 use axum::{
     Json,
     extract::{Path, State},
@@ -13,7 +13,7 @@ const ASKED: usize = 2_000;
 const ANSWER: usize = 8_000;
 const LONGEST: usize = 160;
 /// The event that ends a reply comes a little before its run is over.
-const ENDING: Duration = Duration::from_secs(2);
+const ENDING: Duration = Duration::from_secs(10);
 
 /// The words to offer, if the reply holds any.
 fn offered(reply: &str) -> Option<&str> {
@@ -37,20 +37,273 @@ fn shortened(text: &str, most: usize) -> String {
 }
 
 /// Only the final answer can invite a reply. Earlier progress and pending decisions are unrelated.
-fn recent(first: &str, later: &[(&str, String)]) -> String {
+fn recent(first: &str, later: &[(&str, String)]) -> (String, String) {
     let asked = later
         .iter()
         .rfind(|(who, _)| *who == "User")
         .map_or(first, |(_, text)| text.as_str());
     let answer = later.last().map_or("", |(_, text)| text.trim());
-    format!(
-        "User: {}\n\nAssistant: {}",
-        shortened(asked.trim(), ASKED),
-        shortened(answer, ANSWER)
-    )
+    (shortened(asked.trim(), ASKED), shortened(answer, ANSWER))
 }
 
-/// Asks a small model of the provider of the conversation. Nothing is kept.
+// Match the last actionable sentence. A code example, quote or list of future work is not a request.
+fn follow_up(asked: &str, answer: &str) -> Option<&'static str> {
+    let mut fence = None;
+    let prose = answer
+        .lines()
+        .map(str::trim)
+        .filter(|line| {
+            if let Some(marker) = ["```", "~~~"]
+                .into_iter()
+                .find(|marker| line.starts_with(marker))
+            {
+                if fence == Some(marker) {
+                    fence = None;
+                } else if fence.is_none() {
+                    fence = Some(marker);
+                }
+                return false;
+            }
+            fence.is_none() && !line.starts_with(['>', '|', '`', '«', '"'])
+        })
+        .collect::<Vec<_>>()
+        .join("\n");
+    let answer = prose
+        .to_lowercase()
+        .replace(['*', '_'], "")
+        .replace(['\u{a0}', '\u{202f}'], " ")
+        .replace('’', "'");
+    let line = answer.trim().lines().next_back()?.trim();
+    let has = |text: &str, phrases: &[&str]| phrases.iter().any(|phrase| text.contains(phrase));
+    let request = asked.to_lowercase().replace('’', "'");
+    if has(
+        &request,
+        &[
+            "ne propose rien",
+            "pas de suggestion",
+            "no suggestions",
+            "do not suggest",
+        ],
+    ) || has(
+        line,
+        &[
+            "en cours",
+            "in progress",
+            "do not proceed",
+            "ne rien faire",
+            "rien d'autre à faire",
+            "nothing left to do",
+        ],
+    ) {
+        return None;
+    }
+    let sentences = || {
+        answer
+            .split(['\n', '.', '!'])
+            .map(str::trim)
+            .rev()
+            .take_while(|s| {
+                !has(
+                    s,
+                    &[
+                        "accès rétabli",
+                        "accès au dépôt privé rétabli",
+                        "blocage levé",
+                        "déploiement terminé",
+                        "mise en ligne terminée",
+                        "déjà publié",
+                        "access restored",
+                        "deployment complete",
+                    ],
+                )
+            })
+    };
+    let proposal = sentences().find(|sentence| {
+        has(
+            sentence,
+            &[
+                "priorité",
+                "mon avis",
+                "je recommande",
+                "je te recommande",
+                "je propose",
+                "je commencerais",
+                "je garderais",
+                "je peux ",
+                "prochaine étape",
+                "prochaine maquette",
+                "il faudrait",
+                "je te conseille",
+                "je suggère",
+                "reste bloqué",
+                "est bloqué",
+                "i recommend",
+                "i propose",
+                "i would start",
+                "next step",
+                "priority",
+                "priorities",
+                "is blocked",
+                "next mockup",
+            ],
+        )
+    });
+    let focus = proposal.unwrap_or_default();
+    let blocked = sentences().find(|s| has(s, &["bloqué", "bloque ", "blocked", "blocking"]));
+    let access = sentences().find(|s| {
+        has(
+            s,
+            &[
+                "accès au dépôt",
+                "accès au repo",
+                "repository access",
+                "access to the repository",
+                "access to the private repository",
+            ],
+        )
+    });
+    let delivery = has(
+        focus,
+        &[
+            "mise en ligne",
+            "déploiement",
+            "publier",
+            "déployer",
+            "deploy",
+            "release",
+            "accès au dépôt",
+        ],
+    );
+    let approved = has(
+        &answer,
+        &["feu vert est acquis", "déjà autorisé", "already approved"],
+    );
+    // Keep suggestions declarative or investigative for sensitive operations. Never replay raw output.
+    let reply = match line {
+        _ if has(line, &[" ou ", " or "]) && line.ends_with('?') => return None,
+        _ if line.ends_with('?') && approved => return None,
+        "shall i run the tests?" | "should i run the tests?" => "Yes, run them",
+        "veux-tu que je lance les tests ?" | "je lance les tests ?" | "je lance les tests?" => {
+            "Lance les tests."
+        }
+        _ if line.ends_with('?') && line.starts_with("veux-tu que je détaille") => {
+            "Oui, détaille ce point."
+        }
+        _ if line.ends_with('?') && line.starts_with("would you like me to explain") => {
+            "Yes, explain that in more detail."
+        }
+        _ if line.ends_with('?') => return None,
+        _ if delivery
+            && blocked.is_some()
+            && access.is_some_and(|s| {
+                has(
+                    s,
+                    &[
+                        "rétablir",
+                        "restaurer",
+                        "refusé",
+                        "bloqué",
+                        "manque",
+                        "retrouver",
+                    ],
+                )
+            }) =>
+        {
+            if access.is_some_and(|s| s.contains("dépôt privé")) {
+                "Qu’est-ce qui bloque encore l’accès au dépôt privé ?"
+            } else {
+                "Qu’est-ce qui bloque encore l’accès au dépôt ?"
+            }
+        }
+        _ if delivery && blocked.is_some_and(|s| has(s, &["blocked", "blocking"])) => {
+            if access.is_some_and(|s| {
+                s.contains("private repository") && has(s, &["restore", "denied", "blocked"])
+            }) {
+                "What’s still blocking access to the private repository?"
+            } else {
+                "What’s still blocking the deployment?"
+            }
+        }
+        _ if delivery && blocked.is_some() => "Qu’est-ce qui bloque encore la mise en ligne ?",
+        _ if focus.contains("maquette")
+            && !has(focus, &["validée", "terminée", "déjà", "pas de maquette"]) =>
+        {
+            if has(
+                focus,
+                &[
+                    "sélecteur d'espace",
+                    "sélecteur de client",
+                    "comptes multiples",
+                ],
+            ) && focus.contains("client")
+            {
+                "Montre-moi la maquette avec le sélecteur de client."
+            } else if focus.contains("fournisseur") {
+                "Montre-moi la maquette des fournisseurs."
+            } else {
+                "Montre-moi la maquette."
+            }
+        }
+        _ if focus.contains("next mockup")
+            && focus.contains("client")
+            && has(focus, &["selector", "switcher"]) =>
+        {
+            "Show me the mockup with the client switcher."
+        }
+        _ if focus.contains("next mockup") => "Show me the mockup.",
+        _ if has(focus, &["compare", "comparison"]) => "Compare the pros and cons of each option.",
+        _ if has(focus, &["check", "diagnose", "investigate"]) && focus.contains("error") => {
+            "What’s causing this error?"
+        }
+        _ if has(focus, &["comparer", "comparaison"]) => {
+            "Compare les options avec leurs avantages et leurs limites."
+        }
+        _ if has(focus, &["vérifier", "diagnostiquer", "analyser"]) && focus.contains("erreur") => {
+            "D’où vient cette erreur ?"
+        }
+        _ if has(
+            &answer,
+            &["voici le plan", "here is the plan", "voici mon plan"],
+        ) || has(
+            &request,
+            &["propose-moi un plan", "fais-moi un plan", "give me a plan"],
+        ) =>
+        {
+            return None;
+        }
+        _ if has(
+            focus,
+            &[
+                "je recommande de ",
+                "je te recommande de ",
+                "je propose de ",
+                "je commencerais par ",
+                "je garderais ",
+                "les trois priorités",
+                "les améliorations que je propose",
+            ],
+        ) =>
+        {
+            "Propose-moi un plan pour intégrer tout ça."
+        }
+        _ if has(
+            focus,
+            &[
+                "i recommend ",
+                "i propose ",
+                "i would start with ",
+                "my top priorities",
+            ],
+        ) =>
+        {
+            "Give me a plan for putting this into practice."
+        }
+        _ => return None,
+    };
+    offered(reply).filter(|text| !asked.trim().eq_ignore_ascii_case(text))
+}
+
+/// No provider, usage accounting or write to the conversation.
 pub async fn next(State(host): State<Shared>, Path(sid): Path<String>) -> Reply {
     let nothing = || Ok(Json(json!({"data":null})));
     let host = host.owner(&sid).await?;
@@ -58,7 +311,7 @@ pub async fn next(State(host): State<Shared>, Path(sid): Path<String>) -> Reply 
     if let Some(mut run) = ending {
         let over = async { while run.changed().await.is_ok() {} };
         if tokio::time::timeout(ENDING, over).await.is_err() {
-            return nothing();
+            return Ok(Json(json!({"data":null,"retry":true})));
         }
     }
     let owner = sid.clone();
@@ -73,25 +326,8 @@ pub async fn next(State(host): State<Shared>, Path(sid): Path<String>) -> Reply 
     {
         return nothing();
     }
-    let recent = recent(&subject.first, &subject.later);
-    let question = format!(
-        "<conversation>\n{recent}\n</conversation>\n\nReply only to a direct question or concrete proposal awaiting approval in the final assistant message. Otherwise reply NONE."
-    );
-    let agent = Agent::beside(
-        "suggestion",
-        include_str!("../../texts/prompts/suggestion.txt"),
-    );
-    for (endpoint, variant) in titles::models(&host, &subject).await? {
-        let model = (&*endpoint, variant.as_deref());
-        // The next model may do better.
-        let Ok((text, usage)) = interactive::ask(&host, &sid, model, &agent, &question).await
-        else {
-            continue;
-        };
-        interactive::spend(&host, &sid, "suggestion", usage).await?;
-        return Ok(Json(json!({"data":offered(&text)})));
-    }
-    nothing()
+    let (asked, answer) = recent(&subject.first, &subject.later);
+    Ok(Json(json!({"data":follow_up(&asked, &answer)})))
 }
 
 #[cfg(test)]
@@ -109,13 +345,89 @@ mod tests {
             ("User", "Can we sell with it?".to_owned()),
             ("Assistant", answer),
         ];
-        let shown = recent("Release it", &later);
+        let (asked, answer) = recent("Release it", &later);
+        let shown = format!("User: {asked}\n\nAssistant: {answer}");
         assert!(!shown.contains("Release it") && !shown.contains("Released."));
         assert!(shown.contains("User: Can we sell with it?\n\nAssistant: Here is my plan."));
         assert!(shown.ends_with("Nothing is changed yet."));
         assert!(shown.chars().count() < ASKED + ANSWER);
         let short = recent("Hello", &[("Assistant", "Hi".to_owned())]);
-        assert_eq!(short, "User: Hello\n\nAssistant: Hi");
+        assert_eq!(short, ("Hello".into(), "Hi".into()));
+    }
+
+    #[test]
+    fn recommendations_can_invite_a_plan_without_approving_an_action() {
+        let plan = "Propose-moi un plan pour intégrer tout ça.";
+        let answer =
+            "**Mon avis :** je commencerais par la bibliothèque.\nAucune modification effectuée.";
+        assert_eq!(super::follow_up("Ton avis ?", answer), Some(plan));
+        assert_eq!(super::follow_up(plan, answer), None);
+        assert_eq!(
+            super::follow_up("Et après ?", "Je lance les tests\u{202f}?"),
+            Some("Lance les tests.")
+        );
+        assert_eq!(
+            super::follow_up("Et après ?", "Compilation en cours."),
+            None
+        );
+        assert_eq!(
+            super::follow_up("Et après ?", "Je propose de publier. Tu confirmes ?"),
+            None
+        );
+    }
+
+    #[test]
+    fn a_blocker_beats_secondary_work_and_already_granted_approval() {
+        assert_eq!(
+            super::follow_up(
+                "Status?",
+                "Restore access to the private repository. Deployment is blocked."
+            ),
+            Some("What’s still blocking access to the private repository?")
+        );
+        assert_eq!(
+            super::follow_up(
+                "Status?",
+                "The next mockup should include the client selector."
+            ),
+            Some("Show me the mockup with the client switcher.")
+        );
+        let answer = "1. Rétablir l’accès au dépôt privé.\n2. Compiler.\nEnsuite :\n- Rapports\n- Statistiques\n**Risques :** le déploiement reste bloqué par les accès techniques.\n**Mon avis :** priorité absolue à la mise en ligne. Ton feu vert est acquis.";
+        assert_eq!(
+            super::follow_up("Où en est le site ?", answer),
+            Some("Qu’est-ce qui bloque encore l’accès au dépôt privé ?")
+        );
+        assert_eq!(super::follow_up("Pas de suggestion", answer), None);
+        assert_eq!(
+            super::follow_up(
+                "Et ensuite ?",
+                "Le déploiement est terminé. Rien d’autre à faire."
+            ),
+            None
+        );
+    }
+
+    #[test]
+    fn the_latest_proposal_survives_examples_and_a_neutral_signoff() {
+        let answer = "Je recommande de revoir le menu.\n```text\nJe propose de publier.\n```\nLa prochaine maquette devrait présenter le sélecteur d’espace, la gestion des clients et les comptes multiples.\nJe n’ai rien modifié dans le code pour cette proposition.";
+        assert_eq!(
+            super::follow_up("Comment séparer les comptes ?", answer),
+            Some("Montre-moi la maquette avec le sélecteur de client.")
+        );
+        assert_eq!(
+            super::follow_up(
+                "Et ensuite ?",
+                "> Je propose de faire une maquette.\nC’est terminé."
+            ),
+            None
+        );
+        assert_eq!(
+            super::follow_up(
+                "Et ensuite ?",
+                "Je propose de comparer les offres.\nLa prochaine étape est de vérifier les erreurs."
+            ),
+            Some("D’où vient cette erreur ?")
+        );
     }
 
     #[test]

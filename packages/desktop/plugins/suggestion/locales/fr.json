@@ -1,6 +1,6 @@
 {
   "section": "Zone de message",
   "title": "Proposer le message suivant",
-  "about": "Après une réponse, un message est proposé en gris dans la zone vide. La flèche droite ou Tab le prend, puis Entrée l’envoie. Chaque proposition interroge un petit modèle du même fournisseur, ce qui consomme un peu de quota.",
+  "about": "Les suggestions utilisent le dernier échange sans appeler de modèle ni consommer de tokens. Appuyez sur la flèche droite ou Tab pour accepter, puis sur Entrée pour envoyer.",
   "take": "Prendre le message proposé"
 }

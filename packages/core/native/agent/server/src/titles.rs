@@ -22,7 +22,7 @@ pub struct Subject {
 impl Store {
     /// `None` until the user wrote something.
     pub fn naming(&self, sid: &str) -> Result<Option<Subject>> {
-        let mut subject = self.exchange(sid)?;
+        let mut subject = self.subject(sid, false)?;
         if let Some(subject) = &mut subject {
             subject.later.retain(|(_, text)| !text.trim().is_empty());
         }
@@ -31,6 +31,10 @@ impl Store {
 
     /// Keep empty messages: a tool-only ending must not uncover an earlier question.
     pub fn exchange(&self, sid: &str) -> Result<Option<Subject>> {
+        self.subject(sid, true)
+    }
+
+    fn subject(&self, sid: &str, latest: bool) -> Result<Option<Subject>> {
         let invalid = |_| rusqlite::Error::InvalidQuery;
         let found = self
             .0
@@ -43,7 +47,14 @@ impl Store {
             return Ok(None);
         };
         let mut said = Vec::new();
-        let mut query = self.0.prepare_cached("SELECT type,data FROM session_message WHERE session_id=? AND type IN ('user','assistant') ORDER BY seq")?;
+        let mut query = self.0.prepare_cached(if latest {
+            "SELECT type,data FROM session_message WHERE session_id=?1 AND seq IN (
+                (SELECT max(seq) FROM session_message WHERE session_id=?1 AND type='user'),
+                (SELECT max(seq) FROM session_message WHERE session_id=?1 AND type IN ('user','assistant'))
+            ) ORDER BY seq"
+        } else {
+            "SELECT type,data FROM session_message WHERE session_id=? AND type IN ('user','assistant') ORDER BY seq"
+        })?;
         let mut rows = query.query([sid])?;
         while let Some(row) = rows.next()? {
             let user = row.get::<_, String>(0)? == "user";

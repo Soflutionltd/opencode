@@ -6837,6 +6837,47 @@ async fn the_coordinator_shares_the_work_and_keeps_the_list() {
 }
 
 #[tokio::test]
+async fn the_next_message_follows_each_background_reply_without_reusing_an_old_plan() {
+    let fixture = scripted_project().await;
+    let server = Server::open(&fixture.home, &fixture.config);
+    for (sid, answer) in [
+        (
+            "ses_first",
+            "Je recommande de refaire la maquette des fournisseurs.",
+        ),
+        (
+            "ses_second",
+            "La prochaine maquette devrait présenter le sélecteur d’espace et la gestion des clients.",
+        ),
+        (
+            "ses_first",
+            "Rétablir l’accès au dépôt privé. Le déploiement reste bloqué. Priorité à la mise en ligne. Ton feu vert est acquis.",
+        ),
+    ] {
+        fixture.run(vec![("say", json!(answer))]);
+        server.prompt(sid, "Et ensuite ?").await;
+        server.settle(sid).await;
+    }
+    let before = fixture.log.lock().unwrap().len();
+    for (sid, expected) in [
+        (
+            "ses_second",
+            "Montre-moi la maquette avec le sélecteur de client.",
+        ),
+        (
+            "ses_first",
+            "Qu’est-ce qui bloque encore l’accès au dépôt privé ?",
+        ),
+    ] {
+        let path = format!("experimental/session/{sid}/suggestion");
+        let (status, said) = server.send("GET", &path, json!(null)).await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(said["data"], expected);
+    }
+    assert_eq!(fixture.log.lock().unwrap().len(), before);
+}
+
+#[tokio::test]
 async fn the_next_message_is_offered_only_when_asked() {
     let fixture = scripted_project().await;
     let server = Server::open(&fixture.home, &fixture.config);
@@ -6847,22 +6888,14 @@ async fn the_next_message_is_offered_only_when_asked() {
     let count = || fixture.log.lock().unwrap().len();
     let before = count();
     let held = server.get("session/ses_next/message?order=asc").await;
-    fixture.run(vec![
-        ("say", json!("\"Yes, run them\"")),
-        ("say", json!("NONE")),
-    ]);
-    let (status, said) = server.send("POST", path, json!({})).await;
-    assert_eq!(
-        (status, &said["data"]),
-        (StatusCode::OK, &json!("Yes, run them"))
-    );
-    assert_eq!(count(), before + 1);
-    let asked = fixture.log.lock().unwrap().last().unwrap().clone();
-    let words = asked["messages"].to_string();
-    assert!(words.contains("fix the parser") && words.contains("Shall I run the tests?"));
-    assert!(asked["tools"].as_array().is_none_or(Vec::is_empty));
-    let (_, said) = server.send("POST", path, json!({})).await;
-    assert!(said["data"].is_null());
+    for method in ["POST", "GET"] {
+        let (status, said) = server.send(method, path, json!(null)).await;
+        assert_eq!(
+            (status, &said["data"]),
+            (StatusCode::OK, &json!("Yes, run them"))
+        );
+        assert_eq!(count(), before, "no extra provider or tool call");
+    }
     // The conversation does not hold any of it.
     let messages = server.get("session/ses_next/message?order=asc").await;
     assert_eq!(messages, held);
@@ -6879,50 +6912,48 @@ async fn the_next_message_only_acts_on_a_proposal_in_the_final_reply() {
             "say",
             json!("I propose adding the dark theme. I will wait for your approval."),
         ),
-        ("say", json!("Add the dark theme")),
     ]);
     server.prompt("ses_next", "build it").await;
     server.settle("ses_next").await;
     let path = "experimental/session/ses_next/suggestion";
+    let calls = || fixture.log.lock().unwrap().len();
+    let before = calls();
     let (_, said) = server.send("POST", path, json!({})).await;
-    assert_eq!(said["data"], "Add the dark theme");
-    let asked = fixture.log.lock().unwrap().last().unwrap().clone();
-    let words = asked["messages"].to_string();
-    assert!(
-        words.contains("I propose adding the dark theme."),
-        "{words}"
+    assert_eq!(
+        said["data"],
+        "Give me a plan for putting this into practice."
     );
-    assert!(!words.contains("I recommend it.") && !words.contains("Yes, add it"));
+    assert_eq!(calls(), before);
+    let points = server.get("session/ses_next/message?order=asc").await;
+    assert!(
+        points
+            .to_string()
+            .contains("I propose adding the dark theme.")
+    );
+    assert!(
+        !said.to_string().contains("I recommend it.") && !said.to_string().contains("Yes, add it")
+    );
 
-    fixture.run(vec![
-        (
-            "say",
-            json!("The sign-in fix is ready. It is not installed yet."),
-        ),
-        ("say", json!("NONE")),
-    ]);
+    fixture.run(vec![(
+        "say",
+        json!("The sign-in fix is ready. It is not installed yet."),
+    )]);
     server.prompt("ses_next", "fix sign-in").await;
-    server.settle("ses_next").await;
+    let messages = server.settle("ses_next").await;
+    assert!(messages.to_string().contains("The sign-in fix is ready."));
+    let before = calls();
     let (status, said) = server.send("POST", path, json!({})).await;
     assert_eq!(status, StatusCode::OK);
     assert!(said["data"].is_null());
-    let asked = fixture.log.lock().unwrap().last().unwrap().clone();
-    let words = asked["messages"].to_string();
-    assert!(words.contains("The sign-in fix is ready."), "{words}");
-    assert!(
-        !words.contains("dark theme") && !words.contains("<waiting>"),
-        "{words}"
-    );
+    assert!(!said.to_string().contains("dark theme") && !said.to_string().contains("<waiting>"));
+    assert_eq!(calls(), before);
 }
 
 #[tokio::test]
 async fn the_next_message_is_offered_as_soon_as_a_reply_ends() {
     let fixture = scripted_project().await;
     let server = Server::open(&fixture.home, &fixture.config);
-    fixture.run(vec![
-        ("say", json!("Shall I run the tests?")),
-        ("say", json!("Yes, run them")),
-    ]);
+    fixture.run(vec![("say", json!("Shall I run the tests?"))]);
     server.prompt("ses_next", "fix the parser").await;
     // Clients ask at the event that ends the reply, a little before the run is over.
     let path = "experimental/session/ses_next/suggestion";
