@@ -405,6 +405,7 @@ fn register_core_systems(b: &mut KernelBuilder<App>) {
     #[cfg(target_os = "macos")]
     crate::view::arc::panel::register(b);
     crate::view::arc::projects::register(b);
+    b.register_slot(&crate::view::arc::drafts::PANEL);
     crate::view::arc::access::register(b);
     crate::view::arc::guide::register(b);
     crate::view::arc::chat::register(b);

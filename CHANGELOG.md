@@ -2,6 +2,10 @@
 
 Release notes for OpenCode V2, newest first.
 
+## Soflution Desktop and iPhone 0.0.206 (2026-12-31)
+
+- Set aside multiple drafts with Command-S in a desktop conversation. Resuming a draft saves the current message and its attachments without sending either message.
+
 ## Soflution Desktop and iPhone 0.0.205 (2026-12-31)
 
 - Show nested missions on iPhone and route pending requests through visible ancestors in the same project, folder and workspace.

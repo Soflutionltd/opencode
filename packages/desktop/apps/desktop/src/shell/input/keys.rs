@@ -22,6 +22,13 @@ fn on_key_inner(s: &mut App, ev: &KeyEvent, tx: &mut Tx) -> bool {
     if s.settings_is_capturing() && s.settings_key(ev, tx) {
         return true;
     }
+    if ev.mods.cmd && !ev.mods.shift && !ev.mods.alt && !ev.mods.ctrl
+        && matches!(&ev.key, Key::Text(t) if t.eq_ignore_ascii_case("s"))
+        && s.composer.focused && !covers_input(s) && !s.narrow()
+        && crate::view::arc::drafts::save(s, tx)
+    {
+        return true;
+    }
     crate::tab_hints::key_down(s, ev, tx);
     // A key before the after-frame turn still finds the dormant built-ins' shortcuts.
     crate::plugin_host::doze_owed(s);

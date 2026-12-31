@@ -428,7 +428,7 @@ fn merge_full_draft_into_restore(app: &mut App, server: &ServerKey, key: String,
     }
 }
 
-fn put_composer_draft(app: &mut App, draft: machine::Draft, write_text: bool, replace: bool) {
+pub(crate) fn put_composer_draft(app: &mut App, draft: machine::Draft, write_text: bool, replace: bool) {
     let mode_changed = draft.shell != QueueHost::composer_shell(app);
     if mode_changed {
         QueueHost::sync_composer_shell(app, draft.shell);

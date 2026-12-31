@@ -389,6 +389,8 @@ pub(super) fn session_body(s: &App, p: &Pal, id: &str, page_key: &'static str, w
         .child(timeline_stack)
         .children((!comparing && !opening_inert && displayed == Some(id) && !s.narrow())
             .then(|| super::arc::missions::summary(s, p, id)).flatten())
+        .children((!comparing && !opening_inert && displayed == Some(id) && !s.narrow())
+            .then(|| super::arc::drafts::panel(s, p, id)).flatten())
         .children(dock);
     if *s.diag.debug {
         col()
