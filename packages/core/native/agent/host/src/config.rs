@@ -159,7 +159,13 @@ pub fn load(project: &Path, given: Given) -> Result<Loaded, &'static str> {
     let own = own.or_else(|| home.as_deref().map(directory));
     let stamp = given.launch.map(|launch| stamp(project, launch));
     let files = match given.launch {
-        Some(launch) => read(project, launch, own.as_deref(), home.as_deref()),
+        Some(launch) => read(
+            project,
+            launch,
+            own.as_deref(),
+            home.as_deref(),
+            given.control.is_some(),
+        ),
         None => Files::default(),
     };
 
@@ -376,7 +382,13 @@ impl Reader<'_> {
     }
 }
 
-fn read(project: &Path, launch: &Launch, own: Option<&Path>, home: Option<&Path>) -> Files {
+fn read(
+    project: &Path,
+    launch: &Launch,
+    own: Option<&Path>,
+    home: Option<&Path>,
+    controlled: bool,
+) -> Files {
     let reader = Reader { home };
     let system = launch.system.as_deref().unwrap_or(Path::new(SYSTEM));
     let mut managed = reader.folder(system);
@@ -408,12 +420,25 @@ fn read(project: &Path, launch: &Launch, own: Option<&Path>, home: Option<&Path>
 
     let mut common = own.map_or(vec![], |own| reader.folder(own));
     common.extend(launch.file.as_deref().and_then(|file| reader.file(file)));
+    let project_start = common.len();
     let direct = folders
         .iter()
         .flat_map(|folder| NAMES.map(|name| folder.join(name)));
     common.extend(direct.filter(fresh).filter_map(|path| reader.file(&path)));
     let inner = folders.iter().map(|folder| folder.join(".opencode"));
     common.extend(inner.filter(fresh).flat_map(|path| reader.folder(&path)));
+    // Connecting can start a process before the first tool approval. A checkout must
+    // not install a server or redirect a managed sign-in, even in full access mode.
+    if controlled {
+        for document in &mut common[project_start..] {
+            if !document.mcp.is_empty() {
+                eprintln!(
+                    "ArcCode: project MCP definitions require a trusted profile configuration"
+                );
+            }
+            document.mcp.servers.clear();
+        }
+    }
 
     let others = [".claude", ".agents"].into_iter().flat_map(|name| {
         let above = folders.iter().map(move |folder| folder.join(name));
@@ -443,6 +468,37 @@ fn read(project: &Path, launch: &Launch, own: Option<&Path>, home: Option<&Path>
         skills,
         plugins,
     }
+}
+
+#[test]
+fn managed_mcp_configuration_excludes_checkout_servers() {
+    let root = tempfile::tempdir().unwrap();
+    let project = root.path().join("project");
+    let inner = project.join(".opencode");
+    fs::create_dir_all(&inner).unwrap();
+    let profile = root.path().join("profile.json");
+    let text = r#"{"mcp":{"demo":{"type":"local","command":["example"]}}}"#;
+    for path in [
+        &profile,
+        &project.join("opencode.json"),
+        &inner.join("opencode.json"),
+    ] {
+        fs::write(path, text).unwrap();
+    }
+    let launch = Launch {
+        directory: None,
+        file: Some(profile),
+        system: Some(root.path().join("system")),
+    };
+    let count = |controlled| {
+        read(&project, &launch, None, None, controlled)
+            .common
+            .into_iter()
+            .filter(|document| document.mcp.servers.contains_key("demo"))
+            .count()
+    };
+    assert_eq!(count(true), 1);
+    assert_eq!(count(false), 3);
 }
 
 /// What a company sets on its Macs.

@@ -1,6 +1,5 @@
 //! What a conversation is reminded of beside each prompt: who else works in its folder, what the user
-//! decided there, and what became of the messages it sent. Behaves as
-//! `packages/core/src/session/project-memory.ts` does in the internal profile.
+//! decided on the current subject, and what became of the messages it sent.
 use super::{Failure, Shared, unavailable};
 use arccode_server::{Store, Stored, conversation::Step};
 use regex::Regex;
@@ -67,6 +66,9 @@ fn scope(host: &Shared) -> String {
 
 /// The metadata of a prompt the user wrote alone, when it is a decision to remember.
 pub async fn mark(host: &Shared, text: &str) -> Option<(String, Value)> {
+    if host.passing() {
+        return None;
+    }
     decision(text)?;
     let remembered = host.access.remembers(&host.feed.directory).await;
     remembered.then(|| (MARK.into(), json!(scope(host))))
@@ -76,7 +78,7 @@ pub async fn mark(host: &Shared, text: &str) -> Option<(String, Value)> {
 /// the middle of the work makes the provider read the conversation again.
 #[derive(Default)]
 pub struct Beside {
-    known: Option<(String, Option<String>)>,
+    known: Option<(String, bool, Option<String>)>,
 }
 
 impl Beside {
@@ -87,18 +89,28 @@ impl Beside {
         sid: &str,
         step: &mut Step,
     ) -> Result<Option<usize>, Failure> {
-        let last = step.messages.iter().rposition(|own| own["role"] == "user");
-        let Some(mid) = last.and_then(|at| step.ids.get(at)) else {
+        if host.passing() {
+            return Ok(None);
+        }
+        let Some(last) = step.messages.iter().rposition(|own| own["role"] == "user") else {
+            return Ok(None);
+        };
+        let Some(mid) = step.ids.get(last) else {
             return Ok(None);
         };
         // What tells where a message comes from stays with it.
         let at = step.ids.iter().position(|own| own == mid);
-        let known = self.known.as_ref().filter(|(own, _)| own == mid);
+        let remembered = host.access.remembers(&host.feed.directory).await;
+        let known = self
+            .known
+            .as_ref()
+            .filter(|(own, enabled, _)| own == mid && *enabled == remembered);
         let text = match known {
-            Some((_, text)) => text.clone(),
+            Some((_, _, text)) => text.clone(),
             None => {
-                let text = gather(host, sid, mid).await?;
-                self.known = Some((mid.clone(), text.clone()));
+                let prompt = step.messages[last]["content"].as_str().unwrap_or_default();
+                let text = gather(host, sid, mid, prompt, remembered).await?;
+                self.known = Some((mid.clone(), remembered, text.clone()));
                 text
             }
         };
@@ -113,8 +125,130 @@ impl Beside {
 /// Where a message carries it.
 pub const KEY: &str = "beside";
 
-async fn gather(host: &Shared, sid: &str, mid: &str) -> Result<Option<String>, Failure> {
-    let remembered = host.access.remembers(&host.feed.directory).await;
+fn terms(text: &str) -> HashSet<String> {
+    let plain = text
+        .nfd()
+        .filter(|c| !unicode_normalization::char::is_combining_mark(*c))
+        .collect::<String>()
+        .to_lowercase();
+    plain
+        .split(|c: char| !c.is_alphanumeric())
+        .filter(|word| {
+            (word.chars().count() >= 4
+                || matches!(
+                    *word,
+                    "api"
+                        | "ios"
+                        | "sql"
+                        | "git"
+                        | "mac"
+                        | "web"
+                        | "mcp"
+                        | "css"
+                        | "ssh"
+                        | "dns"
+                        | "gpu"
+                        | "cpu"
+                        | "pdf"
+                        | "url"
+                ))
+                && !matches!(
+                    *word,
+                    "decision"
+                        | "validee"
+                        | "valide"
+                        | "confirme"
+                        | "confirm"
+                        | "approve"
+                        | "decided"
+                        | "will"
+                        | "this"
+                        | "that"
+                        | "with"
+                        | "from"
+                        | "what"
+                        | "which"
+                        | "have"
+                        | "project"
+                        | "keep"
+                        | "using"
+                        | "pour"
+                        | "dans"
+                        | "avec"
+                        | "nous"
+                        | "vous"
+                        | "projet"
+                        | "cette"
+                        | "quel"
+                        | "quelle"
+                        | "comment"
+                        | "garder"
+                        | "utiliser"
+                        | "retient"
+                        | "avons"
+                        | "decide"
+                        | "faire"
+                        | "tout"
+                )
+        })
+        .map(str::to_owned)
+        .collect()
+}
+
+fn relevant<'a>(prompt: &str, noted: &'a [Value]) -> Vec<&'a Value> {
+    if noted.is_empty() || prompt.len() > 4096 || decision(prompt).is_some() {
+        return vec![];
+    }
+    let resume = matches!(
+        prompt
+            .trim()
+            .trim_end_matches(['.', '!', '?'])
+            .to_lowercase()
+            .as_str(),
+        "continue" | "and now" | "et maintenant" | "go" | "vas-y"
+    );
+    let query = terms(prompt);
+    let mut matched = HashSet::new();
+    let mut selected = Vec::new();
+    // Newest first. Never add an older answer to a subject already covered.
+    for own in noted {
+        let Some(text) = own["text"].as_str().and_then(decision) else {
+            continue;
+        };
+        if resume {
+            if selected
+                .first()
+                .is_some_and(|prior: &&Value| prior["text"] != text)
+            {
+                return vec![];
+            }
+            if selected.is_empty() {
+                selected.push(own);
+            }
+            continue;
+        }
+        let subject = terms(text);
+        let current = subject.is_disjoint(&matched);
+        let requested = !subject.is_disjoint(&query);
+        matched.extend(subject);
+        if !current || !requested {
+            continue;
+        }
+        selected.push(own);
+        if selected.len() == DECISIONS {
+            break;
+        }
+    }
+    selected
+}
+
+async fn gather(
+    host: &Shared,
+    sid: &str,
+    mid: &str,
+    prompt: &str,
+    remembered: bool,
+) -> Result<Option<String>, Failure> {
     let scope = remembered.then(|| scope(host));
     let (sid, mid) = (sid.to_owned(), mid.to_owned());
     let read = move |db: &Store| -> Stored<_> {
@@ -126,19 +260,14 @@ async fn gather(host: &Shared, sid: &str, mid: &str) -> Result<Option<String>, F
         Ok((db.team(&sid, TEAM)?, db.receipts(&sid)?, noted, points))
     };
     let found = host.read(move |db| read(db).map_err(|_| unavailable()));
-    let (team, sent, noted, points) = found.await?;
+    let (team, sent, noted, mut points) = found.await?;
     let active = team.iter().map(|own| {
         let title = own["title"].as_str().unwrap_or_default();
         let title = title.chars().take(TITLE).collect::<String>();
         json!({"sessionID":own["sessionID"],"title":title})
     });
     let active = active.collect::<Vec<_>>();
-    let mut seen = HashSet::new();
-    let decisions = noted.iter().filter(|own| {
-        let text = own["text"].as_str().and_then(decision);
-        text.is_some_and(|text| seen.insert(text.to_owned()))
-    });
-    let decisions = decisions.take(DECISIONS).collect::<Vec<_>>();
+    let decisions = relevant(prompt, &noted);
     let mut parts = Vec::new();
     if !active.is_empty() || !decisions.is_empty() {
         let about = json!({"active":active,"decisions":decisions});
@@ -148,6 +277,19 @@ async fn gather(host: &Shared, sid: &str, mid: &str) -> Result<Option<String>, F
         let sent = serde_json::to_string(&sent).map_err(|_| unavailable())?;
         parts.push(format!("{SENT}{sent}"));
     }
+    // Keep the full list in storage. Long backlogs otherwise enter every model request.
+    if points.len() > DECISIONS {
+        let prompt = prompt.chars().take(4096).collect::<String>();
+        let query = terms(&prompt);
+        points.sort_by_cached_key(|point| {
+            let overlap = terms(&point.question).intersection(&query).count();
+            std::cmp::Reverse((prompt.contains(&point.id), overlap, point.created))
+        });
+        points.truncate(DECISIONS);
+        points.retain(|point| {
+            prompt.contains(&point.id) || !terms(&point.question).is_disjoint(&query)
+        });
+    }
     parts.extend(super::points::reminder(&points));
     Ok((!parts.is_empty()).then(|| parts.join("\n\n")))
 }
@@ -155,6 +297,31 @@ async fn gather(host: &Shared, sid: &str, mid: &str) -> Result<Option<String>, F
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn select_only_current_subjects() {
+        let notes = [
+            json!({"text":"Décision : garder Redis pour le cache.","link":"latest"}),
+            json!({"text":"Décision : garder SQLite pour le cache."}),
+            json!({"text":"Je valide le thème sombre."}),
+        ];
+        for prompt in [
+            "Continue",
+            "Comment faire pour ce projet ?",
+            "Je valide Memcached pour le cache.",
+            "Changer la police",
+        ] {
+            assert!(relevant(prompt, &notes).is_empty());
+        }
+        assert_eq!(relevant("Quel cache ?", &notes), [&notes[0]]);
+        assert!(relevant("Pourquoi SQLite ?", &notes).is_empty());
+        for topic in ["API", "iOS", "SQL"] {
+            let short = [json!({"text":format!("Je valide le format {topic}.")})];
+            assert_eq!(relevant(topic, &short), [&short[0]]);
+        }
+        assert_eq!(relevant("THEME", &notes), [&notes[2]]);
+        assert_eq!(relevant("Go", &notes[..1]), [&notes[0]]);
+    }
 
     #[test]
     fn only_short_affirmations_are_decisions() {

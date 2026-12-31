@@ -1,11 +1,23 @@
 //! Small stdio surface. Neither the personal vault nor conversation imports are exposed.
 use memorypilot_core::{
-    db::{Database, MemoryScope, NewMemory, RecallStore},
+    db::{Database, Memory, MemoryScope, NewMemory, RecallStore},
     embedding, secrets,
 };
 use serde_json::{json, Value};
 use std::io::{self, BufRead, Write};
 use std::time::{Duration, Instant};
+
+fn visible(note: &Memory) -> bool {
+    note.project.as_deref() == Some("workspace")
+        && !matches!(note.kind.as_str(), "transcript" | "conversation")
+        && !note.tags.iter().any(|tag| tag == "transcript" || tag.starts_with("role:"))
+        && !note.metadata.as_ref().is_some_and(|metadata| {
+            ["session_id", "thread_id", "window_id", "transcript_id", "conversation_id"]
+                .iter().any(|key| metadata.get(*key).is_some())
+        })
+        && secrets::findings(&json!(note).to_string()).is_empty()
+        && secrets::findings(&note.content).is_empty()
+}
 
 fn notes(db: &Database, name: &str, args: &Value) -> Result<Value, String> {
     let field = |key: &str| {
@@ -31,10 +43,21 @@ fn notes(db: &Database, name: &str, args: &Value) -> Result<Value, String> {
             };
             // MemoryPilot keys cached query vectors by model and database.
             // Only a cache miss needs to verify and load the model weights.
-            let hits = db.search(query, limit as usize, Some("workspace"), None, None, None)?;
-            if embedding::model_is_down() {
+            let (mut hits, confidence) = db.search_at(
+                chrono::Utc::now(), query, 16, Some("workspace"), None, None, None,
+            )?;
+            if embedding::model_is_down() || confidence.degraded.is_some() {
                 return Err("The project embedding model is unavailable".into());
             }
+            if confidence.abstain {
+                return Ok(json!([]));
+            }
+            let mut seen = std::collections::HashSet::new();
+            hits.retain(|hit| {
+                let note = &hit.memory;
+                visible(note) && seen.insert(note.content.trim().to_owned())
+            });
+            hits.truncate(limit as usize);
             if details {
                 return Ok(json!(hits));
             }
@@ -119,13 +142,16 @@ fn main() -> Result<(), String> {
             }
             "list" if std::env::args().nth(1).as_deref() == Some("--settings") => {
                 let (rows, total) = db.list_memories(
-                    None,
+                    Some("workspace"),
                     None,
                     None,
                     100,
                     params["offset"].as_u64().unwrap_or(0) as usize,
                 )?;
-                json!({"items":rows.iter().map(|m| &m.content).collect::<Vec<_>>(), "total":total})
+                let items = rows.iter().map(|note| {
+                    if visible(note) { note.content.as_str() } else { "🔒" }
+                }).collect::<Vec<_>>();
+                json!({"items":items, "total":total})
             }
             _ => {
                 writeln!(output,"{}",json!({"jsonrpc":"2.0","id":id,"error":{"code":-32601,"message":"Unknown method"}})).map_err(|e|e.to_string())?;

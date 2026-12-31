@@ -115,6 +115,35 @@ impl Policies {
     }
 
     pub fn denies(&self, action: Action, resource: &str) -> bool {
+        // Folder-specific OAuth accounts still obey the original server's rules.
+        if matches!(action, Action::Connect | Action::Integration)
+            && let Some(id) = resource.strip_prefix("mcp_")
+            && let Some((server, scoped)) = id.split_once('_')
+            && server.len() == 16
+            && server.bytes().all(|b| b.is_ascii_hexdigit())
+        {
+            let (scope, account) = scoped
+                .split_once('#')
+                .map_or((scoped, None), |(scope, account)| (scope, Some(account)));
+            if scope.len() == 64 && scope.bytes().all(|b| b.is_ascii_hexdigit()) {
+                let mut original = format!("mcp_{server}");
+                if let Some(account) = account {
+                    original.push('#');
+                    original.push_str(account);
+                }
+                let resource = resource.replace('\\', "/");
+                let original = original.replace('\\', "/");
+                return self
+                    .0
+                    .iter()
+                    .rfind(|policy| {
+                        let pattern = &policy.matchers[usize::from(!cfg!(windows))];
+                        policy.action == action
+                            && (pattern.is_match(&original) || pattern.is_match(&resource))
+                    })
+                    .is_some_and(|policy| policy.denies);
+            }
+        }
         self.matched(action, resource, cfg!(windows))
     }
 
@@ -196,6 +225,28 @@ mod tests {
                 .unwrap()
         });
         Policies::new(statements.collect()).unwrap()
+    }
+
+    #[test]
+    fn scoped_accounts_keep_the_server_policy() {
+        let id = "mcp_71de0242664c1b55";
+        let scoped = format!("{id}_{}", "a".repeat(64));
+        let denied = policies(&[
+            ("integration.connect", id, "deny"),
+            ("integration.use", "mcp_71de0242664c1b55#org", "deny"),
+        ]);
+        assert!(denied.connect(&scoped).is_err());
+        assert!(
+            policies(&[("integration.connect", &scoped, "deny")])
+                .connect(&scoped)
+                .is_err()
+        );
+        assert!(denied.integration(&scoped, Some(&json!({"metadata":{"orgID":"org"}}))));
+        let allowed = policies(&[
+            ("integration.connect", "*", "deny"),
+            ("integration.connect", id, "allow"),
+        ]);
+        assert!(allowed.connect(&scoped).is_ok());
     }
 
     #[test]

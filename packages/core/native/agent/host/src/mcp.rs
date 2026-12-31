@@ -253,7 +253,7 @@ struct Server {
 }
 
 impl Server {
-    fn new(name: String, mut config: Config) -> Arc<Self> {
+    fn new(name: String, mut config: Config, scope: Option<&str>) -> Arc<Self> {
         let target = match &mut config {
             Config::Local { .. } => None,
             Config::Remote {
@@ -269,7 +269,13 @@ impl Server {
                 let headers = HeaderMap::try_from(&*headers).map_err(|_| "Invalid MCP headers");
                 let target = headers.map_err(String::from);
                 let target = target.and_then(|headers| Target::new(&name, url, headers, settings));
-                Some(target.map(Arc::new))
+                Some(target.map(|mut target| {
+                    if let Some(scope) = scope {
+                        target.integration.push('_');
+                        target.integration.push_str(scope);
+                    }
+                    Arc::new(target)
+                }))
             }
         };
         let phase = if config.disabled() {
@@ -352,6 +358,7 @@ impl Server {
 
 pub struct Servers {
     feed: Feed,
+    account_scope: Option<String>,
     forms: Forms,
     home: Option<PathBuf>,
     /// Those that clients run.
@@ -443,17 +450,35 @@ impl Servers {
         feed: Feed,
         home: Option<PathBuf>,
         clients: Arc<hosted::Clients>,
+        control: Option<&std::path::Path>,
     ) -> Arc<Self> {
+        // A managed folder must never silently inherit a sign-in from another folder.
+        let account_scope = control.map(|profile| {
+            use sha2::{Digest, Sha256};
+            let digest = Sha256::new()
+                .chain_update(profile.as_os_str().as_encoded_bytes())
+                .chain_update([0])
+                .chain_update(feed.directory.as_os_str().as_encoded_bytes());
+            format!("{:x}", digest.finalize())
+        });
         let servers = settings.servers.into_iter();
         let servers = servers.filter(|(name, _)| !policies.denies(Action::Mcp, name));
-        let servers = servers.map(|(name, config)| (name.clone(), Server::new(name, config)));
+        let entries = servers
+            .map(|(name, config)| {
+                (
+                    name.clone(),
+                    Server::new(name, config, account_scope.as_deref()),
+                )
+            })
+            .collect();
         Arc::new(Self {
             feed,
+            account_scope,
             forms,
             home,
             clients,
             timeout: settings.timeout,
-            entries: Mutex::new(servers.collect()),
+            entries: Mutex::new(entries),
             closing: watch::Sender::new(false),
             uses: watch::Sender::new(0),
             host: OnceLock::new(),
@@ -1219,7 +1244,11 @@ pub async fn add(
         ));
     }
     whole(async move {
-        let server = Server::new(name.clone(), addition.config);
+        let server = Server::new(
+            name.clone(),
+            addition.config,
+            servers.account_scope.as_deref(),
+        );
         let _guard = server.lock.lock().await;
         let previous = servers
             .entries
@@ -1303,6 +1332,23 @@ pub async fn disconnect(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn managed_logins_never_fall_back_to_global_accounts() {
+        let account = |scope| {
+            let config =
+                serde_json::from_value(json!({"type":"remote","url":"https://example.org/mcp"}))
+                    .unwrap();
+            Server::new("demo".into(), config, scope)
+                .login()
+                .unwrap()
+                .integration
+                .clone()
+        };
+        assert_ne!(account(Some("one")), account(None));
+        assert_ne!(account(Some("one")), account(Some("two")));
+        assert_eq!(account(Some("one")), account(Some("one")));
+    }
 
     #[test]
     fn tools_get_safe_names_and_schemas() {

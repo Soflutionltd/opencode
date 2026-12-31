@@ -11,6 +11,19 @@ profile="${4:-debug}"
 opts=()
 if [[ $profile == release ]]; then opts+=(--release); fi
 extract() {
+  local core=""
+  case "$1" in
+    pilot) core=crates/memorypilot-core ;;
+    hub) core=crates/mcphub-core ;;
+  esac
+  if [[ -n "$core" ]]; then
+    local pinned current
+    pinned=$(git -C "$2" rev-parse --verify "$3:$core")
+    current=$(git -C "$2" rev-parse --verify "HEAD:$core")
+    if [[ "$pinned" != "$current" ]]; then
+      printf 'ArcCode: %s differs from the locked core. Keeping %s until compatibility review.\n' "$core" "$3" >&2
+    fi
+  fi
   mkdir -p "$work/$1"
   git -C "$2" archive "$3" | tar -xf - -C "$work/$1"
   printf '%s %s\n' "$1" "$3" >> "$work/components.lock"

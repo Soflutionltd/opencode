@@ -2,6 +2,15 @@
 
 Release notes for OpenCode V2, newest first.
 
+## Soflution Desktop and iPhone 0.0.193 (2026-12-31)
+
+- Filter project decisions locally against the latest request, skip ambiguous continuations and exclude temporary chats. Recheck memory access before reusing a reminder.
+- Limit reminders from long pending decision lists to three matching questions. Keep every item in the To do page.
+- Respect MemoryPilot's confidence verdict in bundled project search and discard duplicate, sensitive or out-of-project results.
+- Separate direct MCP OAuth sign-ins by ArcCode profile and folder. Existing unscoped accounts remain stored and may require signing in again.
+- In managed profiles, only accept MCP server definitions from trusted configuration, including when a project requests full access.
+- Report differences between local MemoryPilot and MCP Hub core revisions and the pinned sources during packaging. Keep the reviewed versions locked.
+
 ## Soflution Desktop and iPhone 0.0.192 (2026-12-31)
 
 - Give answers in desktop question threads the same background as direct user messages. Keep unanswered items muted.

@@ -1159,6 +1159,7 @@ async fn run() -> Result<(), &'static str> {
             feed.clone(),
             home,
             Default::default(),
+            access.control(),
         )
     });
     let snapshots = tools.is_some() && setup.snapshots;

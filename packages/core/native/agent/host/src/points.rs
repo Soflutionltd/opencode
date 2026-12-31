@@ -154,7 +154,7 @@ async fn keep(host: &Shared, sid: &str, call: &Call) -> Result<String, Halt> {
     })
 }
 
-/// What still waits, told to the agent with each message so that it removes what gets settled.
+/// A selection of pending decisions. The tool can still list all of them.
 pub fn reminder(points: &[Point]) -> Option<String> {
     let waiting = points
         .iter()
@@ -162,7 +162,7 @@ pub fn reminder(points: &[Point]) -> Option<String> {
     let waiting = waiting.collect::<Vec<_>>();
     (!waiting.is_empty()).then(|| {
         format!(
-            "Points this conversation left the user to decide (reference only). If their message settles one, remove it with {NAME}.\n{}",
+            "Points this conversation left the user to decide (reference only, possibly partial). If their message settles one, remove it with {NAME}.\n{}",
             json!(waiting)
         )
     })

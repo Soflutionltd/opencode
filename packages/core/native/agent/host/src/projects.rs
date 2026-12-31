@@ -249,6 +249,7 @@ impl Host {
                 feed.clone(),
                 home,
                 clients,
+                item.access.control(),
             )
         });
         let kept = tools.is_some() && item.setup.snapshots;
