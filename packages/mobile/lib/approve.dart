@@ -86,6 +86,7 @@ class _ApproveState extends State<Approve> {
     setState(() => _busy = true);
     try {
       if (decision == 'once' && !widget.desk.mac.demo && !await confirmed(_title)) return;
+      if (!mounted) return;
       HapticFeedback.mediumImpact();
       await widget.desk.decide(widget.request, decision, why);
       await widget.desk.refresh();

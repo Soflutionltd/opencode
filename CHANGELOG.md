@@ -5,6 +5,7 @@ Release notes for OpenCode V2, newest first.
 ## Soflution Desktop and iPhone 0.0.205 (2026-12-31)
 
 - Show nested missions on iPhone and route pending requests through visible ancestors in the same project, folder and workspace.
+- Match iPhone approval and question cards by session and request ID, even when consecutive requests have identical text.
 
 ## Soflution Desktop and iPhone 0.0.204 (2026-12-31)
 

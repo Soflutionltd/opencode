@@ -117,14 +117,11 @@ class _ChatPageState extends State<ChatPage> {
     if (own?.running == false) unawaited(_count());
     if (Choice.of(own?.model) == _taken) _taken = null;
     final waits = own?.waiting.firstOrNull;
-    final key = waits == null
-        ? null
-        : '${waits.session} ${waits.permission} ${own!.waiting.length} ${waits.text}';
+    final key = waits == null ? null : '${waits.session} ${waits.id} ${waits.permission}';
     if (key != _askedFor) {
       _askedFor = key;
-      if (waits == null) {
-        _asked = null;
-      } else {
+      _asked = null;
+      if (waits != null) {
         unawaited(_ask(waits, key));
       }
     }
@@ -135,10 +132,16 @@ class _ChatPageState extends State<ChatPage> {
     try {
       final found = await _desk.asked(waits);
       if (!mounted || key != _askedFor) return;
-      final asked = found.firstOrNull;
-      setState(() => _asked = asked == null ? null : {...asked, 'permission': waits.permission});
+      final asked = found
+          .where((item) => item['id'] == waits.id && item['sessionID'] == waits.session)
+          .firstOrNull;
+      if (asked == null) {
+        _askedFor = null;
+        return;
+      }
+      setState(() => _asked = {...asked, 'permission': waits.permission});
     } on Exception {
-      _askedFor = null;
+      if (mounted && key == _askedFor) _askedFor = null;
     }
   }
 
