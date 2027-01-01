@@ -17,10 +17,10 @@ use std::{
 /// Beside the choices of the user, which no tool can read or change.
 pub const FILE: &str = "connections.json";
 /// What the accounts offered, one file for each.
-const FOLDER: &str = "connections";
-const SERVICE: &str = "ArcCode connections";
-const START: &str = "${secret:";
-const MEMORY: &str = "MemoryPilot";
+pub(super) const FOLDER: &str = "connections";
+pub(super) const SERVICE: &str = "ArcCode connections";
+pub(super) const START: &str = "${secret:";
+pub const MEMORY: &str = "MemoryPilot";
 /// What encrypts the secrets of the notes, in the keychain.
 const KEY: &str = "memory/KEY";
 const OWN: &str = "memory";
@@ -28,11 +28,11 @@ const IDLE: f64 = 10.0;
 
 #[derive(Deserialize, Default)]
 #[serde(deny_unknown_fields)]
-struct Book {
+pub(super) struct Book {
     #[serde(default)]
-    accounts: Vec<Account>,
+    pub accounts: Vec<Account>,
     #[serde(default)]
-    clients: Vec<Client>,
+    pub clients: Vec<Client>,
     /// Whether the memory of ArcCode itself is offered.
     #[serde(default)]
     memory: bool,
@@ -41,37 +41,39 @@ struct Book {
 /// Whose folders only get what was made for them.
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
-struct Client {
-    #[serde(rename = "name")]
-    _name: String,
-    folders: Vec<PathBuf>,
+pub(super) struct Client {
+    pub name: String,
+    pub folders: Vec<PathBuf>,
 }
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields, rename_all = "camelCase")]
-struct Account {
-    id: String,
+pub(super) struct Account {
+    pub id: String,
     /// What it connects to, such as "supabase".
-    connector: String,
+    pub connector: String,
     /// Whose account it is, as the user says it.
-    label: String,
+    pub label: String,
     #[serde(default)]
-    about: String,
-    server: Config,
+    pub about: String,
+    pub server: Config,
     /// For every folder that is not of a client.
     #[serde(default)]
-    everywhere: bool,
+    pub everywhere: bool,
     /// For clients too: a tool that opens no account.
     #[serde(default)]
-    shared: bool,
+    pub shared: bool,
     #[serde(default)]
-    folders: Vec<PathBuf>,
+    pub folders: Vec<PathBuf>,
     /// The only tools offered, when some are named.
     #[serde(default)]
-    only: Vec<String>,
+    pub only: Vec<String>,
+    /// Whether only the tools that say they change nothing are offered.
+    #[serde(default)]
+    pub read_only: bool,
     /// What models cannot choose, such as the project of a client.
     #[serde(default)]
-    fixed: Map<String, Value>,
+    pub fixed: Map<String, Value>,
     /// Minutes without a call before it stops. It starts again by itself. Zero keeps it.
     idle: Option<f64>,
     #[serde(default)]
@@ -82,14 +84,22 @@ struct Account {
 #[derive(Clone)]
 pub struct Link {
     pub id: String,
+    /// What it connects to, which its sign-in is kept under whatever a folder calls it.
+    pub connector: String,
     pub label: String,
     about: String,
     pub only: Vec<String>,
+    pub read_only: bool,
     pub fixed: Map<String, Value>,
     pub idle: Option<Duration>,
     pub shield: Shield,
     /// Where it runs, and what it offered is kept.
     pub place: PathBuf,
+}
+
+/// Whether a tool says that it changes nothing.
+pub(super) fn reads(tool: &Value) -> bool {
+    tool["annotations"]["readOnlyHint"] == true
 }
 
 impl Link {
@@ -102,7 +112,8 @@ impl Link {
     }
 
     pub fn offers(&self, tool: &Value) -> bool {
-        self.only.is_empty() || self.only.iter().any(|own| tool["name"] == **own)
+        let named = self.only.is_empty() || self.only.iter().any(|own| tool["name"] == **own);
+        named && (!self.read_only || reads(tool))
     }
 
     /// What a call is sent, or why it goes to something else than this account is for.
@@ -206,7 +217,7 @@ impl Link {
 
 /// A secret of the macOS keychain. The system's own program reads it, as it is the one that wrote it.
 /// It is kept in base64, which comes back as it was given.
-fn secret(name: &str) -> Result<String, String> {
+pub(super) fn secret(name: &str) -> Result<String, String> {
     use base64::{Engine, engine::general_purpose::STANDARD};
     let missing = || format!("The secret {name} is not in the keychain");
     let mut command = Command::new("/usr/bin/security");
@@ -222,48 +233,65 @@ fn secret(name: &str) -> Result<String, String> {
     String::from_utf8(bytes).map_err(|_| missing())
 }
 
-/// The key of the memory, made the first time. One that exists is never replaced.
-fn key() -> Result<String, String> {
+/// Puts a secret in the keychain. One that is there is only replaced when told to.
+pub(super) fn hide(name: &str, value: &str, replace: bool) -> Result<(), String> {
     use base64::{Engine, engine::general_purpose::STANDARD};
     use std::io::Write;
+    let unusable = |_| "The keychain cannot be used".to_owned();
+    // Through its input, since other programs can read the words of a command.
+    let mut command = Command::new("/usr/bin/security");
+    let command = command.arg("-i").stdin(Stdio::piped());
+    let command = command.stdout(Stdio::null()).stderr(Stdio::null());
+    let mut child = command.spawn().map_err(unusable)?;
+    let place = std::env::var("ARCCODE_KEYCHAIN").unwrap_or_default();
+    let (again, text) = (if replace { "-U " } else { "" }, STANDARD.encode(value));
+    let line = format!(
+        "add-generic-password {again}-s \"{SERVICE}\" -a \"{name}\" -w \"{text}\" {place}\n"
+    );
+    if let Some(mut input) = child.stdin.take() {
+        input.write_all(line.as_bytes()).map_err(unusable)?;
+    }
+    child.wait().map_err(unusable)?;
+    Ok(())
+}
+
+/// Takes a secret out of the keychain.
+pub(super) fn forget(name: &str) {
+    let mut command = Command::new("/usr/bin/security");
+    command.args(["delete-generic-password", "-s", SERVICE, "-a", name]);
+    command.args(std::env::var_os("ARCCODE_KEYCHAIN"));
+    if command.output().is_err() {
+        eprintln!("ArcCode could not remove a secret it no longer needs");
+    }
+}
+
+/// The key of the memory, made the first time. One that exists is never replaced.
+fn key() -> Result<String, String> {
     if let Ok(found) = secret(KEY) {
         return Ok(found);
     }
     let mut bytes = [0; 32];
     getrandom::fill(&mut bytes).map_err(|_| "No random key")?;
     let text = bytes.iter().map(|own| format!("{own:02x}"));
-    let text = STANDARD.encode(text.collect::<String>());
-    // Through its input, since other programs can read the words of a command.
-    let mut command = Command::new("/usr/bin/security");
-    let command = command.arg("-i").stdin(Stdio::piped());
-    let command = command.stdout(Stdio::null()).stderr(Stdio::null());
-    let mut child = command.spawn().map_err(|_| "The keychain cannot be used")?;
-    let place = std::env::var("ARCCODE_KEYCHAIN").unwrap_or_default();
-    let line =
-        format!("add-generic-password -s \"{SERVICE}\" -a \"{KEY}\" -w \"{text}\" {place}\n");
-    if let Some(mut input) = child.stdin.take() {
-        let sent = input.write_all(line.as_bytes());
-        sent.map_err(|_| "The keychain cannot be used")?;
-    }
-    child.wait().map_err(|_| "The keychain cannot be used")?;
+    hide(KEY, &text.collect::<String>(), false)?;
     // Another window may have been first: what the keychain holds is the key.
     secret(KEY)
 }
 
-fn named(name: &str) -> bool {
+pub(super) fn named(name: &str) -> bool {
     let known = |own: u8| own.is_ascii_alphanumeric() || matches!(own, b'-' | b'_');
     !name.is_empty() && name.len() <= 128 && name.bytes().all(known)
 }
 
 /// A label as a part of a name.
-fn plain(label: &str) -> String {
+pub(super) fn plain(label: &str) -> String {
     let words = label.split(|own: char| !own.is_ascii_alphanumeric());
     let words = words.filter(|word| !word.is_empty());
     words.collect::<Vec<_>>().join("-").to_lowercase()
 }
 
 /// The folder, and the same one in the main checkout when it is in another of its checkouts.
-fn places(project: &Path) -> Vec<PathBuf> {
+pub(super) fn places(project: &Path) -> Vec<PathBuf> {
     let Ok(project) = project.canonicalize() else {
         return vec![];
     };
@@ -280,14 +308,14 @@ fn places(project: &Path) -> Vec<PathBuf> {
 }
 
 /// How close a folder is to one of these, when it is inside.
-fn within(places: &[PathBuf], folders: &[PathBuf]) -> Option<usize> {
+pub(super) fn within(places: &[PathBuf], folders: &[PathBuf]) -> Option<usize> {
     let known = folders.iter().filter(|own| own.is_absolute());
     let known = known.filter_map(|own| own.canonicalize().ok());
     let inside = known.filter(|own| places.iter().any(|place| place.starts_with(own)));
     inside.map(|own| own.components().count()).max()
 }
 
-fn checked(book: &Book) -> Result<(), String> {
+pub(super) fn checked(book: &Book) -> Result<(), String> {
     let mut known = HashMap::new();
     for account in &book.accounts {
         let id = &account.id;
@@ -320,7 +348,7 @@ fn checked(book: &Book) -> Result<(), String> {
     Ok(())
 }
 
-fn read(folder: &Path) -> Result<Book, String> {
+pub(super) fn read(folder: &Path) -> Result<Book, String> {
     let text = match fs::read_to_string(folder.join(FILE)) {
         Ok(text) => text,
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(Book::default()),
@@ -394,7 +422,9 @@ fn remember(
         about:
             "What was saved about the user and the project: decisions, preferences, identifiers."
                 .into(),
+        connector: MEMORY.into(),
         only: vec![],
+        read_only: false,
         fixed: Map::new(),
         idle: Some(Duration::from_secs(600)),
         // It is a part of ArcCode, and its notes are where nothing else may look.
@@ -467,9 +497,11 @@ impl Settings {
             let link = Link {
                 place: folder.join(FOLDER).join(&account.id),
                 id: account.id,
+                connector: account.connector,
                 label: account.label,
                 about: account.about,
                 only: account.only,
+                read_only: account.read_only,
                 fixed: account.fixed,
                 idle: idle.ok().filter(|idle| !idle.is_zero()),
                 shield: account.shield,
@@ -602,9 +634,11 @@ mod tests {
     fn link(fixed: Value) -> Link {
         Link {
             id: "shop".into(),
+            connector: "shop".into(),
             label: "Shop".into(),
             about: String::new(),
             only: vec![],
+            read_only: false,
             fixed: fixed.as_object().unwrap().clone(),
             idle: None,
             shield: Shield::default(),

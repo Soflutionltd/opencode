@@ -62,6 +62,18 @@ pub trait SettingsHost: opencode_kernel::AppEnv + opencode_kernel::AppFeedback +
         Vec::new()
     }
     fn forget_command(&mut self, _id: &str, _tx: &mut Tx) {}
+    /// Whether this window manages the accounts of the connectors.
+    fn lists_connections(&self) -> bool {
+        false
+    }
+    /// Settings › Connectors, which the app draws.
+    fn connections_page(&self, _p: &Pal) -> El {
+        el()
+    }
+    /// Changes whenever that page does.
+    fn connections_stamp(&self) -> u64 {
+        0
+    }
     fn settings(&self) -> &Settings;
     fn settings_mut(&mut self) -> &mut Settings;
     fn settings_open(&self) -> bool;

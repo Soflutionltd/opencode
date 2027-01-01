@@ -655,6 +655,17 @@ pub struct SignInInput {
     label: Option<String>,
 }
 
+impl SignInInput {
+    /// The one way a connector signs in.
+    pub fn to(integration: &str) -> Self {
+        Self {
+            method: integration.into(),
+            answer: Value::Null,
+            label: None,
+        }
+    }
+}
+
 pub async fn sign_in(
     State(host): State<Shared>,
     Path(integration): Path<String>,

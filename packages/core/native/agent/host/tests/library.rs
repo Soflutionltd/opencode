@@ -52,10 +52,12 @@ impl Service {
         let config = json!({"database":home.join("interactive.sqlite"),"dataDir":home,"password":PASSWORD,
             "catalog":{"port":port},"library":{"port":port},
             "interactive":{"directory":home,"open":true,"tools":true,
+                "control":{"folder":home.join("control"),"internal":true},
                 "config":{"directory":home.join("config"),"system":home.join("system")}}});
         let mut process = Command::new(env!("CARGO_BIN_EXE_arccode-server"))
             .env_clear()
             .env("HOME", home)
+            .env("ARCCODE_KEYCHAIN", home.join("test.keychain"))
             .current_dir(home)
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
@@ -705,4 +707,45 @@ async fn what_is_installed_does_not_wait_for_the_network() {
         let found = tokio::time::timeout(wait, service.get(path)).await;
         assert!(found.is_ok(), "{path}");
     }
+}
+
+/// What the library says of a service is what an account of it is made with.
+#[cfg(target_os = "macos")]
+#[tokio::test]
+async fn an_account_of_a_service_keeps_what_goes_before_its_key() {
+    let port = source().await;
+    let home = tempfile::tempdir().unwrap();
+    let home = home.path().canonicalize().unwrap();
+    for name in ["work", "config", "control"] {
+        fs::create_dir(home.join(name)).unwrap();
+    }
+    let mut security = Command::new("/usr/bin/security");
+    security.env("HOME", &home);
+    security.args(["create-keychain", "-p", "word"]);
+    security.arg(home.join("test.keychain"));
+    assert!(security.output().unwrap().status.success());
+    let mut service = Service::open(&home, &home.join("work"), port);
+    service.base = service.base.replace("/library", "/connections");
+
+    let found = service.get("/services?query=desk").await["data"].take();
+    let need = json!([{"name":"Authorization","about":"A token","secret":true}]);
+    assert_eq!(
+        (&found[0]["item"], &found[0]["needs"]),
+        (&json!("desk"), &need)
+    );
+    let mut adding = json!({"item":"desk","label":"Me","scope":"everywhere"});
+    let (status, refused) = service.ask("POST", "", Some(adding.clone())).await;
+    assert_eq!(status, 400, "{refused}");
+    assert!(refused.to_string().contains("Authorization (A token)"));
+    let written = || fs::read_to_string(home.join("control/connections.json")).unwrap();
+    let kept = "\"Bearer ${secret:desk-me/Authorization}\"";
+    // The word is not written twice, whether it is pasted or not, nor lost when the key changes.
+    adding["values"] = json!({"Authorization":"Bearer top-secret"});
+    let (status, done) = service.ask("POST", "", Some(adding)).await;
+    assert_eq!(status, 200, "{done}");
+    assert!(written().contains(kept) && !written().contains("top"));
+    let changing = json!({"values":{"Authorization":"another"}});
+    let (status, done) = service.ask("PATCH", "/desk-me", Some(changing)).await;
+    assert_eq!(status, 200, "{done}");
+    assert!(written().contains(&kept.replace("}", "--2}")));
 }

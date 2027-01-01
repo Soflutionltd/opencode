@@ -14,7 +14,7 @@ use std::{
     sync::{Arc, LazyLock, Mutex, PoisonError, Weak},
 };
 
-const FILE: &str = "offered.json";
+pub(super) const FILE: &str = "offered.json";
 
 #[derive(Serialize, Deserialize)]
 struct Kept {
@@ -65,6 +65,7 @@ pub fn known(name: &str, link: &Link, config: &Config) -> Option<Known> {
     let fixed = serde_json::to_vec(&link.fixed).ok()?;
     let mut mark = Sha256::new().chain_update(&text).chain_update(fixed);
     link.only.iter().for_each(|own| mark.update(own));
+    mark.update([u8::from(link.read_only)]);
     let mark = format!("{:x}", mark.finalize());
     let mut shared = SHARED.lock().unwrap_or_else(PoisonError::into_inner);
     let slot = shared.entry((link.place.clone(), name.to_owned()));

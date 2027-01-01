@@ -75,6 +75,8 @@ pub struct State {
     /// About's third-party notices dialog state.
     pub about_notices: about::NoticesState,
     pub shortcuts: shortcuts::State,
+    /// The search of Connectors.
+    pub connections: TextEdit,
     pub projects: projects::State,
     pub worktrees: worktrees::State,
     pub servers: servers::State,
@@ -105,6 +107,7 @@ impl State {
         self.fonts.blur();
         self.theme_picker.blur();
         self.shortcuts.filter.focused = false;
+        self.connections.focused = false;
         self.projects.filter.focused = false;
         self.project.name.focused = false;
         self.project.startup.focused = false;
@@ -730,6 +733,7 @@ pub fn view<H: SettingsHost + PopupHost + 'static>(s: &H, p: &Pal) -> El {
         Page::Notifications => notifications::view(s, p),
         Page::Shortcuts => shortcuts::view(s, p),
         Page::Access => access::view(s, p),
+        Page::Connections => s.connections_page(p),
         Page::Servers => servers::view(s, p),
         Page::Experimental => experimental::view(s, p),
         Page::About => about::view(s, p),

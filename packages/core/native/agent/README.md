@@ -1284,4 +1284,7 @@ The tests answer with scripted models. Their time and memory do not measure the 
 - `fixed` sets arguments a model cannot choose, `only` names the tools offered, `idle` is in minutes, and `shield` opens paths (`read`, `write`) or programs (`run`) a local server needs.
 - Secrets are in the keychain under the service `ArcCode connections`, in base64, with the account `<id>/<NAME>`. A connection can only name its own.
 - What an account offers is kept in `connections/<id>/offered.json`, so a folder knows its tools without starting it.
+- Programs of an agent manage the list with `connections.list`, `find`, `add`, `change`, `remove` and `sign_in`, and the settings with `/api/experimental/connections`. Every change an agent makes is approved under the action `connections`, except with full access. Its first resource starts with the name of the tool, so that a rule can refuse `remove *`, and the others say what the account gets. Secrets only go in `values`, which every record shows as `••••`.
+- From the folder of a client, an agent only sees and changes what is of that client, and what was made for a client never serves another project because an agent said so.
+- The list of namespaces a model starts with takes about 4,800 characters at most, however many there are. The ones left out are found with `search`.
 - `memory` is a reserved ID. The memory keeps secrets encrypted with the key `memory/KEY` of the same service, made the first time. Without a keychain, notes work and secrets are refused.

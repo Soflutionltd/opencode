@@ -68,6 +68,39 @@ pub(super) fn command_question(action: &str, resources: &[String]) -> String {
     question(action, resources.len())
 }
 
+/// What is done to an account of a connector, and the account alone.
+pub(super) fn connection(resources: &mut [String]) -> String {
+    let first = resources.first_mut();
+    let Some((done, account)) = first.as_ref().and_then(|own| own.split_once(' ')) else {
+        return t!("rune.permission.connections").to_owned();
+    };
+    let title = match done {
+        "add" => t!("rune.permission.connectionAdd"),
+        "remove" => t!("rune.permission.connectionRemove"),
+        "sign_in" => t!("rune.permission.connectionSignIn"),
+        _ => t!("rune.permission.connections"),
+    };
+    let account = account.to_owned();
+    for own in resources.iter_mut().skip(1) {
+        let said = match own.as_str() {
+            "everywhere" => t!("rune.permission.connectionEverywhere").to_owned(),
+            "read only" => t!("rune.permission.connectionReads").to_owned(),
+            "read and write" => t!("rune.permission.connectionWrites").to_owned(),
+            "all tools" => t!("rune.permission.connectionTools").to_owned(),
+            other => match other.split_once(' ') {
+                Some(("key", name)) => t!("rune.permission.connectionKey", name = name),
+                Some(("client", name)) => t!("rune.permission.connectionClient", name = name),
+                _ => continue,
+            },
+        };
+        *own = said;
+    }
+    if let Some(first) = resources.first_mut() {
+        *first = account;
+    }
+    title.to_owned()
+}
+
 pub(super) fn question(action: &str, count: usize) -> String {
     let action = action.trim();
     match action {

@@ -39,8 +39,37 @@ class _ApproveState extends State<Approve> {
     if (command is String) return command;
     final all = (widget.request['resources'] as List? ?? const <dynamic>[]).where((own) => own != '*');
     // A folder comes with the pattern that stands for what it holds.
+    if (widget.request['action'] == 'connections') {
+      final told = all.map((own) => '$own').toList();
+      if (told.isEmpty) return '';
+      final account = told.first.replaceFirst(RegExp(r'^\w+ '), '');
+      return [account, ...told.skip(1).map(_granted)].join('\n');
+    }
     return all.map((own) => '$own'.replaceFirst(RegExp(r'(?<=.)/\*$'), '')).join('\n');
   }
+
+  /// What is done to an account of a connector, which its first resource starts with.
+  String get _change {
+    final all = widget.request['resources'] as List? ?? const <dynamic>[];
+    return all.isEmpty ? '' : '${all.first}'.split(' ').first;
+  }
+
+  /// What the account gets, in the words of the owner. Addresses, programs and folders stay as they are.
+  static String _granted(String own) => switch (own) {
+    'everywhere' => tr(
+      'Used in all projects, except those of clients',
+      'Utilisé dans tous les projets, sauf ceux de clients',
+    ),
+    'read only' => tr('Read only', 'Lecture seule'),
+    'read and write' => tr('Can read and change things', 'Peut lire et modifier'),
+    'all tools' => tr('All its tools', 'Tous ses outils'),
+    _ when own.startsWith('key ') => tr('New key: ${own.substring(4)}', 'Nouvelle clé : ${own.substring(4)}'),
+    _ when own.startsWith('client ') => tr(
+      'New client: ${own.substring(7)}',
+      'Nouveau client : ${own.substring(7)}',
+    ),
+    _ => own,
+  };
 
   String get _title {
     final action = '${widget.request['action']}';
@@ -71,6 +100,15 @@ class _ApproveState extends State<Approve> {
         'Allow this message to another project?',
         'Autoriser ce message à un autre projet ?',
       ),
+      'connections' => switch (_change) {
+        'add' => tr('Connect this account?', 'Connecter ce compte ?'),
+        'remove' => tr('Remove this account?', 'Retirer ce compte ?'),
+        'sign_in' => tr(
+          'Open the sign-in page of this account?',
+          'Ouvrir la page de connexion de ce compte ?',
+        ),
+        _ => tr('Change this account?', 'Modifier ce compte ?'),
+      },
       _ when action.toLowerCase().startsWith('mcphub_') => tr(
         'Allow the use of a connected service?',
         'Autoriser l’utilisation d’un service connecté ?',

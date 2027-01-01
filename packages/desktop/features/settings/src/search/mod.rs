@@ -224,6 +224,7 @@ fn build_index(s: &dyn SettingsHost, inputs: &cache::IndexInputs<'_>) -> Vec<Ent
         let keywords = match page {
             Page::Shortcuts => "keybind keyboard hotkey",
             Page::Access => "permissions privacy screen recording accessibility microphone folders",
+            Page::Connections => "connectors mcp accounts sign in services",
             Page::About => "version license credits",
             Page::Experimental => "experiments preview beta",
             Page::Worktrees => "workspaces disk usage cleanup delete",

@@ -34,7 +34,7 @@ fn short(title: &str) -> Option<String> {
 }
 
 /// The name in the settings, such as `notes`, as a name is written.
-fn capital(name: &str) -> String {
+pub(super) fn capital(name: &str) -> String {
     let mut letters = name.chars();
     match letters.next() {
         Some(first) if !name.contains(char::is_uppercase) => {

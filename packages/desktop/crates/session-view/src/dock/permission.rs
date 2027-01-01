@@ -10,7 +10,7 @@
 mod words;
 
 pub use words::automation_question;
-use words::{command_question, folder, internal, question};
+use words::{command_question, connection, folder, internal, question};
 use opencode_i18n::t;
 use opencode_kit::model::{Pending, PermissionAutomation, PermissionInput, capitalize};
 use opencode_ui::focus::split_half;
@@ -433,7 +433,7 @@ fn build_permission_details(
     input: Option<&PermissionInput>,
     expanded: bool,
     allow_always: bool,
-    resources: Vec<String>,
+    mut resources: Vec<String>,
     automation: Option<&PermissionAutomation>,
     schedule: Option<String>,
 ) -> (String, Vec<(String, Detail)>, String) {
@@ -448,6 +448,7 @@ fn build_permission_details(
             command_question(action, std::slice::from_ref(command))
         }
         _ if shell => command_question(action, &resources),
+        _ if action == "connections" => connection(&mut resources),
         _ => question(action, resources.len()),
     };
     let args = match input {

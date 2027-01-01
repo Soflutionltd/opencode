@@ -38,6 +38,7 @@ use tokio::{
 };
 
 mod access;
+pub mod accounts;
 mod ask;
 mod client;
 mod content;
@@ -339,8 +340,11 @@ impl Server {
                 };
                 let headers = HeaderMap::try_from(&*headers).map_err(|_| "Invalid MCP headers");
                 let target = headers.map_err(String::from);
-                let target = target.and_then(|headers| Target::new(&name, url, headers, settings));
+                // Another account of the same connector changes its name, but not its sign-in.
+                let of = link.as_ref().map_or(&name, |link| &link.connector);
+                let target = target.and_then(|headers| Target::new(of, url, headers, settings));
                 Some(target.map(|mut target| {
+                    target.name.clone_from(&name);
                     if let Some(scope) = scope {
                         target.integration.push('_');
                         target.integration.push_str(scope);

@@ -416,6 +416,7 @@ fn register_core_systems(b: &mut KernelBuilder<App>) {
     crate::view::arc::decide::register(b);
     crate::view::arc::servers::register(b);
     crate::view::arc::allowed::register(b);
+    crate::view::arc::connections::register(b);
     crate::view::arc::waits::register(b);
     #[cfg(target_os = "macos")]
     crate::view::arc::call::register(b);

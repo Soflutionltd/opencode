@@ -6,6 +6,7 @@ use axum::{
     http::{HeaderMap, Method, StatusCode, Uri, header},
     response::{IntoResponse, Response},
 };
+use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
 use serde_json::{Value, json};
 use std::{
     collections::HashMap,
@@ -69,7 +70,10 @@ async fn remote(
             }
             let count = state.grants.len();
             state.token = format!("access-{count}");
-            return Json(json!({"access_token":state.token,"token_type":"bearer","refresh_token":format!("refresh-{count}"),"expires_in":state.lifetime})).into_response();
+            // Only its middle part is read, for the name of the account.
+            let claims = json!({"email":format!("user-{count}@example.com")}).to_string();
+            let claims = URL_SAFE_NO_PAD.encode(claims);
+            return Json(json!({"id_token":format!("e30.{claims}.c2ln"),"access_token":state.token,"token_type":"bearer","refresh_token":format!("refresh-{count}"),"expires_in":state.lifetime})).into_response();
         }
         "/mcp" => {}
         _ => return StatusCode::NOT_FOUND.into_response(),
@@ -492,4 +496,69 @@ async fn a_server_that_says_no_is_not_asked_again() {
     fixture.remote.lock().unwrap().token = "fixed".into();
     let open = add(json!({"type":"remote","codemode":false,"url":format!("{base}/mcp"),"headers":{"Authorization":"Bearer fixed"}})).await;
     assert_eq!(open["status"], "connected", "{open}");
+}
+
+/// Two accounts of one service are signed in to apart, and forgetting one leaves the other.
+#[cfg(target_os = "macos")]
+#[tokio::test(flavor = "multi_thread")]
+async fn accounts_of_one_service_sign_in_apart() {
+    let mut fixture = fixture(json!({})).await;
+    fixture.remote.lock().unwrap().closed = true;
+    let control = fixture.home.join("control");
+    std::fs::create_dir(&control).unwrap();
+    let settings = &mut fixture.config["interactive"];
+    settings["mcp"] = json!({});
+    settings["open"] = json!(true);
+    settings["control"] = json!({"folder":control,"internal":true});
+    let folder = settings["directory"].clone();
+    let server = Server::open(&fixture);
+    let route = "experimental/connections";
+    let issuer = format!("http://127.0.0.1:{}/login", fixture.port);
+    let finish = async |told: &Value| {
+        let url = told["url"].as_str();
+        let url = url::Url::parse(url.unwrap_or_else(|| panic!("{told}"))).unwrap();
+        let query = url.query_pairs().into_owned().collect();
+        let (status, page) = server.come_back(&query, &issuer).await;
+        assert_eq!(status, StatusCode::OK, "{page}");
+    };
+    let account = async |id: &str, email: &str| {
+        let mut last = Value::Null;
+        for _ in 0..500 {
+            last = server.get(route).await["accounts"].take();
+            let all = last.as_array().unwrap();
+            let own = all.iter().find(|own| own["id"] == id);
+            if own.is_some_and(|own| own["signedInAs"] == email && own["status"] == "connected") {
+                return own.unwrap().clone();
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        panic!("{id}: {last}")
+    };
+
+    let url = format!("http://127.0.0.1:{}/mcp", fixture.port);
+    let given = json!({"label":"Me","connector":"desk","url":url,"scope":"everywhere"});
+    let (status, told) = server.send("POST", route, given).await;
+    assert_eq!(status, StatusCode::OK, "{told}");
+    assert_eq!(told["account"]["status"], "needs_auth", "{told}");
+    finish(&told).await;
+    let first = account("desk-me", "user-1@example.com").await;
+    assert_eq!((&first["tools"], &first["reads"]), (&json!(1), &json!(1)));
+
+    // The second one is reached as the first, and asks for its own sign-in.
+    let given = json!({"label":"Shop","connector":"desk","scope":"project","folders":[folder]});
+    let (status, told) = server.send("POST", route, given).await;
+    assert_eq!(status, StatusCode::OK, "{told}");
+    finish(&told).await;
+    account("desk-shop", "user-2@example.com").await;
+    let kept = server.get(route).await;
+    let kept = kept["accounts"].as_array().unwrap().iter();
+    let mut kept = kept.map(|own| own["signedInAs"].as_str().unwrap().to_owned());
+    assert!(kept.any(|own| own == "user-1@example.com"));
+
+    let path = format!("{route}/desk-me");
+    let (status, _) = server.send("DELETE", &path, json!({})).await;
+    assert_eq!(status, StatusCode::OK);
+    let left = server.get(route).await["accounts"].take();
+    assert_eq!(left.as_array().unwrap().len(), 1);
+    assert_eq!(left[0]["signedInAs"], "user-2@example.com");
 }

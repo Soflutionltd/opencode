@@ -7,6 +7,8 @@ use std::collections::{BTreeMap, BTreeSet};
 pub const KEY: &str = "core/codemode";
 /// What the list of tools without a signature may take, in tokens.
 const BUDGET: usize = 2_000;
+/// What the list of namespaces may take, in characters: about 1,200 tokens, however many there are.
+const NAMESPACES: usize = 4_800;
 const HEADER: &str = "# Code Mode
 
 The tools and namespaces below, and `search`, cannot be called directly: they only work as JavaScript inside `execute`. Every other tool you have is a normal tool call: call it directly, never inside `execute`.
@@ -71,6 +73,38 @@ fn sentence(about: &str) -> &str {
     first
 }
 
+/// Which namespaces are listed, and whether with what describes them. All of them as long as they fit,
+/// then their names, and then as many names as fit. What is left out is found with `search`.
+fn fitting<'a>(inventory: &Inventory, names: &[&'a str]) -> BTreeMap<&'a str, bool> {
+    // Those of ArcCode itself tell how to find the others.
+    let (own, others) = names
+        .iter()
+        .partition::<Vec<&str>, _>(|name| inventory.own.contains(**name));
+    let bare = |name: &str| format!("- {name}\n").chars().count();
+    let full = |name: &str| {
+        let about = inventory.about(name).unwrap_or_default();
+        format!("- {name} // {about}\n").chars().count()
+    };
+    let taken: usize = own.iter().map(|name| full(name)).sum();
+    let mut left = NAMESPACES.saturating_sub(taken);
+    let own = own.into_iter().map(|name| (name, true));
+    let mut shown = own.collect::<BTreeMap<_, _>>();
+    for name in &others {
+        let Some(rest) = left.checked_sub(bare(name)) else {
+            return shown;
+        };
+        left = rest;
+        shown.insert(name, false);
+    }
+    for name in others {
+        if let Some(rest) = left.checked_sub(full(name) - bare(name)) {
+            left = rest;
+            shown.insert(name, true);
+        }
+    }
+    shown
+}
+
 /// The tools of no namespace, without their signatures, as far as they fit.
 fn others(mut items: Vec<&Item>) -> Vec<Value> {
     if items.is_empty() {
@@ -118,17 +152,30 @@ pub fn build(inventory: &Inventory) -> Value {
         let name = item.path.split('.').next().unwrap_or_default();
         namespaces.entry(name).or_default().push(item);
     }
+    let names = namespaces.keys().copied().collect::<Vec<_>>();
+    let shown = fitting(inventory, &names);
     for (name, items) in namespaces {
+        let Some(described) = shown.get(name) else {
+            continue;
+        };
         let pinned = items.iter().filter(|item| item.pinned).count();
         let more = match pinned {
             0 => "",
             all if all == items.len() => "",
             _ => " (more: search)",
         };
-        let about = inventory.about(name).unwrap_or_default();
+        let about = inventory.about(name).filter(|_| *described);
+        let about = about.unwrap_or_default();
         blocks.push(listing("namespace", name, name, about, more));
         let pinned = items.into_iter().filter(|item| item.pinned);
         blocks.extend(pinned.map(signed));
+    }
+    let hidden = names.len() - shown.len();
+    if hidden > 0 {
+        let text = format!(
+            "- {hidden} more aren't listed here: find their tools with `search(...)`, by the name of the service or what it does."
+        );
+        blocks.push(json!({"_tag":"rest","text":text}));
     }
     json!({"header":HEADER,"blocks":blocks})
 }
@@ -153,14 +200,14 @@ fn blocks(catalog: &Value) -> &[Value] {
 /// What a block is about, so a later one replaces it.
 fn key(block: &Value) -> String {
     match tag(block) {
-        own @ ("other" | "more") => own.into(),
+        own @ ("other" | "more" | "rest") => own.into(),
         "unlisted" => format!("tool:{}", path(block).join(".")),
         own => format!("{own}:{}", path(block).join(".")),
     }
 }
 
 fn alone(block: &Value) -> bool {
-    tag(block) != "namespace" && path(block).len() < 2
+    !matches!(tag(block), "namespace" | "rest") && path(block).len() < 2
 }
 
 fn section(title: &str, body: &str, between: &str, end: &str) -> Option<String> {
@@ -196,7 +243,15 @@ fn update(before: &Value, after: &Value) -> Option<String> {
         "Code Mode catalog updated. This catalog replaces the previous one:\n\n{}",
         whole(after)
     );
-    if blocks(before).is_empty() || blocks(after).is_empty() || before["header"] != after["header"]
+    // A namespace that is not listed any more is not gone when others took its place.
+    let rest = |catalog| {
+        let mut all = blocks(catalog).iter();
+        all.find(|block| tag(block) == "rest").map(text)
+    };
+    if blocks(before).is_empty()
+        || blocks(after).is_empty()
+        || before["header"] != after["header"]
+        || rest(before) != rest(after)
     {
         return Some(replaced);
     }
@@ -324,5 +379,65 @@ pub fn render(before: Option<&Value>, after: Option<&Value>) -> Option<String> {
         (_, None) => Some(GONE.into()),
         (None, Some(after)) => Some(whole(after)),
         (Some(before), Some(after)) => update(before, after),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// As many connectors, with eight tools each.
+    fn many(count: usize) -> Inventory {
+        let verbs = [
+            "list", "get", "create", "update", "delete", "search", "send", "export",
+        ];
+        let mut inventory = Inventory::default();
+        let mut names = vec!["connections".to_owned()];
+        names.extend((0..count).map(|at| format!("service-{at:03}")));
+        inventory.own.insert("connections".into());
+        for name in names {
+            for (order, verb) in verbs.iter().enumerate() {
+                inventory.items.push(Item {
+                    path: format!("{name}.{verb}_records"),
+                    id: format!("{name}_{verb}_records"),
+                    description: format!("The {verb} tool for records."),
+                    input: json!({"type":"object","properties":{"id":{"type":"string"}}}),
+                    output: json!({}),
+                    pinned: false,
+                    order,
+                });
+            }
+            let about = format!("What {name} does for orders and invoices. Account: Example.");
+            inventory.about.insert(name, about);
+        }
+        inventory.items.sort_by(|a, b| a.path.cmp(&b.path));
+        inventory
+    }
+
+    #[test]
+    fn many_connectors_cost_no_more_than_some_and_are_all_found() {
+        let sizes = [50, 200, 500, 2_000].map(|count| {
+            let inventory = many(count);
+            let text = whole(&build(&inventory));
+            assert!(text.contains("\n- connections // "), "{count}");
+            for at in (0..count).step_by(49) {
+                let name = format!("service-{at:03}");
+                let query = json!({"query":format!("{name} send records")});
+                let found = super::super::search::search(&inventory, &query).unwrap();
+                let path = found["items"][0]["path"].as_str().unwrap();
+                assert_eq!(path, format!("tools[\"{name}\"].send_records"));
+            }
+            text.chars().count() - HEADER.chars().count()
+        });
+        println!("characters of the list: {sizes:?}");
+        assert!(sizes.iter().all(|own| *own < NAMESPACES + 300), "{sizes:?}");
+    }
+
+    #[test]
+    fn a_namespace_left_out_is_not_told_as_gone() {
+        let (before, after) = (build(&many(400)), build(&many(401)));
+        let text = update(&before, &after).unwrap();
+        assert!(text.contains("replaces the previous one") && !text.contains("no longer"));
+        assert!(update(&after, &after).is_none());
     }
 }

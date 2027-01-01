@@ -72,6 +72,9 @@ pub(crate) fn groups_with(s: &dyn SettingsHost, plugin_pages: &[PluginPageMeta])
         client.push(Page::Access);
     }
     let mut server = vec![Page::Providers, Page::Models];
+    if is_builtin_page_visible(s, &Page::Connections) {
+        server.push(Page::Connections);
+    }
     if is_builtin_page_visible(s, &Page::Roles) {
         server.push(Page::Roles);
     }
@@ -110,6 +113,7 @@ fn is_builtin_page_visible(s: &dyn SettingsHost, page: &Page) -> bool {
         | Page::About => true,
         Page::Roles => s.settings().model_roles(),
         Page::Access => s.lists_system_access(),
+        Page::Connections => s.lists_connections(),
         Page::Plugin(..) | Page::Project(..) => false,
     }
 }
@@ -356,6 +360,7 @@ fn content_region_inputs(s: &dyn SettingsHost, p: &Pal, page: &Page, frame: &Fra
             .hash(&mut h),
         Page::Experimental => opencode_ui::keymap::overrides::version().hash(&mut h),
         Page::Access => (s.system_access(), s.mac_apps(), s.mac_apps_allowed(), s.commands_allowed()).hash(&mut h),
+        Page::Connections => s.connections_stamp().hash(&mut h),
         Page::About => {
             let info = s.about_info();
             (

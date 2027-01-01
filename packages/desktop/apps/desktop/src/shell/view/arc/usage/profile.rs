@@ -5,9 +5,10 @@ use crate::keymap::Bind;
 use crate::settings::pages::Page;
 use opencode_feature_settings::arc as assistant;
 
-const PAGES: [Page; 5] = [
+const PAGES: [Page; 6] = [
     Page::Appearance,
     Page::Models,
+    Page::Connections,
     Page::Notifications,
     Page::Shortcuts,
     Page::Access,
@@ -27,7 +28,11 @@ pub(super) fn open(s: &mut App, name: &str, plan: Option<String>, tx: &mut Tx) {
         .items(
             PAGES
                 .iter()
-                .filter(|page| **page != Page::Access || super::super::system::LISTED)
+                .filter(|page| match page {
+                    Page::Access => super::super::system::LISTED,
+                    Page::Connections => super::super::connections::offered(s),
+                    _ => true,
+                })
                 .map(|page| Item::new(page.id(), page.label()).icon(page.icon())),
         );
     let phone = crate::plugin_host::settings_page_key(s, "pairing");

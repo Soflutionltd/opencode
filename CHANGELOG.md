@@ -2,6 +2,14 @@
 
 Release notes for ArcCode, newest first.
 
+## Soflution Desktop and iPhone 0.0.233 (2027-01-01)
+
+- Settings › Connectors shows every service your agents use, with the accounts of each, whose they are and where they serve. Add, rename, move, sign in, make read only or remove an account there.
+- An agent can connect a service by itself: it finds it, adds the account, opens the sign-in and checks that it works. Every change asks for your approval, except with full access, and keys go straight to the macOS keychain.
+- From the folder of a client, an agent only sees and changes the accounts of that client.
+- Many connectors cost no more than a few: what a conversation starts with has a fixed size, and the others are found by searching.
+- Fix secrets of more than about 3,000 characters, which the keychain cut.
+
 ## Soflution Desktop and iPhone 0.0.232 (2027-01-01)
 
 - Fix connectors that could not start because they look up the full path of their own folder, such as Maestro.

@@ -13,7 +13,12 @@ use super::{
 use futures_util::{FutureExt, StreamExt, future::BoxFuture, stream::FuturesUnordered};
 use serde::Deserialize;
 use serde_json::{Value, json};
-use std::{collections::BTreeMap, io, process::Stdio, sync::OnceLock};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    io,
+    process::Stdio,
+    sync::OnceLock,
+};
 use tokio::{
     io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader},
     process::Command,
@@ -101,6 +106,7 @@ pub fn action(id: &str) -> &str {
     match id {
         "write" | "patch" => "edit",
         peers::MESSAGE => peers::ACTION,
+        id if mcp::accounts::named(id) && !mcp::accounts::looks(id) => mcp::accounts::ACTION,
         id if browser::tools::named(id) => browser::tools::ACTION,
         id => id,
     }
@@ -123,6 +129,8 @@ pub struct Inventory {
     items: Vec<Item>,
     /// What describes the namespaces.
     about: BTreeMap<String, String>,
+    /// The namespaces of ArcCode itself, which are always listed.
+    own: BTreeSet<String>,
     /// What a namespace says about itself to who looks for its tools.
     guides: BTreeMap<String, String>,
     index: OnceLock<search::Index>,
@@ -149,10 +157,16 @@ impl Inventory {
         found.extend(studio::items(kinds));
         found.extend(peers::items());
         about.insert("opencode".into(), peers::ABOUT.into());
+        if host.access.control().is_some() && host.mcp.is_some() {
+            found.extend(mcp::accounts::items());
+            about.insert(mcp::accounts::NAME.into(), mcp::accounts::ABOUT.into());
+        }
         found.extend(offer.items());
+        let mut own = about.keys().cloned().collect::<BTreeSet<_>>();
+        own.insert(mcp::links::MEMORY.into());
         let mut guides = BTreeMap::new();
-        for (name, (own, guide)) in &offer.accounts {
-            about.insert(name.clone(), own.clone());
+        for (name, (said, guide)) in &offer.accounts {
+            about.insert(name.clone(), said.clone());
             guides.extend(guide.clone().map(|guide| (name.clone(), guide)));
         }
         let mut items = BTreeMap::new();
@@ -166,6 +180,7 @@ impl Inventory {
         Ok(Self {
             items,
             about,
+            own,
             guides,
             index: OnceLock::new(),
         })
@@ -695,14 +710,21 @@ async fn run(
                     );
                     continue;
                 };
-                let row = Some(rows.start(&path, &input));
+                let hides = mcp::accounts::named(&name);
+                let row = Some(match hides {
+                    true => rows.start(&path, &mcp::accounts::masked(&input)),
+                    false => rows.start(&path, &input),
+                });
                 let wanted = kit.wanted(&name);
                 let mut input = match wanted {
                     Some((_, wanted, _)) => inputs::mend(&name, &input, wanted),
                     None => input,
                 };
                 if let Some((_, wanted, _)) = wanted.filter(|_| kit.owns(&name))
-                    && let Err(reason) = inputs::check(&name, &input, wanted, true)
+                    && let Err(reason) = match hides {
+                        true => mcp::accounts::check(&name, &input, wanted),
+                        false => inputs::check(&name, &input, wanted, true),
+                    }
                 {
                     program.answer(id, Err(reason.into()));
                     rows.end(row, false);
@@ -825,6 +847,13 @@ fn nested<'a>(
         }
         if peers::named(&call.name) {
             let done = peers::nested(host, sid, mid, call).await;
+            return Ok(Found {
+                value: done.map_err(|halt| halt.reason())?,
+                ..Found::default()
+            });
+        }
+        if mcp::accounts::named(&call.name) {
+            let done = mcp::accounts::nested(host, sid, mid, call).await;
             return Ok(Found {
                 value: done.map_err(|halt| halt.reason())?,
                 ..Found::default()

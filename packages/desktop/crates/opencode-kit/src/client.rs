@@ -104,7 +104,7 @@ pub const MEDIA_CAPABILITY: &str = "experimental-media-uri";
 pub use crate::prompt::{AgentInput, FileInput, Inline, Mention, PathAttachment, Prompt, SkillInput};
 
 /// `encodeURIComponent`, for a query value.
-pub(crate) fn encode_component(s: &str) -> String {
+pub fn encode_component(s: &str) -> String {
     s.bytes()
         .map(|b| match b {
             b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'_' | b'.' | b'!' | b'~' | b'*' | b'\'' | b'(' | b')' => (b as char).to_string(),
@@ -509,7 +509,7 @@ impl Server {
     }) }
 
     /// `write`, waiting up to `timeout` for the reply.
-    pub(crate) async fn write_within(&self, method: &'static str, path: &str, body: Option<Value>, timeout: Duration) -> Result<Value, WireError> {
+    pub async fn write_within(&self, method: &'static str, path: &str, body: Option<Value>, timeout: Duration) -> Result<Value, WireError> {
         #[cfg(not(target_arch = "wasm32"))] { self.write_json_sync(method, path, body, timeout) }
         #[cfg(target_arch = "wasm32")] { self.write_json_boxed(method, path, body, timeout).await }
     }

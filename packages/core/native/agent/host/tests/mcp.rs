@@ -1173,3 +1173,183 @@ async fn an_account_keeps_its_secret_and_its_project_and_rests() {
     let tool = tools.iter().find(|tool| tool["name"] == "desk_echo");
     assert!(!tool.unwrap()["input_schema"].to_string().contains("text"));
 }
+
+#[cfg(target_os = "macos")]
+#[tokio::test]
+async fn an_agent_connects_an_account_and_stays_within_its_client() {
+    let mut fixture = fixture(json!({}), "legacy").await;
+    let control = fixture.home.join("control");
+    let client = fixture.home.join("client");
+    fs::create_dir(&control).unwrap();
+    fs::create_dir(&client).unwrap();
+    let settings = &mut fixture.config["interactive"];
+    settings["mcp"] = json!({});
+    settings["open"] = json!(true);
+    settings["control"] = json!({"folder":control,"internal":true});
+    // Makes the keychain of this test.
+    hide(&fixture.home, "unused/WORD", "a");
+    let script = fixture.project.join("server.sh");
+    let server = Server::open(&fixture.home, &fixture.config);
+    let run = async |sid: &str, place: &Path, code: &str, asks: usize| {
+        let call = ("execute", json!({"code":code}));
+        fixture.script.lock().unwrap().push_back(call);
+        let place = json!({"id":sid,"location":{"directory":place}});
+        server.send("POST", "session", place).await;
+        let path = format!("session/{sid}/prompt");
+        server.send("POST", &path, json!({"text":"go"})).await;
+        let mut asked = Vec::new();
+        for _ in 0..asks {
+            asked.push(server.decide(sid, "once").await);
+        }
+        let messages = server.settle(sid).await;
+        let text = state(&messages, 1)["content"][0]["text"].as_str();
+        (text.unwrap_or_default().to_owned(), asked, messages)
+    };
+    let long = format!("clé secrète {}", "é".repeat(2_000));
+    let code = format!(
+        "const key = 'clé secrète ' + 'é'.repeat(2000);
+        const done = await tools.connections.add({{ connector: 'desk', label: 'Shop', command: ['/bin/sh', {script:?}], values: {{ GREETING: key }} }});
+        return [done.account.id, done.account.status, done.account.tools, done.account.scope];"
+    );
+    let (text, asked, messages) = run("ses_adds", &fixture.project, &code, 1).await;
+    assert_eq!(
+        text, r#"["desk-shop","connected",2,"project"]"#,
+        "{messages}"
+    );
+    assert_eq!(asked[0]["action"], "connections");
+    assert_eq!(asked[0]["metadata"]["input"]["values"]["GREETING"], "••••");
+    let rows = &state(&messages, 1)["metadata"]["toolCalls"];
+    assert_eq!(rows[0]["input"]["values"]["GREETING"], "••••");
+    let book = fs::read_to_string(control.join("connections.json")).unwrap();
+    assert!(book.contains("${secret:desk-shop/GREETING--2}") && !book.contains("clé"));
+    let offered = control.join("connections/desk-shop/offered.json");
+    assert!(fs::read_to_string(offered).unwrap().contains(&long));
+
+    // It is there at once, for this folder only.
+    let list =
+        "const all = await tools.connections.list({}); return all.accounts.map((own) => own.id);";
+    assert_eq!(
+        run(
+            "ses_sees",
+            &fixture.project,
+            "return Object.keys(tools.desk);",
+            0
+        )
+        .await
+        .0,
+        r#"["echo"]"#
+    );
+    // A new client keeps what is its own, and nothing else is shown there.
+    let code = format!(
+        "const done = await tools.connections.add({{ connector: 'desk', label: 'Client', client: 'Acme', folders: [{client:?}], values: {{ GREETING: 'b' }} }});
+        return [done.account.scope, done.account.client];"
+    );
+    let found = run("ses_client", &fixture.project, &code, 1).await;
+    assert_eq!(found.0, r#"["client","Acme"]"#, "{}", found.2);
+    assert_eq!(
+        run("ses_all", &fixture.project, list, 0).await.0,
+        r#"["desk-client","desk-shop"]"#
+    );
+    assert_eq!(
+        run("ses_own", &client, list, 0).await.0,
+        r#"["desk-client"]"#
+    );
+    let code = format!(
+        "const tries = [
+            () => tools.connections.change({{ id: 'desk-shop', label: 'Mine' }}),
+            () => tools.connections.change({{ id: 'desk-client', scope: 'everywhere' }}),
+            () => tools.connections.change({{ id: 'desk-client', folders: [{:?}] }}),
+            () => tools.connections.add({{ connector: 'desk', label: 'Else', scope: 'everywhere', values: {{ GREETING: 'c' }} }}),
+            () => tools.connections.remove({{ id: 'desk-shop' }}),
+        ];
+        const said = [];
+        for (const own of tries) said.push(await own().then(() => 'done', (error) => error.message));
+        return said;",
+        fixture.project
+    );
+    let refused = run("ses_tries", &client, &code, 0).await.0;
+    let refused = serde_json::from_str::<Vec<String>>(&refused).unwrap();
+    assert!(refused[0].contains("No account is called"), "{refused:?}");
+    assert!(
+        refused[1..4]
+            .iter()
+            .all(|own| own.contains("works for Acme")),
+        "{refused:?}"
+    );
+    assert!(refused[4].contains("No account is called"), "{refused:?}");
+    // Nor does an agent elsewhere give the account of a client to another project.
+    let code = "return await tools.connections.change({ id: 'desk-client', scope: 'everywhere' }).catch((error) => error.message);";
+    let refused = run("ses_moves", &fixture.project, code, 0).await.0;
+    assert!(refused.contains("is the account of Acme"), "{refused}");
+
+    // Nor is another client told of, by any refusal.
+    let code = "const said = [];
+        for (const client of ['Nobody', 'Other']) said.push(await tools.connections.add({ connector: 'desk', label: 'x', client, folders: ['/tmp'], values: { GREETING: 'd' } }).then(() => 'done', (error) => error.message));
+        return said;";
+    let text = fs::read_to_string(control.join("connections.json")).unwrap();
+    let mut book = serde_json::from_str::<Value>(&text).unwrap();
+    let other = json!({"name":"Other","folders":[fixture.home]});
+    book["clients"].as_array_mut().unwrap().push(other);
+    fs::write(control.join("connections.json"), book.to_string()).unwrap();
+    let refused = run("ses_others", &client, code, 0).await.0;
+    let refused = serde_json::from_str::<Vec<String>>(&refused).unwrap();
+    let plain = |own: &String| own.contains("works for Acme") && !own.contains("Other");
+    assert!(refused.iter().all(plain), "{refused:?}");
+    fs::write(control.join("connections.json"), text).unwrap();
+
+    // A call with a mistake is told without its secret, whatever the name it was given under.
+    let code = "const said = [];
+        for (const more of [{ values: { GREETING: 'TOP-1' } }, { label: 'a', values: { GREETING: ['TOP-1'] } }, { label: 'a', token: 'TOP-1' }])
+            said.push(await tools.connections.add({ connector: 'desk', ...more }).catch((error) => error.message));
+        return said;";
+    let (told, _, messages) = run("ses_wrong", &fixture.project, code, 0).await;
+    assert!(
+        told.contains("label: Missing key") && !told.contains("TOP-1"),
+        "{told}"
+    );
+    let rows = state(&messages, 1)["metadata"]["toolCalls"].to_string();
+    assert!(!rows.contains("TOP-1"), "{rows}");
+
+    // A change that is refused leaves the key as it was, and one that counts leaves no part behind.
+    let held = |name: &str| {
+        let mut look = Command::new("/usr/bin/security");
+        look.args(["find-generic-password", "-s", "ArcCode connections", "-a"]);
+        look.arg(name).arg(fixture.home.join("test.keychain"));
+        look.output().unwrap().status.success()
+    };
+    let path = "experimental/connections/desk-shop";
+    let wrong = json!({"values":{"GREETING":"next","not a name":"x"}});
+    assert_eq!(
+        server.send("PATCH", path, wrong).await,
+        StatusCode::BAD_REQUEST
+    );
+    assert!(held("desk-shop/GREETING") && held("desk-shop/GREETING--2"));
+    assert!(!held("desk-shop/GREETING--4"));
+    let short = json!({"values":{"GREETING":"short"}});
+    assert_eq!(server.send("PATCH", path, short).await, StatusCode::OK);
+    assert!(!held("desk-shop/GREETING") && !held("desk-shop/GREETING--2"));
+    let offered = control.join("connections/desk-shop/offered.json");
+    assert!(fs::read_to_string(offered).unwrap().contains("short"));
+
+    // The settings show the same, and what is removed leaves nothing behind.
+    let shown = server.get("experimental/connections").await;
+    assert_eq!(shown["accounts"].as_array().unwrap().len(), 2, "{shown}");
+    assert_eq!(shown["clients"][0]["name"], "Acme");
+    let only = json!({"readOnly":true,"label":"Renamed"});
+    let changed = server.send("PATCH", "experimental/connections/desk-shop", only);
+    assert_eq!(changed.await, StatusCode::OK);
+    let shown = server.get("experimental/connections").await;
+    let own = shown["accounts"].as_array().unwrap().iter();
+    let own = own
+        .filter(|own| own["id"] == "desk-shop")
+        .collect::<Vec<_>>();
+    assert_eq!(
+        (&own[0]["label"], &own[0]["reads"]),
+        (&json!("Renamed"), &json!(0))
+    );
+    let gone = server.send("DELETE", "experimental/connections/desk-shop", json!({}));
+    assert_eq!(gone.await, StatusCode::OK);
+    assert!(!control.join("connections/desk-shop").exists());
+    let names = ["", "--2", "--3", "--4"].map(|end| format!("desk-shop/GREETING{end}"));
+    assert!(names.iter().all(|name| !held(name)));
+}

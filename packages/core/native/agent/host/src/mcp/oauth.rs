@@ -472,6 +472,16 @@ fn version() -> &'static str {
     ProtocolVersion::LATEST_WITH_INITIALIZE.as_str()
 }
 
+/// Whose account it is, when the server says so. Only shown, so nothing relies on it.
+fn address(tokens: &Value) -> Option<String> {
+    use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
+    let body = text(tokens, "id_token")?.split('.').nth(1)?;
+    let body = URL_SAFE_NO_PAD.decode(body.trim_end_matches('=')).ok()?;
+    let claims = serde_json::from_slice::<Value>(&body).ok()?;
+    let email = text(&claims, "email").filter(|own| own.len() <= 254 && own.contains('@'));
+    email.map(str::to_owned)
+}
+
 impl Target {
     pub fn new(
         name: &str,
@@ -566,6 +576,9 @@ impl Target {
         // What was asked for was granted, unless the answer says otherwise.
         if let Some(scope) = text(tokens, "scope").or(scope) {
             metadata["scope"] = json!(scope);
+        }
+        if let Some(email) = address(tokens) {
+            metadata["email"] = json!(email);
         }
         json!({"type":"oauth","methodID":self.integration,"access":tokens["access_token"],
             "refresh":text(tokens, "refresh_token").unwrap_or(refresh),"expires":expires,"metadata":metadata})

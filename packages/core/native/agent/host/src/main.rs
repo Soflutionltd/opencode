@@ -599,6 +599,22 @@ fn routes(host: &Shared) -> Router<Shared> {
             )
             .route("/api/mcp", get(mcp::list))
             .route("/api/experimental/mcp-looks", get(mcp::known::list))
+            .route(
+                "/api/experimental/connections",
+                get(mcp::accounts::list).post(mcp::accounts::create),
+            )
+            .route(
+                "/api/experimental/connections/services",
+                get(mcp::accounts::services),
+            )
+            .route(
+                "/api/experimental/connections/{account}",
+                axum::routing::patch(mcp::accounts::edit).delete(mcp::accounts::delete),
+            )
+            .route(
+                "/api/experimental/connections/{account}/sign-in",
+                post(mcp::accounts::sign_in),
+            )
             .route(mcp::hosted::PATH, get(mcp::hosted::connect))
             .route(
                 "/api/experimental/client-mcp/token",

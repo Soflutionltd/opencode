@@ -358,7 +358,7 @@ impl Access {
         let name = name.to_lowercase();
         let secret =
             (name.ends_with(".env") || name.contains(".env.")) && !name.ends_with(".env.example");
-        if action == super::peers::ACTION {
+        if action == super::peers::ACTION || action == super::mcp::accounts::ACTION {
             return Effect::Ask;
         }
         let open = self.control.is_some()

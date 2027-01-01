@@ -156,6 +156,9 @@ impl SettingsHost for App {
     }
     #[cfg(target_os = "macos")]
     fn forget_mac_app(&mut self, id: &str, tx: &mut Tx) { crate::view::arc::mac_apps::forget(self, id, tx); }
+    fn lists_connections(&self) -> bool { crate::view::arc::connections::offered(self) }
+    fn connections_page(&self, p: &Pal) -> El { crate::view::arc::connections::page(self, p) }
+    fn connections_stamp(&self) -> u64 { crate::view::arc::connections::stamp(self) }
     fn commands_allowed(&self) -> Vec<pages::access::Kept> { crate::view::arc::allowed::list(self) }
     fn forget_command(&mut self, id: &str, tx: &mut Tx) { crate::view::arc::allowed::forget(self, id, tx); }
 

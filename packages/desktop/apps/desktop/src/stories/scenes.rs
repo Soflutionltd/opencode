@@ -44,6 +44,34 @@ pub(crate) fn side_tabs(s: &mut App) {
 }
 
 /// Arc with some of the fixture's sessions as its chats, filed in three projects.
+/// Settings › Connectors with made-up accounts, and its dialog.
+#[cfg(all(not(target_arch = "wasm32"), feature = "stories"))]
+fn connections(s: &mut App, dialog: &str) {
+    use serde_json::json;
+    open_settled(s);
+    s.open_settings();
+    crate::settings::pages::show_page(s, crate::settings::pages::Page::Connections);
+    let account = |id: &str, service: &str, label: &str, more: serde_json::Value| {
+        let mut own = json!({ "id": id, "connector": service.to_lowercase(), "title": service, "label": label,
+            "scope": "everywhere", "status": "connected", "tools": 24, "reads": 9, "signs": true });
+        if let (Some(own), Some(more)) = (own.as_object_mut(), more.as_object()) {
+            own.extend(more.clone());
+        }
+        own
+    };
+    let accounts = json!([
+        account("cloudflare-me", "Cloudflare", "My account", json!({ "signedInAs": "me@example.com" })),
+        account("github-me", "GitHub", "My account", json!({ "readOnly": true })),
+        account("linear-shop", "Linear", "Online shop", json!({ "scope": "project", "folders": ["/work/shop", "/work/shop-api"] })),
+        account("supabase-me", "Supabase", "My account", json!({ "signedInAs": "me@example.com" })),
+        account("supabase-martin", "Supabase", "Martin Studio", json!({ "scope": "client", "client": "Martin Studio", "folders": ["/clients/martin"], "keys": ["TOKEN"] })),
+        account("supabase-north", "Supabase", "North Agency", json!({ "scope": "client", "client": "North Agency", "folders": ["/clients/north"], "status": "needs_auth" })),
+        account("weather", "Weather", "My account", json!({ "status": "failed", "error": "The program stopped: the key was refused.", "signs": false })),
+    ]);
+    let clients = json!([{ "name": "Martin Studio", "folders": ["/clients/martin"] }, { "name": "North Agency", "folders": ["/clients/north"] }]);
+    crate::view::arc::connections::seed(s, accounts, clients, dialog);
+}
+
 #[cfg(all(not(target_arch = "wasm32"), feature = "stories"))]
 fn arc_projects(s: &mut App, all: bool) {
     use serde_json::json;
@@ -229,6 +257,9 @@ const ORDER: &[&str] = &[
     "queue-question-morph",
     "draft",
     "settings",
+    "settings-connections",
+    "settings-connections-add",
+    "settings-connections-edit",
     "settings-sidebar-closed",
     "question",
     "question-composer",
@@ -434,6 +465,12 @@ rune_register::register!(SCENE_LIST: Scene = [
     }),
     ("draft", |s| { s.open_draft_tab(); }),
     ("settings", |s| { open_settled(s); s.open_settings(); }),
+    #[cfg(feature = "stories")]
+    ("settings-connections", |s| connections(s, "")),
+    #[cfg(feature = "stories")]
+    ("settings-connections-add", |s| connections(s, "add")),
+    #[cfg(feature = "stories")]
+    ("settings-connections-edit", |s| connections(s, "edit")),
     // The storybook (⌘⇧D)'s stories are scenes too, under their paths ("Timeline/Send"):
     // `--playground PATH [--variant NAME]` opens one with its motion playing (`stories/mod.rs`).
     ("sidebar-closed", |s| { open_side_tabs(s); *s.sidebar_open = false; }),

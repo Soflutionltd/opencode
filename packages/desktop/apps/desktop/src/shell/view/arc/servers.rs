@@ -36,17 +36,19 @@ pub(crate) fn register(b: &mut KernelBuilder<App>) {
 }
 
 pub(crate) fn refresh(s: &mut App) {
+    connections::refresh(s);
     if !s.kernel.slots.untracked(&STATE).stale {
         s.kernel.slots.get_mut(&STATE).stale = true;
     }
 }
 
-fn picture(address: &str) -> Option<[rune::Pixels; 2]> {
+/// A picture the service gives, `side` pixels wide.
+pub(super) fn picture(address: &str, side: u32) -> Option<[rune::Pixels; 2]> {
     let (_, own) = address.split_once(";base64,")?;
-    let drawn = project_icon::small(&BASE64_STANDARD.decode(own).ok()?, SIDE)?;
+    let drawn = project_icon::small(&BASE64_STANDARD.decode(own).ok()?, side)?;
     Some(drawn.map(|own| {
         let pixels = rune::Pixels::new();
-        pixels.set(SIDE, SIDE, own);
+        pixels.set(side, side, own);
         pixels
     }))
 }
@@ -63,7 +65,7 @@ fn read(s: &mut App) -> bool {
         // Without an answer, what was known stays until the service comes back.
         let looks = reply.ok().and_then(|own| serde_json::from_value::<Vec<Look>>(own["data"].clone()).ok());
         let shown = looks.map(|looks| {
-            let shown = looks.into_iter().map(|own| Shown { icon: own.icon.as_deref().and_then(picture), key: own.key, title: own.title });
+            let shown = looks.into_iter().map(|own| Shown { icon: own.icon.as_deref().and_then(|own| picture(own, SIDE)), key: own.key, title: own.title });
             shown.collect::<Vec<_>>()
         });
         Box::new(move |s: &mut App, tx: &mut Tx| {

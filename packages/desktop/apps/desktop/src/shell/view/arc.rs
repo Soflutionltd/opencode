@@ -24,6 +24,7 @@ pub(crate) mod pages;
 pub(crate) mod decide;
 pub(crate) mod servers;
 pub(crate) mod allowed;
+pub(crate) mod connections;
 pub(crate) mod waits;
 #[cfg(target_os = "macos")]
 pub(crate) mod capture;

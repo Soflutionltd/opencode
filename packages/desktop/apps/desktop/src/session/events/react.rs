@@ -440,6 +440,9 @@ impl App {
         if ty == "mcp.looks.changed" {
             crate::view::arc::servers::refresh(self);
         }
+        if matches!(ty, "mcp.status.changed" | "config.updated") || ty.starts_with("credential.") {
+            crate::view::arc::connections::refresh(self);
+        }
         #[cfg(target_os = "macos")]
         {
             changed |= crate::view::arc::mac_apps::on_event(self, ty, data);

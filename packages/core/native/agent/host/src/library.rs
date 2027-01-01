@@ -3,7 +3,7 @@
 use super::{
     Failure, Reply, Shared, failure, invalid, locked, policies::Action, skills, unavailable,
 };
-use arccode_library::{Catalog, Category, Files, Folder, Item, Kind, Repository, VERSION};
+use arccode_library::{Catalog, Category, Files, Folder, Item, Kind, Repository, Server, VERSION};
 use axum::{
     Json,
     extract::{Query, State},
@@ -672,6 +672,44 @@ pub async fn list(State(host): State<Shared>, Query(asked): Query<Asked>) -> Rep
     Ok(Json(
         json!({"total":total,"made":shelf.catalog.made,"items":items}),
     ))
+}
+
+/// The server of the library with this identifier, or the best known one of that name.
+pub async fn server(host: &Shared, wanted: &str) -> Result<Option<(Item, Server)>, Failure> {
+    let shelf = shelf(host).await?;
+    let found = shelf.find(Kind::Mcp, wanted);
+    let found = found.or_else(|| installed::called(&shelf, wanted));
+    Ok(found.and_then(|item| Some((item.clone(), item.server.clone()?))))
+}
+
+/// The servers that answer a search, with what each needs.
+pub async fn services(host: &Shared, query: &str) -> Result<Vec<Value>, Failure> {
+    const MOST: usize = 8;
+    let shelf = shelf(host).await?;
+    let words = query.to_lowercase();
+    let words = words.split_whitespace().map(str::to_owned);
+    let words = words.collect::<Vec<_>>();
+    let items = shelf
+        .catalog
+        .items
+        .iter()
+        .filter(|own| own.kind == Kind::Mcp);
+    let mut found = items
+        .filter_map(|item| Some((matching(item, shelf.repository(item), &words)?, item)))
+        .collect::<Vec<_>>();
+    found
+        .sort_by_key(|(score, item)| std::cmp::Reverse((*score, item.official, shelf.stars(item))));
+    let found = found.into_iter().take(MOST).filter_map(|(_, item)| {
+        let server = item.server.as_ref()?;
+        let mut shown = json!({"item":item.id,"name":item.name,"about":item.about,"official":item.official,
+            "needs":server.needs.iter().map(|own| json!({"name":own.name,"about":own.about,"secret":own.secret})).collect::<Vec<_>>()});
+        match &server.url {
+            Some(url) => shown["address"] = json!(url),
+            None => shown["command"] = json!(server.command),
+        }
+        Some(shown)
+    });
+    Ok(found.collect())
 }
 
 #[derive(Deserialize)]
