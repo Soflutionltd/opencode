@@ -57,6 +57,11 @@ pub trait SettingsHost: opencode_kernel::AppEnv + opencode_kernel::AppFeedback +
         None
     }
     fn forget_mac_app(&mut self, _id: &str, _tx: &mut Tx) {}
+    /// The commands that are always allowed.
+    fn commands_allowed(&self) -> Vec<pages::access::Kept> {
+        Vec::new()
+    }
+    fn forget_command(&mut self, _id: &str, _tx: &mut Tx) {}
     fn settings(&self) -> &Settings;
     fn settings_mut(&mut self) -> &mut Settings;
     fn settings_open(&self) -> bool;

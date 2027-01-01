@@ -120,6 +120,13 @@ pub fn open(root: &Root, input: &Value) -> Result<Request, Failure> {
         save,
         metadata,
     };
+    let about = || {
+        let mut about = json!({"command":input.command});
+        if target.absolute != root.directory {
+            about["workdir"] = json!(shown(&target.absolute));
+        }
+        about
+    };
     let (asks, opaque) = match parsed {
         Ok(parsed) => {
             let directories = parsed
@@ -134,24 +141,20 @@ pub fn open(root: &Root, input: &Value) -> Result<Request, Failure> {
             ));
             // Only a change of directory or variable has no command to approve.
             if !parsed.commands.is_empty() {
-                let about = json!({"command":input.command});
-                asks.push(ask(NAME, parsed.commands, parsed.save, about));
+                asks.push(ask(NAME, parsed.commands, parsed.save, about()));
             }
             (asks, None)
         }
         // It may reach any directory, so only rules that allow every one of them settle it.
-        Err(reason) => (
-            vec![
+        Err(reason) => {
+            let mut about = about();
+            about["reason"] = json!(reason);
+            let asks = vec![
                 ask("external_directory", vec!["*".into()], vec![], json!({})),
-                ask(
-                    NAME,
-                    vec![input.command.clone()],
-                    vec![],
-                    json!({"command":input.command,"reason":reason}),
-                ),
-            ],
-            Some(reason),
-        ),
+                ask(NAME, vec![input.command.clone()], vec![], about),
+            ];
+            (asks, Some(reason))
+        }
     };
     let requested = input.timeout.filter(|timeout| *timeout > 0);
     Ok(Request {

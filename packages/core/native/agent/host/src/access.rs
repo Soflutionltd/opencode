@@ -10,6 +10,7 @@ use super::{
 use arccode_server::permissions::{Accepted, Edit};
 use arccode_settings::{
     DecisionInput, Review, decide, review,
+    sensitive::{Lasting, covered, lasting},
     store::{self, Choice, Rules},
 };
 use axum::{
@@ -137,6 +138,11 @@ pub enum Verdict {
 
 /// The choice that runs commands at once, where they can only change the project.
 const PROTECTED: &str = "protected";
+
+/// What the user always allows although ArcCode asks about it: a command letter for letter, or the
+/// beginning of one. Neither is the action of a tool, so no rule reads them as a pattern.
+pub const COMMAND: &str = "shell.command";
+pub const PROGRAM: &str = "shell.program";
 
 struct Controlled {
     folder: PathBuf,
@@ -529,6 +535,7 @@ impl Access {
             // Only this decision may ask the window for an automatic answer.
             fields.remove("arcReview");
             fields.remove("arcDefault");
+            fields.remove("lasting");
         }
         // A pattern too long to be read back would stop every later check.
         let save = wanted.save.iter().all(|pattern| pattern.len() <= 512);
@@ -604,6 +611,42 @@ impl Access {
             "ask" if self.granted.is_some() && origin == "builtin" && !required => "allow",
             _ => "ask",
         };
+        // What the user wrote a rule about only changes with that rule.
+        let keeps = action == "shell"
+            && matches!(outcome, "ask" | "confirm")
+            && effect == "ask"
+            && base == Effect::Allow
+            && !required
+            && !unsaved
+            && metadata["unattended"] != true
+            && self.granted.is_none()
+            && !(asked == Some("ask") && matches!(origin, "global" | "project"));
+        let command = metadata["command"].as_str().filter(|_| keeps);
+        let keep = command.map(|command| {
+            let reviews = self.accepted && choice.is_some_and(|choice| choice.mode == "review");
+            let parts = if opaque { &[][..] } else { resources };
+            // The same words do something else in another folder.
+            let whole = match metadata["workdir"].as_str() {
+                Some(place) => format!("cd {place:?} && {command}"),
+                None => command.to_owned(),
+            };
+            let kept = |kind: &str| {
+                let own = self.saved.iter().filter(|rule| rule.action == kind);
+                own.map(|rule| rule.resource.clone()).collect::<Vec<_>>()
+            };
+            if kept(COMMAND).contains(&whole) || covered(command, parts, &kept(PROGRAM), reviews) {
+                return None;
+            }
+            Some(match lasting(command, parts, wanted.save, reviews) {
+                Lasting::Programs(own) => (PROGRAM, own),
+                Lasting::Command(_) => (COMMAND, vec![whole]),
+            })
+        });
+        let effect = if matches!(keep, Some(None)) {
+            "allow"
+        } else {
+            effect
+        };
         let origin = if matches!(outcome, "confirm" | "reject" | "delegate") {
             "conversation"
         } else if asked == Some(effect) {
@@ -645,8 +688,13 @@ impl Access {
                 if origin == "builtin" && !required && base != Effect::Ask {
                     about["arcDefault"] = json!(true);
                 }
+                let mut save = vec![];
+                if let Some((kind, own)) = keep.flatten() {
+                    about["lasting"] = json!(kind);
+                    save = own;
+                }
                 Verdict::Ask {
-                    save: vec![],
+                    save,
                     metadata: about,
                     message: Some(reason),
                 }
@@ -735,7 +783,14 @@ pub async fn list(State(host): State<Shared>, Query(scope): Query<Scope>) -> Rep
     let host = host.at(scope.directory.as_deref()).await?;
     let project = scope.project.unwrap_or_else(|| host.project.clone());
     let saved = host
-        .read(move |db| db.saved_permissions(&project).map_err(|_| unavailable()))
+        .read(move |db| {
+            // The settings page shows those of every project.
+            let found = match &*project {
+                "*" => db.every_permission(),
+                own => db.saved_permissions(own),
+            };
+            found.map_err(|_| unavailable())
+        })
         .await?;
     Ok(Json(json!({"data":saved})))
 }

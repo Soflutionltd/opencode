@@ -1466,9 +1466,120 @@ pub fn place(path: &str) -> bool {
     PLACE.is_match(path) || VAULT.is_match(path)
 }
 
+/// What the user always allows of a command.
+#[derive(Debug, PartialEq)]
+pub enum Lasting {
+    /// Its programs, whatever they are given. Each ends with " *".
+    Programs(Vec<String>),
+    /// Only the same command, letter for letter.
+    Command(String),
+}
+
+/// A program whose name says why it needs the user, so that its next runs are the same work.
+fn known(resource: &str) -> Option<String> {
+    const SYSTEM: [&str; 5] = ["/bin/", "/sbin/", "/usr/", "/opt/", "/System/"];
+    const FORGE: [(&str, &[&str]); 4] = [
+        ("release", &["create", "upload", "edit"]),
+        ("pr", &["merge", "comment", "review", "edit", "ready"]),
+        ("issue", &["create", "comment", "edit", "close"]),
+        ("workflow", &["run"]),
+    ];
+    let words = resource.split_ascii_whitespace().collect::<Vec<_>>();
+    let file = |at: usize| {
+        words.get(at).is_some_and(|own| {
+            own.starts_with('/')
+                && own
+                    .chars()
+                    .all(|c| c.is_alphanumeric() || "/._-+@:".contains(c))
+                && !own.split('/').any(|part| part == "..")
+                && !SYSTEM.iter().any(|place| own.starts_with(place))
+                && sends(name(own))
+        })
+    };
+    let count = match *words.first()? {
+        "sh" | "bash" | "zsh" | "python" | "python3" | "node" if file(1) => 2,
+        "gh" => {
+            let (what, verb) = (words.get(1)?, words.get(2)?);
+            let listed = FORGE.iter().find(|(own, _)| own == what)?;
+            listed.1.contains(verb).then_some(3)?
+        }
+        _ if file(0) => 1,
+        _ => return None,
+    };
+    Some(format!("{} *", words[..count].join(" ")))
+}
+
+/// What follows a saved program, when this command begins with it.
+fn after<'a>(program: &str, resource: &'a str) -> Option<&'a str> {
+    let rest = resource.strip_prefix(program.strip_suffix(" *")?)?;
+    (rest.is_empty() || rest.starts_with(char::is_whitespace)).then_some(rest)
+}
+
+/// Whether only the commands that need the user by themselves do, and nothing between them.
+fn apart(command: &str, resources: &[String]) -> bool {
+    let mut held = resources
+        .iter()
+        .filter(|own| script(own))
+        .collect::<Vec<_>>();
+    held.sort_by_key(|own| std::cmp::Reverse(own.len()));
+    let rest = held
+        .iter()
+        .fold(command.to_owned(), |rest, own| rest.replace(&***own, ":"));
+    !script(&rest)
+}
+
+/// What "always" would keep. `resources` are the commands it runs and `save` the usual pattern of
+/// each, both empty when it cannot be read. `reviews` tells whether ordinary work goes on by itself.
+pub fn lasting(command: &str, resources: &[String], save: &[String], reviews: bool) -> Lasting {
+    let whole = || Lasting::Command(command.to_owned());
+    if resources.is_empty() || resources.len() != save.len() || !apart(command, resources) {
+        return whole();
+    }
+    let mut programs = Vec::new();
+    for (resource, usual) in resources.iter().zip(save) {
+        let program = if script(resource) {
+            known(resource).filter(|own| after(own, resource).is_some())
+        } else if reviews {
+            continue;
+        } else {
+            Some(usual.clone()).filter(|own| after(own, resource).is_some())
+        };
+        match program {
+            Some(own) if programs.contains(&own) => {}
+            Some(own) => programs.push(own),
+            None => return whole(),
+        }
+    }
+    if programs.is_empty() {
+        return whole();
+    }
+    let lasting = Lasting::Programs(programs);
+    // One that would ask again is worth nothing.
+    match &lasting {
+        Lasting::Programs(own) if covered(command, resources, own, reviews) => lasting,
+        _ => whole(),
+    }
+}
+
+/// Whether the programs the user always allows are all this command needs.
+pub fn covered(command: &str, resources: &[String], programs: &[String], reviews: bool) -> bool {
+    !resources.is_empty()
+        && apart(command, resources)
+        && resources.iter().all(|resource| {
+            if !script(resource) {
+                return reviews || programs.iter().any(|own| after(own, resource).is_some());
+            }
+            // What it is given can hold another command, a key or a place to write to.
+            known(resource).is_some_and(|own| {
+                programs.contains(&own)
+                    && after(&own, resource).is_some_and(|rest| !script(&format!(":{rest}")))
+            })
+        })
+}
+
 #[cfg(test)]
 mod tests {
-    use super::{connector, script};
+    use super::{Lasting, connector, covered, lasting, script};
     use serde_json::json;
 
     #[test]
@@ -1601,6 +1712,61 @@ mod tests {
         ] {
             assert!(script(text), "{text}");
         }
+    }
+
+    #[test]
+    fn always_keeps_a_known_program_or_the_command_as_written() {
+        let list = |own: &[&str]| own.iter().map(|own| (*own).to_owned()).collect::<Vec<_>>();
+        let whole = |own: &str| Lasting::Command(own.to_owned());
+        let release = list(&["zsh /work/release.sh *"]);
+        let (one, two) = ("zsh /work/release.sh 1", "zsh /work/release.sh 2 'a b'");
+        let found = lasting(
+            "cd /work && ls && zsh /work/release.sh 1",
+            &list(&["ls", one]),
+            &list(&["ls *", "zsh *"]),
+            true,
+        );
+        assert_eq!(found, Lasting::Programs(release.clone()));
+        // Where everything asks, ordinary commands are kept too.
+        let found = lasting("ls a", &list(&["ls a"]), &list(&["ls *"]), false);
+        assert_eq!(found, Lasting::Programs(list(&["ls *"])));
+        assert!(covered(two, &list(&[two]), &release, true));
+        assert!(!covered("ls", &list(&["ls"]), &release, false));
+        for other in [
+            "zsh /work/release.sh $(rm a)",
+            "zsh /work/release.sh > ~/.zshrc",
+            "zsh /work/release.sh .env",
+            "zsh /work/release.sh.old",
+            "zsh /work/deploy.sh",
+            "rm a",
+        ] {
+            assert!(!covered(other, &list(&[other]), &release, true), "{other}");
+        }
+        // One more command in the line is not covered either.
+        let line = "zsh /work/release.sh 1; rm a";
+        assert!(!covered(line, &list(&[one, "rm a"]), &release, true));
+        assert!(!covered(line, &list(&[one]), &release, true));
+        // "git push *" does not allow what loses work.
+        let forced = "git push --force";
+        assert!(!covered(
+            forced,
+            &list(&[forced]),
+            &list(&["git push *"]),
+            false
+        ));
+        for own in [
+            "rm a",
+            "zsh release.sh",
+            "/bin/rm a",
+            "gh repo delete a",
+            "sudo ls",
+        ] {
+            assert_eq!(
+                lasting(own, &list(&[own]), &list(&["x *"]), true),
+                whole(own)
+            );
+        }
+        assert_eq!(lasting("if", &[], &[], true), whole("if"));
     }
 
     #[test]

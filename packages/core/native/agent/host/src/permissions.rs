@@ -1,6 +1,6 @@
 use super::{
     Failure, Host, Reply, Shared,
-    access::{Verdict, Wanted, access},
+    access::{COMMAND, PROGRAM, Verdict, Wanted, access},
     failure,
     interactive::key,
     invalid,
@@ -302,7 +302,11 @@ pub async fn reply(
     let save = strings(&request["save"]);
     let always = answer.decision == "always" && !save.is_empty();
     if always {
-        let action = request["action"].as_str().ok_or_else(invalid)?.to_owned();
+        let action = match request["metadata"]["lasting"].as_str() {
+            Some(kind @ (COMMAND | PROGRAM)) => kind,
+            _ => request["action"].as_str().ok_or_else(invalid)?,
+        };
+        let action = action.to_owned();
         let project = host.project.clone();
         host.persist(move |db| {
             db.save_permissions(&project, &action, &save)

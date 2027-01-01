@@ -1430,16 +1430,35 @@ async fn access_settings_decide_as_in_the_main_server() {
     let (status, _) = server.send("PUT", accept, nothing).await;
     assert_eq!(status, StatusCode::NO_CONTENT);
 
-    // With the choice to be asked the user answers, and nothing can be saved.
+    // With the choice to be asked the user answers, and can allow the same work from then on, until
+    // they take it back.
     choose("ses_ask", "ask");
     fixture.run(vec![shell("printf 2")]);
     server.prompt("ses_ask", "go").await;
     let request = server.answer("ses_ask", json!({"decision":"always"})).await;
     assert_eq!(request["metadata"]["required"], true);
     assert_eq!(request["message"], "shell (builtin)");
-    assert!(request["save"].is_null());
+    assert_eq!(request["save"], json!(["printf *"]));
     server.settle("ses_ask").await;
-    assert_eq!(server.get("permission/saved").await, json!([]));
+    let script = "if true; then rm -f 'gone a'; fi";
+    fixture.run(vec![shell("printf 3"), shell(script)]);
+    server.prompt("ses_ask", "go").await;
+    let request = server.answer("ses_ask", json!({"decision":"always"})).await;
+    assert_eq!(request["save"], json!([script]), "{request}");
+    server.settle("ses_ask").await;
+    fixture.run(vec![shell(script), shell("rm -f 'gone b'")]);
+    server.prompt("ses_ask", "go").await;
+    let request = server.answer("ses_ask", json!({"decision":"once"})).await;
+    assert_eq!(request["metadata"]["command"], "rm -f 'gone b'");
+    server.settle("ses_ask").await;
+    let saved = server.get("permission/saved?projectID=*").await;
+    let kinds = [&saved[0]["action"], &saved[1]["action"]];
+    assert_eq!(kinds, ["shell.program", "shell.command"], "{saved}");
+    for own in saved.as_array().unwrap() {
+        let path = format!("permission/saved/{}", own["id"].as_str().unwrap());
+        let (status, _) = server.send("DELETE", &path, json!(null)).await;
+        assert_eq!(status, StatusCode::NO_CONTENT);
+    }
 
     // A subagent works under the full access of the conversation that started it, and no other.
     choose("ses_custom", "ask");
@@ -1503,6 +1522,10 @@ async fn access_settings_decide_as_in_the_main_server() {
             "ask sensitive",
             "ask conversation",
             "ask builtin",
+            "allow engine",
+            "ask sensitive",
+            "allow engine",
+            "ask sensitive",
             "allow engine",
             "ask conversation",
             "allow engine",

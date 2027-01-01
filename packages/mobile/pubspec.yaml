@@ -1,7 +1,7 @@
 name: arccode_mobile
 description: "ArcCode on the phone: follow the agents that work on your Mac."
 publish_to: 'none'
-version: 0.0.227+227
+version: 0.0.228+228
 
 environment:
   sdk: ^3.14.0

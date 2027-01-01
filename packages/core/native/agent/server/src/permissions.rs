@@ -68,6 +68,16 @@ impl Store {
             .collect()
     }
 
+    /// Those of every project.
+    pub fn every_permission(&self) -> Result<Vec<Value>> {
+        self.0
+            .prepare_cached(&format!(
+                "SELECT {COLUMNS} FROM permission ORDER BY time_created,id"
+            ))?
+            .query_map([], decode)?
+            .collect()
+    }
+
     pub fn save_permissions(
         &mut self,
         project: &str,

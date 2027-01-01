@@ -479,8 +479,11 @@ fn build_permission_details(
                     shown = Some(command.as_str());
                 }
                 if allow_always && !save.is_empty() {
-                    lines.push((t!("rune.permission.savedScope").to_owned(), Detail::Summary));
-                    lines.push((save.join("\n"), Detail::Code));
+                    lines.push((kept(save).to_owned(), Detail::Summary));
+                    // The command itself is right above.
+                    if !whole(save) {
+                        lines.push((save.join("\n"), Detail::Code));
+                    }
                 }
             }
             lines.extend(raw_args);
@@ -579,6 +582,15 @@ fn build_permission_details(
     (title, lines, said)
 }
 
+/// Whether one command is kept as written, rather than all those that begin alike.
+fn whole(save: &[String]) -> bool {
+    matches!(save, [own] if !own.ends_with(" *"))
+}
+
+fn kept(save: &[String]) -> &'static str {
+    if whole(save) { t!("rune.permission.savedCommand") } else { t!("rune.permission.savedScope") }
+}
+
 mod face_ops {
     use std::rc::Rc;
 
@@ -656,7 +668,6 @@ fn face_inner(s: &dyn face_ops::PermFaceOps, p: &Pal) -> Option<Vec<El>> {
             message,
             input,
             can_save,
-            required,
             automation,
             ..
         },
@@ -681,7 +692,8 @@ fn face_inner(s: &dyn face_ops::PermFaceOps, p: &Pal) -> Option<Vec<El>> {
         _ => Some(t!("rune.permission.details").to_owned()),
     };
     let expanded = source.is_some() && s.dock().permission.expanded();
-    let allow_always = can_save && !required;
+    // The server offers to keep an answer only where it will count. The rest shows no such button.
+    let allow_always = can_save;
     let (title, mut lines, mut said) = build_permission_details(
         &action, who, message, input.as_deref(), expanded, allow_always, resources, automation.as_deref(), schedule,
     );
@@ -716,20 +728,17 @@ fn face_inner(s: &dyn face_ops::PermFaceOps, p: &Pal) -> Option<Vec<El>> {
         if live { s.wire_answer(b, std::rc::Rc::clone(&bound), decision) } else { b }
     };
     let deny = answer("perm-deny", t!("ui.permission.deny"), Variant::Neutral, "reject");
-    let always = shell.then(|| {
-        let label = t!("ui.permission.allowAlways");
-        if allow_always {
-            let button = answer("perm-always", label, Variant::Ghost, "always");
-            match input.as_deref() {
-                Some(PermissionInput::Shell { save, .. }) if !save.is_empty() => {
-                    let scope = format!("{}\n{}", t!("rune.permission.savedScope"), save.join("\n"));
-                    button.description(scope.clone()).help(scope).help_above()
-                }
-                _ => button,
+    let always = (shell && allow_always).then(|| {
+        let button = answer("perm-always", t!("ui.permission.allowAlways"), Variant::Ghost, "always");
+        match input.as_deref() {
+            Some(PermissionInput::Shell { save, .. }) if !save.is_empty() => {
+                let scope = match whole(save) {
+                    true => kept(save).to_owned(),
+                    false => format!("{}\n{}", kept(save), save.join("\n")),
+                };
+                button.description(scope.clone()).help(scope).help_above()
             }
-        } else {
-            button(p, "perm-always", label, Variant::Ghost, None, false)
-                .help(t!("rune.permission.oneTimeOnly")).help_above()
+            _ => button,
         }
     });
     let approve = if shell || !can_save {

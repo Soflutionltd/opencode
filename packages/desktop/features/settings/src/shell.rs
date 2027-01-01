@@ -355,7 +355,7 @@ fn content_region_inputs(s: &dyn SettingsHost, p: &Pal, page: &Page, frame: &Fra
         )
             .hash(&mut h),
         Page::Experimental => opencode_ui::keymap::overrides::version().hash(&mut h),
-        Page::Access => (s.system_access(), s.mac_apps(), s.mac_apps_allowed()).hash(&mut h),
+        Page::Access => (s.system_access(), s.mac_apps(), s.mac_apps_allowed(), s.commands_allowed()).hash(&mut h),
         Page::About => {
             let info = s.about_info();
             (

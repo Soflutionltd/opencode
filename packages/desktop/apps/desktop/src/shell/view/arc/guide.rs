@@ -88,8 +88,8 @@ fn articles() -> [Vec<&'static str>; 10] {
             ),
             tr("Approve for me", "Approuver à ma place"),
             tr(
-                "The agent reads, edits, tests, uses the network and pushes code without asking. You decide on sensitive actions: publishing, deleting for good, losing unsaved work, paying, writing to someone, passwords, access rights, settings of the Mac and changes on a server. When in doubt, ArcCode asks. In a browser or on a phone, only signing in is checked.",
-                "L’agent lit, modifie, teste, utilise Internet et envoie le code sans demander. Vous décidez pour les actions sensibles : publier, supprimer définitivement, perdre du travail non enregistré, payer, écrire à quelqu’un, mots de passe, droits d’accès, réglages du Mac et changements sur un serveur. Dans le doute, ArcCode demande. Dans un navigateur ou sur un téléphone, seules les connexions sont contrôlées.",
+                "The agent reads, edits, tests, uses the network and pushes code without asking. You decide on sensitive actions: publishing, deleting for good, losing unsaved work, paying, writing to someone, passwords, access rights, settings of the Mac and changes on a server. When in doubt, ArcCode asks. \"Always allow\" keeps a command for the project, and Settings › Permissions takes it back. In a browser or on a phone, only signing in is checked.",
+                "L’agent lit, modifie, teste, utilise Internet et envoie le code sans demander. Vous décidez pour les actions sensibles : publier, supprimer définitivement, perdre du travail non enregistré, payer, écrire à quelqu’un, mots de passe, droits d’accès, réglages du Mac et changements sur un serveur. Dans le doute, ArcCode demande. « Toujours autoriser » retient une commande pour le projet, et Réglages › Autorisations permet de la retirer. Dans un navigateur ou sur un téléphone, seules les connexions sont contrôlées.",
             ),
             tr("Full access", "Accès complet"),
             tr(

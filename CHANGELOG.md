@@ -2,6 +2,11 @@
 
 Release notes for ArcCode, newest first.
 
+## Soflution Desktop and iPhone 0.0.228 (2027-01-01)
+
+- "Always allow" works for commands that need approval. It keeps the release script or the GitHub action for the project, and any other command exactly as written. The button only shows where it counts.
+- See and remove the commands always allowed in Settings › Permissions.
+
 ## Soflution Desktop and iPhone 0.0.227 (2027-01-01)
 
 - "Approve for me" now asks only about sensitive actions: publishing, deleting for good, losing unsaved work, paying, writing to someone, passwords, access rights, settings of the Mac and changes on a server. Connectors follow the same rules. Edits, tests, network access, other folders and ordinary pushes go on by themselves.

@@ -156,6 +156,8 @@ impl SettingsHost for App {
     }
     #[cfg(target_os = "macos")]
     fn forget_mac_app(&mut self, id: &str, tx: &mut Tx) { crate::view::arc::mac_apps::forget(self, id, tx); }
+    fn commands_allowed(&self) -> Vec<pages::access::Kept> { crate::view::arc::allowed::list(self) }
+    fn forget_command(&mut self, id: &str, tx: &mut Tx) { crate::view::arc::allowed::forget(self, id, tx); }
 
     crate::kernel::impl_app_field_methods!(settings => get: settings, mut: settings_mut -> Settings);
     crate::kernel::impl_app_slot_methods!(SETTINGS_PAGES => get: settings_pages, mut: settings_pages_mut -> pages::State);
