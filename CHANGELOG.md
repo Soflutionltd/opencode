@@ -2,6 +2,10 @@
 
 Release notes for ArcCode, newest first.
 
+## Soflution Desktop and iPhone 0.0.226 (2027-01-01)
+
+- Choose the access of a chat in Arc, Full access included, as in ArcCode.
+
 ## Soflution Desktop and iPhone 0.0.225 (2027-01-01)
 
 - Show the five latest chats in Arc and fold the others under "Earlier chats". The open chat and those with something new always show.
