@@ -1,5 +1,5 @@
 //! Offline project copy. Only a new staging directory is writable. Never expose this over MCP.
-use super::{restricted, visible, Database, Memory, Value, ORIGIN};
+use super::{restricted, sealed, visible, Database, Memory, Value, ORIGIN};
 use rusqlite::{params, Connection, OpenFlags};
 use sha2::{Digest, Sha256};
 use std::{
@@ -19,7 +19,7 @@ fn fingerprint(value: impl AsRef<[u8]>) -> String {
         .collect()
 }
 
-const KINDS: &str = "'fact','decision','preference','pattern','milestone','bug','architecture','todo','skill','note','snippet','problem','technical','config','resolved'";
+const KINDS: &str = "'fact','decision','preference','pattern','milestone','bug','architecture','todo','skill','note','snippet','problem','technical','config','resolved','credential'";
 
 /// The notes of a project, or of none.
 fn notes(db: &Connection, project: Option<&str>) -> Checked<Notes> {
@@ -49,10 +49,19 @@ fn notes(db: &Connection, project: Option<&str>) -> Checked<Notes> {
             last_accessed_at: row.get(10)?,
             access_count: row.get(11)?,
         };
-        // Which conversation a note came from stays behind. An encrypted one is a secret.
-        let sealed = note.metadata.as_ref().is_some_and(|own| own.get("enc").is_some());
-        if !sealed && note.metadata.as_ref().is_some_and(restricted) {
+        if let Some((shown, _)) = hidden(&note)? {
+            note.content = shown;
+            note.tags.push(sealed::TAG.into());
+            note.kind = if note.kind == "credential" { "note".into() } else { note.kind };
             note.metadata = None;
+        }
+        // Which conversation a note came from stays behind.
+        if note.metadata.as_ref().is_some_and(restricted) {
+            note.metadata = None;
+        }
+        // A note can be about transcripts. Those themselves are of another kind, left out above.
+        for tag in note.tags.iter_mut().filter(|tag| *tag == "transcript") {
+            tag.push('s');
         }
         if !visible(&note) {
             continue;
@@ -87,6 +96,35 @@ fn notes(db: &Connection, project: Option<&str>) -> Checked<Notes> {
         }
     }
     Ok(kept)
+}
+
+/// What a note shows and what it keeps encrypted, when it holds a secret.
+fn hidden(note: &Memory) -> Checked<Option<(String, String)>> {
+    let own = note.metadata.as_ref().and_then(|own| own.get("enc")?.as_str());
+    let Some(own) = own else {
+        return Ok(sealed::hide(&note.content)?);
+    };
+    // MemoryPilot sealed it with the same key. Its label may leave out too little.
+    let (label, _) = sealed::hide(&note.content)?.unwrap_or_else(|| (note.content.clone(), String::new()));
+    sealed::opens(own)?;
+    Ok(Some((label, own.to_owned())))
+}
+
+/// What is encrypted for a note, wherever it comes from.
+fn secrets(db: &Connection, note: &Memory) -> Checked<Vec<String>> {
+    if !note.tags.iter().any(|tag| tag == sealed::TAG) {
+        return Ok(vec![]);
+    }
+    if db.prepare("SELECT 1 FROM sqlite_master WHERE name='arc_secrets'")?.exists([])? {
+        let mut kept = db.prepare_cached("SELECT sealed FROM arc_secrets WHERE id=?1 ORDER BY at, rowid")?;
+        let found = kept.query_map([&note.id], |row| row.get(0))?.collect::<Result<_, _>>()?;
+        return Ok(found);
+    }
+    let (content, metadata): (String, Option<String>) =
+        db.query_row("SELECT content,metadata FROM memories WHERE id=?1", [&note.id], |row| Ok((row.get(0)?, row.get(1)?)))?;
+    let metadata = metadata.map(|own| serde_json::from_str(&own)).transpose()?;
+    let original = Memory { content, metadata, ..note.clone() };
+    Ok(hidden(&original)?.into_iter().map(|(_, own)| own).collect())
 }
 
 fn check(db: &Connection) -> Checked<()> {
@@ -288,6 +326,7 @@ fn write_copy(
         params![name, fingerprint(path)],
     )?;
     tx.execute_batch("PRAGMA defer_foreign_keys=ON")?;
+    tx.execute_batch(sealed::TABLE)?;
     // Only records already present on both sides are acknowledged. Outgoing changes
     // remain pending until the next comparison observes them in MemoryPilot.
     for (note, hash) in baseline.values() {
@@ -307,6 +346,13 @@ fn write_copy(
         } else {
             sources.pilot
         };
+        let kept = secrets(input, note)?;
+        if kept.is_empty() && note.tags.iter().any(|tag| tag == sealed::TAG) {
+            return Err("A note lost its secret".into());
+        }
+        for own in kept {
+            tx.execute("INSERT INTO arc_secrets(id,sealed) VALUES(?1,?2)", params![note.id, own])?;
+        }
         let mut links = input.prepare_cached("SELECT target_id,relation_type,valid_from,valid_to,confidence,created_at FROM memory_links WHERE source_id=?1")?;
         let mut rows = links.query([&note.id])?;
         while let Some(row) = rows.next()? {

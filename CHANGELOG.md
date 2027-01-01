@@ -2,6 +2,12 @@
 
 Release notes for ArcCode, newest first.
 
+## Soflution Desktop and iPhone 0.0.230 (2027-01-01)
+
+- Keep secrets in the memory of ArcCode. They are encrypted with a key of the macOS keychain, searches show them masked, and "Approve for me" asks before a value is given to the model.
+- "Approve for me" also asks before a Git folder leaves its branch and before any change through the general tool of Stripe.
+- Protect signing keys, provisioning profiles and the connector files of other agents like other secret files.
+
 ## Soflution Desktop and iPhone 0.0.229 (2027-01-01)
 
 - Connect connectors directly, without a hub, and several accounts of the same one. A project uses its own account, or else the general one. A client's folder only ever gets the accounts made for it, and its other checkouts too.

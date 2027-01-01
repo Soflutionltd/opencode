@@ -9,6 +9,7 @@ use std::io::{self, BufRead, BufReader, Write};
 use std::path::PathBuf;
 use std::process::{Child, ChildStdout, Command, Stdio};
 use std::time::{Duration, Instant};
+mod sealed;
 mod transfer;
 
 fn restricted(value: &Value) -> bool {
@@ -29,12 +30,13 @@ const KEPT: usize = 16 * 1024;
 const SHOWN: usize = 1500;
 const ORIGIN: &str = "project:";
 
-fn safe_text(text: &str, most: usize) -> bool {
+/// Whether it is a note rather than a part of a conversation.
+fn noted(text: &str, most: usize) -> bool {
     text.len() <= most && !text.lines().any(|line| {
         let line = line.trim_start().to_lowercase();
         ["user:", "assistant:", "system:", "utilisateur :", "assistant :", "<conversation", "<background-result"]
             .iter().any(|marker| line.starts_with(marker))
-    }) && secrets::findings(text).is_empty()
+    })
 }
 
 fn visible(note: &Memory) -> bool {
@@ -44,7 +46,7 @@ fn visible(note: &Memory) -> bool {
         && !note.metadata.as_ref().is_some_and(restricted)
         && secrets::findings(&json!(note).to_string()).is_empty()
         && note.expires_at.as_ref().is_none_or(|date| chrono::DateTime::parse_from_rfc3339(date).is_ok_and(|at| at > chrono::Utc::now()))
-        && safe_text(&note.content, KEPT)
+        && noted(&note.content, KEPT)
 }
 
 /// The notes of no project, which nothing opens for the folder of a client. The engine keeps one
@@ -165,6 +167,9 @@ fn notes(db: &Database, common: Option<&mut Common>, name: &str, args: &Value) -
                     content.push_str("… (cut: search again with details)");
                 }
                 let mut own = json!({"memory":{"id":hit["memory"]["id"],"content":content}});
+                if sealed::marked(&hit["memory"]["tags"]) {
+                    own["secret"] = json!("Masked. reveal_secret gives the value.");
+                }
                 if hit["from"].is_string() {
                     own["from"] = hit["from"].clone();
                 }
@@ -174,8 +179,8 @@ fn notes(db: &Database, common: Option<&mut Common>, name: &str, args: &Value) -
         }
         "add_memory" => {
             let content = field("content")?;
-            if !safe_text(content, NEW) {
-                return Err("Sensitive content or conversation text refused".into());
+            if !noted(content, NEW) {
+                return Err("Too long, or the text of a conversation".into());
             }
             let everywhere = match args.get("everywhere") {
                 None => false,
@@ -186,17 +191,27 @@ fn notes(db: &Database, common: Option<&mut Common>, name: &str, args: &Value) -
                 return common.call("add_memory", json!({"content":content}));
             }
             embedding::prefetch()?;
+            // A secret is never written as it is: the note says what it is for, and its value is sealed.
+            let hidden = sealed::hide(content)?;
+            let shown = hidden.as_ref().map_or(content, |(shown, _)| shown);
+            let tags = hidden.iter().map(|_| sealed::TAG.to_owned()).collect::<Vec<_>>();
             let (note, _) = db.add_memory(&NewMemory {
-                content,
+                content: shown,
                 kind: "fact",
                 project: Some("workspace"),
-                tags: &[],
+                tags: &tags,
                 source: "ArcCode",
                 importance: 3,
                 expires_at: None,
                 metadata: None,
                 scope: &MemoryScope::default(),
             })?;
+            if let Some((shown, value)) = &hidden {
+                if note.content != *shown {
+                    return Err("A similar note exists, so the secret was not saved. Say more precisely what it is for.".into());
+                }
+                sealed::keep(&note.id, value)?;
+            }
             // add_memory already scheduled this row. Do not run a second, full
             // backfill that competes for the same inference session.
             let deadline = Instant::now() + Duration::from_secs(5);
@@ -210,6 +225,15 @@ fn notes(db: &Database, common: Option<&mut Common>, name: &str, args: &Value) -
                 std::thread::sleep(Duration::from_millis(25));
             }
             Ok(json!({ "id": note.id }))
+        }
+        "reveal_secret" => {
+            let id = field("id")?;
+            let found = sealed::open(id)?;
+            match (found, common) {
+                (Some(values), _) => Ok(json!({"id":id,"values":values})),
+                (None, Some(common)) => common.call("reveal_secret", json!({"id":id})),
+                (None, None) => Err("No secret is kept with this note".into()),
+            }
         }
         _ => Err("Unknown memory operation".into()),
     }
@@ -257,8 +281,10 @@ fn main() -> Result<(), String> {
                 json!({"tools":[
                 {"name":"search_memory","description":scope,
                  "inputSchema":{"type":"object","properties":{"query":{"type":"string"},"limit":{"type":"integer","minimum":1,"maximum":8,"default":3},"details":{"type":"boolean","description":"Include ranking and metadata."}},"required":["query"],"additionalProperties":false}},
-                {"name":"add_memory","description":"Save a short fact that will still matter later: a decision, a preference, an identifier, a setup. Never store transcripts or secrets.",
-                 "inputSchema":{"type":"object","properties":content,"required":["content"],"additionalProperties":false}}
+                {"name":"add_memory","description":"Save a short fact that will still matter later: a decision, a preference, an identifier, a setup. A secret the user wants kept is encrypted, and searches only show what it is for: say so in the text, such as 'Staging admin password: …'. Never store transcripts.",
+                 "inputSchema":{"type":"object","properties":content,"required":["content"],"additionalProperties":false}},
+                {"name":"reveal_secret","description":"Give the value of a secret that a search showed masked, the latest first. Only when the task needs it: use it there, and never repeat it in a reply, a file or a note.",
+                 "inputSchema":{"type":"object","properties":{"id":{"type":"string"}},"required":["id"],"additionalProperties":false}}
             ]})},
             "tools/call" => {
                 let value = notes(

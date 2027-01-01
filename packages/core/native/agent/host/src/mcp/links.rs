@@ -21,6 +21,9 @@ const FOLDER: &str = "connections";
 const SERVICE: &str = "ArcCode connections";
 const START: &str = "${secret:";
 const MEMORY: &str = "MemoryPilot";
+/// What encrypts the secrets of the notes, in the keychain.
+const KEY: &str = "memory/KEY";
+const OWN: &str = "memory";
 const IDLE: f64 = 10.0;
 
 #[derive(Deserialize, Default)]
@@ -147,7 +150,15 @@ impl Link {
         };
         let given = given.into_iter();
         let known = given.map(|(name, value)| Ok((name, self.reveal(&value)?)));
-        known.collect()
+        let mut known = known.collect::<Result<HashMap<_, _>, String>>()?;
+        if self.id == OWN {
+            // Without a key the notes still work, only their secrets do not.
+            match key() {
+                Ok(key) => drop(known.insert("ARCCODE_MEMORY_KEY".into(), key)),
+                Err(reason) => eprintln!("ArcCode keeps no secret in its memory: {reason}"),
+            }
+        }
+        Ok(known)
     }
 
     /// How its program starts: beside the project, where no checkout can change what runs, and without
@@ -211,6 +222,34 @@ fn secret(name: &str) -> Result<String, String> {
     String::from_utf8(bytes).map_err(|_| missing())
 }
 
+/// The key of the memory, made the first time. One that exists is never replaced.
+fn key() -> Result<String, String> {
+    use base64::{Engine, engine::general_purpose::STANDARD};
+    use std::io::Write;
+    if let Ok(found) = secret(KEY) {
+        return Ok(found);
+    }
+    let mut bytes = [0; 32];
+    getrandom::fill(&mut bytes).map_err(|_| "No random key")?;
+    let text = bytes.iter().map(|own| format!("{own:02x}"));
+    let text = STANDARD.encode(text.collect::<String>());
+    // Through its input, since other programs can read the words of a command.
+    let mut command = Command::new("/usr/bin/security");
+    let command = command.arg("-i").stdin(Stdio::piped());
+    let command = command.stdout(Stdio::null()).stderr(Stdio::null());
+    let mut child = command.spawn().map_err(|_| "The keychain cannot be used")?;
+    let place = std::env::var("ARCCODE_KEYCHAIN").unwrap_or_default();
+    let line =
+        format!("add-generic-password -s \"{SERVICE}\" -a \"{KEY}\" -w \"{text}\" {place}\n");
+    if let Some(mut input) = child.stdin.take() {
+        let sent = input.write_all(line.as_bytes());
+        sent.map_err(|_| "The keychain cannot be used")?;
+    }
+    child.wait().map_err(|_| "The keychain cannot be used")?;
+    // Another window may have been first: what the keychain holds is the key.
+    secret(KEY)
+}
+
 fn named(name: &str) -> bool {
     let known = |own: u8| own.is_ascii_alphanumeric() || matches!(own, b'-' | b'_');
     !name.is_empty() && name.len() <= 128 && name.bytes().all(known)
@@ -255,8 +294,8 @@ fn checked(book: &Book) -> Result<(), String> {
         if !named(id) || !named(&account.connector) || plain(&account.label).is_empty() {
             return Err(format!("the connection {id:?} has no usable name"));
         }
-        if matches!(&*account.connector, "opaque" | "discovery") {
-            return Err(format!("the connector of {id} has a reserved name"));
+        if id == OWN || matches!(&*account.connector, "opaque" | "discovery") {
+            return Err(format!("{id} has a reserved name"));
         }
         if known.insert(id, ()).is_some() {
             return Err(format!("two connections are called {id}"));
@@ -345,7 +384,7 @@ fn remember(
         protocol: Some(Protocol::Legacy),
     };
     let link = Link {
-        id: "memory".into(),
+        id: OWN.into(),
         label: if alone {
             "this client only"
         } else {
@@ -506,6 +545,14 @@ mod tests {
         let book = json!({"accounts":[account("a", "Shop"), account("b", "shop")]});
         let book = serde_json::from_value(book).unwrap();
         assert!(select(book, &places(root.path())).is_err());
+    }
+
+    #[test]
+    fn no_account_takes_the_place_of_the_memory() {
+        let server = json!({"type":"remote","url":"https://example.org/mcp"});
+        let book = |id: &str| json!({"accounts":[{"id":id,"connector":"notes","label":"Me","server":server}]});
+        let checked = |id| checked(&serde_json::from_value(book(id)).unwrap());
+        assert!(checked("notes").is_ok() && checked(OWN).is_err());
     }
 
     #[test]

@@ -1284,3 +1284,4 @@ The tests answer with scripted models. Their time and memory do not measure the 
 - `fixed` sets arguments a model cannot choose, `only` names the tools offered, `idle` is in minutes, and `shield` opens paths (`read`, `write`) or programs (`run`) a local server needs.
 - Secrets are in the keychain under the service `ArcCode connections`, in base64, with the account `<id>/<NAME>`. A connection can only name its own.
 - What an account offers is kept in `connections/<id>/offered.json`, so a folder knows its tools without starting it.
+- `memory` is a reserved ID. The memory keeps secrets encrypted with the key `memory/KEY` of the same service, made the first time. Without a keychain, notes work and secrets are refused.

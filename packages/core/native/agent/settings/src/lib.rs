@@ -19,7 +19,7 @@ pub struct Rule {
 }
 
 static SECRET: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(r"(?i)(?:^|[/\\])(?:\.env(?:\.[^/\\]+)?|\.npmrc|\.netrc|id_(?:rsa|ed25519|ecdsa)|credentials(?:\.json)?|[^/\\]+\.(?:p12|pfx|key|pem))$").expect("protected filename pattern")
+    Regex::new(r"(?i)(?:^|[/\\])(?:\.env(?:\.[^/\\]+)?|\.npmrc|\.netrc|id_(?:rsa|ed25519|ecdsa)|credentials(?:\.json)?|\.mcphub[/\\]config\.json(?:\.[^/\\]+)?|\.cursor[/\\]mcp\.json|[^/\\]+\.(?:p8|p12|pfx|key|pem|mobileprovision))$").expect("protected filename pattern")
 });
 static SENSITIVE: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(r"(?i)(?:^|[;&|\s])(?:sudo|rm|rmdir|mkfs|diskutil|git\s+(?:push|clean|reset)|curl|wget)(?:\s|$)").expect("sensitive command pattern")

@@ -73,11 +73,23 @@ core="$work/pilot/crates/memorypilot-core"
 cp "$here/model-pin.rs" "$core/src/model_pin.rs"
 cp "$here/memory.rs" "$work/pilot/src/main.rs"
 cp "$here/transfer.rs" "$work/pilot/src/transfer.rs"
+cp "$here/sealed.rs" "$work/pilot/src/sealed.rs"
 # Expose the pinned engine's own indexing and deduplication routines to the offline adapter.
 cat >> "$core/src/db.rs" <<'RUST'
 
 pub fn arc_index_fields(text: &str) -> (String, String) {
     (content_hash(text), Database::fts_index_content(text))
+}
+
+/// The text `seal_text` sealed with this key.
+pub fn arc_open(key: &[u8; 32], sealed: &str) -> Option<String> {
+    use base64::{engine::general_purpose::STANDARD, Engine};
+    String::from_utf8(vault::decrypt_bytes(key, &STANDARD.decode(sealed).ok()?)?).ok()
+}
+
+/// What a note stores of a text: the same one without a secret, nothing when it cannot be masked.
+pub fn arc_mask(text: &str) -> Option<std::borrow::Cow<'_, str>> {
+    vault::without_secret_values(text)
 }
 RUST
 for name in pilot hub; do

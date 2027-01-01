@@ -1083,7 +1083,17 @@ fn git(words: &[String]) -> bool {
         }
         "reset" => has(&["--hard", "--merge", "--keep"]),
         "clean" => !short('n') && !has(&["--dry-run"]),
-        "checkout" | "switch" => has(&["--", ".", "--force", "--discard-changes"]) || short('f'),
+        "checkout" | "switch" => {
+            // Away from any branch, what is committed next is easily lost, and pushes send nothing.
+            let commit = (7..=40).contains(&first.len())
+                && first.bytes().all(|own| own.is_ascii_hexdigit())
+                && first.bytes().any(|own| own.is_ascii_digit());
+            let leaves = has(&["--detach"]) || verb == "switch" && short('d');
+            has(&["--", ".", "--force", "--discard-changes"])
+                || short('f')
+                || leaves
+                || verb == "checkout" && commit && rest.len() == 1
+        }
         "restore" => !has(&["--staged", "-S"]) || has(&["--worktree", "-W"]),
         "stash" => matches!(first, "drop" | "clear"),
         "branch" => short('D') || short('M') || has(&["--force"]),
@@ -1207,7 +1217,8 @@ const LOOKS: [&str; 35] = [
     "help",
 ];
 /// What others see, what cannot be undone, what costs money or opens an access.
-const WEIGHS: [&str; 62] = [
+const WEIGHS: [&str; 63] = [
+    "reveal",
     "delete",
     "remove",
     "destroy",
@@ -1446,6 +1457,10 @@ fn call(server: &str, tool: &str, input: &Value, program: Option<&str>) -> bool 
     if matches!(last, "execute" | "call" | "request" | "api" | "parallel") {
         return given.is_empty() || given.iter().any(|own| WRITES.is_match(own) || code(own));
     }
+    // Any change of a service, whatever it is called.
+    if words.ends_with(&["api", "write"]) {
+        return true;
+    }
     if is(&LOOKS, first)
         || is(&LOOKS, last)
         || lower.starts_with("dry_run")
@@ -1655,6 +1670,9 @@ mod tests {
             "git reset --hard",
             "git clean -fd",
             "git checkout -- .",
+            "git checkout --detach origin/main",
+            "git checkout 819f3f5c33",
+            "git switch -d main",
             "git branch -D main",
             "git config --global alias.x y",
             "npm publish",
@@ -1783,6 +1801,8 @@ mod tests {
             ("mcp.github.create_issue", json!({"title":"delete"})),
             ("mcp.courly.search_messages", json!({})),
             ("mcp.courly.create_draft", json!({})),
+            ("mcp.memorypilot.search_memory", json!({"query":"delete"})),
+            ("mcp.memorypilot.add_memory", json!({"content":"delete"})),
             ("mcp.cf-orchestrator.deploy_status", json!({})),
             ("mcp.supabase.execute_sql", json!({"query":"select 1"})),
             ("mcp.rocketwright.fl_act", json!({})),
@@ -1796,6 +1816,8 @@ mod tests {
             ("mcp.github.delete_repository", json!({})),
             ("mcp.github.merge_pull_request", json!({})),
             ("mcp.stripe.create_refund", json!({})),
+            ("mcp.stripe.stripe_api_write", json!({"path":"x"})),
+            ("mcp.memorypilot.reveal_secret", json!({"id":"a"})),
             ("mcp.localvault.get_field", json!({})),
             (
                 "mcp.supabase.execute_sql",
