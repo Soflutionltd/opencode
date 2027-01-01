@@ -2,6 +2,10 @@
 
 Release notes for ArcCode, newest first.
 
+## Soflution Desktop and iPhone 0.0.234 (2027-01-01)
+
+- Suggest the next message as soon as a reply ends, even when the cursor is not in the message box or ArcCode is not the window in front.
+
 ## Soflution Desktop and iPhone 0.0.233 (2027-01-01)
 
 - Settings › Connectors shows every service your agents use, with the accounts of each, whose they are and where they serve. Add, rename, move, sign in, make read only or remove an account there.

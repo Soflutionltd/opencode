@@ -10,7 +10,6 @@ module.exports = plugin.defineWindow((ctx) => {
     const Composer = ctx.GetService("Composer");
     const on = ctx.GetService("Store").Value("on", true);
     const states = Object.create(null);
-    let focused = true;
 
     function here() {
         const session = Sessions.Routed();
@@ -48,7 +47,7 @@ module.exports = plugin.defineWindow((ctx) => {
             Composer.ClearGhostText();
         }
         const state = sid == null ? null : states[sid];
-        if (state && state.phase === "waiting" && focused && on.Get() && Composer.IsEmpty()) {
+        if (state && state.phase === "waiting" && on.Get() && Composer.IsEmpty()) {
             ask(sid, Sessions.Routed(), state.attempt);
         }
     }
@@ -124,7 +123,6 @@ module.exports = plugin.defineWindow((ctx) => {
         restore();
     });
     ctx.FocusChanged.Connect((now) => {
-        focused = now;
         if (now && !states[here()]) restore();
         else if (now) refresh();
     });
