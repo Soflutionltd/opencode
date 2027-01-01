@@ -112,6 +112,103 @@ fn back(words: &str) -> String {
     words.collect::<Vec<_>>().join(" ")
 }
 
+/// The words the user is told to answer with: "reply « go »".
+fn dictated<'a>(line: &'a str, lower: &str) -> Option<&'a str> {
+    let verbs = [
+        "dis",
+        "dis-moi",
+        "dites",
+        "dites-moi",
+        "réponds",
+        "réponds-moi",
+        "répondez",
+        "répondez-moi",
+        "écris",
+        "écris-moi",
+        "écrivez",
+        "écrivez-moi",
+        "envoie",
+        "envoyez",
+        "attend",
+        "say",
+        "reply",
+        "answer",
+    ];
+    [('«', '»'), ('"', '"'), ('“', '”')]
+        .into_iter()
+        .find_map(|(open, close)| {
+            lower.match_indices(open).find_map(|(at, mark)| {
+                let words = line[at + mark.len()..].split(close).next()?.trim();
+                let mut before = lower[..at].split_whitespace().rev().take(3);
+                let told = before.any(|word| verbs.contains(&word));
+                let fits = !words.is_empty() && words.chars().count() < LONGEST;
+                (told && fits).then_some(words)
+            })
+        })
+}
+
+/// "I would finish X first" as what the user agrees to: "finish X first".
+fn preferred(line: &str) -> Option<String> {
+    let lower = line.to_lowercase();
+    if lower.len() != line.len() {
+        return None;
+    }
+    let advice = lower.match_indices("je ").find_map(|(at, start)| {
+        if lower[..at].ends_with(|own: char| own.is_alphanumeric() || own == '-') {
+            return None;
+        }
+        let rest = &line[at + start.len()..];
+        let (verb, rest) = rest.split_once(' ')?;
+        if rest.starts_with([':', '?', '!']) {
+            return None;
+        }
+        let verb = match verb.strip_suffix("rais")? {
+            "fe" => "faire".to_owned(),
+            // These change more than their end, or say no choice.
+            stem if stem.contains('è')
+                || ["tiend", "viend", "voud", "vaud", "préfére"]
+                    .iter()
+                    .any(|own| stem.ends_with(own))
+                || ["aie", "oie", "uie", "elle", "ette"]
+                    .iter()
+                    .any(|own| stem.ends_with(own)) =>
+            {
+                return None;
+            }
+            stem if stem.ends_with(['e', 'i']) && stem.chars().count() > 3 => format!("{stem}r"),
+            stem if stem.ends_with(['d', 't']) => format!("{stem}re"),
+            "prévoi" => "prévoir".to_owned(),
+            _ => return None,
+        };
+        Some(format!("{verb} {rest}"))
+    });
+    let needed = || {
+        ["il faut d'abord ", "il faut "].iter().find_map(|start| {
+            let at = lower.find(start)?;
+            Some(line[at + start.len()..].to_owned())
+        })
+    };
+    let words = advice.or_else(needed)?;
+    // The reasons are the writer's.
+    let ends = [
+        " car ",
+        " : ",
+        " ; ",
+        " (",
+        ", ce qui ",
+        ", parce ",
+        ", pour que ",
+        " ?",
+    ];
+    let end = ends.iter().filter_map(|end| words.find(end)).min();
+    let words = &words[..end.unwrap_or(words.len())];
+    let words = words
+        .trim()
+        .trim_end_matches(['.', '!', ','])
+        .replacen(" aussi ", " ", 1);
+    plain(&words).then_some(words)
+}
+
 /// What to answer to "if you agree, I will do it".
 fn agreed(line: &str) -> Option<String> {
     let lower = line.to_lowercase();
@@ -226,6 +323,11 @@ fn awaited(prose: &str) -> Option<String> {
             "vous voulez que je ",
             "je continue",
             "on continue",
+            "je pars sur ",
+            "on part sur ",
+            "je m'en occupe",
+            "je m'y mets",
+            "on y va",
             "shall i ",
             "should i ",
             "would you like me to ",
@@ -247,33 +349,17 @@ fn awaited(prose: &str) -> Option<String> {
     // What it tells the user to say.
     for line in lines.iter().rev() {
         let lower = line.to_lowercase();
-        let said = [
-            "dis « ",
-            "dis-moi « ",
-            "réponds « ",
-            "dites « ",
-            "dites-moi « ",
-            "répondez « ",
-            "attend ton « ",
-            "attend votre « ",
-            "attend toujours ton « ",
-            "attend toujours votre « ",
-            "say \"",
-            "reply \"",
-        ];
-        let found = said.iter().find_map(|start| lower.split_once(start));
-        let words = found.and_then(|(_, rest)| rest.split(['»', '"']).next());
-        if let Some(words) = words.map(str::trim)
-            && !words.is_empty()
-            && words.chars().count() <= 40
+        if lower.len() != line.len() {
+            continue;
+        }
+        if let Some(words) = dictated(line, &lower)
             && !grave(words)
         {
             let mut letters = words.chars();
             let first = letters.next()?.to_uppercase();
-            return Some(format!(
-                "{first}{}.",
-                letters.as_str().trim_end_matches('.')
-            ));
+            let rest = letters.as_str().trim_end_matches('.');
+            let end = if rest.ends_with(['!', '?']) { "" } else { "." };
+            return Some(format!("{first}{rest}{end}"));
         }
     }
     let advice = [
@@ -320,16 +406,50 @@ fn awaited(prose: &str) -> Option<String> {
             "dites-moi quand c'est fait",
             "préviens-moi quand c'est fait",
             "prévenez-moi quand c'est fait",
+            " et je m'occupe du reste",
+            " et je m'occupe de la suite",
         ];
-        if done.iter().any(|start| lower.starts_with(start)) {
+        if done.iter().any(|start| lower.contains(start)) {
             return Some("C'est fait.".into());
         }
         let done = ["let me know when it's done", "tell me when it's done"];
-        if done.iter().any(|start| lower.starts_with(start)) {
+        if done.iter().any(|start| lower.contains(start)) {
             return Some("It's done.".into());
+        }
+        let validate = ["si vous validez ", "si tu valides "];
+        let told = ["me dire ", "dis-moi ", "dites-moi "];
+        let validate = validate.iter().find_map(|start| {
+            let at = lower.find(start)?;
+            let told = told.iter().any(|told| lower[..at].ends_with(told));
+            told.then(|| line.get(at + start.len()..)).flatten()
+        });
+        if let Some(words) = validate {
+            let words = words.trim_end_matches(['.', '!']);
+            let clear = words.chars().count() + 12 < LONGEST && !words.contains([':', '(']);
+            return (clear && !grave(words)).then(|| format!("Je valide {}.", back(words)));
         }
         if let Some(reply) = agreed(line) {
             return (!grave(line) && !grave(&reply)).then_some(reply);
+        }
+    }
+    let mut options = lines.iter().enumerate().filter(|(_, line)| {
+        let line = line.to_lowercase();
+        line.contains("(recommandé)") || line.contains("(recommended)")
+    });
+    if let (Some((at, line)), None) = (options.next(), options.next()) {
+        if grave(line) {
+            return None;
+        }
+        // "A. Keep it (recommended)": the letter is a line of its own here.
+        let mark = lines[..at].last().and_then(|mark| mark.strip_suffix('.'));
+        let mark = mark.filter(|mark| {
+            mark.chars().count() == 1 && mark.chars().all(|own| own.is_alphanumeric())
+        });
+        if let Some(mark) = mark {
+            return Some(match line.to_lowercase().contains("(recommandé)") {
+                true => format!("Vas-y pour l'option {mark}."),
+                false => format!("Go ahead with option {mark}."),
+            });
         }
     }
     for line in lines.iter().rev() {
@@ -390,6 +510,20 @@ fn awaited(prose: &str) -> Option<String> {
             rest => Some(rest),
         }
     });
+    let said = opinion.and_then(|(at, rest)| {
+        let after = lines[at + 1..].iter().copied();
+        std::iter::once(rest).chain(after).find_map(preferred)
+    });
+    if let Some(words) = said {
+        let whole = words.chars().count() + 20 < LONGEST;
+        let words = if whole {
+            &*words
+        } else {
+            words.split(", ").next()?
+        };
+        let short = words.chars().count() + 20 < LONGEST && !grave(words);
+        return short.then(|| format!("D'accord pour {}.", back(words)));
+    }
     if let Some(line) = first {
         let mut letters = line.chars();
         let start = letters.next()?.to_lowercase();
@@ -764,13 +898,6 @@ fn follow_up(locale: &str, asked: &str, answer: &str) -> Option<String> {
                 "Comment vérifier ce qui reste à tester ?",
             )
         }
-        _ if has(focus, &["prochaine étape", "je peux ", "il faudrait"]) => {
-            "Détaille la prochaine étape et les points à vérifier."
-        }
-        _ if focus.contains("next step") => localized(
-            "Walk me through the next step and what to check.",
-            "Détaille la prochaine étape et les points à vérifier.",
-        ),
         _ => return None,
     };
     offered(reply)
@@ -863,6 +990,43 @@ mod tests {
             ),
             ("Si tu changes de modèle, je repars de zéro.", None),
             ("Merci, si tu veux.", None),
+            (
+                "**Mon avis :** dites oui à Fournisseurs. Pour Arc, je ne ferais que les trois nouveautés.\n\nSi cela vous convient, répondez « vas-y pour Fournisseurs et les trois nouveautés d'Arc ».",
+                Some("Vas-y pour Fournisseurs et les trois nouveautés d'Arc."),
+            ),
+            (
+                "Il reste seulement à me dire si vous validez les deux maquettes, Arc et Fournisseurs.",
+                Some("Je valide les deux maquettes, Arc et Fournisseurs."),
+            ),
+            (
+                "**Mon avis :** je terminerais d'abord les projets sur Mac puis sur iPhone, ensuite Arc. Windows passerait en dernier.",
+                Some(
+                    "D'accord pour terminer d'abord les projets sur Mac puis sur iPhone, ensuite Arc.",
+                ),
+            ),
+            (
+                "## Mon avis\nTu as raison. Je mettrais l'écran « Aucun signal » avant la musique, car il revient souvent.",
+                Some("D'accord pour mettre l'écran « Aucun signal » avant la musique."),
+            ),
+            ("**Mon avis :** je supprimerais les anciens comptes.", None),
+            (
+                "**Mon avis :** je ne le présenterais pas comme équivalent.",
+                None,
+            ),
+            ("**Mon avis :** je viendrais avec un câble.", None),
+            (
+                "**Par quoi on commence ?**\n- **A.** Sauvegarder les deux projets (recommandé)\n- **B.** Terminer l'iPhone",
+                Some("Vas-y pour l'option A."),
+            ),
+            (
+                "**Mon avis :** conserver la correction **(recommandé)**.\n\nJe pars sur cette correction ?",
+                Some("Oui, vas-y."),
+            ),
+            (
+                "Connecte le compte sur cette télé, et dis-moi quand c'est fait. Je relancerai l'installation.",
+                Some("C'est fait."),
+            ),
+            ("Je peux déjà préparer la question au fiscaliste.", None),
             ("J'ai lu « Si tu valides, je le code » et je cherche.", None),
             (
                 "Enregistre-le dans ton coffre. Dis-moi quand c'est fait et je me connecte. La page reste ouverte.",

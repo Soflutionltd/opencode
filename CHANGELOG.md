@@ -2,6 +2,12 @@
 
 Release notes for ArcCode, newest first.
 
+## Soflution Desktop and iPhone 0.0.223 (2027-01-01)
+
+- Suggest the exact words a reply asks for, whatever their length and with their capitals.
+- Turn "I would do this first" into an agreement that names it, and suggest the recommended option of a list, a validation or "It's done" when the reply waits for one.
+- No longer suggest a stock question about the next step.
+
 ## Soflution Desktop and iPhone 0.0.222 (2027-01-01)
 
 - Suggest an answer when a reply ends with "if you approve this, I will…", when its opinion is a list of steps, or when it waits for you to say that something is done. Formal French is understood too.
