@@ -1301,6 +1301,8 @@ async fn an_agent_connects_an_account_and_stays_within_its_client() {
     let code = "const said = [];
         for (const more of [{ values: { GREETING: 'TOP-1' } }, { label: 'a', values: { GREETING: ['TOP-1'] } }, { label: 'a', token: 'TOP-1' }])
             said.push(await tools.connections.add({ connector: 'desk', ...more }).catch((error) => error.message));
+        for (const whole of ['TOP-1', [{ values: { GREETING: 'TOP-1' } }], JSON.stringify({ connector: 'desk', values: { GREETING: 'TOP-1' } })])
+            said.push(await tools.connections.add(whole).catch((error) => error.message));
         return said;";
     let (told, _, messages) = run("ses_wrong", &fixture.project, code, 0).await;
     assert!(

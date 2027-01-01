@@ -711,15 +711,17 @@ async fn run(
                     continue;
                 };
                 let hides = mcp::accounts::named(&name);
+                let wanted = kit.wanted(&name);
+                let given = input;
+                let mut input = match wanted {
+                    Some((_, wanted, _)) => inputs::mend(&name, &given, wanted),
+                    None => given.clone(),
+                };
+                // Secrets are found by their names, which a text only has once it is mended.
                 let row = Some(match hides {
                     true => rows.start(&path, &mcp::accounts::masked(&input)),
-                    false => rows.start(&path, &input),
+                    false => rows.start(&path, &given),
                 });
-                let wanted = kit.wanted(&name);
-                let mut input = match wanted {
-                    Some((_, wanted, _)) => inputs::mend(&name, &input, wanted),
-                    None => input,
-                };
                 if let Some((_, wanted, _)) = wanted.filter(|_| kit.owns(&name))
                     && let Err(reason) = match hides {
                         true => mcp::accounts::check(&name, &input, wanted),

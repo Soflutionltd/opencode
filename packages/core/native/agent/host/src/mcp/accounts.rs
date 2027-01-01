@@ -210,6 +210,9 @@ pub fn masked(input: &Value) -> Value {
         "fixed",
         "query",
     ];
+    if !input.is_object() && !input.is_null() {
+        return json!(HIDDEN);
+    }
     let mut shown = input.clone();
     // A key can be given under a name that is not known.
     for (name, value) in shown.as_object_mut().into_iter().flatten() {
@@ -447,8 +450,12 @@ fn keep(id: &str, name: &str, value: &str, kept: &mut Vec<String>) -> Result<Str
         let (part, after) = rest.split_at(end);
         let more = (2..1000).map(|at| format!("{id}/{name}--{at}"));
         let mut names = std::iter::once(format!("{id}/{name}")).chain(more);
-        let free = names.find(|key| links::secret(key).is_err());
-        let key = free.ok_or_else(unavailable)?;
+        let key = loop {
+            let key = names.next().ok_or_else(unavailable)?;
+            if !links::held(&key).map_err(wrong)? {
+                break key;
+            }
+        };
         kept.push(key.clone());
         links::hide(&key, part, false).map_err(wrong)?;
         if links::secret(&key).ok().as_deref() != Some(part) {
@@ -956,7 +963,7 @@ async fn change(
     }
     let work = async move {
         let turn = TURN.lock().await;
-        let key = id.clone();
+        let (key, renewed) = (id.clone(), !given.values.is_empty());
         let old = apart(move || {
             let (mut kept, mut old) = (Vec::new(), Vec::new());
             let done = rewrite(&folder, |text| {
@@ -973,13 +980,20 @@ async fn change(
                 fill(&mut row["server"], &id, &given.values, &before, &mut kept)?;
                 let named = secrets(&row["server"], &id);
                 old.retain(|name| !named.contains(name));
-                Ok(())
+                if given.values.is_empty() {
+                    return Ok(());
+                }
+                // With another key, only a real start tells whether it works.
+                let known = folder.join(links::FOLDER).join(&id).join(offered::FILE);
+                match fs::remove_file(known) {
+                    Err(error) if error.kind() != std::io::ErrorKind::NotFound => {
+                        Err(wrong("What the account offered cannot be read again"))
+                    }
+                    _ => Ok(()),
+                }
             });
             if done.is_err() {
                 kept.iter().for_each(|name| links::forget(name));
-            } else if !given.values.is_empty() {
-                // With another key, only a real start tells whether it works.
-                let _ = fs::remove_file(folder.join(links::FOLDER).join(&id).join(offered::FILE));
             }
             done.map(|()| old)
         })
@@ -992,7 +1006,12 @@ async fn change(
             Ok(())
         })
         .await?;
-        outcome(&main, &key).await
+        let mut told = outcome(&main, &key).await?;
+        if renewed && told["note"].is_null() {
+            told["note"] =
+                json!("Its tools use the new key from your next step, not in this program.");
+        }
+        Ok(told)
     };
     whole(work).await
 }

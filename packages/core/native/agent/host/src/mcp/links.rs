@@ -233,6 +233,22 @@ pub(super) fn secret(name: &str) -> Result<String, String> {
     String::from_utf8(bytes).map_err(|_| missing())
 }
 
+/// What the keychain's program answers when it has no such secret.
+const ABSENT: i32 = 44;
+
+/// Whether the keychain has a secret of this name, which one that cannot be read does not tell.
+pub(super) fn held(name: &str) -> Result<bool, String> {
+    let mut command = Command::new("/usr/bin/security");
+    command.args(["find-generic-password", "-s", SERVICE, "-a", name]);
+    command.args(std::env::var_os("ARCCODE_KEYCHAIN"));
+    let found = command.stdin(Stdio::null()).output();
+    match found.map(|found| found.status.code()) {
+        Ok(Some(0)) => Ok(true),
+        Ok(Some(ABSENT)) => Ok(false),
+        _ => Err("The keychain cannot be read".into()),
+    }
+}
+
 /// Puts a secret in the keychain. One that is there is only replaced when told to.
 pub(super) fn hide(name: &str, value: &str, replace: bool) -> Result<(), String> {
     use base64::{Engine, engine::general_purpose::STANDARD};
@@ -260,7 +276,8 @@ pub(super) fn forget(name: &str) {
     let mut command = Command::new("/usr/bin/security");
     command.args(["delete-generic-password", "-s", SERVICE, "-a", name]);
     command.args(std::env::var_os("ARCCODE_KEYCHAIN"));
-    if command.output().is_err() {
+    let gone = command.output().map(|done| done.status.code());
+    if !matches!(gone, Ok(Some(0 | ABSENT))) {
         eprintln!("ArcCode could not remove a secret it no longer needs");
     }
 }

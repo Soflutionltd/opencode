@@ -262,35 +262,19 @@ fn ready(own: &Draft) -> bool {
     typed(&own.name) && placed && (own.own.is_some() || own.keys.iter().all(|(_, key)| typed(key)))
 }
 
-/// Whether the service has another account of this name, which the service would refuse.
-fn taken(s: &App) -> bool {
-    let state = s.kernel.slots.get(&STATE);
-    let Some(Form { step: Step::Fill(own), .. }) = &state.form else { return false };
-    let name = own.name.text.trim().to_lowercase();
-    if own.own.as_ref().is_some_and(|old| old.label.to_lowercase() == name) {
-        return false;
+/// Why a change was refused. The service alone knows which names are taken where the account serves.
+fn refused(why: String) -> String {
+    if !why.contains("already has an account called") {
+        return why;
     }
-    let same = |other: &&Account| match (&own.own, &own.offer.connector) {
-        (Some(old), _) => other.connector == old.connector && other.id != old.id,
-        (None, Some(connector)) => other.connector == *connector,
-        (None, None) => other.title.eq_ignore_ascii_case(&own.offer.name),
-    };
-    state.accounts.iter().flatten().filter(same).any(|other| other.label.to_lowercase() == name)
+    tr(
+        "This service already has an account with this name there. Choose another one.",
+        "Ce service a déjà un compte à ce nom à cet endroit. Choisissez-en un autre.",
+    )
+    .to_owned()
 }
 
 fn submit(s: &mut App, tx: &mut Tx) {
-    if taken(s) {
-        if let Some(form) = form(s) {
-            form.error = Some(
-                tr(
-                    "This service already has an account with this name. Choose another one.",
-                    "Ce service a déjà un compte à ce nom. Choisissez-en un autre.",
-                )
-                .to_owned(),
-            );
-        }
-        return tx.instant();
-    }
     let Some(form) = form(s).filter(|own| !own.busy) else { return };
     let (method, path, body) = match &form.step {
         Step::Find(own) => {
@@ -354,7 +338,7 @@ fn submit(s: &mut App, tx: &mut Tx) {
                     }
                     finish(s, &told["data"], tx);
                 }
-                (Err(why), Some(form)) => (form.busy, form.error) = (false, Some(reason(&why))),
+                (Err(why), Some(form)) => (form.busy, form.error) = (false, Some(refused(reason(&why)))),
                 (Err(why), None) => crate::status_toast::fail(s, t!("common.requestFailed"), reason(&why)),
             }
         }) as crate::jobs::Apply
