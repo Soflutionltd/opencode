@@ -6,6 +6,7 @@ use serde_json::{Value, json};
 use std::path::{Component, Path};
 use std::sync::LazyLock;
 
+pub mod sensitive;
 #[cfg(unix)]
 pub mod store;
 
@@ -22,10 +23,6 @@ static SECRET: LazyLock<Regex> = LazyLock::new(|| {
 });
 static SENSITIVE: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(r"(?i)(?:^|[;&|\s])(?:sudo|rm|rmdir|mkfs|diskutil|git\s+(?:push|clean|reset)|curl|wget)(?:\s|$)").expect("sensitive command pattern")
-});
-/// What ordinary work rarely needs, so that approving for the user stops there.
-static UNUSUAL: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(r#"(?i)(?:^|[;&|\s(`"'/\\])(?:sudo|doas|su|rm|rmdir|unlink|shred|dd|mkfs\S*|diskutil|truncate|curl|wget|nc|ncat|ssh|scp|sftp|rsync|ftp|gh|glab|eval|osascript|launchctl|crontab|defaults|security|kill|killall|pkill|shutdown|reboot|chown|git\b[^;&|]*\s(?:push|clean|reset|restore|checkout|rebase|filter-branch|config|remote|branch\s+-\S*d\S*|stash\s+(?:drop|clear))|\S+\s+(?:publish|deploy))(?:[\s;&|)`"']|$)|\s-(?:delete|exec(?:dir)?)\b"#).expect("unusual command pattern")
 });
 /// Files that make Git run commands.
 static GIT: LazyLock<Regex> =
@@ -97,12 +94,6 @@ pub fn decide(input: DecisionInput<'_>) -> Value {
         return json!({"effect":"deny","origin":"protected"});
     }
     for effect in ["deny", "ask", "allow"] {
-        if effect == "ask"
-            && key == "shell"
-            && input.resources.iter().any(|s| SENSITIVE.is_match(s))
-        {
-            return json!({"effect":"ask","origin":"sensitive"});
-        }
         for (origin, layer) in &layers {
             if layer.rules.iter().any(|r| {
                 r.effect == effect
@@ -115,6 +106,13 @@ pub fn decide(input: DecisionInput<'_>) -> Value {
             }) {
                 return json!({"effect":effect,"origin":origin});
             }
+        }
+        // A rule of the user that asks says so itself, since only this one can be judged again.
+        if effect == "ask"
+            && key == "shell"
+            && input.resources.iter().any(|s| SENSITIVE.is_match(s))
+        {
+            return json!({"effect":"ask","origin":"sensitive"});
         }
     }
     if key == "mcp.discovery" {
@@ -134,8 +132,7 @@ pub fn decide(input: DecisionInput<'_>) -> Value {
     }
 }
 
-#[derive(Deserialize)]
-pub struct Review {
+pub struct Review<'a> {
     pub mode: Option<String>,
     pub rules: Option<[String; 4]>,
     pub action: String,
@@ -144,9 +141,36 @@ pub struct Review {
     pub origin: String,
     pub base: String,
     pub mandatory: bool,
+    /// The name the model calls, and what it gives.
+    pub tool: &'a str,
+    pub metadata: &'a Value,
+    /// Whether this was approved beforehand.
+    pub granted: bool,
 }
 
-pub fn review(input: Review) -> &'static str {
+/// Whether "Approve for me" leaves this to the user.
+fn held(input: &Review) -> bool {
+    match input.action.as_str() {
+        "edit" => input
+            .resources
+            .iter()
+            .any(|s| GIT.is_match(s) || sensitive::place(s)),
+        "shell" => input.metadata["command"]
+            .as_str()
+            .is_none_or(sensitive::script),
+        // The command or the change that goes there is judged by itself.
+        "external_directory" => false,
+        action if action.starts_with("mcp.") => sensitive::connector(
+            action,
+            input.tool,
+            &input.metadata["input"],
+            input.metadata["code"].as_str(),
+        ),
+        _ => true,
+    }
+}
+
+pub fn review(input: Review<'_>) -> &'static str {
     let action = input.action.as_str();
     let category = if action.starts_with("mcp.") {
         "mcp"
@@ -174,11 +198,23 @@ pub fn review(input: Review) -> &'static str {
     if custom == Some("ask") {
         return "confirm";
     }
+    let reviews = mode == Some("review") && input.base == "allow";
     if input.base != "ask" && effect != Some("ask") {
-        return "allow";
+        // Connectors managed for the user ask nothing by themselves. A rule that allows one does.
+        let silent = category == "mcp" && effect.is_none() && !input.granted;
+        return if reviews && silent && held(&input) {
+            "ask"
+        } else {
+            "allow"
+        };
     }
     // Full access answers every request. Only the denials above still block.
     if mode == Some("full") {
+        return "delegate";
+    }
+    // What a rule of the user asks about stays with them.
+    let own = matches!(input.origin.as_str(), "builtin" | "sensitive");
+    if reviews && own && !input.mandatory && !input.resources.is_empty() && !held(&input) {
         return "delegate";
     }
     if input.mandatory || (effect == Some("ask") && input.origin != "builtin") {
@@ -187,17 +223,6 @@ pub fn review(input: Review) -> &'static str {
     // Protected commands can change the files of the project, so its edits need no more.
     if custom == Some("allow") || (mode == Some("protected") && action == "edit") {
         return "delegate";
-    }
-    // What a rule of the user asks about stays with them.
-    if mode == Some("review") && input.base == "allow" && !input.resources.is_empty() {
-        let held = match action {
-            "edit" => Some(&*GIT),
-            "shell" => Some(&*UNUSUAL),
-            _ => None,
-        };
-        if held.is_some_and(|held| !input.resources.iter().any(|s| held.is_match(s))) {
-            return "delegate";
-        }
     }
     static DOC: LazyLock<Regex> = LazyLock::new(|| {
         Regex::new(r"(?i)^(README|LICENSE|CHANGELOG)(\.md|\.txt)?$").expect("document name")
@@ -216,6 +241,7 @@ pub fn review(input: Review) -> &'static str {
 #[cfg(test)]
 mod tests {
     use super::{DecisionInput, Layer, Review, Rule, decide, review};
+    use serde_json::json;
     use std::path::Path;
 
     #[test]
@@ -247,45 +273,70 @@ mod tests {
     }
 
     #[test]
-    fn approving_for_the_user_covers_ordinary_work_only() {
-        let choose = |action: &str, resource: &str, base: &str| {
+    fn approving_for_the_user_leaves_only_what_is_sensitive() {
+        let choose = |action: &str, given: &str, effect: Option<&str>, origin: &str, base: &str| {
+            let edits = matches!(action, "edit" | "external_directory");
+            let metadata = if edits {
+                json!({})
+            } else {
+                json!({"command":given,"input":{}})
+            };
             review(Review {
                 action: action.into(),
-                resources: vec![resource.into()],
+                resources: vec![given.into()],
                 mode: Some("review".into()),
                 rules: None,
-                effect: Some("ask".into()),
-                origin: "builtin".into(),
+                effect: effect.map(str::to_owned),
+                origin: origin.into(),
                 base: base.into(),
                 mandatory: false,
+                tool: action,
+                metadata: &metadata,
+                granted: origin == "granted",
             })
         };
-        for (action, resource) in [
+        let ask = Some("ask");
+        for (action, given) in [
             ("edit", "src/main.rs"),
-            ("edit", ".gitignore"),
-            ("shell", "cargo test --workspace"),
-            ("shell", "git status"),
-            ("shell", "git commit -m 'form'"),
-            ("shell", "ls src/rm-old"),
+            ("edit", "/other/project/.gitignore"),
+            ("external_directory", "/other/*"),
+            ("shell", "git push origin main"),
+            ("mcp.memorypilot.add_memory", "*"),
         ] {
-            assert_eq!(choose(action, resource, "allow"), "delegate", "{resource}");
-            assert_eq!(choose(action, resource, "ask"), "ask", "{resource}");
+            for origin in ["builtin", "sensitive"] {
+                assert_eq!(
+                    choose(action, given, ask, origin, "allow"),
+                    "delegate",
+                    "{given}"
+                );
+            }
+            // The rules of the user come first.
+            assert_eq!(choose(action, given, ask, "global", "allow"), "ask");
+            assert_eq!(choose(action, given, ask, "builtin", "ask"), "ask");
+            assert_eq!(
+                choose(action, given, Some("deny"), "global", "allow"),
+                "deny"
+            );
         }
-        for (action, resource) in [
+        for (action, given) in [
             ("edit", ".git/hooks/pre-commit"),
-            ("external_directory", "/tmp/*"),
-            ("mcp.github.push", "*"),
-            ("shell", "/bin/rm -r src"),
-            ("shell", "echo $(rm a)"),
-            ("shell", "sh -c 'rm a'"),
-            ("shell", "find . -name a -delete"),
-            ("shell", "git -C sub push origin"),
-            ("shell", "git branch -D main"),
-            ("shell", "npm publish"),
-            ("shell", "ssh host ls"),
+            ("edit", "/Users/me/.zshrc"),
+            ("shell", "git push --force"),
+            ("mcp.github.delete_repo", "*"),
         ] {
-            assert_eq!(choose(action, resource, "allow"), "ask", "{resource}");
+            assert_eq!(
+                choose(action, given, ask, "builtin", "allow"),
+                "ask",
+                "{given}"
+            );
         }
+        // Connectors managed for the user only ask about what is sensitive.
+        let managed = |tool: &str, effect, origin: &str| choose(tool, "*", effect, origin, "allow");
+        assert_eq!(managed("mcp.github.list_issues", None, "engine"), "allow");
+        assert_eq!(managed("mcp.orchestrator.deploy", None, "engine"), "ask");
+        let allowed = managed("mcp.orchestrator.deploy", Some("allow"), "global");
+        assert_eq!(allowed, "allow");
+        assert_eq!(managed("mcp.orchestrator.deploy", None, "granted"), "allow");
     }
 
     #[test]
@@ -300,6 +351,9 @@ mod tests {
                 origin: "sensitive".into(),
                 base: base.into(),
                 mandatory: true,
+                tool: "shell",
+                metadata: &json!({"command":"git status"}),
+                granted: false,
             })
         };
         assert_eq!(choose("full", "ask", "ask"), "delegate");

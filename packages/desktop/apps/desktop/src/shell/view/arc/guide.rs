@@ -88,8 +88,8 @@ fn articles() -> [Vec<&'static str>; 10] {
             ),
             tr("Approve for me", "Approuver à ma place"),
             tr(
-                "Only recognized requests such as reading README.md by relative name or discovering MCP tools qualify. You decide in all other cases.",
-                "Seules les demandes reconnues, comme lire README.md par son nom relatif ou découvrir les outils MCP, sont admissibles. Dans les autres cas, vous décidez.",
+                "The agent reads, edits, tests, uses the network and pushes code without asking. You decide on sensitive actions: publishing, deleting for good, losing unsaved work, paying, writing to someone, passwords, access rights, settings of the Mac and changes on a server. When in doubt, ArcCode asks. In a browser or on a phone, only signing in is checked.",
+                "L’agent lit, modifie, teste, utilise Internet et envoie le code sans demander. Vous décidez pour les actions sensibles : publier, supprimer définitivement, perdre du travail non enregistré, payer, écrire à quelqu’un, mots de passe, droits d’accès, réglages du Mac et changements sur un serveur. Dans le doute, ArcCode demande. Dans un navigateur ou sur un téléphone, seules les connexions sont contrôlées.",
             ),
             tr("Full access", "Accès complet"),
             tr(

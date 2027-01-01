@@ -1409,7 +1409,12 @@ async fn access_settings_decide_as_in_the_main_server() {
     let accept = "experimental/session/ses_new/access";
     let (status, _) = server.send("PUT", accept, shown).await;
     assert_eq!(status, StatusCode::NO_CONTENT);
-    fixture.run(vec![shell("printf alone"), shell("rm kept")]);
+    fixture.run(vec![
+        shell("printf alone"),
+        // Looking outside the project is harmless too.
+        shell("cd /usr; ls > /dev/null"),
+        shell("rm kept"),
+    ]);
     server.prompt("ses_new", "alone").await;
     let request = server.answer("ses_new", json!({"decision":"once"})).await;
     assert_eq!(request["metadata"]["command"], "rm kept", "{request}");
@@ -1492,6 +1497,8 @@ async fn access_settings_decide_as_in_the_main_server() {
             "ask conversation",
             "ask conversation",
             "ask sensitive",
+            "allow conversation",
+            "allow conversation",
             "allow conversation",
             "ask sensitive",
             "ask conversation",

@@ -2,6 +2,10 @@
 
 Release notes for ArcCode, newest first.
 
+## Soflution Desktop and iPhone 0.0.227 (2027-01-01)
+
+- "Approve for me" now asks only about sensitive actions: publishing, deleting for good, losing unsaved work, paying, writing to someone, passwords, access rights, settings of the Mac and changes on a server. Connectors follow the same rules. Edits, tests, network access, other folders and ordinary pushes go on by themselves.
+
 ## Soflution Desktop and iPhone 0.0.226 (2027-01-01)
 
 - Choose the access of a chat in Arc, Full access included, as in ArcCode.

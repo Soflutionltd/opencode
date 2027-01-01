@@ -83,8 +83,8 @@ impl Mode {
                 "Commandes et modifications sans demander, dans ce projet uniquement et sans réseau. ArcCode demande pour tout le reste.",
             ),
             Self::Review => tr(
-                "Edits of the project and usual commands run without asking. You decide on sensitive commands and anything outside the project.",
-                "Modifications du projet et commandes courantes sans demander. Vous décidez pour les commandes sensibles et ce qui sort du projet.",
+                "Work goes on without asking. You decide on sensitive actions: publishing, deleting for good, paying, writing to someone, passwords and settings of the Mac.",
+                "Le travail avance sans demander. Vous décidez pour les actions sensibles : publier, supprimer définitivement, payer, écrire à quelqu’un, mots de passe et réglages du Mac.",
             ),
             Self::Full => tr(
                 "Allow commands, network access and work outside the project.",
@@ -275,7 +275,6 @@ pub(crate) fn answer(s: &mut App, id: &str) {
         required: false,
         automation,
         review: Some(review),
-        resources,
         ..
     }) = s.pending.iter().find(|request| request.id() == id)
     else {
@@ -304,20 +303,8 @@ pub(crate) fn answer(s: &mut App, id: &str) {
         Mode::Full => true,
         // The service holds commands back itself. Edits of the project are what they could do anyway.
         Mode::Protected => action == "edit",
-        Mode::Review => {
-            // The service only sends ordinary edits and commands here.
-            matches!(action, "edit" | "shell" | "mcp.discovery")
-                || (action == "read"
-                    && !resources.is_empty()
-                    && resources.iter().all(|file| {
-                        let lower = file.to_ascii_lowercase();
-                        let stem = lower
-                            .strip_suffix(".md")
-                            .or_else(|| lower.strip_suffix(".txt"))
-                            .unwrap_or(&lower);
-                        matches!(stem, "readme" | "changelog" | "license")
-                    }))
-        }
+        // The service only sends what is not sensitive here.
+        Mode::Review => true,
         Mode::Custom => {
             (match action {
                 "edit" => policy.rules[0],

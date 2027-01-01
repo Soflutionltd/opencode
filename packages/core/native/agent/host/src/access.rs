@@ -582,8 +582,10 @@ impl Access {
             effect: asked.map(str::to_owned),
             origin: origin.into(),
             base: base.name().into(),
-            // A command that cannot be read is not approved for the user.
-            mandatory: required || (opaque && choice.is_some_and(|choice| choice.mode == "review")),
+            mandatory: required,
+            tool: action,
+            metadata,
+            granted: self.granted.is_some(),
         });
         let effect = match outcome {
             "deny" | "reject" => "deny",
