@@ -47,13 +47,17 @@ impl Drop for Service {
 
 impl Service {
     fn open(home: &Path) -> Self {
+        Self::started(home, Command::new)
+    }
+
+    fn started(home: &Path, program: impl FnOnce(&'static str) -> Command) -> Self {
         let file = home.join("phones.json");
         if !file.exists() {
             // Never the real relay.
             let start = json!({"certificate":"","key":"","port":0,"relay":""});
             std::fs::write(file, start.to_string()).unwrap();
         }
-        let mut process = Command::new(env!("CARGO_BIN_EXE_arccode-server"))
+        let mut process = program(env!("CARGO_BIN_EXE_arccode-server"))
             .env_clear()
             .env("HOME", home)
             .current_dir(home)
@@ -219,6 +223,25 @@ impl Phone {
             .clone_into(&mut self.token);
         status
     }
+}
+
+/// An application of macOS starts with 256, which a few projects with connections use up.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn many_clients_do_not_use_up_the_files_it_may_open() {
+    let home = tempfile::tempdir().unwrap();
+    let service = Service::started(home.path(), |server| {
+        let mut shell = Command::new("/bin/sh");
+        let script = "ulimit -S -n 64 && exec \"$0\"";
+        shell.args(["-c", script]).arg(server);
+        shell
+    });
+    let place = service.base.trim_start_matches("http://");
+    let place = place.trim_end_matches("/api");
+    let clients = (0..120).map(|_| std::net::TcpStream::connect(place).unwrap());
+    let clients = clients.collect::<Vec<_>>();
+    let list = service.ask("GET", "session").await;
+    assert!(list["data"].is_array(), "{list}");
+    drop(clients);
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

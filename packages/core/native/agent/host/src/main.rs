@@ -928,7 +928,25 @@ fn import(input: &str) -> Result<(), &'static str> {
     done.map(|_| ()).map_err(|_| "import")
 }
 
+/// An application of macOS starts with 256 open files. Each connection, conversation and command
+/// takes a few, so several projects would run out of them.
+#[cfg(unix)]
+fn widen() {
+    use rustix::process::{Resource, getrlimit, setrlimit};
+    const WANTED: u64 = 10_240;
+    let mut limit = getrlimit(Resource::Nofile);
+    if limit.current.is_none_or(|own| own >= WANTED) {
+        return;
+    }
+    limit.current = Some(limit.maximum.map_or(WANTED, |most| most.min(WANTED)));
+    if let Err(error) = setrlimit(Resource::Nofile, limit) {
+        eprintln!("ArcCode could not raise its limit of open files: {error}");
+    }
+}
+
 async fn run() -> Result<(), &'static str> {
+    #[cfg(unix)]
+    widen();
     let mode = std::env::args_os().nth(1);
     if mode.as_deref() == Some(std::ffi::OsStr::new("--workspace")) {
         return workspace::supervise();

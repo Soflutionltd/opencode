@@ -2,6 +2,10 @@
 
 Release notes for ArcCode, newest first.
 
+## Soflution Desktop and iPhone 0.0.231 (2027-01-01)
+
+- Fix "Too many open files" when several projects with connectors are open. The service may now open 10,240 files instead of 256.
+
 ## Soflution Desktop and iPhone 0.0.230 (2027-01-01)
 
 - Keep secrets in the memory of ArcCode. They are encrypted with a key of the macOS keychain, searches show them masked, and "Approve for me" asks before a value is given to the model.
