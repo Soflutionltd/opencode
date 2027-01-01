@@ -2,6 +2,11 @@
 
 Release notes for ArcCode, newest first.
 
+## Soflution Desktop and iPhone 0.0.221 (2027-01-01)
+
+- Show the links of your own messages in blue on the desktop, as in replies, whether or not the message has other formatting. Links in the output of commands follow.
+- On the iPhone, links in your own messages are blue and open with a tap.
+
 ## Soflution Desktop and iPhone 0.0.220 (2027-01-01)
 
 - Show only the projects you use on the Projects page of ArcCode, and when moving a conversation. A folder that was opened once and has no conversation is left out.

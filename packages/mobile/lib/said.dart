@@ -1,10 +1,92 @@
 import 'dart:async';
 
+import 'package:flutter/gestures.dart';
 import 'package:flutter_markdown_plus/flutter_markdown_plus.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:url_launcher/url_launcher.dart';
 
 import 'look.dart';
+
+void _follow(String address) {
+  final link = Uri.tryParse(address);
+  if (link != null && (link.isScheme('https') || link.isScheme('http'))) {
+    unawaited(launchUrl(link, mode: LaunchMode.externalApplication));
+  }
+}
+
+/// What the user wrote, as they wrote it, with its links to tap.
+class Typed extends StatefulWidget {
+  const Typed(this.text, {super.key});
+  final String text;
+
+  /// Where the links of a text are, without the punctuation of the sentence after them.
+  static List<(int, int)> links(String text) => [
+    for (final found in RegExp(r'https?://[^\s<>"`«»“”]+').allMatches(text))
+      if (_end(found[0]!) case final end when Uri.tryParse(found[0]!.substring(0, end))?.host.isNotEmpty ?? false)
+        (found.start, found.start + end),
+  ];
+
+  static int _end(String link) {
+    var end = link.length;
+    while (end > 0) {
+      final last = link[end - 1];
+      final open = const {')': '(', ']': '['}[last];
+      final own = link.substring(0, end);
+      final extra = open != null && last.allMatches(own).length > open.allMatches(own).length;
+      if (!extra && !",.;:!?'".contains(last)) break;
+      end--;
+    }
+    return end;
+  }
+
+  @override
+  State<Typed> createState() => _TypedState();
+}
+
+class _TypedState extends State<Typed> {
+  final _taps = <TapGestureRecognizer>[];
+  late List<InlineSpan> _spans = _read();
+
+  List<InlineSpan> _read() {
+    final text = widget.text;
+    final spans = <InlineSpan>[];
+    var at = 0;
+    for (final (start, end) in Typed.links(text)) {
+      final link = text.substring(start, end);
+      final tap = TapGestureRecognizer()..onTap = () => _follow(link);
+      _taps.add(tap);
+      spans
+        ..add(TextSpan(text: text.substring(at, start)))
+        ..add(TextSpan(text: link, style: const TextStyle(color: Look.blue), recognizer: tap));
+      at = end;
+    }
+    return spans..add(TextSpan(text: text.substring(at)));
+  }
+
+  void _forget() {
+    for (final tap in _taps) {
+      tap.dispose();
+    }
+    _taps.clear();
+  }
+
+  @override
+  void didUpdateWidget(Typed old) {
+    super.didUpdateWidget(old);
+    if (old.text == widget.text) return;
+    _forget();
+    _spans = _read();
+  }
+
+  @override
+  void dispose() {
+    _forget();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) => SelectableText.rich(TextSpan(children: _spans));
+}
 
 /// A text with the marks of Markdown.
 class Said extends StatelessWidget {
@@ -21,10 +103,7 @@ class Said extends StatelessWidget {
       data: text,
       selectable: true,
       onTapLink: (_, href, _) {
-        final link = Uri.tryParse(href ?? '');
-        if (link != null && (link.isScheme('https') || link.isScheme('http'))) {
-          unawaited(launchUrl(link, mode: LaunchMode.externalApplication));
-        }
+        _follow(href ?? '');
       },
       // A picture in a reply would be asked from anywhere, which tells who reads it.
       imageBuilder: (_, _, about) => Text(about ?? '', style: base.copyWith(color: look.soft)),

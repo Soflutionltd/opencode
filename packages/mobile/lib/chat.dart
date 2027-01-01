@@ -728,7 +728,7 @@ class _ChatPageState extends State<ChatPage> {
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
-              if (text.isNotEmpty) SelectableText(text),
+              if (text.isNotEmpty) Typed(text),
               if (pictures > 0)
                 Text(
                   tr(

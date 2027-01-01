@@ -216,9 +216,8 @@ pub fn urls(text: &str) -> Vec<Range<usize>> {
     out
 }
 
-/// `body` in `font` and `ink`, wrapping anywhere, its URLs underlined links that open in the
-/// browser (`linked-text-link`: an underline at 40% of the text's colour, the base text colour
-/// and a full underline under the pointer). The pointer keeps the arrow over them: official's is
+/// `body` in `font` and `ink`, wrapping anywhere, its URLs links that open in the browser, in
+/// the colour of a reply's and underlined under the pointer. The pointer keeps the arrow over them: official's is
 /// a plain `<a>`, and `packages/ui/src/styles/base.css:84` gives every `a` `cursor: default`.
 pub fn linked<S: TimelineHost>(p: &Pal, body: &str, font: rune::TextStyle, ink: rune::Color) -> El {
     let ranges = urls(body);
@@ -226,11 +225,11 @@ pub fn linked<S: TimelineHost>(p: &Pal, body: &str, font: rune::TextStyle, ink: 
     if ranges.is_empty() {
         return t;
     }
-    let spans: Vec<Span> = ranges.iter().map(|r| Span::new(r.start, r.end).underline(ink.alpha(0.4))).collect();
+    let spans: Vec<Span> = ranges.iter().map(|r| Span::new(r.start, r.end).color(p.accent)).collect();
     t = t.spans(spans);
     for r in &ranges {
         let url = &body[r.clone()];
-        t = t.link(Link::new(r.clone(), url).hover(LinkPaint::new().color(p.text).underline(p.text)).help(url));
+        t = t.link(Link::new(r.clone(), url).hover(LinkPaint::new().color(p.accent_hover).underline(p.accent_hover)).help(url));
     }
     t.link_cursor(rune::Cursor::Default)
         .on_link(|s: &mut S, url: &str, tx: &mut Tx| {

@@ -6,6 +6,7 @@ import 'package:arccode_mobile/home.dart';
 import 'package:arccode_mobile/look.dart';
 import 'package:arccode_mobile/new.dart';
 import 'package:arccode_mobile/review.dart';
+import 'package:arccode_mobile/said.dart';
 import 'package:arccode_mobile/voice.dart';
 import 'package:arccode_mobile/words.dart';
 import 'package:cupertino_ui/cupertino_ui.dart';
@@ -375,5 +376,28 @@ void main() {
   test('what is read aloud has no marks', () {
     const text = '## Done\n\n- **Two** [files](https://a.b)\n```dart\nx\n```\n| a | b |\n|---|---|\n';
     expect(Voice.plain(text), 'Done\n\nTwo files\n\n,  a ,  b ,');
+  });
+
+  testWidgets('the links a user writes are blue, and can be tapped', (tester) async {
+    const text = 'See https://a.b/c_(d), then (https://e.f/). Not http:// nor https://.';
+    List<String> links(String text) => [for (final (from, to) in Typed.links(text)) text.substring(from, to)];
+    expect(links(text), ['https://a.b/c_(d)', 'https://e.f/']);
+    Future<List<TextSpan>> shown(String text) async {
+      await tester.pumpWidget(MaterialApp(home: Material(child: Typed(text))));
+      final all = tester.widget<SelectableText>(find.byType(SelectableText)).textSpan!;
+      expect(all.toPlainText(), text);
+      return [
+        for (final own in all.children!.cast<TextSpan>())
+          if (own.recognizer != null) own,
+      ];
+    }
+
+    final blue = await shown(text);
+    expect(blue.map((own) => (own.text, own.style?.color)), [
+      ('https://a.b/c_(d)', Look.blue),
+      ('https://e.f/', Look.blue),
+    ]);
+    expect((await shown('https://g.h')).single.text, 'https://g.h');
+    expect(await shown('No link'), isEmpty);
   });
 }

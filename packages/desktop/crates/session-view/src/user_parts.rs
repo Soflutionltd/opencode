@@ -236,11 +236,11 @@ fn bubble_badges_inner(s: &dyn ops::BubbleBadgeOps, p: &Pal, id: &str, body: &st
             }
             let url = &text[r.clone()];
             let tip = s.reply_link_help(url).unwrap_or_else(|| url.to_owned());
-            spans.push(Span::new(r.start, r.end).underline(ink.alpha(0.4)));
+            spans.push(Span::new(r.start, r.end).color(p.accent));
             links.push((
                 r.start,
                 rune::Link::new(r.clone(), url)
-                    .hover(LinkPaint::new().underline(ink))
+                    .hover(LinkPaint::new().color(p.accent_hover).underline(p.accent_hover))
                     .help(tip),
             ));
         }
