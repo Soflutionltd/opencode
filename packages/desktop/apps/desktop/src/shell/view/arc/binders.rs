@@ -17,7 +17,7 @@ use std::time::Duration;
 mod editor;
 mod folders;
 mod side;
-pub(crate) use folders::{Moved, away, move_back, move_to, session_source, target};
+pub(crate) use folders::{Moved, away, in_use, move_back, move_to, session_source, target};
 pub(super) use side::{chat_source, loose, section};
 
 const PATIENCE: Duration = Duration::from_secs(15);

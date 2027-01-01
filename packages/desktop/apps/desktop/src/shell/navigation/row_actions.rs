@@ -330,6 +330,7 @@ pub(super) fn open_session_menu(
             s.projects.iter()
                 .filter(|project| !project.directory.is_empty() && !s.is_project_closed(&project.id))
                 .filter(|project| current.is_none_or(|here| here.id != project.id && here.directory != project.directory))
+                .filter(|project| crate::view::arc::binders::in_use(s, project))
                 .map(|project| (project.id.clone(), project.directory.clone(), project.name.clone()))
                 .collect::<Vec<_>>()
         }).unwrap_or_default()

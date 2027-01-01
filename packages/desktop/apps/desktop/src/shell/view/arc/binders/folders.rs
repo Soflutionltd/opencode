@@ -45,6 +45,14 @@ fn projects(s: &App) -> impl Iterator<Item = &Project> {
     })
 }
 
+/// Whether the user works in a project: a folder that was only opened once is not one of theirs.
+pub(crate) fn in_use(s: &App, own: &Project) -> bool {
+    projects::find(projects::groups(s), &own.directory).is_some()
+        || s.sessions.iter().any(|chat| {
+            chat.parent.is_none() && !chat.is_archived() && s.project_for_session(chat).is_some_and(|home| home.id == own.id)
+        })
+}
+
 pub(super) fn cards(s: &App, p: &Pal, input: &ViewInput) -> Vec<Card> {
     let here = crate::servers::runtime::active(s).clone();
     let pinned = &crate::tabs::sections::state(s).pinned_groups;
@@ -82,9 +90,12 @@ pub(super) fn cards(s: &App, p: &Pal, input: &ViewInput) -> Vec<Card> {
     });
     let mut cards: Vec<Card> = groups.collect();
     for own in projects(s) {
-        let held = roots.iter().copied().filter(|chat| chat.project_id.as_deref() == Some(own.id.as_str()));
-        let (at, about) = about(held.collect());
+        let held: Vec<_> = roots.iter().copied().filter(|chat| chat.project_id.as_deref() == Some(own.id.as_str())).collect();
         let key = projects::pin_key(&here, &own.id);
+        if held.is_empty() && !pinned.contains(&key) {
+            continue;
+        }
+        let (at, about) = about(held);
         let (id, server, project, section) = (own.id.clone(), here.clone(), own.clone(), key.clone());
         let name = if own.name.is_empty() { path::basename(&own.directory).to_owned() } else { own.name.clone() };
         let title = name.clone();
@@ -93,7 +104,7 @@ pub(super) fn cards(s: &App, p: &Pal, input: &ViewInput) -> Vec<Card> {
             about,
             at,
             pinned: pinned.contains(&key),
-            lead: crate::icons::badge_at(s, p, Some(own), &name, 34.0),
+            lead: folder_tile(p),
             name,
             // Its conversations are in the workspace.
             open: Rc::new(move |s, tx| {

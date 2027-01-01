@@ -311,6 +311,11 @@ rune_register::register!(SCENE_LIST: Scene = [
         s.settings.new_navigation.sidebar_sort = crate::settings::new_navigation::SidebarSort::Recent;
         s.settings.new_navigation.group_by = crate::settings::new_navigation::GroupBy::Project;
         *s.route = Route::Automations;
+        // A folder that was only opened once: not a project to show.
+        if let Some(mut own) = s.projects.first().cloned() {
+            (own.id, own.name, own.directory) = ("unused".into(), "unused".into(), "/demo/unused".into());
+            s.projects.push(own);
+        }
         crate::view::arc::binders::seed(s, serde_json::json!({}), true);
     }),
     // New Navigation with the open session's turn running (its row's radar) and two pinned sessions at the top.

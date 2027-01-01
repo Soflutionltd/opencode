@@ -2,6 +2,11 @@
 
 Release notes for ArcCode, newest first.
 
+## Soflution Desktop and iPhone 0.0.220 (2027-01-01)
+
+- Show only the projects you use on the Projects page of ArcCode, and when moving a conversation. A folder that was opened once and has no conversation is left out.
+- Give every project of that page the same folder icon.
+
 ## Soflution Desktop and iPhone 0.0.219 (2026-12-31)
 
 - Add Projects to Arc on the desktop: folders for your chats, in the sidebar and on a page of their own, with search, pins and archives. Deleting a project keeps its chats.
