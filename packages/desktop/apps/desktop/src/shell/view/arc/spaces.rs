@@ -16,17 +16,22 @@ enum Workspace {
 static SPACE: Slot<Workspace> = Slot::new();
 
 #[derive(Default, Clone, Copy, PartialEq, Eq)]
-enum HiddenChats {
+enum Fold {
     #[default]
     Closed,
     Open,
 }
 
-static HIDDEN_CHATS: Slot<HiddenChats> = Slot::new();
+static HIDDEN_CHATS: Slot<Fold> = Slot::new();
+static EARLIER_CHATS: Slot<Fold> = Slot::new();
+
+/// The latest chats always show. Those before them wait behind a heading.
+const RECENT: usize = 5;
 
 pub(super) fn register(builder: &mut KernelBuilder<App>) {
     builder.register_slot(&SPACE);
     builder.register_slot(&HIDDEN_CHATS);
+    builder.register_slot(&EARLIER_CHATS);
 }
 
 pub(crate) fn stamp(s: &App) -> u64 {
@@ -70,6 +75,12 @@ pub(super) fn show(s: &mut App, tx: &mut Tx) {
 #[cfg(all(not(target_arch = "wasm32"), feature = "stories"))]
 pub(crate) fn stage(s: &mut App) {
     *s.kernel.slots.get_mut(&SPACE) = Workspace::Arc { previous: None };
+}
+
+/// The earlier chats, unfolded in a story.
+#[cfg(all(not(target_arch = "wasm32"), feature = "stories"))]
+pub(crate) fn unfold(s: &mut App) {
+    *s.kernel.slots.get_mut(&EARLIER_CHATS) = Fold::Open;
 }
 
 pub(super) fn leave(s: &mut App, tx: &mut Tx) {
@@ -193,6 +204,31 @@ fn line(s: &App, p: &Pal, own: &NavSession, project: bool, hidden: bool) -> El {
     navigation::row_actions::on_chat(line, own)
 }
 
+/// The heading of chats that only show once it is pressed.
+fn fold(s: &App, p: &Pal, key: &'static str, label: &'static str, slot: &'static Slot<Fold>) -> (bool, El) {
+    let open = *s.kernel.slots.get(slot) == Fold::Open;
+    let heading = row()
+        .key(key)
+        .px(9.0)
+        .pt(14.0)
+        .pb(4.0)
+        .role("button")
+        .label(label)
+        .focus_inset(p)
+        .hover(p.hover)
+        .child(text(if open { "▾ " } else { "▸ " }).font(UI_SMALL).color(p.muted))
+        .child(text(label).font(UI_SMALL).color(p.muted))
+        .on_press(move |s: &mut App, tx: &mut Tx| {
+            let state = s.kernel.slots.get_mut(slot);
+            *state = match *state {
+                Fold::Closed => Fold::Open,
+                Fold::Open => Fold::Closed,
+            };
+            tx.instant();
+        });
+    (open, heading)
+}
+
 pub(crate) fn chats(s: &App, p: &Pal) -> El {
     let input = navigation::cached_or_collect_input(s);
     let pins: std::collections::HashSet<&str> = input.pins.iter().map(String::as_str).collect();
@@ -224,49 +260,42 @@ pub(crate) fn chats(s: &App, p: &Pal) -> El {
             .child(divider(p).mt(10.0));
     }
     rows = rows.child(binders::section(s, p, &input, |own| line(s, p, own, true, false)));
+    // One that is open or has something to say never waits out of sight.
+    let mut place = 0;
+    let (recent, earlier): (Vec<_>, Vec<_>) = loose.into_iter().partition(|own| {
+        place += 1;
+        place <= RECENT || own.status != Status::Idle || s.route.is_session(&own.id)
+    });
     let list = col()
         .key("arc-loose")
         .w_full()
         .mt(6.0)
         .gap(3.0)
         .child(heading("Chats"))
-        .children(loose.into_iter().map(|own| line(s, p, own, false, false)));
+        .children(recent.into_iter().map(|own| line(s, p, own, false, false)));
     rows = rows.child(binders::loose(s, p, list));
+    let (open, heading) = fold(s, p, "arc-earlier", tr("Earlier chats", "Anciens chats"), &EARLIER_CHATS);
+    rows = rows.child(heading);
+    if open {
+        let legacy = tr("Chats from the previous Arc", "Chats de l’ancien Arc");
+        rows = rows
+            .children(earlier.into_iter().map(|own| line(s, p, own, false, false)))
+            .child(
+                button(p, "arc-legacy", legacy)
+                    .w_full()
+                    .padding(8.0)
+                    .child(text(legacy).font(UI_SMALL).color(p.muted))
+                    .on_press(chat::open),
+            );
+    }
     if !hidden.is_empty() {
-        let open = *s.kernel.slots.get(&HIDDEN_CHATS) == HiddenChats::Open;
         let label = opencode_i18n::t!("rune.navigation.section.hidden");
-        let heading = row()
-            .px(9.0)
-            .pt(14.0)
-            .pb(4.0)
-            .role("button")
-            .label(label)
-            .focus_inset(p)
-            .hover(p.hover)
-            .child(text(if open { "▾ " } else { "▸ " }).font(UI_SMALL).color(p.muted))
-            .child(text(label).font(UI_SMALL).color(p.muted))
-            .on_press(|s: &mut App, tx: &mut Tx| {
-                let state = s.kernel.slots.get_mut(&HIDDEN_CHATS);
-                *state = match *state {
-                    HiddenChats::Closed => HiddenChats::Open,
-                    HiddenChats::Open => HiddenChats::Closed,
-                };
-                tx.instant();
-            });
+        let (open, heading) = fold(s, p, "arc-hidden", label, &HIDDEN_CHATS);
         rows = rows.child(divider(p).mt(10.0)).child(heading);
         if open {
             rows = rows.children(hidden.into_iter().map(|own| line(s, p, own, false, true)));
         }
     }
-    let earlier = tr("Earlier Arc chats", "Anciens chats Arc");
-    rows = rows.child(
-        button(p, "arc-legacy", earlier)
-            .w_full()
-            .mt(12.0)
-            .padding(8.0)
-            .child(text(earlier).font(UI_SMALL).color(p.muted))
-            .on_press(chat::open),
-    );
     opencode_ui::scroller::scroller("arc-shared-chats").build::<App>(
         p,
         col().grow(1.0).min_h(0.0).w_full(),

@@ -2,6 +2,10 @@
 
 Release notes for ArcCode, newest first.
 
+## Soflution Desktop and iPhone 0.0.225 (2027-01-01)
+
+- Show the five latest chats in Arc and fold the others under "Earlier chats". The open chat and those with something new always show.
+
 ## Soflution Desktop and iPhone 0.0.224 (2027-01-01)
 
 - The model writes the message its reply expects, and the message box offers it. The line never shows in the conversation, and nothing is offered for publishing, deleting or paying.

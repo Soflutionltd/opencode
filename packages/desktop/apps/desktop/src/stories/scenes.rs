@@ -304,6 +304,12 @@ rune_register::register!(SCENE_LIST: Scene = [
         arc_projects(s, true);
         crate::view::arc::binders::seed(s, serde_json::json!({ "projects": [], "chats": {}, "drafts": [] }), true);
     }),
+    #[cfg(all(not(target_arch = "wasm32"), feature = "stories"))]
+    ("arc-earlier", |s| {
+        arc_projects(s, true);
+        crate::view::arc::binders::seed(s, serde_json::json!({ "projects": [], "chats": {}, "drafts": [] }), true);
+        crate::view::arc::spaces::unfold(s);
+    }),
     // ArcCode's projects.
     #[cfg(all(not(target_arch = "wasm32"), feature = "stories"))]
     ("code-projects", |s| {
