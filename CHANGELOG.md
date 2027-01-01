@@ -2,6 +2,11 @@
 
 Release notes for ArcCode, newest first.
 
+## Soflution Desktop and iPhone 0.0.222 (2027-01-01)
+
+- Suggest an answer when a reply ends with "if you approve this, I will…", when its opinion is a list of steps, or when it waits for you to say that something is done. Formal French is understood too.
+- No longer suggest a stock question after every opinion, or take an advertisement for a publication.
+
 ## Soflution Desktop and iPhone 0.0.221 (2027-01-01)
 
 - Show the links of your own messages in blue on the desktop, as in replies, whether or not the message has other formatting. Links in the output of commands follow.

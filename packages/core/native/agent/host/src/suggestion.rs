@@ -87,7 +87,7 @@ fn plain(words: &str) -> bool {
     let person = |word: &str| {
         let word = word.trim_matches(|own: char| !own.is_alphanumeric() && own != '\'');
         [
-            "je", "me", "moi", "mon", "ma", "mes", "te", "toi", "i", "me", "my",
+            "je", "me", "moi", "mon", "ma", "mes", "te", "toi", "vous", "votre", "i", "me", "my",
         ]
         .contains(&word)
             || ["j'", "m'", "t'", "i'"]
@@ -105,11 +105,98 @@ fn back(words: &str) -> String {
     let words = words.split(' ').map(|word| match word {
         "ton" => "mon",
         "ta" => "ma",
-        "tes" => "mes",
+        "tes" | "vos" => "mes",
         "your" => "my",
         word => word,
     });
     words.collect::<Vec<_>>().join(" ")
+}
+
+/// What to answer to "if you agree, I will do it".
+fn agreed(line: &str) -> Option<String> {
+    let lower = line.to_lowercase();
+    if lower.len() != line.len() {
+        return None;
+    }
+    let starts = |start: &str| {
+        let at = lower.find(start)?;
+        let before = &lower[..at];
+        let alone = !before.ends_with(|own: char| own.is_alphanumeric());
+        // Words that are only quoted wait for nothing.
+        let quoted = before.matches('«').count() > before.matches('»').count();
+        (alone && !quoted).then_some(at + start.len())
+    };
+    // What follows is for the writer to do.
+    let then = [
+        ", je ",
+        ", j'",
+        ", on ",
+        ", i'll ",
+        ", i will ",
+        ", i can ",
+        ", i'd ",
+    ];
+    let end = then.iter().filter_map(|then| lower.find(then)).min()?;
+    let named = [
+        ("si tu valides ", "Je valide "),
+        ("si vous validez ", "Je valide "),
+        ("si tu approuves ", "J'approuve "),
+        ("si vous approuvez ", "J'approuve "),
+        ("if you approve ", "I approve "),
+    ];
+    let thing = named.iter().find_map(|(start, lead)| {
+        let words = line.get(starts(start)?..end)?.trim();
+        let person = ["tu", "te", "toi", "vous", "votre", "moi", "you", "me"];
+        let clear = !words.is_empty()
+            && !words.contains([',', ':', '(', '«'])
+            && !words
+                .split(' ')
+                .any(|word| person.contains(&word) || ["ou", "or"].contains(&word));
+        let fits = lead.len() + words.chars().count() < LONGEST;
+        (clear && fits).then(|| format!("{lead}{}.", back(words)))
+    });
+    if thing.is_some() {
+        return thing;
+    }
+    let french = [
+        "si tu valides",
+        "si vous validez",
+        "si tu confirmes",
+        "si vous confirmez",
+        "si tu approuves",
+        "si vous approuvez",
+        "si tu veux",
+        "si vous voulez",
+        "si vous le souhaitez",
+        "si tu le souhaites",
+        "si tu es d'accord",
+        "si vous êtes d'accord",
+        "si c'est bon pour",
+    ];
+    let before = |start: &&str| starts(start).is_some_and(|at| at <= end);
+    // "If this order suits you."
+    let suits = [" te convient", " vous convient", " te va", " vous va"];
+    let suits = starts("si ").is_some_and(|at| {
+        at <= end
+            && suits
+                .iter()
+                .any(|own| lower[..end].ends_with(own) || lower[..end].contains(&format!("{own} ")))
+    });
+    if suits || french.iter().any(&before) {
+        return Some("Oui, vas-y.".into());
+    }
+    let english = [
+        "if you approve",
+        "if you agree",
+        "if you want",
+        "if you'd like",
+        "if you confirm",
+        "if that works for you",
+        "if this works for you",
+        "if that suits you",
+    ];
+    let english = english.iter().any(before);
+    english.then(|| "Yes, go ahead.".into())
 }
 
 /// The answer the last sentences wait for, in their own words. Nothing when they are not clear.
@@ -125,13 +212,18 @@ fn awaited(prose: &str) -> Option<String> {
         .map(|line| line.trim().trim_start_matches("- "));
     let lines = lines.filter(|line| !line.is_empty()).collect::<Vec<_>>();
     let lines = &lines[lines.len().saturating_sub(LAST)..];
-    let grave = |text: &str| GRAVE.iter().any(|word| text.to_lowercase().contains(word));
+    let grave = |text: &str| {
+        let text = text.to_lowercase().replace("publicit", "");
+        GRAVE.iter().any(|word| text.contains(word))
+    };
     let asks = lines.last()?.ends_with('?');
     if asks {
         let line = lines.last()?.to_lowercase();
         let starts = [
             "veux-tu que je ",
             "tu veux que je ",
+            "voulez-vous que je ",
+            "vous voulez que je ",
             "je continue",
             "on continue",
             "shall i ",
@@ -155,7 +247,20 @@ fn awaited(prose: &str) -> Option<String> {
     // What it tells the user to say.
     for line in lines.iter().rev() {
         let lower = line.to_lowercase();
-        let said = ["dis « ", "dis-moi « ", "réponds « ", "say \"", "reply \""];
+        let said = [
+            "dis « ",
+            "dis-moi « ",
+            "réponds « ",
+            "dites « ",
+            "dites-moi « ",
+            "répondez « ",
+            "attend ton « ",
+            "attend votre « ",
+            "attend toujours ton « ",
+            "attend toujours votre « ",
+            "say \"",
+            "reply \"",
+        ];
         let found = said.iter().find_map(|start| lower.split_once(start));
         let words = found.and_then(|(_, rest)| rest.split(['»', '"']).next());
         if let Some(words) = words.map(str::trim)
@@ -184,6 +289,12 @@ fn awaited(prose: &str) -> Option<String> {
         ("je te propose d'", "D'accord pour "),
         ("je propose de ", "D'accord pour "),
         ("je propose d'", "D'accord pour "),
+        ("je vous conseille de ", "D'accord pour "),
+        ("je vous conseille d'", "D'accord pour "),
+        ("je vous recommande de ", "D'accord pour "),
+        ("je vous recommande d'", "D'accord pour "),
+        ("je vous propose de ", "D'accord pour "),
+        ("je vous propose d'", "D'accord pour "),
         ("je suggère de ", "D'accord pour "),
         ("je suggère d'", "D'accord pour "),
         ("i recommend ", "Go ahead with "),
@@ -195,10 +306,32 @@ fn awaited(prose: &str) -> Option<String> {
         "je te conseille ",
         "je te propose ",
         "je te recommande ",
+        "je vous conseille ",
+        "je vous propose ",
+        "je vous recommande ",
         "je conseille ",
         "je propose ",
         "je recommande ",
     ];
+    for line in lines.iter().rev().take(3) {
+        let lower = line.to_lowercase();
+        let done = [
+            "dis-moi quand c'est fait",
+            "dites-moi quand c'est fait",
+            "préviens-moi quand c'est fait",
+            "prévenez-moi quand c'est fait",
+        ];
+        if done.iter().any(|start| lower.starts_with(start)) {
+            return Some("C'est fait.".into());
+        }
+        let done = ["let me know when it's done", "tell me when it's done"];
+        if done.iter().any(|start| lower.starts_with(start)) {
+            return Some("It's done.".into());
+        }
+        if let Some(reply) = agreed(line) {
+            return (!grave(line) && !grave(&reply)).then_some(reply);
+        }
+    }
     for line in lines.iter().rev() {
         let lower = line.to_lowercase();
         // The positions below are of the text itself.
@@ -241,6 +374,32 @@ fn awaited(prose: &str) -> Option<String> {
             return None;
         }
         return Some(format!("{lead}{}.", back(words)));
+    }
+    // Under "my opinion", or after it, the first thing to do.
+    let opinion = lines.iter().enumerate().rev().find_map(|(at, line)| {
+        let line = line.trim_start_matches(['#', ' ']);
+        let lower = line.to_lowercase();
+        let name = ["mon avis", "ma recommandation"];
+        let name = name.iter().find(|name| lower.starts_with(**name))?;
+        Some((at, line[name.len()..].trim_matches([' ', ':'])))
+    });
+    let first = opinion.and_then(|(at, rest)| {
+        let mut after = lines[at + 1..].iter().copied();
+        match rest {
+            "" => after.find(|line| line.contains(char::is_alphabetic)),
+            rest => Some(rest),
+        }
+    });
+    if let Some(line) = first {
+        let mut letters = line.chars();
+        let start = letters.next()?.to_lowercase();
+        let words = format!("{start}{}", letters.as_str());
+        let words = words.split([':', ';', '(', '«', ',']).next().unwrap_or("");
+        let words = words.trim().trim_end_matches(['.', '!']);
+        if plain(words) && !words.contains(" est ") && !words.contains(" sont ") {
+            let short = words.chars().count() + 20 < LONGEST && !grave(words);
+            return short.then(|| format!("D'accord pour {}.", back(words)));
+        }
     }
     let last = lines[lines.len().saturating_sub(3)..]
         .join("\n")
@@ -544,13 +703,7 @@ fn follow_up(locale: &str, asked: &str, answer: &str) -> Option<String> {
         _ if let Some(own) = &own => own,
         _ if has(
             focus,
-            &[
-                "je privilégierais",
-                "je choisirais",
-                "je partirais",
-                "ma recommandation",
-                "mon avis",
-            ],
+            &["je privilégierais", "je choisirais", "je partirais"],
         ) && has(&answer, &["risque :", "risques :", "risque de"]) =>
         {
             "Montre-moi sur un exemple comment ta solution évite ce risque."
@@ -690,6 +843,51 @@ mod tests {
                 Some("Build."),
             ),
             ("Dis « publie » pour la mettre en ligne.", None),
+            (
+                "**Mon avis**\n1. Commencer par la recherche dans tout un dossier, le manque le plus utile.\n2. Chercher ensuite ce qui alourdit l'app.\n\nJ'ai mis le choix dans ta page « À faire ». Si tu valides la recherche par dossier, je te présente un plan avant de coder.",
+                Some("Je valide la recherche par dossier."),
+            ),
+            (
+                "**Mon avis**\n1. Commencer par la recherche dans tout un dossier, le manque le plus utile.\n2. Laisser de côté le reste.",
+                Some("D'accord pour commencer par la recherche dans tout un dossier."),
+            ),
+            (
+                "**Mon avis :** essayez-le. Si le rangement vous convient, je continue avec la colonne de droite.",
+                Some("Oui, vas-y."),
+            ),
+            ("Si tu valides, je le code.", Some("Oui, vas-y.")),
+            ("Si tu veux, je peux le publier.", None),
+            (
+                "Si tu valides la suppression des comptes, je supprime tout.",
+                None,
+            ),
+            ("Si tu changes de modèle, je repars de zéro.", None),
+            ("Merci, si tu veux.", None),
+            ("J'ai lu « Si tu valides, je le code » et je cherche.", None),
+            (
+                "Enregistre-le dans ton coffre. Dis-moi quand c'est fait et je me connecte. La page reste ouverte.",
+                Some("C'est fait."),
+            ),
+            (
+                "**Risques :** le périmètre est vaste.\n\n**Mon avis :** commencer par l'audit du projet, sans toucher au moteur.",
+                Some("D'accord pour commencer par l'audit du projet."),
+            ),
+            (
+                "**Risques :** aucun.\n\n**Mon avis :** les correctifs sont validés par les tests.",
+                None,
+            ),
+            (
+                "Je commencerais par le tableau de conversion, pour lire les premières publicités.",
+                Some("Commence par le tableau de conversion, pour lire les premières publicités."),
+            ),
+            (
+                "La version 2 attend toujours votre « build ».",
+                Some("Build."),
+            ),
+            (
+                "If you approve the new layout, I'll build it.",
+                Some("I approve the new layout."),
+            ),
             (
                 "Je te conseille de relire ton texte.",
                 Some("D'accord pour relire mon texte."),
