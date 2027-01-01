@@ -282,7 +282,11 @@ async fn read_server_works_without_a_script_runtime() {
     );
     let one = read("/api/session/ses_a").await;
     assert_eq!(one["data"]["metadata"], json!({"test":true}));
-    assert_eq!(one["data"]["location"], json!({"directory":"/work"}));
+    // Applications need the workspace to keep missions apart.
+    assert_eq!(
+        one["data"]["location"],
+        json!({"directory":"/work","workspaceID":"hidden"})
+    );
     assert_eq!(
         read("/api/session?archived=true").await["data"][0]["id"],
         "ses_c"
