@@ -442,8 +442,8 @@ impl<'a> Requests<'a> {
             return Err("This server does not register new clients. Set \"oauth.client_id\" in its configuration.".into());
         }
         let url = found.endpoint("registration_endpoint", "/register")?;
-        let mut about = json!({"redirect_uris":redirects,"client_name":"opencode","client_uri":"https://opencode.ai",
-            "logo_uri":"https://opencode.ai/web-app-manifest-512x512.png","grant_types":["authorization_code","refresh_token"],
+        let mut about = json!({"redirect_uris":redirects,"client_name":"ArcCode",
+            "grant_types":["authorization_code","refresh_token"],
             "response_types":["code"],"token_endpoint_auth_method":"none","application_type":"native"});
         if let Some(scope) = scope {
             about["scope"] = json!(scope);

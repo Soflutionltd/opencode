@@ -6,6 +6,7 @@ Release notes for ArcCode, newest first.
 
 - Suggest the next message as soon as a reply ends, even when the cursor is not in the message box or ArcCode is not the window in front.
 - Connectors: offer to change the key of an account whose key is refused, instead of a sign-in it does not have. Say in plain words when the app of a service is closed, and write the names of services properly.
+- Connectors: services name ArcCode on the page where you approve a new connection.
 
 ## Soflution Desktop and iPhone 0.0.233 (2027-01-01)
 
