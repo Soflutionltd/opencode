@@ -230,6 +230,9 @@ fn say(
     let seq = seq.unwrap_or(ended.0.seq);
     let mut row = json!({"agent":agent,"model":model,"time":said.times(at),"content":said.content});
     end.describe(&mut row, "stop");
+    if let Some(next) = &said.next {
+        row["next"] = json!(next);
+    }
     message(db, sid, &mid, "assistant", seq, at, row)?;
     noted.push(ended);
     Ok((noted, totals))
@@ -320,6 +323,8 @@ pub struct Said {
     pub content: Vec<Value>,
     /// When it began, and when words began and stopped to come, as far as that is known.
     pub time: Value,
+    /// The message it expects from the user, in the words of the model.
+    pub next: Option<String>,
 }
 
 impl Said {
@@ -327,6 +332,7 @@ impl Said {
         Self {
             content: vec![json!({"type":"text","text":text})],
             time: Value::Null,
+            next: None,
         }
     }
 

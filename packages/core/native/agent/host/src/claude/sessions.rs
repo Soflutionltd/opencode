@@ -785,8 +785,15 @@ impl<'a> Heard<'a> {
         let _ = say.send(Piece::text(piece));
     }
 
+    /// Leaves out the message it expects, as the recorded reply does: both are compared later.
+    fn trim(&mut self) {
+        let size = crate::hinted::split(&self.text).0.len();
+        self.text.truncate(size);
+    }
+
     /// Begins another text. Clients draw it apart from the last one.
     fn apart(&mut self, say: &mpsc::UnboundedSender<Piece>) {
+        self.trim();
         let _ = say.send(Piece::End(Block::Text, None, None));
         if !self.text.is_empty() {
             self.text += "\n\n";
@@ -909,6 +916,7 @@ impl<'a> Heard<'a> {
 
     /// Notes the reply in the form it is kept.
     fn finish(&mut self) {
+        self.trim();
         if !self.text.is_empty() {
             self.said.parts.push(Part::Text(self.text.clone()));
         }

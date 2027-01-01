@@ -2,6 +2,10 @@
 
 Release notes for ArcCode, newest first.
 
+## Soflution Desktop and iPhone 0.0.224 (2027-01-01)
+
+- The model writes the message its reply expects, and the message box offers it. The line never shows in the conversation, and nothing is offered for publishing, deleting or paying.
+
 ## Soflution Desktop and iPhone 0.0.223 (2027-01-01)
 
 - Suggest the exact words a reply asks for, whatever their length and with their capitals.

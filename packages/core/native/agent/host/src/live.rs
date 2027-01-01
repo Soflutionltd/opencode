@@ -1,6 +1,6 @@
 //! The reply under way: what clients see of it before it is recorded, and what is kept of it when it
 //! is cut off. Events are those of `packages/core/src/session/runner/publish-stream-event.ts`.
-use super::{events::Feed, interactive::Call};
+use super::{events::Feed, hinted, interactive::Call};
 use arccode_server::{
     conversation::{self, Settled, Step, now},
     usage::{End, Usage},
@@ -77,6 +77,10 @@ struct Under {
     open: Option<(usize, Kind)>,
     /// What clients were not told yet, by the part it belongs to.
     pending: HashMap<usize, String>,
+    /// The end of the text being written, while it may be the message it expects.
+    held: String,
+    /// That message.
+    next: Option<String>,
     timer: bool,
     retry: Option<Value>,
     replay: Option<Value>,
@@ -126,6 +130,24 @@ impl Under {
     fn tool(&mut self, id: &str) -> Option<&mut Value> {
         let mut parts = self.content.iter_mut();
         parts.rfind(|part| part["type"] == "tool" && part["id"] == id)
+    }
+
+    /// Adds to the text being written. Gives what can be shown of it now.
+    fn hold(&mut self, text: &str) -> String {
+        self.held.push_str(text);
+        let rest = self.held.split_off(hinted::safe(&self.held));
+        std::mem::replace(&mut self.held, rest)
+    }
+
+    /// Ends the text being written. Gives what was held of it and belongs to it.
+    fn release(&mut self, at: usize) -> String {
+        let held = std::mem::take(&mut self.held);
+        let (said, next) = hinted::split(&held);
+        self.next = next.map(str::to_owned);
+        if let Some(Value::String(own)) = self.content[at].get_mut("text") {
+            own.push_str(said);
+        }
+        said.to_owned()
     }
 
     /// The end of a call that did not end by itself.
@@ -288,10 +310,23 @@ impl Live {
         let Some((at, kind)) = under.open.take() else {
             return;
         };
+        if kind == Kind::Text {
+            let rest = under.release(at);
+            if !rest.is_empty() {
+                under.pending.entry(at).or_default().push_str(&rest);
+            }
+        }
         self.flush(under, at);
         let part = &mut under.content[at];
         if let Some(text) = whole {
-            part["text"] = json!(text);
+            part["text"] = match kind {
+                Kind::Text => {
+                    let (said, next) = hinted::split(&text);
+                    under.next = next.map(str::to_owned);
+                    json!(said)
+                }
+                Kind::Reasoning => json!(text),
+            };
         }
         if let Some(native) = native {
             part["native"] = native;
@@ -347,10 +382,16 @@ impl Live {
             Piece::Say(_, text) if text.is_empty() => {}
             Piece::Say(kind, text) => {
                 let at = self.block(under, kind);
+                let text = match kind {
+                    Kind::Text => under.hold(&text),
+                    Kind::Reasoning => text,
+                };
                 if let Some(Value::String(own)) = under.content[at].get_mut("text") {
                     own.push_str(&text);
                 }
-                self.more(under, at, &text);
+                if !text.is_empty() {
+                    self.more(under, at, &text);
+                }
             }
             Piece::End(kind, whole, native) => {
                 let whole = whole.filter(|text| !text.is_empty());
@@ -500,9 +541,13 @@ impl Live {
         if std::mem::replace(&mut under.taken, true) {
             return None;
         }
+        if let Some((at, Kind::Text)) = under.open {
+            under.release(at);
+        }
         let said = conversation::Said {
             content: under.content.clone(),
             time: Value::Object(under.time.clone()),
+            next: under.next.take(),
         };
         Some((under.mid.clone(), said, under.replay.take(), under.usage))
     }

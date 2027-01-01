@@ -3,6 +3,7 @@
 use super::{
     Failure, Shared, attached, codemode,
     config::{Instructions, Source},
+    hinted,
     mcp::guidance as mcp,
     skills, unavailable,
 };
@@ -371,6 +372,7 @@ fn render(key: &str, before: Option<&Value>, after: Option<&Value>) -> Option<St
             "Here is some useful information about the environment you are running in:\n{text}"
         ),
         (ENVIRONMENT, true) => format!("The environment you are running in is now:\n{text}"),
+        (hinted::KEY, _) => text.to_owned(),
         (TEMPORARY, _) => format!(
             "Prefer {text} over generic system temporary directories such as /tmp; it is pre-created and approved for external access."
         ),
@@ -529,6 +531,13 @@ pub async fn current(host: &Shared, sid: &str) -> Result<Option<Guidance>, Failu
         }
         None => Seen::Unknown,
     };
+    let owner = sid.to_owned();
+    let works = host.read(move |db| db.works_for_another(&owner).map_err(|_| unavailable()));
+    // Another agent reads those replies, not the user.
+    if host.tools.is_some() && !works.await? {
+        let ask = Seen::Value(json!(hinted::ASK));
+        guidance.sources.push((hinted::KEY.into(), ask));
+    }
     guidance.sources.extend(attached::told(host, sid).await?);
     guidance.sources.push((AGENT.into(), agent));
     Ok(Some(guidance))

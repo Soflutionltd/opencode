@@ -7208,6 +7208,50 @@ async fn the_next_message_is_offered_as_soon_as_a_reply_ends() {
 }
 
 #[tokio::test]
+async fn the_model_writes_the_next_message_and_clients_never_see_the_line() {
+    let fixture = scripted_project().await;
+    let server = Server::open(&fixture.home, &fixture.config);
+    let path = "experimental/session/ses_next/suggestion?locale=fr";
+    let cases = [
+        (
+            "Deux maquettes sont prêtes.\n\n<next_message>Je valide la maquette Fournisseurs.</next_message>",
+            json!("Je valide la maquette Fournisseurs."),
+        ),
+        // Nothing of its own, then the words of the reply are looked at.
+        ("Veux-tu que je continue ?", json!("Oui, vas-y.")),
+        (
+            "Veux-tu que je continue ?\n<next_message>Supprime les comptes.</next_message>",
+            json!(null),
+        ),
+    ];
+    for (reply, expected) in cases {
+        fixture.run(vec![("say", json!(reply))]);
+        server.prompt("ses_next", "et ensuite ?").await;
+        let messages = server.settle("ses_next").await.to_string();
+        assert!(!messages.contains("next_message"), "{messages}");
+        let (status, said) = server.send("GET", path, json!(null)).await;
+        assert_eq!((status, &said["data"]), (StatusCode::OK, &expected));
+    }
+    let sent = fixture.log.lock().unwrap()[0].to_string();
+    assert_eq!(sent.matches("would most likely send back").count(), 1);
+
+    // One that is cut off while it writes the line.
+    fixture.run(vec![("begun", json!("Half.\n\n<next_message>Oui, v"))]);
+    server.prompt("ses_next", "encore").await;
+    while !server
+        .get("session/ses_next/message?order=asc")
+        .await
+        .to_string()
+        .contains("Half.")
+    {
+        tokio::time::sleep(Duration::from_millis(5)).await;
+    }
+    server.post("session/ses_next/interrupt", json!({})).await;
+    let messages = server.settle("ses_next").await.to_string();
+    assert!(messages.contains("\"Half.\"") && !messages.contains("next_message"));
+}
+
+#[tokio::test]
 async fn a_steered_message_is_read_at_once_and_the_work_goes_on() {
     let fixture = scripted_project().await;
     let server = Server::open(&fixture.home, &fixture.config);

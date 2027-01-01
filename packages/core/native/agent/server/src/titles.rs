@@ -15,6 +15,8 @@ pub struct Subject {
     pub first: String,
     /// What was said after it, by whom.
     pub later: Vec<(&'static str, String)>,
+    /// The message the last reply expects, when its model wrote one.
+    pub next: Option<String>,
     /// A name given after this point wins over the one being found.
     pub seq: i64,
 }
@@ -47,6 +49,7 @@ impl Store {
             return Ok(None);
         };
         let mut said = Vec::new();
+        let mut next = None;
         let mut query = self.0.prepare_cached(if latest {
             "SELECT type,data FROM session_message WHERE session_id=?1 AND seq IN (
                 (SELECT max(seq) FROM session_message WHERE session_id=?1 AND type='user'),
@@ -59,6 +62,7 @@ impl Store {
         while let Some(row) = rows.next()? {
             let user = row.get::<_, String>(0)? == "user";
             let data: Value = serde_json::from_str(&row.get::<_, String>(1)?).map_err(invalid)?;
+            next = data["next"].as_str().filter(|_| !user).map(str::to_owned);
             if user {
                 let mut text = data["text"].as_str().unwrap_or_default().to_owned();
                 if text.trim().is_empty() {
@@ -85,8 +89,19 @@ impl Store {
             model: serde_json::from_str(&model).map_err(invalid)?,
             first,
             later: said,
+            next,
             seq,
         }))
+    }
+
+    /// Whether a session works for another one.
+    pub fn works_for_another(&self, sid: &str) -> Result<bool> {
+        let found = self
+            .0
+            .prepare_cached("SELECT parent_id IS NOT NULL FROM session_v2 WHERE id=?")?
+            .query_row([sid], |row| row.get(0))
+            .optional()?;
+        Ok(found.unwrap_or_default())
     }
 
     /// Names a session, unless someone did since `subject` was read.

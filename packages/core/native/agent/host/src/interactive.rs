@@ -1130,6 +1130,12 @@ pub struct Turn {
 impl Turn {
     /// The text without what the model said on its way to the answer.
     pub fn answer(&self) -> String {
+        let mut text = self.whole();
+        text.truncate(super::hinted::split(&text).0.len());
+        text
+    }
+
+    fn whole(&self) -> String {
         let parts = self
             .replay
             .as_ref()

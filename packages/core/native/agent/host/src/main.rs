@@ -36,6 +36,7 @@ mod forms;
 mod generate;
 mod goals;
 mod guidance;
+mod hinted;
 mod identity;
 mod inputs;
 mod interactive;

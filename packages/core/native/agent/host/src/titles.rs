@@ -193,6 +193,7 @@ mod tests {
             model: Value::Null,
             first: "é".repeat(3000),
             later,
+            next: None,
             seq: 1,
         }
     }

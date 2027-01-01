@@ -72,6 +72,12 @@ const GRAVE: [&str; 22] = [
     "force",
 ];
 
+/// Whether the words agree to something that is not easily undone.
+fn grave(text: &str) -> bool {
+    let text = text.to_lowercase().replace("publicit", "");
+    GRAVE.iter().any(|word| text.contains(word))
+}
+
 /// How far from its end an answer still says what it waits for.
 const LAST: usize = 14;
 
@@ -309,10 +315,6 @@ fn awaited(prose: &str) -> Option<String> {
         .map(|line| line.trim().trim_start_matches("- "));
     let lines = lines.filter(|line| !line.is_empty()).collect::<Vec<_>>();
     let lines = &lines[lines.len().saturating_sub(LAST)..];
-    let grave = |text: &str| {
-        let text = text.to_lowercase().replace("publicit", "");
-        GRAVE.iter().any(|word| text.contains(word))
-    };
     let asks = lines.last()?.ends_with('?');
     if asks {
         let line = lines.last()?.to_lowercase();
@@ -937,6 +939,11 @@ pub async fn next(
         .is_none_or(|(who, text)| *who != "Assistant" || text.trim().is_empty())
     {
         return nothing();
+    }
+    // The model knows what it waits for. The words are only looked for when it wrote none.
+    if let Some(next) = &subject.next {
+        let next = offered(next).filter(|next| !grave(next));
+        return Ok(Json(json!({"data":next})));
     }
     let (asked, answer) = recent(&subject.first, &subject.later);
     Ok(Json(

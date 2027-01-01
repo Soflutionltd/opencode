@@ -68,6 +68,8 @@ while IFS= read -r line; do
         *'"text":"tool"'*) talk "looking"; whole '{"type":"text","text":"looking"}'
           whole '{"type":"tool_use","id":"t1","name":"mcp__opencode__read","input":{"path":"a.txt"}}' b; over; calling=1
           say '{"type":"control_request","request_id":"c1","request":{"subtype":"mcp_message","server_name":"opencode","message":{"jsonrpc":"2.0","id":7,"method":"tools/call","params":{"name":"read","arguments":{"path":"a.txt"},"_meta":{"claudecode/toolUseId":"t1"}}}}}';;
+        *'"text":"plan"'*) text='Shall I go on?\n\n<next_message>Yes, go on with the parser.</next_message>'
+          talk "$text"; whole "{\"type\":\"text\",\"text\":\"$text\"}"; over; result;;
         *) talk "fine"; whole '{"type":"text","text":"fine"}'; over; result;;
       esac;;
   esac
@@ -435,6 +437,32 @@ async fn one_program_goes_on_with_a_conversation() {
     let kept = "SELECT count(*) FROM kv WHERE key LIKE '%:sessions/%'";
     let kept: i64 = db.query_row(kept, [], |row| row.get(0)).unwrap();
     assert_eq!(kept, 0);
+}
+
+#[tokio::test]
+async fn the_message_a_reply_expects_does_not_make_the_program_start_again() {
+    let fixture = Fixture::new();
+    let server = fixture.connected("ses_a").await;
+    let reply = server.ask("ses_a", "plan").await;
+    let text = json!([{"type":"text","text":"Shall I go on?"}]);
+    assert_eq!(reply["content"], text);
+    let next = server
+        .get("experimental/session/ses_a/suggestion?locale=en")
+        .await;
+    assert_eq!(next, "Yes, go on with the parser.");
+    fixture.heard();
+    server.ask("ses_a", "two").await;
+    let heard = fixture.heard();
+    let (starts, said) = told(&heard);
+    assert!(starts.is_empty(), "{starts:?}");
+    assert_eq!(said, ["two"]);
+
+    // The record it keeps says the same.
+    drop(server);
+    let server = fixture.open();
+    server.ask("ses_a", "three").await;
+    let heard = fixture.heard();
+    assert_eq!(told(&heard).1, ["three"]);
 }
 
 #[tokio::test]
