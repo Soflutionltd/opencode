@@ -2,6 +2,10 @@
 
 Release notes for ArcCode, newest first.
 
+## Soflution Desktop and iPhone 0.0.232 (2027-01-01)
+
+- Fix connectors that could not start because they look up the full path of their own folder, such as Maestro.
+
 ## Soflution Desktop and iPhone 0.0.231 (2027-01-01)
 
 - Fix "Too many open files" when several projects with connectors are open. The service may now open 10,240 files instead of 256.

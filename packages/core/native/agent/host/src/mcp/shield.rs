@@ -155,6 +155,10 @@ impl Shield {
         rule("allow file-read* file-write*", write.collect());
         let kept = KEPT.iter().map(|own| home.join(own)).collect();
         rule("deny file-write*", kept);
+        // A program that asks for the full path of its folder looks at each one above it.
+        if let Some(own) = text(place) {
+            profile += &format!("(allow file-read-metadata (path-ancestors {own}))\n");
+        }
         profile += "(deny file-write* (regex #\"/\\.git/hooks(/|$)\"))\n";
         for program in PROGRAMS {
             let name = program.rsplit('/').next().unwrap_or(program);
@@ -205,6 +209,20 @@ mod tests {
             "cat work/note && cat .private_keys/a.p8 && echo b > work/new"
         ));
         assert!(!runs("cat .ssh/id"));
+        let place = home.join("Library/Application Support/ArcCode/maestro");
+        fs::create_dir_all(&place).unwrap();
+        fs::write(place.with_file_name("other"), "text").unwrap();
+        let words = Shield::default().around(&home, &place, &[], &BTreeMap::new());
+        let words = words.unwrap();
+        let within = |script: &str| {
+            let mut command = Command::new(&words[0]);
+            command.args(&words[1..]).args(["/bin/sh", "-c", script]);
+            let output = command.current_dir(&place).output().unwrap();
+            output.status.success()
+        };
+        assert!(within("/usr/bin/stat .. && echo a > note"));
+        assert!(!within("ls .."));
+        assert!(!within("cat ../other"));
         assert!(!runs("echo b > .private_keys/a.p8"));
         assert!(!runs("echo b > .zshrc"));
         assert!(!runs("/usr/bin/security list-keychains"));
