@@ -8,29 +8,9 @@ use opencode_ui::style::{DOT, Dot, status_dot};
 enum Workspace {
     #[default]
     Code,
-    CodeWithChat(String),
     Arc {
         previous: Option<String>,
     },
-}
-
-impl Workspace {
-    fn switch(&mut self, current: Option<String>) -> Option<String> {
-        match self {
-            Self::Arc { previous } => {
-                let target = previous.take();
-                *self = current.map_or(Self::Code, Self::CodeWithChat);
-                target
-            }
-            Self::Code | Self::CodeWithChat(_) => {
-                let next = Self::Arc { previous: current };
-                match std::mem::replace(self, next) {
-                    Self::CodeWithChat(id) => Some(id),
-                    _ => None,
-                }
-            }
-        }
-    }
 }
 
 static SPACE: Slot<Workspace> = Slot::new();
@@ -73,16 +53,8 @@ pub(super) fn enter(s: &mut App, tx: &mut Tx) {
         return;
     }
     let previous = s.current_tab();
-    let chat = s.kernel.slots.get_mut(&SPACE).switch(previous);
-    s.close_settings();
-    if let Some(id) = chat.filter(|id| {
-        s.tab(id)
-            .is_some_and(|tab| opencode_kit::path::is_arc_chat(&tab.directory))
-    }) {
-        s.select_tab(&id, tx);
-    } else {
-        s.new_session(tx);
-    }
+    *s.kernel.slots.get_mut(&SPACE) = Workspace::Arc { previous };
+    s.new_session(tx);
 }
 
 /// Arc comes, without a chat of its own: the caller opens what it shows.
@@ -101,16 +73,14 @@ pub(crate) fn stage(s: &mut App) {
 }
 
 pub(super) fn leave(s: &mut App, tx: &mut Tx) {
-    if !active(s) {
-        return;
-    }
-    let chat = s.current_tab();
-    let previous = s.kernel.slots.get_mut(&SPACE).switch(chat);
-    s.close_settings();
-    if let Some(id) = previous.filter(|id| s.tab(id).is_some()) {
-        s.select_tab(&id, tx);
-    } else {
-        s.go_home(tx);
+    let previous = std::mem::take(s.kernel.slots.get_mut(&SPACE));
+    if let Workspace::Arc { previous } = previous {
+        s.close_settings();
+        if let Some(id) = previous.filter(|id| s.tab(id).is_some()) {
+            s.select_tab(&id, tx);
+        } else {
+            s.go_home(tx);
+        }
     }
 }
 

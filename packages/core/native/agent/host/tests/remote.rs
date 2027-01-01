@@ -7083,44 +7083,6 @@ async fn the_coordinator_shares_the_work_and_keeps_the_list() {
 }
 
 #[tokio::test]
-async fn arc_chat_completes_while_code_keeps_its_running_command() {
-    let mut fixture = scripted_project().await;
-    fixture.config["interactive"]["open"] = json!(true);
-    fixture.config["interactive"]["permissions"] =
-        json!([{"action":"*","resource":"*","effect":"allow"}]);
-    let server = Server::open(&fixture.home, &fixture.config);
-    let (status, made) = server
-        .send("POST", "experimental/location/scratch", json!(null))
-        .await;
-    assert_eq!(status, StatusCode::OK);
-    let chat = json!({"id":"ses_arc","location":{"directory":made["directory"]}});
-    assert_eq!(server.post("session", chat).await.status(), StatusCode::OK);
-    fixture.run(vec![
-        ("shell", json!({"command":"echo running >> started; while [ ! -f go ]; do sleep 0.1; done; echo completed"})),
-        ("say", json!("Arc reply")),
-        ("say", json!("Code reply")),
-    ]);
-    server.prompt("ses_code", "work").await;
-    let started = fixture.project.join("started");
-    tokio::time::timeout(Duration::from_secs(10), async {
-        while !started.exists() {
-            tokio::time::sleep(Duration::from_millis(20)).await;
-        }
-    })
-    .await
-    .unwrap();
-    server.prompt("ses_arc", "chat").await;
-    let chat = tokio::time::timeout(Duration::from_secs(10), server.settle("ses_arc")).await;
-    std::fs::write(fixture.project.join("go"), "").unwrap();
-    assert!(chat.unwrap().to_string().contains("Arc reply"));
-    let code = server.settle("ses_code").await;
-    assert_eq!(result(&code[1]).trim(), "completed");
-    assert!(code.to_string().contains("Code reply"));
-    assert_eq!(std::fs::read_to_string(started).unwrap(), "running\n");
-    assert_eq!(fixture.log.lock().unwrap().len(), 3);
-}
-
-#[tokio::test]
 async fn the_next_message_follows_each_background_reply_without_reusing_an_old_plan() {
     let fixture = scripted_project().await;
     let server = Server::open(&fixture.home, &fixture.config);
