@@ -1260,3 +1260,27 @@ cargo test --locked --workspace
 ```
 
 The tests answer with scripted models. Their time and memory do not measure the service in use.
+
+## Connections
+
+`connections.json`, in the folder of the access settings, lists the accounts of connectors. It is read again when it changes, and a list with a mistake gives no account at all.
+
+```json
+{
+  "memory": true,
+  "clients": [{ "name": "Atelier", "folders": ["/Users/me/clients/atelier"] }],
+  "accounts": [
+    { "id": "supabase-me", "connector": "supabase", "label": "Me", "everywhere": true,
+      "server": { "type": "remote", "url": "https://mcp.supabase.com/mcp" } },
+    { "id": "supabase-atelier", "connector": "supabase", "label": "Atelier",
+      "folders": ["/Users/me/clients/atelier"], "fixed": { "project_id": "abc" },
+      "server": { "type": "local", "command": ["/opt/homebrew/bin/example"],
+        "environment": { "TOKEN": "${secret:supabase-atelier/TOKEN}" } } }
+  ]
+}
+```
+
+- `everywhere` is for every folder that is not of a client, `shared` for clients too. The account of the closest folder wins. When several are as close, each is offered under its label.
+- `fixed` sets arguments a model cannot choose, `only` names the tools offered, `idle` is in minutes, and `shield` opens paths (`read`, `write`) or programs (`run`) a local server needs.
+- Secrets are in the keychain under the service `ArcCode connections`, in base64, with the account `<id>/<NAME>`. A connection can only name its own.
+- What an account offers is kept in `connections/<id>/offered.json`, so a folder knows its tools without starting it.

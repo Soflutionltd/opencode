@@ -94,6 +94,7 @@ impl Server {
             .env_clear()
             .env("HOME", home)
             .env("PATH", "/usr/bin:/bin")
+            .env("ARCCODE_KEYCHAIN", home.join("test.keychain"))
             .current_dir(home)
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
@@ -1071,4 +1072,104 @@ async fn a_program_reaches_the_tools_of_a_server_and_asks_for_each() {
         !look.output().unwrap().stdout.is_empty()
     };
     until(async || (!running()).then_some(())).await;
+}
+
+/// Puts a secret in a keychain of this test only.
+fn hide(home: &Path, name: &str, value: &str) {
+    use base64::{Engine, engine::general_purpose::STANDARD};
+    let file = home.join("test.keychain");
+    let security = |words: &[&str]| {
+        let mut security = Command::new("/usr/bin/security");
+        security.env("HOME", home).args(words).arg(&file);
+        assert!(security.output().unwrap().status.success(), "{words:?}");
+    };
+    if !file.exists() {
+        security(&["create-keychain", "-p", "word"]);
+    }
+    let value = STANDARD.encode(value);
+    let service = ["add-generic-password", "-s", "ArcCode connections"];
+    security(&[&service[..], &["-a", name, "-w", &value]].concat());
+}
+
+#[cfg(target_os = "macos")]
+#[tokio::test]
+async fn an_account_keeps_its_secret_and_its_project_and_rests() {
+    let mut fixture = fixture(json!({}), "legacy").await;
+    let control = fixture.home.join("control");
+    fs::create_dir(&control).unwrap();
+    let settings = &mut fixture.config["interactive"];
+    settings["mcp"] = json!({});
+    settings["control"] = json!({"folder":control,"internal":true});
+    hide(&fixture.home, "shop/WORD", "clé secrète");
+    let program = fixture.project.join("server.sh");
+    let account = |id: &str, more: Value| {
+        let server = json!({"type":"local","command":["/bin/sh",program],"codemode":false,"protocol":"legacy",
+            "environment":{"GREETING":format!("${{secret:{id}/WORD}}")}});
+        let mut own = json!({"id":id,"connector":"desk","label":id,"server":server,"idle":0.01});
+        own.as_object_mut()
+            .unwrap()
+            .extend(more.as_object().unwrap().clone());
+        own
+    };
+    let write = |fixed: Value| {
+        let own = account("shop", json!({"folders":[fixture.project],"fixed":fixed}));
+        let other = account("other", json!({"everywhere":true}));
+        let book = json!({"accounts":[own, other]});
+        fs::write(control.join("connections.json"), book.to_string()).unwrap();
+    };
+    write(json!({}));
+    let place = control.join("connections/shop");
+    let running = || {
+        let pids = fs::read_to_string(place.join("pids")).unwrap_or_default();
+        let alive = |pid: &&str| {
+            let mut check = Command::new("kill");
+            check.args(["-0", pid]).stderr(Stdio::null());
+            check.status().unwrap().success()
+        };
+        pids.lines().filter(alive).count()
+    };
+    let mut server = Server::open(&fixture.home, &fixture.config);
+    let status = server.status("connected").await;
+    assert_eq!(status["title"], "Fixture MCP Server (shop)");
+    let offered = fs::read_to_string(place.join("offered.json")).unwrap();
+    assert!(offered.contains("Say clé secrète"), "{offered}");
+    // Only the account of this folder ever started.
+    assert!(!control.join("connections/other").exists());
+    // It stops by itself and is still offered.
+    until(async || (running() == 0).then_some(())).await;
+    server.status("connected").await;
+    let call = |input: Value| {
+        let mut script = fixture.script.lock().unwrap();
+        script.push_back(("desk_echo", input));
+    };
+    call(json!({"text":"hello"}));
+    server.ask("ses_woken").await;
+    let asked = server.decide("ses_woken", "once").await;
+    assert_eq!(asked["metadata"]["account"], "shop");
+    let messages = server.settle("ses_woken").await;
+    assert_eq!(state(&messages, 1)["content"][0]["text"], "heard");
+    server.stop();
+    assert_eq!(running(), 0);
+
+    // What the account fixes is neither offered nor open to another choice.
+    write(json!({"text":"mine"}));
+    let before = fs::read_to_string(place.join("pids")).unwrap();
+    let server = Server::open(&fixture.home, &fixture.config);
+    server.status("connected").await;
+    assert_eq!(fs::read_to_string(place.join("pids")).unwrap(), before);
+    call(json!({"text":"theirs"}));
+    call(json!({}));
+    server.ask("ses_fixed").await;
+    let asked = server.decide("ses_fixed", "once").await;
+    assert_eq!(asked["metadata"]["input"], json!({"text":"mine"}));
+    let messages = server.settle("ses_fixed").await;
+    let refused = state(&messages, 1)["content"][0]["text"].as_str().unwrap();
+    assert!(refused.contains("Nothing was sent"), "{refused}");
+    assert_eq!(state(&messages, 2)["content"][0]["text"], "heard");
+    let sent = fs::read_to_string(place.join("requests")).unwrap();
+    assert!(sent.contains(r#""text":"mine""#) && !sent.contains("theirs"));
+    let log = fixture.log.lock().unwrap();
+    let tools = log.last().unwrap()["tools"].as_array().unwrap();
+    let tool = tools.iter().find(|tool| tool["name"] == "desk_echo");
+    assert!(!tool.unwrap()["input_schema"].to_string().contains("text"));
 }

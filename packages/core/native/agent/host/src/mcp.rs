@@ -21,6 +21,7 @@ use axum::{
 };
 use client::{Client, Kind, Launch, Protocol, Refused};
 use futures_util::future::join_all;
+use links::Link;
 use oauth::Target;
 use serde::Deserialize;
 use serde_json::{Map, Value, json};
@@ -32,7 +33,7 @@ use std::{
     time::Duration,
 };
 use tokio::{
-    sync::{OwnedMutexGuard, mpsc, watch},
+    sync::{OwnedMutexGuard, Semaphore, mpsc, watch},
     time::{Instant, sleep, timeout, timeout_at},
 };
 
@@ -41,12 +42,15 @@ mod ask;
 mod client;
 mod content;
 mod direct;
+mod offered;
 pub use direct::Route;
 pub mod guidance;
 pub mod hosted;
 pub mod known;
+pub mod links;
 pub mod oauth;
 mod run;
+mod shield;
 pub mod skills;
 mod web;
 pub use run::{execute, nested};
@@ -154,6 +158,9 @@ pub struct Settings {
     direct: Option<String>,
     #[serde(skip)]
     credentials: BTreeMap<String, String>,
+    /// The accounts behind some of the servers.
+    #[serde(skip)]
+    links: BTreeMap<String, Link>,
     #[serde(default)]
     pub timeout: Timeouts,
     #[serde(default)]
@@ -170,6 +177,7 @@ impl Settings {
             servers,
             direct: None,
             credentials: BTreeMap::new(),
+            links: BTreeMap::new(),
         }
     }
 
@@ -186,12 +194,34 @@ pub struct Tool {
     definition: Value,
     /// What it says it returns.
     output: Option<Value>,
+    /// What its account decides in place of the model.
+    fixed: Vec<String>,
+}
+
+impl Tool {
+    /// Takes away what its account decides.
+    fn settle(mut self, link: &Link) -> Self {
+        let schema = &mut self.definition["function"]["parameters"];
+        for name in link.fixed.keys() {
+            let fields = schema.get_mut("properties").and_then(Value::as_object_mut);
+            if fields.and_then(|fields| fields.remove(name)).is_none() {
+                continue;
+            }
+            if let Some(needed) = schema.get_mut("required").and_then(Value::as_array_mut) {
+                needed.retain(|own| own != name);
+            }
+            self.fixed.push(name.clone());
+        }
+        self
+    }
 }
 
 #[derive(Clone)]
 enum Phase {
     Starting,
     Connected(Arc<Client>),
+    /// Stopped until a call needs it. What it offers is known.
+    Resting,
     Disabled,
     /// Waiting for the user to sign in.
     Login(String),
@@ -249,6 +279,9 @@ impl State {
 struct Server {
     name: String,
     config: Config,
+    link: Option<Link>,
+    /// How many calls it is busy with, and when the last one came or ended.
+    busy: Mutex<(usize, Instant)>,
     /// Set for a remote server, unless its address is wrong.
     target: Option<Result<Arc<Target>, String>>,
     /// Held while the server connects or stops.
@@ -260,8 +293,38 @@ struct Server {
     state: watch::Sender<State>,
 }
 
+/// Keeps a server from resting while it works.
+pub struct Hold(Arc<Server>);
+
+impl Hold {
+    fn new(server: &Arc<Server>) -> Self {
+        server.count(|calls| calls + 1);
+        Self(server.clone())
+    }
+}
+
+impl Drop for Hold {
+    fn drop(&mut self) {
+        self.0.count(|calls| calls.saturating_sub(1));
+    }
+}
+
 impl Server {
-    fn new(name: String, mut config: Config, scope: Option<&str>) -> Arc<Self> {
+    fn count(&self, change: impl FnOnce(usize) -> usize) {
+        let mut busy = self.busy.lock().unwrap_or_else(PoisonError::into_inner);
+        *busy = (change(busy.0), Instant::now());
+    }
+
+    /// Whether it did nothing for as long as its account lets it.
+    fn idle(&self) -> bool {
+        let Some(limit) = self.link.as_ref().and_then(|link| link.idle) else {
+            return false;
+        };
+        let (calls, last) = *self.busy.lock().unwrap_or_else(PoisonError::into_inner);
+        calls == 0 && last.elapsed() >= limit && self.client().is_some()
+    }
+
+    fn new(name: String, mut config: Config, scope: Option<&str>, link: Option<Link>) -> Arc<Self> {
         let target = match &mut config {
             Config::Local { .. } => None,
             Config::Remote {
@@ -286,14 +349,23 @@ impl Server {
                 }))
             }
         };
-        let phase = if config.disabled() {
-            Phase::Disabled
-        } else {
-            Phase::Starting
+        let known = link
+            .as_ref()
+            .and_then(|link| offered::known(&name, link, &config));
+        let phase = match &known {
+            _ if config.disabled() => Phase::Disabled,
+            Some(_) => Phase::Resting,
+            None => Phase::Starting,
         };
+        let known = known.filter(|_| !config.disabled());
+        let (tools, instructions, resources) = known.map_or_else(Default::default, |own| {
+            (Some(own.tools), own.instructions, own.resources)
+        });
         Arc::new(Self {
             name,
             config,
+            link,
+            busy: Mutex::new((0, Instant::now())),
             target,
             lock: Default::default(),
             listing: Default::default(),
@@ -302,9 +374,9 @@ impl Server {
                 phase,
                 started: Instant::now(),
                 retry: None,
-                tools: None,
-                instructions: None,
-                resources: false,
+                tools,
+                instructions,
+                resources,
                 skills: None,
                 confirmed: vec![],
                 prompts: vec![],
@@ -382,6 +454,30 @@ pub struct Servers {
     host: OnceLock<Weak<Host>>,
 }
 
+/// How many accounts without a known list connect at once.
+static FIRST: Semaphore = Semaphore::const_new(4);
+
+/// Stops the accounts nobody used for a while. The next call starts them again.
+async fn rest(servers: Weak<Servers>, every: Duration, mut closing: watch::Receiver<bool>) {
+    loop {
+        tokio::select! {
+            _ = closing.wait_for(|closing| *closing) => return,
+            () = sleep(every) => {}
+        }
+        let Some(servers) = servers.upgrade() else {
+            return;
+        };
+        for server in servers.all().into_iter().filter(|server| server.idle()) {
+            let Some((server, _guard)) = servers.locked(&server.name).await else {
+                continue;
+            };
+            if server.idle() {
+                servers.halt(&server, Phase::Resting).await;
+            }
+        }
+    }
+}
+
 /// Keeps the servers of a folder until a run is done with them.
 pub struct Lease(Arc<Servers>);
 impl Drop for Lease {
@@ -418,6 +514,18 @@ fn item(path: String, definition: &Value, output: Value) -> Item {
     }
 }
 
+/// The tools of a server as providers accept them, those its account leaves out excepted.
+fn tools(server: &str, link: Option<&Link>, listed: &[Value]) -> Vec<Tool> {
+    let listed = listed.iter();
+    let listed = listed.filter(|item| link.is_none_or(|link| link.offers(item)));
+    let listed = listed.filter(|item| link.is_none() || !offered::hides(item));
+    let found = listed.filter_map(|item| tool(server, item));
+    let Some(link) = link.filter(|link| !link.fixed.is_empty()) else {
+        return found.collect();
+    };
+    found.map(|own| own.settle(link)).collect()
+}
+
 /// A listed tool as providers accept it, or nothing when it cannot be offered.
 fn tool(server: &str, listed: &Value) -> Option<Tool> {
     let own = listed["name"].as_str().filter(|name| !name.is_empty())?;
@@ -449,6 +557,7 @@ fn tool(server: &str, listed: &Value) -> Option<Tool> {
             .get("outputSchema")
             .filter(|own| own.is_object())
             .cloned(),
+        fixed: vec![],
     })
 }
 
@@ -479,14 +588,16 @@ impl Servers {
             .direct
             .and(control.zip(account_scope.as_ref()))
             .map(|(root, scope)| root.join("direct").join(scope));
+        let mut links = settings.links;
         let servers = settings.servers.into_iter();
         let servers = servers.filter(|(name, _)| !policies.denies(Action::Mcp, name));
         let entries = servers
             .map(|(name, config)| {
-                (
-                    name.clone(),
-                    Server::new(name, config, account_scope.as_deref()),
-                )
+                let link = links.remove(&name);
+                // An account is the same in every folder that has it, with one sign-in.
+                let own = link.as_ref().map(|link| format!("connection_{}", link.id));
+                let scope = own.as_deref().or(account_scope.as_deref());
+                (name.clone(), Server::new(name, config, scope, link))
             })
             .collect();
         Arc::new(Self {
@@ -545,12 +656,23 @@ impl Servers {
         for server in self.all() {
             let servers = self.clone();
             tokio::spawn(async move {
+                // Many accounts are met for the first time together.
+                let _turn = match server.link {
+                    Some(_) => FIRST.acquire().await.ok(),
+                    None => None,
+                };
                 if let Some((server, _guard)) = servers.locked(&server.name).await
                     && matches!(server.state.borrow().phase, Phase::Starting)
                 {
                     servers.connect(&server).await;
                 }
             });
+        }
+        let all = self.all();
+        let limits = all.iter().filter_map(|server| server.link.as_ref()?.idle);
+        if let Some(shortest) = limits.min() {
+            let every = shortest.clamp(BURST, Duration::from_secs(30));
+            tokio::spawn(rest(Arc::downgrade(self), every, self.closing.subscribe()));
         }
     }
 
@@ -602,9 +724,20 @@ impl Servers {
             self.root(),
             self.forms.clone(),
         ));
+        // Waiting for the keychain must not hold up anything else.
+        let revealed = match &server.link {
+            Some(link) => {
+                let (link, config) = (link.clone(), server.config.clone());
+                let work = move || link.values(&config);
+                let found = tokio::task::spawn_blocking(work).await;
+                let found = found.map_err(|_| Refused::Failed("The keychain stopped".into()))?;
+                Some(found.map_err(Refused::Missing)?)
+            }
+            None => None,
+        };
         let opened = match &server.config {
             Config::Local { .. } => {
-                let launch = self.launch(server, desk)?;
+                let launch = self.launch(server, desk, revealed)?;
                 timeout(limit, client::open(&launch)).await
             }
             Config::Remote {
@@ -622,7 +755,8 @@ impl Servers {
                     .credentials
                     .get(&server.name)
                     .filter(|key| !key.is_empty());
-                if self.direct.is_some() && server.login().is_some() && expected.is_none() {
+                let direct = self.direct.is_some() && server.link.is_none();
+                if direct && server.login().is_some() && expected.is_none() {
                     return Err(Refused::Login("A project account is required".into()));
                 }
                 let access = match (server.login(), self.host.get()) {
@@ -631,7 +765,7 @@ impl Servers {
                     }
                     _ => None,
                 };
-                if self.direct.is_some()
+                if direct
                     && server.login().is_some()
                     && access.as_ref().and_then(Access::credential) != expected
                 {
@@ -639,11 +773,20 @@ impl Servers {
                         "A matching project account is required".into(),
                     ));
                 }
+                let headers = match &revealed {
+                    Some(values) => HeaderMap::try_from(values)
+                        .map(|mut headers: HeaderMap| {
+                            headers.values_mut().for_each(|own| own.set_sensitive(true));
+                            headers
+                        })
+                        .map_err(|_| Refused::Missing("Invalid MCP headers".into()))?,
+                    None => target.headers.clone(),
+                };
                 let site = web::Site {
                     name: server.name.clone(),
                     url: target.url.clone(),
                     plain: codemode.unwrap_or(true),
-                    headers: target.headers.clone(),
+                    headers,
                     protocol: protocol.unwrap_or(Protocol::Auto),
                     desk,
                     access: access.map(Arc::new),
@@ -655,8 +798,10 @@ impl Servers {
             .map_err(|_| Refused::Failed(format!("Timed out after {} ms", limit.as_millis())))??;
         match client.tools(limits.catalog()).await {
             Ok(listed) => {
-                let tools = listed.iter().filter_map(|item| tool(&server.name, item));
-                let tools = tools.collect();
+                if let Some(link) = &server.link {
+                    offered::keep(link, &server.config, &listed, &client).await;
+                }
+                let tools = tools(&server.name, server.link.as_ref(), &listed);
                 Ok((client, changes, tools))
             }
             Err(error) => {
@@ -666,7 +811,12 @@ impl Servers {
         }
     }
 
-    fn launch(&self, server: &Server, desk: Arc<Desk>) -> Result<Launch, Refused> {
+    fn launch(
+        &self,
+        server: &Server,
+        desk: Arc<Desk>,
+        revealed: Option<HashMap<String, String>>,
+    ) -> Result<Launch, Refused> {
         let Config::Local {
             command,
             cwd,
@@ -680,6 +830,17 @@ impl Servers {
         let Some((program, arguments)) = command.split_first() else {
             return Err(Refused::Missing("MCP server command is empty".into()));
         };
+        if let (Some(link), Some(values)) = (&server.link, revealed) {
+            let home = self.home.as_deref();
+            let home = home.ok_or_else(|| Refused::Missing("No home folder".into()))?;
+            return link.launch(
+                home,
+                command,
+                values,
+                protocol.unwrap_or(Protocol::Auto),
+                desk,
+            );
+        }
         let directory = match (cwd.as_deref(), &self.home) {
             (None, _) => self.feed.directory.clone(),
             (Some("~"), Some(home)) => home.clone(),
@@ -881,7 +1042,7 @@ impl Servers {
         name: &str,
         given: Map<String, Value>,
     ) -> Result<Value, String> {
-        let (server, client) = self.ready(server).await?;
+        let (server, client, _hold) = self.ready(server).await?;
         let limit = self.limits(&server).execution();
         client.prompt(name, given, limit).await
     }
@@ -899,8 +1060,7 @@ impl Servers {
         };
         let _guard = server.lock.lock().await;
         if server.holds(client) {
-            let tools = listed.iter().filter_map(|item| tool(&server.name, item));
-            let tools = Arc::new(tools.collect());
+            let tools = Arc::new(tools(&server.name, server.link.as_ref(), &listed));
             server.state.send_modify(|state| state.tools = Some(tools));
             self.send("mcp.tools.changed", server);
         }
@@ -961,18 +1121,24 @@ impl Servers {
     }
 
     /// The connection a request needs, restored first if it was lost.
-    async fn ready(self: &Arc<Self>, name: &str) -> Result<(Arc<Server>, Arc<Client>), String> {
+    async fn ready(
+        self: &Arc<Self>,
+        name: &str,
+    ) -> Result<(Arc<Server>, Arc<Client>, Hold), String> {
         let gone = || format!("MCP server \"{name}\" is not available");
         let server = self.find(name).ok_or_else(gone)?;
+        let hold = Hold::new(&server);
         if let Some(client) = server.client() {
-            return Ok((server, client));
+            return Ok((server, client, hold));
         }
         let (server, _guard) = self.locked(name).await.ok_or_else(gone)?;
-        if server.due() {
+        let resting = matches!(server.state.borrow().phase, Phase::Resting);
+        if resting || server.due() {
             self.connect(&server).await;
         }
         let client = server.client().ok_or_else(|| server.unavailable())?;
-        Ok((server, client))
+        let hold = Hold::new(&server);
+        Ok((server, client, hold))
     }
 
     /// Gives servers that are still connecting a bounded chance to finish before a model call.
@@ -1008,6 +1174,7 @@ impl Servers {
     /// What a model can call now.
     pub fn offer(&self, taken: &[&str]) -> Offer {
         let (mut names, mut tools, mut resources) = (BTreeSet::new(), Vec::new(), false);
+        let mut accounts = BTreeMap::new();
         // The tool of a client goes before one of the same name.
         let mut coded = BTreeSet::new();
         let clients = self.clients.offered().into_iter();
@@ -1019,6 +1186,10 @@ impl Servers {
             let state = server.state.borrow();
             resources |= state.resources && !matches!(state.phase, Phase::Disabled);
             let listed = state.tools.clone();
+            if let Some(link) = &server.link {
+                let about = (link.about(), state.instructions.clone());
+                accounts.insert(plain(&server.name), about);
+            }
             drop(state);
             if server.config.coded() {
                 coded.insert(server.name.clone());
@@ -1042,6 +1213,7 @@ impl Servers {
             tools,
             resources,
             coded,
+            accounts,
         }
     }
 
@@ -1061,7 +1233,8 @@ impl Servers {
             .filter_map(|client| Some(own(&client.server, client.instructions.as_ref()?)))
             .collect::<Vec<_>>();
         let spoken = shown.len();
-        for server in self.all() {
+        // What accounts say about themselves is given once the model looks at them.
+        for server in self.all().iter().filter(|server| server.link.is_none()) {
             let state = server.state.borrow();
             let Some(tools) = &state.tools else {
                 if matches!(state.phase, Phase::Starting) {
@@ -1100,11 +1273,14 @@ impl Servers {
             Some(name) => vec![self.ready(name).await?],
             None => {
                 let servers = self.all().into_iter();
-                let live = servers.filter_map(|server| Some((server.clone(), server.client()?)));
+                let live = servers.filter_map(|server| {
+                    let client = server.client()?;
+                    Some((server.clone(), client, Hold::new(&server)))
+                });
                 live.collect()
             }
         };
-        let lists = found.iter().map(async |(server, client)| {
+        let lists = found.iter().map(async |(server, client, _)| {
             let list = client.resources(self.limits(server).catalog()).await;
             (server.name.clone(), list)
         });
@@ -1142,6 +1318,8 @@ pub struct Offer {
     resources: bool,
     /// The servers whose tools go through `execute`.
     coded: BTreeSet<String>,
+    /// Whose account is behind a namespace, and what its server says about itself.
+    pub accounts: BTreeMap<String, (String, Option<String>)>,
 }
 
 impl Offer {
@@ -1200,6 +1378,13 @@ impl Offer {
         Some((server, &tool.own))
     }
 
+    /// What the account decides in place of the model.
+    fn fixed(&self, name: &str) -> &[String] {
+        let mut tools = self.tools.iter().map(|(_, tools, index)| &tools[*index]);
+        let found = tools.find(|tool| tool.name == name);
+        found.map_or(&[], |tool| &tool.fixed)
+    }
+
     /// Whether it says what it returns.
     fn typed(&self, name: &str) -> bool {
         let mut tools = self.tools.iter().map(|(_, tools, index)| &tools[*index]);
@@ -1218,12 +1403,17 @@ impl Servers {
                     title = client.title.clone();
                     json!({"status":"connected"})
                 }
+                // It answers as soon as it is called.
+                Phase::Resting => json!({"status":"connected"}),
                 Phase::Disabled => json!({"status":"disabled"}),
                 Phase::Login(error) => json!({"status":"needs_auth","error":error}),
                 Phase::Failed(error) => json!({"status":"failed","error":error}),
             };
             let mut item = json!({"name":server.name,"status":status});
-            if let Some(title) = title {
+            if let Some(link) = &server.link {
+                let title = title.take().unwrap_or_else(|| server.name.clone());
+                item["title"] = json!(format!("{title} ({})", link.label));
+            } else if let Some(title) = title {
                 item["title"] = json!(title);
             }
             if let Some(login) = server.login() {
@@ -1291,6 +1481,7 @@ pub async fn add(
             name.clone(),
             addition.config,
             servers.account_scope.as_deref(),
+            None,
         );
         let _guard = server.lock.lock().await;
         let previous = servers
@@ -1385,7 +1576,7 @@ mod tests {
             let config =
                 serde_json::from_value(json!({"type":"remote","url":"https://example.org/mcp"}))
                     .unwrap();
-            Server::new("demo".into(), config, scope)
+            Server::new("demo".into(), config, scope, None)
                 .login()
                 .unwrap()
                 .integration

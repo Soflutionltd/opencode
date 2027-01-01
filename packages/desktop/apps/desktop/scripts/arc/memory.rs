@@ -4,7 +4,10 @@ use memorypilot_core::{
     embedding, secrets,
 };
 use serde_json::{json, Value};
-use std::io::{self, BufRead, Write};
+use std::collections::HashSet;
+use std::io::{self, BufRead, BufReader, Write};
+use std::path::PathBuf;
+use std::process::{Child, ChildStdout, Command, Stdio};
 use std::time::{Duration, Instant};
 mod transfer;
 
@@ -19,8 +22,15 @@ fn restricted(value: &Value) -> bool {
     }
 }
 
-fn safe_text(text: &str) -> bool {
-    text.len() <= 4096 && !text.lines().any(|line| {
+/// The longest note to save, and the longest one brought over.
+const NEW: usize = 4096;
+const KEPT: usize = 16 * 1024;
+/// What a search gives of a note, unless its details are asked for.
+const SHOWN: usize = 1500;
+const ORIGIN: &str = "project:";
+
+fn safe_text(text: &str, most: usize) -> bool {
+    text.len() <= most && !text.lines().any(|line| {
         let line = line.trim_start().to_lowercase();
         ["user:", "assistant:", "system:", "utilisateur :", "assistant :", "<conversation", "<background-result"]
             .iter().any(|marker| line.starts_with(marker))
@@ -34,10 +44,59 @@ fn visible(note: &Memory) -> bool {
         && !note.metadata.as_ref().is_some_and(restricted)
         && secrets::findings(&json!(note).to_string()).is_empty()
         && note.expires_at.as_ref().is_none_or(|date| chrono::DateTime::parse_from_rfc3339(date).is_ok_and(|at| at > chrono::Utc::now()))
-        && safe_text(&note.content)
+        && safe_text(&note.content, KEPT)
 }
 
-fn notes(db: &Database, name: &str, args: &Value) -> Result<Value, String> {
+/// The notes of no project, which nothing opens for the folder of a client. The engine keeps one
+/// database for each process, so another one answers for these.
+struct Common {
+    database: PathBuf,
+    child: Option<(Child, BufReader<ChildStdout>)>,
+}
+
+impl Common {
+    fn start(&self) -> io::Result<(Child, BufReader<ChildStdout>)> {
+        let home = self.database.parent().ok_or(io::ErrorKind::InvalidInput)?;
+        let mut child = Command::new(std::env::current_exe()?)
+            .env_remove("MEMORYPILOT_COMMON")
+            .env("MEMORYPILOT_DB", &self.database)
+            .env("MEMORYPILOT_HOME", home)
+            .env("HOME", home)
+            .current_dir(home)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null())
+            .spawn()?;
+        let output = child.stdout.take().ok_or(io::ErrorKind::BrokenPipe)?;
+        Ok((child, BufReader::new(output)))
+    }
+
+    fn call(&mut self, name: &str, args: Value) -> Result<Value, String> {
+        let broken = |error: io::Error| format!("The common notes are unavailable: {error}");
+        if self.child.is_none() {
+            self.child = Some(self.start().map_err(broken)?);
+        }
+        let (child, output) = self.child.as_mut().ok_or("No common notes")?;
+        let request = json!({"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":name,"arguments":args}});
+        let mut line = String::new();
+        let sent = child.stdin.as_mut().ok_or(io::ErrorKind::BrokenPipe.into());
+        let sent = sent.and_then(|input| writeln!(input, "{request}"));
+        let read = sent.and_then(|()| output.read_line(&mut line));
+        if !matches!(read, Ok(1..)) {
+            self.child = None;
+            return Err(broken(read.err().unwrap_or(io::ErrorKind::UnexpectedEof.into())));
+        }
+        let reply: Value = serde_json::from_str(&line).map_err(|error| error.to_string())?;
+        let result = &reply["result"];
+        let text = result["content"][0]["text"].as_str().unwrap_or_default();
+        if result["isError"] != false {
+            return Err(text.to_owned());
+        }
+        serde_json::from_str(text).map_err(|error| error.to_string())
+    }
+}
+
+fn notes(db: &Database, common: Option<&mut Common>, name: &str, args: &Value) -> Result<Value, String> {
     let field = |key: &str| {
         args[key]
             .as_str()
@@ -61,34 +120,70 @@ fn notes(db: &Database, name: &str, args: &Value) -> Result<Value, String> {
             };
             // MemoryPilot keys cached query vectors by model and database.
             // Only a cache miss needs to verify and load the model weights.
-            let (mut hits, confidence) = db.search_at(
+            let (hits, confidence) = db.search_at(
                 chrono::Utc::now(), query, 16, Some("workspace"), None, None, None,
             )?;
             if embedding::model_is_down() || confidence.degraded.is_some() {
                 return Err("The project embedding model is unavailable".into());
             }
-            if confidence.abstain {
-                return Ok(json!([]));
+            let hits = hits.into_iter().filter(|hit| !confidence.abstain && visible(&hit.memory));
+            let own = hits.map(|hit| json!(hit)).collect::<Vec<_>>();
+            let mut shared = Vec::new();
+            if let Some(common) = common {
+                let args = json!({"query":query,"limit":8,"details":true});
+                let others = common.call("search_memory", args)?;
+                for mut hit in others.as_array().cloned().unwrap_or_default() {
+                    let tags = hit["memory"]["tags"].as_array().into_iter().flatten();
+                    let origin = tags.filter_map(Value::as_str).find_map(|tag| tag.strip_prefix(ORIGIN));
+                    hit["from"] = json!(origin.unwrap_or("every project"));
+                    shared.push(hit);
+                }
             }
-            let mut seen = std::collections::HashSet::new();
-            hits.retain(|hit| {
-                let note = &hit.memory;
-                visible(note) && seen.insert(note.content.trim().to_owned())
+            // The scores of two databases do not compare: each gives its best in turn, the project first.
+            let (mut own, mut shared) = (own.into_iter(), shared.into_iter());
+            let mut found = Vec::new();
+            loop {
+                let pair = [own.next(), shared.next()];
+                if pair.iter().all(Option::is_none) {
+                    break;
+                }
+                found.extend(pair.into_iter().flatten());
+            }
+            let mut seen = HashSet::new();
+            found.retain(|hit| {
+                let text = hit["memory"]["content"].as_str().unwrap_or_default();
+                seen.insert(text.trim().to_owned())
             });
-            hits.truncate(limit as usize);
+            found.truncate(limit as usize);
             if details {
-                return Ok(json!(hits));
+                return Ok(json!(found));
             }
-            Ok(Value::Array(
-                hits.into_iter()
-                    .map(|hit| json!({"memory":{"id":hit.memory.id,"content":hit.memory.content}}))
-                    .collect(),
-            ))
+            let short = found.iter().map(|hit| {
+                let text = hit["memory"]["content"].as_str().unwrap_or_default();
+                let mut content = text.chars().take(SHOWN).collect::<String>();
+                if content.len() < text.len() {
+                    content.push_str("… (cut: search again with details)");
+                }
+                let mut own = json!({"memory":{"id":hit["memory"]["id"],"content":content}});
+                if hit["from"].is_string() {
+                    own["from"] = hit["from"].clone();
+                }
+                own
+            });
+            Ok(short.collect())
         }
         "add_memory" => {
             let content = field("content")?;
-            if !safe_text(content) {
+            if !safe_text(content, NEW) {
                 return Err("Sensitive content or conversation text refused".into());
+            }
+            let everywhere = match args.get("everywhere") {
+                None => false,
+                Some(value) => value.as_bool().ok_or("Invalid everywhere")?,
+            };
+            if everywhere {
+                let common = common.ok_or("This project keeps its notes to itself")?;
+                return common.call("add_memory", json!({"content":content}));
             }
             embedding::prefetch()?;
             let (note, _) = db.add_memory(&NewMemory {
@@ -121,7 +216,7 @@ fn notes(db: &Database, name: &str, args: &Value) -> Result<Value, String> {
 }
 
 fn main() -> Result<(), String> {
-    if matches!(std::env::args().nth(1).as_deref(), Some("--stage-project" | "--compare-project" | "--merge-project")) {
+    if matches!(std::env::args().nth(1).as_deref(), Some("--stage-project" | "--stage-common" | "--compare-project" | "--merge-project")) {
         return transfer::stage().map_err(|error| error.to_string());
     }
     std::env::set_var("MEMORYPILOT_CROSS_RERANK", "0");
@@ -132,10 +227,12 @@ fn main() -> Result<(), String> {
     }
     // Opening the database from Settings can also backfill missing vectors.
     embedding::shared::enable()?;
-    let path = std::path::PathBuf::from(
+    let path = PathBuf::from(
         std::env::var_os("MEMORYPILOT_DB").ok_or("Missing project database")?,
     );
     let db = Database::open_at(&path)?;
+    let common = std::env::var_os("MEMORYPILOT_COMMON").map(PathBuf::from);
+    let mut common = common.map(|database| Common { database, child: None });
     let mut output = io::stdout().lock();
     for line in io::stdin().lock().lines().map_while(Result::ok) {
         let request: Value = serde_json::from_str(&line).map_err(|e| e.to_string())?;
@@ -147,15 +244,26 @@ fn main() -> Result<(), String> {
             "initialize" => json!({"protocolVersion":"2025-06-18","capabilities":{"tools":{}},
                 "serverInfo":{"name":"MemoryPilot","version":env!("CARGO_PKG_VERSION")}}),
             "ping" => json!({}),
-            "tools/list" => json!({"tools":[
-                {"name":"search_memory","description":"Search saved notes in this project only.",
+            "tools/list" => {
+                let scope = if common.is_some() {
+                    "Search the saved notes of this project, and those that hold for every project."
+                } else {
+                    "Search saved notes in this project only."
+                };
+                let mut content = json!({"content":{"type":"string"}});
+                if common.is_some() {
+                    content["everywhere"] = json!({"type":"boolean","default":false,"description":"For what holds in every project, such as a preference of the user."});
+                }
+                json!({"tools":[
+                {"name":"search_memory","description":scope,
                  "inputSchema":{"type":"object","properties":{"query":{"type":"string"},"limit":{"type":"integer","minimum":1,"maximum":8,"default":3},"details":{"type":"boolean","description":"Include ranking and metadata."}},"required":["query"],"additionalProperties":false}},
-                {"name":"add_memory","description":"Save a short project fact explicitly requested by the user. Never store transcripts or secrets.",
-                 "inputSchema":{"type":"object","properties":{"content":{"type":"string"}},"required":["content"],"additionalProperties":false}}
-            ]}),
+                {"name":"add_memory","description":"Save a short fact that will still matter later: a decision, a preference, an identifier, a setup. Never store transcripts or secrets.",
+                 "inputSchema":{"type":"object","properties":content,"required":["content"],"additionalProperties":false}}
+            ]})},
             "tools/call" => {
                 let value = notes(
                     &db,
+                    common.as_mut(),
                     params["name"].as_str().unwrap_or_default(),
                     &params["arguments"],
                 );

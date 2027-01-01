@@ -2,7 +2,7 @@
 //! `packages/core/src/skill.ts` and the plugins that fill it do.
 use super::{
     Failure, Reply, Shared,
-    access::{Access, Wanted},
+    access::{self, Access, Wanted},
     attach::Mention,
     builtin::{Halt, approve},
     config::markdown,
@@ -40,6 +40,9 @@ const SCHEME: &str = "skill://";
 const MANIFEST: &str = "SKILL.md";
 const IGNORED: [&str; 5] = ["node_modules", ".git", ".venv", "venv", "__pycache__"];
 const DEPTH: usize = 6;
+/// Past this many letters, descriptions are left out of what every step carries.
+const DESCRIBED: usize = 12_000;
+const FOUND: usize = 8;
 /// The files named with a skill.
 const SAMPLE: usize = 10;
 /// A folder with more is not one of skills.
@@ -470,19 +473,35 @@ pub fn missing(id: &str) -> Failure {
     )
 }
 
-/// The skills the model is told about: those with a description that these rules leave open.
-pub fn guidance(skills: &[Arc<Skill>], access: &Access) -> Seen {
-    let mut told = Vec::new();
+/// The skills the model may load by itself, with their descriptions.
+fn open_to<'a>(
+    skills: &'a [Arc<Skill>],
+    access: &Access,
+) -> Result<Vec<(&'a Skill, &'a str)>, Failure> {
+    let mut found = Vec::new();
     for skill in skills {
-        let Some(about) = skill.about.as_ref().filter(|_| skill.auto != Some(false)) else {
+        let Some(about) = skill.about.as_deref().filter(|_| skill.auto != Some(false)) else {
             continue;
         };
-        match access.effect(NAME, std::slice::from_ref(&skill.id)) {
-            Ok(Effect::Deny) => {}
-            Ok(_) => told.push(json!({"id":skill.id,"name":skill.name,"description":about})),
-            Err(_) => return Seen::Unknown,
+        if access.effect(NAME, std::slice::from_ref(&skill.id))? != Effect::Deny {
+            found.push((&**skill, about));
         }
     }
+    Ok(found)
+}
+
+/// The skills the model is told about: those with a description that these rules leave open. Many are
+/// only named, since what is told here is sent with every step.
+pub fn guidance(skills: &[Arc<Skill>], access: &Access) -> Seen {
+    let Ok(found) = open_to(skills, access) else {
+        return Seen::Unknown;
+    };
+    let long = found.iter().map(|(_, about)| about.len()).sum::<usize>() > DESCRIBED;
+    let told = found.iter().map(|(skill, about)| {
+        let about = if long { "" } else { about };
+        json!({"id":skill.id,"name":skill.name,"description":about})
+    });
+    let mut told = told.collect::<Vec<_>>();
     if told.is_empty() {
         return Seen::Nothing;
     }
@@ -496,6 +515,9 @@ pub fn guidance(skills: &[Arc<Skill>], access: &Access) -> Seen {
 fn entries(skills: &[&Value]) -> String {
     let lines = skills.iter().map(|skill| {
         let field = |name: &str| skill[name].as_str().unwrap_or_default();
+        if field("description").is_empty() {
+            return format!("  {}", field("id"));
+        }
         format!(
             "  <skill>\n    <id>{}</id>\n    <name>{}</name>\n    <description>{}</description>\n  </skill>",
             field("id"),
@@ -507,6 +529,12 @@ fn entries(skills: &[&Value]) -> String {
 }
 
 fn whole(skills: &[&Value]) -> String {
+    if skills.iter().all(|skill| skill["description"] == "") {
+        return format!(
+            "Skills provide specialized instructions and workflows for specific tasks.\nThese are the IDs of those available. Call the skill tool with a `query` to read what the matching ones are for, or with an `id` to load one when a task calls for it.\nThe user may also invoke a skill directly. When that happens, its instructions appear in the conversation as a <skill_content> block and it does not need to be loaded again.\n<available_skills>\n{}\n</available_skills>",
+            entries(skills)
+        );
+    }
     format!(
         "Skills provide specialized instructions and workflows for specific tasks.\nUse the skill tool to load a skill when a task matches its description.\nThe user may also invoke a skill directly. When that happens, its instructions appear in the conversation as a <skill_content> block, the same shape the skill tool returns. A skill that is already present this way does not need to be invoked again.\n<available_skills>\n{}\n</available_skills>",
         entries(skills)
@@ -529,8 +557,9 @@ pub const LISTING: Listing = Listing {
 pub fn definition() -> Value {
     json!({"type":"function","function":{"name":NAME,
         "description":"Load a specialized skill's instructions and resources into the current conversation when the task at hand matches its description.\n\nThe skill ID must match an available skill or a skill explicitly referenced by the user.",
-        "parameters":{"type":"object","required":["id"],"additionalProperties":false,"properties":{
-            "id":{"type":"string","description":"The ID of an available skill or a skill explicitly referenced by the user"}}}}})
+        "parameters":{"type":"object","additionalProperties":false,"properties":{
+            "id":{"type":"string","description":"The ID of an available skill or a skill explicitly referenced by the user"},
+            "query":{"type":"string","description":"Instead of an ID: a few words, to get the IDs and descriptions of the skills about them"}}}}})
 }
 
 async fn allow(
@@ -549,8 +578,60 @@ async fn allow(
     approve(host, sid, mid, call, &wanted).await
 }
 
+/// Words without what changes from one form to another.
+fn stems(text: &str) -> Vec<String> {
+    let text = text.to_lowercase();
+    let all = text.split(|own: char| !own.is_alphanumeric());
+    let all = all.filter(|own| own.chars().count() > 2);
+    all.map(|own| own.chars().take(6).collect()).collect()
+}
+
+/// The skills about some words, the closest first. A word counts more in an ID, and when few have it.
+fn search(skills: &[(&Skill, &str)], query: &str) -> String {
+    let texts = skills
+        .iter()
+        .map(|(skill, about)| (stems(&skill.id), stems(about)));
+    let texts = texts.collect::<Vec<_>>();
+    let mut weights = vec![0.0; skills.len()];
+    for word in stems(query) {
+        let has = |own: &(Vec<String>, Vec<String>)| own.0.contains(&word) || own.1.contains(&word);
+        let count = texts.iter().filter(|own| has(own)).count();
+        let rare = (1.0 + skills.len() as f64 / (count as f64 + 1.0)).ln();
+        for (weight, own) in weights.iter_mut().zip(&texts).filter(|(_, own)| has(own)) {
+            *weight += if own.0.contains(&word) {
+                2.0 * rare
+            } else {
+                rare
+            };
+        }
+    }
+    let mut ranked = weights.iter().zip(skills);
+    let mut ranked = ranked
+        .by_ref()
+        .filter(|(weight, _)| **weight > 0.0)
+        .collect::<Vec<_>>();
+    ranked.sort_by(|a, b| b.0.total_cmp(a.0).then_with(|| a.1.0.id.cmp(&b.1.0.id)));
+    let lines = ranked
+        .iter()
+        .take(FOUND)
+        .map(|(_, (skill, about))| format!("{}: {about}", skill.id));
+    let lines = lines.collect::<Vec<_>>().join("\n");
+    if lines.is_empty() {
+        return "No skill is about this.".into();
+    }
+    lines
+}
+
 /// The recorded state of a call that loads a skill.
 pub async fn execute(host: &Shared, sid: &str, mid: &str, call: &Call) -> Result<Value, Failure> {
+    let query = call.input["query"].as_str().map(str::trim);
+    if let Some(query) = query.filter(|own| !own.is_empty() && call.input["id"].is_null()) {
+        let skills = all(host).await?;
+        let access = access::access(host, sid).await?;
+        let text = search(&open_to(&skills, &access)?, query);
+        return Ok(json!({"status":"completed","input":call.input,
+            "metadata":{},"content":[{"type":"text","text":text}]}));
+    }
     match load(host, sid, mid, call).await {
         Ok((name, place, text)) => Ok(json!({"status":"completed","input":call.input,
             "metadata":{"name":name,"directory":place},"content":[{"type":"text","text":text}]})),
@@ -796,6 +877,38 @@ mod tests {
     fn write(path: PathBuf, text: &str) {
         fs::create_dir_all(path.parent().unwrap()).unwrap();
         fs::write(path, text).unwrap();
+    }
+
+    #[test]
+    fn a_few_words_find_the_closest_skills() {
+        let skill = |id: &str| Skill {
+            id: id.into(),
+            name: id.into(),
+            about: None,
+            auto: None,
+            path: String::new(),
+            body: String::new(),
+            origin: None,
+        };
+        let own = ["invoice-letters", "stripe-billing", "notes"].map(skill);
+        let about = ["Writes letters", "Payments and invoices", "Takes notes"];
+        let skills = own.iter().zip(about).collect::<Vec<_>>();
+        let found = search(&skills, "an invoice for a client");
+        assert!(
+            found.starts_with("invoice-letters: Writes letters\nstripe-billing:"),
+            "{found}"
+        );
+        assert!(!found.contains("notes"));
+        assert_eq!(search(&skills, "weather"), "No skill is about this.");
+        let named = [
+            json!({"id":"a","description":""}),
+            json!({"id":"b","description":""}),
+        ];
+        let named = whole(&named.iter().collect::<Vec<_>>());
+        assert!(
+            named.contains("`query`") && named.contains("  a\n  b\n"),
+            "{named}"
+        );
     }
 
     #[test]

@@ -2,6 +2,14 @@
 
 Release notes for ArcCode, newest first.
 
+## Soflution Desktop and iPhone 0.0.229 (2027-01-01)
+
+- Connect connectors directly, without a hub, and several accounts of the same one. A project uses its own account, or else the general one. A client's folder only ever gets the accounts made for it, and its other checkouts too.
+- Secrets of connections stay in the macOS keychain. Their programs cannot read the keys, browsers and passwords of the user, and tools whose description hides instructions are left out.
+- Connections start when they are needed and stop after ten minutes without a call. Opening a project no longer starts any of them.
+- The memory of ArcCode finds the notes of the project and those that hold for every project. A client's folder never sees the latter.
+- With many skills, only their names are sent with each step. The `skill` tool finds them by words.
+
 ## Soflution Desktop and iPhone 0.0.228 (2027-01-01)
 
 - "Always allow" works for commands that need approval. It keeps the release script or the GitHub action for the project, and any other command exactly as written. The button only shows where it counts.

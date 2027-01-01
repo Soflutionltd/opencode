@@ -157,7 +157,8 @@ pub fn load(project: &Path, given: Given) -> Result<Loaded, &'static str> {
     let home = env::home_dir().filter(|home| home.is_absolute());
     let own = given.launch.and_then(|launch| launch.directory.clone());
     let own = own.or_else(|| home.as_deref().map(directory));
-    let stamp = given.launch.map(|launch| stamp(project, launch));
+    let folder = given.control.map(Control::folder);
+    let stamp = given.launch.map(|launch| stamp(project, launch, folder));
     let files = match given.launch {
         Some(launch) => read(
             project,
@@ -254,6 +255,8 @@ pub fn load(project: &Path, given: Given) -> Result<Loaded, &'static str> {
     let mut mcp = given.mcp.over(settings);
     if let Some(routes) = given.control.and_then(|profile| profile.direct.as_deref()) {
         mcp.route(project, routes)?;
+    } else if let Some(control) = given.control {
+        mcp.link(project, control.folder());
     }
     Ok(Loaded {
         setup: Setup {
@@ -286,7 +289,7 @@ pub fn load(project: &Path, given: Given) -> Result<Loaded, &'static str> {
 
 /// Every file `read` looks at for the settings and the agents, as it is now. Instructions, skills and
 /// commands are read when they are used.
-pub fn stamp(project: &Path, launch: &Launch) -> Stamp {
+pub fn stamp(project: &Path, launch: &Launch, control: Option<&Path>) -> Stamp {
     let home = env::home_dir().filter(|home| home.is_absolute());
     let own = launch.directory.clone();
     let own = own.or_else(|| home.as_deref().map(directory));
@@ -294,6 +297,7 @@ pub fn stamp(project: &Path, launch: &Launch) -> Stamp {
     let inner = project.ancestors().map(|folder| folder.join(".opencode"));
     let folders = inner.chain(own).chain([system.to_owned()]);
     let mut files = launch.file.iter().cloned().collect::<Vec<_>>();
+    files.extend(control.map(|folder| folder.join(mcp::links::FILE)));
     for folder in folders {
         files.extend(NAMES.map(|name| folder.join(name)));
         files.extend(markdown::files(&folder).map(|(_, path, _)| path));
@@ -314,6 +318,9 @@ pub fn broken(before: &Stamp, now: &Stamp) -> Option<PathBuf> {
         .iter()
         .filter(|(path, at)| before.get(*path) != Some(at));
     let found = changed.find(|(path, _)| {
+        if path.ends_with(mcp::links::FILE) {
+            return !mcp::links::readable(path);
+        }
         let json = path.extension().is_none_or(|own| own != "md");
         json && Reader { home: None }.file(path).is_none()
     });

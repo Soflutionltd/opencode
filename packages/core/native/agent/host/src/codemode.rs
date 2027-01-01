@@ -123,6 +123,8 @@ pub struct Inventory {
     items: Vec<Item>,
     /// What describes the namespaces.
     about: BTreeMap<String, String>,
+    /// What a namespace says about itself to who looks for its tools.
+    guides: BTreeMap<String, String>,
     index: OnceLock<search::Index>,
 }
 
@@ -148,6 +150,11 @@ impl Inventory {
         found.extend(peers::items());
         about.insert("opencode".into(), peers::ABOUT.into());
         found.extend(offer.items());
+        let mut guides = BTreeMap::new();
+        for (name, (own, guide)) in &offer.accounts {
+            about.insert(name.clone(), own.clone());
+            guides.extend(guide.clone().map(|guide| (name.clone(), guide)));
+        }
         let mut items = BTreeMap::new();
         for (order, mut item) in found.into_iter().enumerate() {
             if !access.closed(action(&item.id))? {
@@ -159,6 +166,7 @@ impl Inventory {
         Ok(Self {
             items,
             about,
+            guides,
             index: OnceLock::new(),
         })
     }

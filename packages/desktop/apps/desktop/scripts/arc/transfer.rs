@@ -1,5 +1,5 @@
 //! Offline project copy. Only a new staging directory is writable. Never expose this over MCP.
-use super::{restricted, visible, Database, Memory, Value};
+use super::{restricted, visible, Database, Memory, Value, ORIGIN};
 use rusqlite::{params, Connection, OpenFlags};
 use sha2::{Digest, Sha256};
 use std::{
@@ -19,12 +19,19 @@ fn fingerprint(value: impl AsRef<[u8]>) -> String {
         .collect()
 }
 
-fn notes(db: &Connection, project: &str) -> Checked<Notes> {
-    let mut statement = db.prepare("SELECT id,content,kind,tags,source,importance,expires_at,created_at,updated_at,metadata,last_accessed_at,access_count FROM memories WHERE project=?1 AND kind IN ('fact','decision','preference','pattern','milestone','bug')")?;
+const KINDS: &str = "'fact','decision','preference','pattern','milestone','bug','architecture','todo','skill','note','snippet','problem','technical','config','resolved'";
+
+/// The notes of a project, or of none.
+fn notes(db: &Connection, project: Option<&str>) -> Checked<Notes> {
+    let own = match project {
+        Some(_) => "project=?1",
+        None => "(project IS NULL OR project='') AND ?1 IS NULL",
+    };
+    let mut statement = db.prepare(&format!("SELECT id,content,kind,tags,source,importance,expires_at,created_at,updated_at,metadata,last_accessed_at,access_count FROM memories WHERE {own} AND kind IN ({KINDS})"))?;
     let mut rows = statement.query([project])?;
     let mut kept = Notes::new();
     while let Some(row) = rows.next()? {
-        let note = Memory {
+        let mut note = Memory {
             id: row.get(0)?,
             content: row.get(1)?,
             kind: row.get(2)?,
@@ -42,9 +49,15 @@ fn notes(db: &Connection, project: &str) -> Checked<Notes> {
             last_accessed_at: row.get(10)?,
             access_count: row.get(11)?,
         };
+        // Which conversation a note came from stays behind. An encrypted one is a secret.
+        let sealed = note.metadata.as_ref().is_some_and(|own| own.get("enc").is_some());
+        if !sealed && note.metadata.as_ref().is_some_and(restricted) {
+            note.metadata = None;
+        }
         if !visible(&note) {
             continue;
         }
+        note.tags.sort();
         let mut fields = serde_json::to_value(&note)?;
         let fields = fields.as_object_mut().ok_or("Invalid memory")?;
         fields.remove("access_count");
@@ -87,11 +100,20 @@ fn check(db: &Connection) -> Checked<()> {
 pub(super) fn stage() -> Checked<()> {
     let args: Vec<PathBuf> = std::env::args_os().skip(2).map(PathBuf::from).collect();
     let mode = std::env::args().nth(1).ok_or("Missing transfer mode")?;
+    if mode == "--stage-common" {
+        return common(&args);
+    }
     let (args, merged) = match (mode.as_str(), args.as_slice()) {
         ("--merge-project", [first @ .., output]) => (first, Some(output)),
         ("--stage-project" | "--compare-project", fields) => (fields, None),
         _ => return Err("Invalid transfer mode".into()),
     };
+    // The user names what was never registered with its folder, or under an earlier name.
+    let (args, given) = if mode == "--stage-project" { args.split_at(args.len().min(3)) } else { (args, &[][..]) };
+    let mut given = given
+        .iter()
+        .map(|name| name.to_str().ok_or("Invalid project"))
+        .collect::<Result<Vec<_>, _>>()?;
     let [source, folder, destination] = args else {
         return Err("Expected source, project folder and new staging directory".into());
     };
@@ -107,13 +129,16 @@ pub(super) fn stage() -> Checked<()> {
     let names = projects
         .query_map([path], |row| row.get::<_, String>(0))?
         .collect::<Result<Vec<_>, _>>()?;
-    let [name] = names.as_slice() else {
-        return Err("A unique registered project is required".into());
+    let name = match names.as_slice() {
+        [name] => name.as_str(),
+        [] if !given.is_empty() => given.remove(0),
+        _ => return Err("A unique registered project is required".into()),
     };
-    if name.trim().is_empty() || !folder.is_dir() || restricted(&Value::String(name.clone())) {
+    if name.trim().is_empty() || !folder.is_dir() || restricted(&Value::String(name.into())) {
         return Err("Invalid project".into());
     }
-    let selected = notes(&input, name)?;
+    let mut selected = notes(&input, Some(name))?;
+    join(&input, &mut selected, &given)?;
     if mode != "--stage-project" {
         let mut arc = Connection::open_with_flags(
             destination.join("notes.sqlite"),
@@ -128,10 +153,10 @@ pub(super) fn stage() -> Checked<()> {
             arc.query_row("SELECT project,folder_hash FROM arc_origin", [], |row| {
                 Ok((row.get(0)?, row.get(1)?))
             })?;
-        if origin.0 != *name || origin.1 != fingerprint(path) {
+        if origin.0 != name || origin.1 != fingerprint(path) {
             return Err("Project mismatch".into());
         }
-        let local = notes(&arc, "workspace")?;
+        let local = notes(&arc, Some("workspace"))?;
         let changes = delta(&arc, &selected, &local)?;
         let mut counts = BTreeMap::new();
         for action in changes.values() {
@@ -189,6 +214,46 @@ pub(super) fn stage() -> Checked<()> {
         from_arc: BTreeSet::new(),
     };
     write_copy(destination, name, path, &selected, &selected, &sources)?;
+    println!("{}", serde_json::json!({"copied":selected.len()}));
+    Ok(())
+}
+
+/// Adds the notes of other projects, which say where they come from.
+fn join(input: &Connection, selected: &mut Notes, names: &[&str]) -> Checked<()> {
+    // Their links change with what comes beside them, so the digest of one project no longer says it.
+    if !names.is_empty() {
+        selected.values_mut().for_each(|(_, hash)| hash.clear());
+    }
+    for name in names {
+        for (id, (mut note, _)) in notes(input, Some(name))? {
+            note.tags.push(format!("{ORIGIN}{name}"));
+            note.tags.sort();
+            selected.insert(id, (note, String::new()));
+        }
+    }
+    Ok(())
+}
+
+/// Notes of no project, and those of projects without a folder here, which say where they come from.
+fn common(args: &[PathBuf]) -> Checked<()> {
+    let [source, destination, names @ ..] = args else {
+        return Err("Expected source, new staging directory and project names".into());
+    };
+    let mut input = Connection::open_with_flags(source, OpenFlags::SQLITE_OPEN_READ_ONLY)?;
+    input.execute_batch(
+        "PRAGMA trusted_schema=OFF; PRAGMA query_only=ON; PRAGMA temp_store=MEMORY",
+    )?;
+    let input = input.transaction()?;
+    check(&input)?;
+    let mut selected = notes(&input, None)?;
+    let names = names.iter().map(|name| name.to_str().ok_or("Invalid project"));
+    join(&input, &mut selected, &names.collect::<Result<Vec<_>, _>>()?)?;
+    let sources = Sources {
+        pilot: &input,
+        local: None,
+        from_arc: BTreeSet::new(),
+    };
+    write_copy(destination, "*", "", &selected, &selected, &sources)?;
     println!("{}", serde_json::json!({"copied":selected.len()}));
     Ok(())
 }
@@ -253,12 +318,22 @@ fn write_copy(
             tx.execute("INSERT INTO memory_links(source_id,target_id,relation_type,valid_from,valid_to,confidence,created_at) VALUES(?1,?2,?3,?4,?5,?6,?7)",params![note.id,target,relation,row.get::<_,Option<String>>(2)?,row.get::<_,Option<String>>(3)?,row.get::<_,Option<f64>>(4)?,row.get::<_,String>(5)?])?;
         }
     }
-    let copied = notes(&tx, "workspace")?;
-    if !selected
-        .iter()
-        .map(|(id, (_, hash))| (id, hash))
-        .eq(copied.iter().map(|(id, (_, hash))| (id, hash)))
-    {
+    let copied = notes(&tx, Some("workspace"))?;
+    // A note whose origin was added has the digest of the copy. All else must be the same.
+    let same = |id: &String, hash: &String| {
+        hash.is_empty()
+            && copied.get(id).is_some_and(|(own, _)| {
+                selected.get(id).is_some_and(|(note, _)| {
+                    (&note.content, &note.kind, &note.tags, &note.updated_at)
+                        == (&own.content, &own.kind, &own.tags, &own.updated_at)
+                })
+            })
+    };
+    let complete = selected.len() == copied.len()
+        && selected.iter().all(|(id, (_, hash))| {
+            same(id, hash) || copied.get(id).is_some_and(|(_, own)| own == hash)
+        });
+    if !complete {
         return Err("Memory copy mismatch".into());
     }
     check(&tx)?;

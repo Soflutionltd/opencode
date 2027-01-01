@@ -603,9 +603,11 @@ pub async fn follow(host: Shared) {
         tokio::time::sleep(EVERY).await;
         let folders = host.others();
         let launch = launch.clone();
+        let control = opener.common.control.as_ref();
+        let control = control.map(|control| control.folder().to_owned());
         let work = move || {
             let look = |own: Shared| {
-                let now = config::stamp(&own.feed.directory, &launch);
+                let now = config::stamp(&own.feed.directory, &launch, control.as_deref());
                 (now != own.setup.stamp).then_some((own, now))
             };
             folders.into_iter().filter_map(look).collect::<Vec<_>>()

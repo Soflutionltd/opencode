@@ -2,7 +2,7 @@
 //! macOS. A command that needs more is run again as any other, once the user agrees.
 use std::path::{Path, PathBuf};
 
-const PROGRAM: &str = "/usr/bin/sandbox-exec";
+pub const PROGRAM: &str = "/usr/bin/sandbox-exec";
 /// Told with a command that failed there.
 pub const NOTICE: &str = "This command ran in a protected space: it could only change files of the project, could not use the network (nor local servers), and could not read files that hold secrets. If that is why it failed, call the tool again with `outside: true`, and the user is asked. Otherwise fix the cause.";
 
@@ -45,7 +45,7 @@ const BASE: &str = r#"(version 1)
 "#;
 
 /// Where people keep what opens their accounts, from their home folder.
-const SECRETS: [&str; 24] = [
+pub const SECRETS: [&str; 24] = [
     ".ssh",
     ".gnupg",
     ".aws",
@@ -111,7 +111,7 @@ fn plain(path: &Path) -> Option<&str> {
 
 /// The folders of Git a checkout writes to: its own, and the one it shares with the main checkout.
 /// They count only when they name this checkout too, so that a file cannot open another folder.
-fn repository(project: &Path) -> Vec<PathBuf> {
+pub fn repository(project: &Path) -> Vec<PathBuf> {
     let link = project.join(".git");
     let Ok(text) = std::fs::read_to_string(&link) else {
         return vec![];

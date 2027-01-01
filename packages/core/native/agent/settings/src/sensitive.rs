@@ -1403,7 +1403,12 @@ fn call(server: &str, tool: &str, input: &Value, program: Option<&str>) -> bool 
         "bitwarden",
         "keychain",
     ]
-    .contains(&&*server);
+    .iter()
+    // One of several accounts says whose it is after the name.
+    .any(|own| {
+        let rest = server.strip_prefix(own);
+        rest.is_some_and(|rest| rest.is_empty() || rest.starts_with('-'))
+    });
     if vault {
         return !(last == "vaults" || last == "items" || last == "status");
     }

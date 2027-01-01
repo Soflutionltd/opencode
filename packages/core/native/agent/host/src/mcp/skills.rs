@@ -285,7 +285,7 @@ impl Servers {
         }
         let refused =
             |error: String| format!("MCP server \"{name}\" did not confirm {uri}: {error}");
-        let (server, client) = self.ready(name).await.map_err(refused)?;
+        let (server, client, _hold) = self.ready(name).await.map_err(refused)?;
         let limit = self.limits(&server).execution();
         let entry = client.skill(uri, limit).await.map_err(refused)?;
         let served = Served::new(name, &entry).map_err(refused)?;
@@ -312,7 +312,7 @@ impl Servers {
         let failed = |error: String| format!("Failed to load {file} of skill {id}: {error}");
         let listed = served.files.get(file);
         let listed = listed.ok_or_else(|| failed("no such file".into()))?;
-        let (server, client) = self.ready(&served.server).await.map_err(failed)?;
+        let (server, client, _hold) = self.ready(&served.server).await.map_err(failed)?;
         let limit = self.limits(&server).execution();
         let reply = client.read(&listed.uri, limit).await.map_err(failed)?;
         let parts = reply["contents"].as_array().map(Vec::as_slice);

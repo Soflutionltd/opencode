@@ -156,6 +156,9 @@ impl Index {
     }
 }
 
+/// The most a server can say about itself here, in characters.
+const GUIDE: usize = 3_000;
+
 #[derive(Deserialize)]
 struct Input {
     query: Option<String>,
@@ -204,7 +207,14 @@ pub fn search(inventory: &Inventory, input: &Value) -> Result<Value, String> {
     let end = offset.saturating_add(shown.len());
     let remaining = ranked.len().saturating_sub(end);
     let next = (remaining > 0).then(|| json!({"offset":end}));
-    Ok(json!({"items":shown,"remaining":remaining,"next":next}))
+    let mut found = json!({"items":shown,"remaining":remaining,"next":next});
+    if query.is_empty()
+        && offset == 0
+        && let Some(guide) = namespace.and_then(|own| inventory.guides.get(own))
+    {
+        found["guide"] = json!(guide.chars().take(GUIDE).collect::<String>());
+    }
+    Ok(found)
 }
 
 /// Why a path cannot be called, and what to do instead.

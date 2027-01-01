@@ -90,7 +90,7 @@ async fn found(
     let servers = host.mcp.as_ref()?;
     Some(match offer.find(&call.name) {
         Some(own) => {
-            let typed = offer.typed(&call.name);
+            let typed = (offer.typed(&call.name), offer.fixed(&call.name));
             run(host, sid, mid, servers, call, own, typed).await
         }
         None if offer.resources && call.name == LIST => list(host, sid, mid, servers, call).await,
@@ -156,9 +156,18 @@ async fn run(
     servers: &Arc<Servers>,
     call: &Call,
     (server, tool): (&str, &str),
-    typed: bool,
+    (typed, fixed): (bool, &[String]),
 ) -> Result<Found, Halt> {
-    let about = json!({"input":call.input,"arcMcp":format!("{server}.{tool}")});
+    let entry = servers.find(server);
+    let link = entry.as_ref().and_then(|entry| entry.link.as_ref());
+    let input = match link {
+        Some(link) => link.given(&call.input, fixed).map_err(Halt::Refused)?,
+        None => call.input.clone(),
+    };
+    let mut about = json!({"input":input,"arcMcp":format!("{server}.{tool}")});
+    if let Some(link) = link {
+        about["account"] = json!(link.label);
+    }
     let every = ["*".to_owned()];
     let wanted = Wanted {
         action: &call.name,
@@ -167,15 +176,16 @@ async fn run(
         metadata: &about,
     };
     approve(host, sid, mid, call, &wanted).await?;
-    let configured = servers.find(server).is_some();
-    let (owner, client, limit) = match servers.clients.owner(server, tool, configured) {
-        Some(client) => ("client", client, hosted::EXECUTION),
+    let configured = entry.is_some();
+    let (owner, client, limit, _hold) = match servers.clients.owner(server, tool, configured) {
+        Some(client) => ("client", client, hosted::EXECUTION, None),
         None => {
-            let (entry, client) = servers.ready(server).await.map_err(Halt::Refused)?;
-            ("server", client, servers.limits(&entry).execution())
+            let (entry, client, hold) = servers.ready(server).await.map_err(Halt::Refused)?;
+            let limit = servers.limits(&entry).execution();
+            ("server", client, limit, Some(hold))
         }
     };
-    let result = client.call(tool, &call.input, sid, limit).await;
+    let result = client.call(tool, &input, sid, limit).await;
     let result = result.map_err(|error| {
         Halt::Refused(format!(
             "MCP tool \"{tool}\" on {owner} \"{server}\" failed: {error}"
@@ -274,7 +284,7 @@ async fn read(
             "Unable to read MCP resource {server}:{uri}: {error}"
         ))
     };
-    let (entry, client) = servers.ready(&server).await.map_err(failed)?;
+    let (entry, client, _hold) = servers.ready(&server).await.map_err(failed)?;
     if !client.resources {
         return Err(failed("the server does not expose resources".into()));
     }
