@@ -82,7 +82,9 @@ pub(crate) fn offered(s: &App) -> bool {
 #[cfg(feature = "stories")]
 pub(crate) fn seed(s: &mut App, accounts: Value, clients: Value, dialog: &str) {
     let state = s.kernel.slots.get_mut(&STATE);
-    state.accounts = serde_json::from_value(accounts).ok();
+    let mut accounts = serde_json::from_value::<Vec<Account>>(accounts).unwrap_or_default();
+    state.marks = marks(&mut accounts);
+    state.accounts = Some(accounts);
     state.clients = serde_json::from_value(clients).unwrap_or_default();
     form::seed(s, dialog);
 }
@@ -96,6 +98,15 @@ pub(crate) fn refresh(s: &mut App) {
     if state.shown && !state.stale {
         s.kernel.slots.get_mut(&STATE).stale = true;
     }
+}
+
+/// The pictures of the services, drawn once.
+fn marks(accounts: &mut [Account]) -> HashMap<String, [rune::Pixels; 2]> {
+    let drawn = accounts.iter_mut().filter_map(|own| {
+        let drawn = servers::picture(&own.icon.take()?, SIDE)?;
+        Some((own.connector.clone(), drawn))
+    });
+    drawn.collect()
 }
 
 /// Reads the accounts when the page opens, and again when one changed while it shows.
@@ -121,12 +132,7 @@ fn settle(s: &mut App) -> bool {
         let reply = server.get_within(ROUTE, PATIENCE).await.map_err(|why| why.to_string());
         let found = reply.and_then(|own| serde_json::from_value::<Found>(own["data"].clone()).map_err(|why| why.to_string()));
         let found = found.map(|mut found| {
-            let mut marks = HashMap::new();
-            for own in &mut found.accounts {
-                if let Some(drawn) = own.icon.take().and_then(|own| servers::picture(&own, SIDE)) {
-                    marks.insert(own.connector.clone(), drawn);
-                }
-            }
+            let marks = marks(&mut found.accounts);
             (found, marks)
         });
         Box::new(move |s: &mut App, tx: &mut Tx| {
@@ -256,7 +262,15 @@ fn account(s: &App, p: &Pal, own: &Account, alone: bool) -> El {
     about.extend(own.signed_in_as.clone().filter(|own_name| *own_name != own.label));
     about.extend(own.read_only.then(|| tr("Read only", "Lecture seule").to_owned()));
     let trouble = match &*own.status {
-        "needs_auth" => Some(tr("Sign in to use it.", "Connectez-vous pour l’utiliser.").to_owned()),
+        "needs_auth" if own.signs => Some(tr("Sign in to use it.", "Connectez-vous pour l’utiliser.").to_owned()),
+        "needs_auth" => Some(tr("The service refuses its key.", "Le service refuse sa clé.").to_owned()),
+        "failed" if own.error.as_ref().is_some_and(|why| why.contains("Connection refused")) => Some(
+            tr(
+                "The service cannot be reached. Open its app if it is closed.",
+                "Le service est injoignable. Ouvrez son app si elle est fermée.",
+            )
+            .to_owned(),
+        ),
         "failed" => Some(own.error.clone().unwrap_or_else(|| tr("The service does not answer.", "Le service ne répond pas.").to_owned())),
         _ => None,
     };
@@ -268,10 +282,14 @@ fn account(s: &App, p: &Pal, own: &Account, alone: bool) -> El {
         .child(text(title).key("title").font(UI_MED).color(p.text).truncate())
         .child(text(about.join(" · ")).font(UI).color(p.muted).truncate())
         .children(trouble.map(|words| text(words).font(UI).color(if own.status == "failed" { p.danger } else { p.text }).w_full().max_lines(2).wrap()));
-    let id = own.id.clone();
+    let asked = own.clone();
     let sign = (own.status == "needs_auth").then(|| {
-        widgets::button(tr("Sign in", "Se connecter"), ButtonVariant::Contrast)
-            .on_press(move |s: &mut App, _: &mut Tx| sign_in(s, &id))
+        let words = if own.signs { tr("Sign in", "Se connecter") } else { tr("Change the key", "Changer la clé") };
+        widgets::button(words, ButtonVariant::Contrast)
+            .on_press(move |s: &mut App, tx: &mut Tx| match asked.signs {
+                true => sign_in(s, &asked.id),
+                false => form::edit(s, asked.clone(), tx),
+            })
             .build(kit)
             .key("sign")
             .described_by("title")

@@ -33,15 +33,22 @@ fn short(title: &str) -> Option<String> {
     (!own.is_empty()).then_some(own)
 }
 
-/// The name in the settings, such as `notes`, as a name is written.
+/// The name in the settings, such as `google-play`, as a name is written.
 pub(super) fn capital(name: &str) -> String {
-    let mut letters = name.chars();
-    match letters.next() {
-        Some(first) if !name.contains(char::is_uppercase) => {
-            first.to_uppercase().chain(letters).collect()
-        }
-        _ => name.to_owned(),
+    const INITIALS: [&str; 7] = ["ai", "api", "cf", "mcp", "pdf", "sql", "ui"];
+    if name.contains(char::is_uppercase) {
+        return name.to_owned();
     }
+    let words = name.split(['-', '_', ' ']).filter(|word| !word.is_empty());
+    let words = words.map(|word| {
+        if INITIALS.contains(&word) {
+            return word.to_uppercase();
+        }
+        let mut letters = word.chars();
+        let first = letters.next().into_iter().flat_map(char::to_uppercase);
+        first.chain(letters).collect()
+    });
+    words.collect::<Vec<String>>().join(" ")
 }
 
 /// The kind of a picture, by its first bytes.

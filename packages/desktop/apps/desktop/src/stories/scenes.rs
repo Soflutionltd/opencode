@@ -43,7 +43,6 @@ pub(crate) fn side_tabs(s: &mut App) {
     *s.layout = crate::layout_state::Shell::at_rest(s.settings.effective_tab_layout());
 }
 
-/// Arc with some of the fixture's sessions as its chats, filed in three projects.
 /// Settings › Connectors with made-up accounts, and its dialog.
 #[cfg(all(not(target_arch = "wasm32"), feature = "stories"))]
 fn connections(s: &mut App, dialog: &str) {
@@ -72,6 +71,7 @@ fn connections(s: &mut App, dialog: &str) {
     crate::view::arc::connections::seed(s, accounts, clients, dialog);
 }
 
+/// Arc with some of the fixture's sessions as its chats, filed in three projects.
 #[cfg(all(not(target_arch = "wasm32"), feature = "stories"))]
 fn arc_projects(s: &mut App, all: bool) {
     use serde_json::json;
