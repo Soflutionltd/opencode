@@ -1,5 +1,6 @@
 //! Offline project copy. Only a new staging directory is writable. Never expose this over MCP.
 use super::{restricted, sealed, visible, Database, Memory, Value, ORIGIN};
+use memorypilot_core::db::SEAL_PREFIX;
 use rusqlite::{params, Connection, OpenFlags};
 use sha2::{Digest, Sha256};
 use std::{
@@ -100,7 +101,10 @@ fn notes(db: &Connection, project: Option<&str>) -> Checked<Notes> {
 
 /// What a note shows and what it keeps encrypted, when it holds a secret.
 fn hidden(note: &Memory) -> Checked<Option<(String, String)>> {
-    let own = note.metadata.as_ref().and_then(|own| own.get("enc")?.as_str());
+    // A note given back its text can still carry what was sealed of it, with a key since replaced.
+    let masked = note.content.starts_with(SEAL_PREFIX);
+    let own = note.metadata.as_ref().filter(|_| masked);
+    let own = own.and_then(|own| own.get("enc")?.as_str());
     let Some(own) = own else {
         return Ok(sealed::hide(&note.content)?);
     };
