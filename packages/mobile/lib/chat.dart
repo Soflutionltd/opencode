@@ -716,6 +716,12 @@ class _ChatPageState extends State<ChatPage> {
     );
   }
 
+  /// Whether the agent of another conversation wrote a message that waits.
+  static bool _foreign(Json waiting) {
+    final about = (waiting['payload'] as Json?)?['metadata'];
+    return about is Map && about['sessionOrigin'] != null;
+  }
+
   Widget _mine(Look look, String text, int pictures, {_Sent? sent, Json? waiting}) => Column(
     crossAxisAlignment: CrossAxisAlignment.end,
     children: [
@@ -746,7 +752,12 @@ class _ChatPageState extends State<ChatPage> {
           mainAxisAlignment: MainAxisAlignment.end,
           children: [
             Flexible(
-              child: Text(tr('Waiting', 'En attente'), style: TextStyle(fontSize: 14, color: look.soft)),
+              child: Text(
+                _foreign(waiting)
+                    ? tr('From another conversation', 'D’une autre conversation')
+                    : tr('Waiting', 'En attente'),
+                style: TextStyle(fontSize: 14, color: look.soft),
+              ),
             ),
             if (waiting['delivery'] == 'queue')
               _act(
@@ -756,7 +767,7 @@ class _ChatPageState extends State<ChatPage> {
                   if (mounted) await _load();
                 }),
               ),
-            if (pictures == 0)
+            if (pictures == 0 && !_foreign(waiting))
               _icon(tr('Edit', 'Modifier'), CupertinoIcons.pencil, () => _withdraw(waiting, true)),
             _icon(tr('Delete', 'Supprimer'), CupertinoIcons.trash, () => _withdraw(waiting, false)),
           ],
