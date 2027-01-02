@@ -249,7 +249,14 @@ fn convert(
         .into_iter()
         .filter_map(Value::as_array)
         .flatten();
-        for part in attachments.chain(parts.filter(|p| p["asset_pointer"].is_string())) {
+        // A picture of a message is both an attachment and a pointer to it.
+        let named = attachments.clone().filter_map(|part| part["id"].as_str());
+        let named = named.collect::<HashSet<_>>();
+        let pointers = parts.filter(|part| {
+            let pointer = part["asset_pointer"].as_str();
+            pointer.is_some_and(|own| !own.rsplit("//").next().is_some_and(|id| named.contains(id)))
+        });
+        for part in attachments.chain(pointers) {
             if let Some(body) = part["extracted_content"].as_str().filter(|s| !s.is_empty()) {
                 text.push('\n');
                 text.push_str(body);
@@ -389,4 +396,29 @@ pub async fn run(request: Request) -> Reply<Value> {
         return Err("archive");
     }
     Ok(json!({"rows":rows,"fingerprint":fingerprint,"skipped":skipped,"count":count}))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::io::Write;
+
+    #[test]
+    fn a_picture_that_is_kept_is_not_missing() {
+        let picture = |id: &str| json!({"content_type":"image_asset_pointer","asset_pointer":format!("sediment://{id}")});
+        let chat = json!({"id":"a","title":"Photo","create_time":1.0,"current_node":"n","mapping":{"n":{"message":{
+            "author":{"role":"user"},"metadata":{"attachments":[{"id":"file_1","name":"photo.png"}]},
+            "content":{"parts":[picture("file_1"),picture("file_2"),"Look"]}}}}});
+        let mut zip = zip::ZipWriter::new(Cursor::new(Vec::new()));
+        let plain = zip::write::SimpleFileOptions::default();
+        zip.start_file("conversations.json", plain).unwrap();
+        zip.write_all(json!([chat]).to_string().as_bytes()).unwrap();
+        zip.start_file("file_1.dat", plain).unwrap();
+        zip.write_all(b"png").unwrap();
+        let bytes = zip.finish().unwrap().into_inner();
+        let (mut archive, chats) = Export::read(&bytes).unwrap();
+        let (kept, missing) = convert(&chats[0], &mut archive, None).unwrap().unwrap();
+        assert_eq!(kept["messages"][0]["files"][0]["name"], "photo.png");
+        assert_eq!(missing, 1);
+    }
 }
