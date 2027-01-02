@@ -359,11 +359,16 @@ pub fn session_tokens(text: &str) -> Vec<(Range<usize>, &str)> {
     while let Some(i) = text[from..].find("@session:ses_") {
         let start = from + i;
         let id_start = start + "@session:".len();
-        let len = text[id_start + 4..].find(|c: char| !c.is_ascii_alphanumeric()).unwrap_or(text.len() - id_start - 4);
-        let end = id_start + 4 + len;
-        let boundary = text[..start].chars().next_back().is_none_or(char::is_whitespace);
+        let len = crate::message_link::id_length(&text[id_start + 4..]);
+        let id_end = id_start + 4 + len;
+        let mut end = id_end;
+        if let Some(tail) = text[id_end..].strip_prefix("?message=msg_") {
+            let size = crate::message_link::id_length(tail);
+            if size > 0 { end += "?message=msg_".len() + size; }
+        }
+        let boundary = text[..start].chars().next_back().is_none_or(|c| !c.is_alphanumeric() && !matches!(c, '_' | '@' | '/'));
         if len > 0 && boundary {
-            out.push((start..end, &text[id_start..end]));
+            out.push((start..end, &text[id_start..id_end]));
         }
         from = end.max(start + 1);
     }
@@ -409,6 +414,9 @@ pub fn short_session_id(id: &str) -> &str {
 
 /// The `on_link` id a session badge reports, and back.
 pub fn session_link(id: &str) -> String {
+    if let Some((sid, mid)) = id.split_once("?message=") {
+        return crate::message_link::address(sid, Some(mid));
+    }
     format!("session:{id}")
 }
 
@@ -665,6 +673,8 @@ pub fn bubble_marks(body: &str, mentions: &[UserMention], title: impl Fn(&str) -
         }
         out.push_str(&body[at..r.start]);
         let start = out.len();
+        let target = body[r.clone()].strip_prefix("@session:").filter(|v| v.contains("?message="));
+        if target.is_some() { out.push_str("↳ "); }
         match &session {
             Some((id, t)) => match t.as_deref() {
                 Some(title) => out.push_str(&short_session_label(title)),
@@ -675,7 +685,7 @@ pub fn bubble_marks(body: &str, mentions: &[UserMention], title: impl Fn(&str) -
                 out.push_str(raw.strip_prefix('@').filter(|s| !s.is_empty()).unwrap_or(raw));
             }
         }
-        let (session, title) = session.map_or((None, None), |(id, t)| (Some(id.to_owned()), t));
+        let (session, title) = session.map_or((None, None), |(id, t)| (Some(target.unwrap_or(id).to_owned()), t));
         ranges.push(BubbleMark { range: start..out.len(), kind, session, title });
         at = r.end;
     }

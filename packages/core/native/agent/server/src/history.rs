@@ -140,6 +140,47 @@ pub struct Batch {
 }
 
 impl Store {
+    /// A reference supplies an address, never permission to read the conversation.
+    pub fn referenced_home(
+        &self,
+        owner: &str,
+        request: &str,
+        session: &str,
+        message: Option<&str>,
+    ) -> Result<Option<std::path::PathBuf>> {
+        let text: Option<String> = self.0.query_row(
+            "SELECT json_extract(data,'$.text') FROM session_message WHERE session_id=?1 AND id=?2 AND type='user' AND json_extract(data,'$.metadata.sessionOrigin') IS NULL AND json_type(data,'$.text')='text'",
+            [owner, request], |row| row.get(0)).optional()?;
+        let Some(text) = text else { return Ok(None) };
+        let found = text.match_indices("@session:").any(|(start, prefix)| {
+            if text[..start]
+                .chars()
+                .next_back()
+                .is_some_and(|c| c.is_alphanumeric() || matches!(c, '_' | '@' | '/'))
+            {
+                return false;
+            }
+            let Some(tail) = text[start + prefix.len()..].strip_prefix(session) else {
+                return false;
+            };
+            let tail = if let Some(rest) = tail.strip_prefix("?message=") {
+                let Some(end) = message.and_then(|id| rest.strip_prefix(id)) else {
+                    return false;
+                };
+                end
+            } else {
+                tail
+            };
+            !tail
+                .trim_start_matches('.')
+                .starts_with(|c: char| c.is_ascii_alphanumeric() || matches!(c, '_' | '-' | '?'))
+        });
+        if !found {
+            return Ok(None);
+        }
+        Ok(self.session_home(session)?.map(|(_, directory)| directory))
+    }
+
     /// Only the root of an already authorized external project in its default workspace.
     pub fn history_root(
         &self,

@@ -289,23 +289,11 @@ pub fn sync_search(host: &mut dyn MentionsHost, tx: &mut Tx) {
 }
 
 /// Parses a direct session-ID query word (`ses_...`, `session:ses_...`, or `@session:ses_...`),
-/// matching `packages/util/src/session-mention.ts::parseSessionID` (including `session:` after
-/// `trigger()` strips the leading `@`) and rejecting whitespace/path chars.
+/// using the same identifier rules as the picker and pasted references.
 pub(crate) fn parse_session_id_word(text: &str) -> Option<&str> {
     let trimmed = text.trim();
-    if let Some(rest) = trimmed.strip_prefix("@session:").or_else(|| trimmed.strip_prefix("session:")) {
-        return rest
-            .strip_prefix("ses_")
-            .filter(|s| s.len() == 26 && s.bytes().all(|b| b.is_ascii_alphanumeric()))
-            .map(|_| rest);
-    }
-    if trimmed.len() > 20
-        && trimmed.starts_with("ses_")
-        && !trimmed.chars().any(|c| c.is_whitespace() || matches!(c, '/' | '\\' | '?' | '#'))
-    {
-        return Some(trimmed);
-    }
-    None
+    let id = trimmed.strip_prefix("@session:").or_else(|| trimmed.strip_prefix("session:")).unwrap_or(trimmed);
+    crate::wire::session_id_ok(id).then_some(id)
 }
 
 #[inline(never)]

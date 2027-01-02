@@ -13,6 +13,7 @@ use crate::{MentionsHost, title_of};
 
 pub const OPEN_SESSION: &str = "session-ref-open";
 pub const COPY_ID: &str = "session-chip-copy-id";
+const COPY_REFERENCE: &str = "session-chip-copy-reference";
 pub const COPY_TITLE: &str = "session-ref-copy-title";
 
 /// One entry in a right-click context menu requested by a session reference.
@@ -249,6 +250,7 @@ fn look_up_session(host: &dyn MentionsHost, id: &str) {
 /// Open Session (when not the active session), Copy Session ID, and Copy Session Title (when known
 /// and unarchived).
 pub fn open_session_chip_menu(host: &mut dyn MentionsHost, id: &str, press: PointerPress, tx: &mut Tx) {
+    let (id, message) = id.split_once("?message=").map_or((id, None), |(sid, mid)| (sid, Some(mid.to_owned())));
     let is_current = host.active_session_id() == Some(id);
     let server = host.server_key();
     let title = host
@@ -262,6 +264,7 @@ pub fn open_session_chip_menu(host: &mut dyn MentionsHost, id: &str, press: Poin
     if !is_current {
         items.push(ContextMenuItem { id: OPEN_SESSION, label: opencode_i18n::t!("session.reference.open"), icon: None });
     }
+    items.push(ContextMenuItem { id: COPY_REFERENCE, label: opencode_i18n::t!("ui.textField.copyLink"), icon: None });
     items.push(ContextMenuItem { id: COPY_ID, label: opencode_i18n::t!("command.session.copyID"), icon: None });
     if title.is_some() {
         items.push(ContextMenuItem { id: COPY_TITLE, label: opencode_i18n::t!("session.reference.copyTitle"), icon: None });
@@ -279,6 +282,10 @@ pub fn open_session_chip_menu(host: &mut dyn MentionsHost, id: &str, press: Poin
         tx,
         Box::new(move |host, picked, tx| match picked {
             Some(OPEN_SESSION) if host.same_peer_key(&host.server_key(), &server) => crate::open_mentioned(host, &id, tx),
+            Some(COPY_REFERENCE) => {
+                tx.copy(opencode_kit::message_link::address(&id, message.as_deref()));
+                host.toast_succeed(opencode_i18n::t!("common.copied").to_owned(), String::new());
+            }
             Some(COPY_ID) => {
                 tx.copy(id.clone());
                 host.toast_succeed(opencode_i18n::t!("common.copied").to_owned(), id);

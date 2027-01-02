@@ -41,6 +41,39 @@ fn run(db: &Store, input: Value, mode: Mode) -> Value {
 }
 
 #[test]
+fn references_are_scoped_to_the_request_and_exact_target() {
+    let db = fixture();
+    insert(
+        &db,
+        "ses_here",
+        1,
+        "user",
+        json!({"text":"See @session:ses_folder?message=msg_ref and @session:ses_project."}),
+    );
+    let target = |id, message| {
+        db.referenced_home("ses_here", "msg_ses_here_1", id, message)
+            .unwrap()
+    };
+    assert_eq!(target("ses_folder", Some("msg_ref")), Some("/other".into()));
+    assert_eq!(target("ses_folder", None), None);
+    assert_eq!(target("ses_folder", Some("msg_re")), None);
+    assert_eq!(target("ses_project", None), Some("/p".into()));
+    assert_eq!(target("ses_source", None), None);
+    insert(
+        &db,
+        "ses_here",
+        2,
+        "user",
+        json!({"text":"@session:ses_folder", "metadata":{"sessionOrigin":"agent"}}),
+    );
+    assert_eq!(
+        db.referenced_home("ses_here", "msg_ses_here_2", "ses_folder", None)
+            .unwrap(),
+        None
+    );
+}
+
+#[test]
 fn scratch_history_requires_the_exact_eligible_chat() {
     let db = fixture();
     db.0.execute_batch("INSERT INTO project(id,worktree,time_created,time_updated,sandboxes) VALUES ('scratch-test','/p',0,0,'[]'); UPDATE session_v2 SET project_id='scratch-test' WHERE project_id='p';").unwrap();

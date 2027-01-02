@@ -696,7 +696,7 @@ impl ComposerHost for App {
     }
     fn composer_on_pill_secondary(&mut self, id: &str, press: rune::PointerPress, tx: &mut Tx) -> bool {
         let Some(sid) = id.strip_prefix("session:") else { return false };
-        if !crate::mentions::wire::session_id_ok(sid) {
+        if !crate::mentions::wire::reference_ok(sid) {
             return false;
         }
         crate::mentions::refs::open_session_chip_menu(self, sid, press, tx);

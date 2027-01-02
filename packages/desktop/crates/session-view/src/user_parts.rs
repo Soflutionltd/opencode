@@ -55,7 +55,7 @@ pub fn mention_style(p: &Pal, kind: MentionKind) -> PillStyle {
     let fill = p.text.alpha(if p.dark { 0.075 } else { 0.065 });
     let style = PillStyle::new()
         .bg(fill)
-        .fg(p.text)
+        .fg(if matches!(kind, MentionKind::Session) { p.accent } else { p.text })
         .icon(mention_glyph(kind))
         .radius(5.0)
         .pad_x(4.0)
@@ -256,7 +256,7 @@ fn bubble_badges_inner(s: &dyn ops::BubbleBadgeOps, p: &Pal, id: &str, body: &st
         .collect();
     let pills = marks
         .into_iter()
-        .map(|m| (m.range, mention_style(p, m.kind).fg(ink)))
+        .map(|m| (m.range, mention_style(p, m.kind).fg(if m.session.is_some() { p.accent } else { ink })))
         .collect();
     (text, pills, spans, links, paths)
 }

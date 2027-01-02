@@ -131,9 +131,9 @@ struct ItemsKey {
 fn group(item: &Item) -> u8 {
     match item.kind {
         Kind::Attachment => 0,
-        Kind::Skill => 1,
-        Kind::Agent => 2,
-        Kind::Session => 3,
+        Kind::Session => 1,
+        Kind::Skill => 2,
+        Kind::Agent => 3,
         Kind::Reference => 4,
         Kind::File if item.recent => 6,
         Kind::File => 7,
@@ -611,14 +611,13 @@ fn top_k_unstable_by<T>(items: &mut Vec<T>, keep: usize, mut cmp: impl FnMut(&T,
     items.sort_unstable_by(cmp);
 }
 
-/// `searchSessions`: not the open session; a bare `@` offers this project's, a query any whose
+/// `searchSessions`: not the open session; a bare `@` offers recent chats, a query any whose
 /// title words it starts (or whose id matches an exact session-ID query); this project's first,
 /// then the closer match, those in a tab, the newest; at most 5.
 fn search_sessions(rows: &[Session], query: &str) -> Vec<Item> {
     let exact_id = crate::parse_session_id_word(query);
     let mut found: Vec<(&Session, u8)> = rows
         .iter()
-        .filter(|s| !query.is_empty() || s.local)
         .filter_map(|s| {
             let rank = if query.is_empty() || exact_id == Some(s.id.as_str()) {
                 0

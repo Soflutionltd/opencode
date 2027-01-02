@@ -380,6 +380,7 @@ fn lines_inner(host: &dyn SessionMenuHost, t: &Target, plugins: Option<Vec<Line>
             .chain((!t.id.is_empty()).then(|| mute_line(&t.server, &t.id)))
             .chain(audio_line(host, &t.server, &t.id))
             .chain([Line::Sep])
+            .chain([item("copy-reference", opencode_i18n::t!("ui.textField.copyLink"), known)])
             .chain(copy_sub)
             .chain([export::submenu(known && !exporting(host, &t.server, &t.id))])
             .chain(plugins.unwrap_or_else(|| plugin_lines(host, &t.id)))
@@ -396,6 +397,7 @@ fn lines_inner(host: &dyn SessionMenuHost, t: &Target, plugins: Option<Vec<Line>
             ]
             .into_iter()
             .chain(host.pin_menu_extra(&t.server, &t.id))
+            .chain([item("copy-reference", opencode_i18n::t!("ui.textField.copyLink"), true)])
             .chain([export::submenu(!exporting(host, &t.server, &t.id))])
             .chain(plugins.unwrap_or_else(|| plugin_lines(host, &t.id)))
             .chain([Line::Sep, item("delete", asks(opencode_i18n::t!("common.delete")), true)])
@@ -414,6 +416,7 @@ fn lines_inner(host: &dyn SessionMenuHost, t: &Target, plugins: Option<Vec<Line>
             .chain((!t.id.is_empty()).then(|| mute_line(&t.server, &t.id)))
             .chain(audio_line(host, &t.server, &t.id))
             .chain([Line::Sep])
+            .chain([item("copy-reference", opencode_i18n::t!("ui.textField.copyLink"), true)])
             .chain(copy_sub)
             .chain([export::submenu(!exporting(host, &t.server, &t.id))])
             .chain(plugins.unwrap_or_else(|| plugin_lines(host, &t.id)))
@@ -528,6 +531,10 @@ pub fn on_dialog<H: SessionMenuHost + 'static>(e: El, t: Target) -> El {
 pub fn run(host: &mut dyn SessionMenuHost, t: &Target, id: &str, tx: &mut Tx) {
     if let Some(item_key) = id.strip_prefix("plugin:") {
         let _ = on_server(host, &t.server, |h| h.run_session_row_menu_item(item_key, &t.id, tx));
+        return;
+    }
+    if id == "copy-reference" {
+        tx.copy(opencode_kit::message_link::address(&t.id, None));
         return;
     }
     if copy::run(host, &t.server, &t.id, id, tx) {

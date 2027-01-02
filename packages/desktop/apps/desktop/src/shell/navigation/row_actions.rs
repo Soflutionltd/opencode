@@ -362,7 +362,8 @@ pub(super) fn open_session_menu(
     if live {
         menu = menu
             .item(pin.slot_icon(&PIN).letter("P"))
-            .item(rename.slot_icon(&ic::PENCIL_LINE).letter("R"));
+            .item(rename.slot_icon(&ic::PENCIL_LINE).letter("R"))
+            .item(Item::new("copy-reference", t!("ui.textField.copyLink")).slot_icon(&ic::COPY));
         if let Some(crate::session_menu::Line::Sub { id: sid, title, menu: sub, .. }) = copy_sub {
             menu = menu.submenu_icon(sid, title, &ic::COPY, sub);
         }
@@ -404,7 +405,7 @@ pub(super) fn open_session_menu(
         };
         menu = menu.item(delete.icon(&ic::TRASH).letter(BACKSPACE));
     } else {
-        menu = menu.item(rename);
+        menu = menu.item(rename).item(Item::new("copy-reference", t!("ui.textField.copyLink")));
         for line in copy_sub.into_iter().chain([export]) {
             if let crate::session_menu::Line::Sub { id: sid, title, enabled, menu: sub } = line {
                 menu = menu.submenu_enabled(sid, title, enabled, sub);
@@ -433,6 +434,10 @@ pub(super) fn open_session_menu(
         let before = (*s.route).clone();
         match picked {
             "rename" => s.open_rename_dialog(&target),
+            "copy-reference" => {
+                tx.copy(opencode_kit::message_link::address(&sid, None));
+                crate::status_toast::say(s, t!("common.copied"), "");
+            }
             "pin" => {
                 let r = PinRef::new(srv.clone(), sid.clone());
                 pins::update(s, |d| if pinned { d.unpin(&r) } else { d.pin(r) });

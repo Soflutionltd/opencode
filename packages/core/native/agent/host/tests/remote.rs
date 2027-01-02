@@ -5798,6 +5798,28 @@ async fn history_between_personal_chats_needs_approval_each_time() {
         );
         previous = messages.len();
     }
+    let mid = before[0]["id"].as_str().unwrap();
+    let code = format!(
+        "return await tools.opencode.session.messages({{sessionID:'ses_source',messageID:'{mid}',neighbors:0}})"
+    );
+    fixture.run(vec![("execute", json!({"code":code}))]);
+    server
+        .prompt(
+            "ses_reader",
+            &format!("Read @session:ses_source?message={mid}"),
+        )
+        .await;
+    let approval = tokio::select! {
+        request = server.answer("ses_reader", json!({"decision":"once"})) => request,
+        log = server.settle("ses_reader") => panic!("expected a history permission: {log}"),
+    };
+    assert_eq!(approval["action"], "history_external");
+    let log = server.settle("ses_reader").await;
+    assert!(
+        log.as_array().unwrap()[previous..]
+            .iter()
+            .any(|message| message.to_string().contains("amber lighthouse"))
+    );
     assert_eq!(server.settle("ses_source").await, before);
 }
 
@@ -5897,6 +5919,15 @@ async fn history_link_tracks_the_matching_message_across_reload() {
     let schemes = ["soflution-opencode-live"];
     let dest = Destination::parse(url, &schemes).unwrap();
     assert_eq!(dest.session, "ses_source");
+    let copied = message_link::address(&dest.session, dest.message.as_deref());
+    assert_eq!(
+        Destination::parse(&copied, message_link::SCHEMES).unwrap(),
+        dest
+    );
+    assert_eq!(
+        message_link::id_length("job_123-4.v2."),
+        "job_123-4.v2".len()
+    );
     assert_eq!(dest.message.as_deref(), hit["messageID"].as_str());
     assert_eq!(
         dest,

@@ -154,8 +154,10 @@ fn prepare_mentions(
             .as_deref()
             .map(crate::session_chips::short_session_label)
             .unwrap_or_else(|| std::borrow::Cow::Borrowed(short_session_id(sid)));
-        let url = session_link(sid);
+        let target = body[r.clone()].strip_prefix("@session:").unwrap_or(sid);
+        let url = session_link(target);
         out.push_str("[@");
+        if target != sid { out.push_str("↳ "); }
         crate::session_chips::escape_into(&mut out, &shown);
         out.push_str("](");
         out.push_str(&url);

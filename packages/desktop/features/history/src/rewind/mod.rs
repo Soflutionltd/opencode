@@ -635,12 +635,13 @@ fn message_menu(host: &dyn RewindHost, session: &str, mid: &str) -> Option<Menu>
 /// or Revert to here where the session can rewind. A subagent's session can't fork or rewind. A
 /// reply has when it was written and Copy message.
 pub fn message_items(host: &dyn RewindHost, session: &str, mid: &str, mut menu: Menu) -> Option<Menu> {
+    let reference = Item::new("copy-reference", opencode_i18n::t!("ui.textField.copyLink")).icon(&ic::OUTLINE_COPY);
     let now_ms = host.now_ms();
     if let Some(reply) = reply_body(host, session, mid) {
         if let Some(when) = sent_label(mid, now_ms) {
             menu = menu.group(when).separator();
         }
-        return Some(menu.item(Item::new("copy", opencode_i18n::t!("ui.message.copyMessage")).icon(&ic::OUTLINE_COPY).enabled(!reply.trim().is_empty())));
+        return Some(menu.item(Item::new("copy", opencode_i18n::t!("ui.message.copyMessage")).icon(&ic::OUTLINE_COPY).enabled(!reply.trim().is_empty())).item(reference));
     }
     let delivered = message_body(host, session, mid);
     let pending = delivered.is_none();
@@ -655,6 +656,7 @@ pub fn message_items(host: &dyn RewindHost, session: &str, mid: &str, mut menu: 
         menu = menu.item(Item::new("queue", opencode_i18n::t!("ui.message.moveToQueue")).icon(&ic::BULLET_LIST).enabled(!busy));
     }
     menu = menu.item(Item::new("copy", opencode_i18n::t!("ui.message.copyMessage")).icon(&ic::OUTLINE_COPY).enabled(!body.trim().is_empty()));
+    if !pending { menu = menu.item(reference); }
     if !root {
         // Official `timeline-actions.ts:36-45`: child sessions omit fork, revert, and pending actions.
         return Some(menu);
@@ -676,6 +678,7 @@ pub fn message_items(host: &dyn RewindHost, session: &str, mid: &str, mut menu: 
 pub fn run_message_item(host: &mut dyn RewindHost, sid: &str, mid: &str, id: &str, tx: &mut Tx) {
     match id {
         "queue" => host.queue_pending(sid, mid, tx),
+        "copy-reference" => tx.copy(opencode_kit::message_link::address(sid, Some(mid))),
         "copy" => {
             if let Some(body) = message_body(host, sid, mid).or_else(|| pending_body(host, sid, mid)).or_else(|| reply_body(host, sid, mid)) {
                 tx.copy(body);
@@ -756,11 +759,13 @@ fn restore_pills(
         let raw = &body[r.clone()];
         let pill_id = match kind {
             SpanKind::Session(sid) => {
+                let target = raw.strip_prefix("@session:").unwrap_or(sid);
                 match mention_title(sid) {
+                    Some(title) if target != sid => out.push_str(&format!("@↳ {title}")),
                     Some(title) => out.push_str(&format!("@{title}")),
                     None => out.push_str(raw),
                 }
-                format!("session:{sid}")
+                format!("session:{target}")
             }
             SpanKind::Recorded(mk) => {
                 out.push_str(raw);

@@ -175,6 +175,21 @@ fn paste(s: &mut App, content: &ClipboardContent, draft: Option<String>, require
     if !can_paste_in(s, &draft, require_focused) {
         return;
     }
+    if !s.composer_shell_mode() && !content.has_own_pills()
+        && let Some((sid, message)) = opencode_kit::message_link::parts(content.text(), opencode_kit::message_link::SCHEMES)
+    {
+        let target = message.map_or_else(|| sid.to_owned(), |id| format!("{sid}?message={id}"));
+        if crate::mentions::wire::reference_ok(&target) && content.text().trim().ends_with(&format!("/session/{target}")) {
+            let title = s.mention_title(sid).unwrap_or_else(|| opencode_kit::mention::short_session_id(sid).to_owned());
+            let prefix = if message.is_some() { "@↳ " } else { "@" };
+            s.composer.insert_pill(format!("session:{target}"), &format!("{prefix}{title}"));
+            s.composer.insert(" ");
+            s.composer.mark_edited();
+            s.composer_on_change(tx);
+            tx.animated();
+            return;
+        }
+    }
     // Shell mode (`!`) and rich-text Office pastes only paste plain text, never files/images.
     if s.composer_shell_mode() || attachments::is_rich_text_paste(content) {
         if let Some(fb) = FallbackText::from_content(content) {

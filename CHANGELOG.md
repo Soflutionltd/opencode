@@ -2,6 +2,10 @@
 
 Release notes for ArcCode, newest first.
 
+## Soflution Desktop and iPhone 0.0.239 (2027-01-02)
+
+- Desktop: copy a link to a conversation or a delivered message, paste it as a named reference, or type @ to find recent conversations. Follow a message reference to its original position.
+
 ## Soflution Desktop and iPhone 0.0.238 (2027-01-02)
 
 - To do asks one thing at a time. Choose an answer, or press its number on the Mac, and the next question comes. One button then sends everything, as a single message for each conversation. The page lists what waits by project, agents held back first, beside the one to deal with now.

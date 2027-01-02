@@ -1,4 +1,32 @@
 //! Stable transcript addresses. Neither the row index nor the displayed text identifies a message.
+pub const SCHEMES: &[&str] = &[
+    "opencode-rune",
+    "opencode",
+    "rune",
+    "soflution-opencode-live",
+];
+
+pub fn address(session: &str, message: Option<&str>) -> String {
+    let scheme = option_env!("OPENCODE_RUNE_URL_SCHEME")
+        .filter(|s| SCHEMES.contains(s))
+        .unwrap_or("soflution-opencode-live");
+    let mut url = format!("{scheme}://session/{session}");
+    if let Some(id) = message {
+        url.push_str("?message=");
+        url.push_str(id);
+    }
+    url
+}
+
+/// Length of the embedded identifier, excluding sentence punctuation.
+pub fn id_length(text: &str) -> usize {
+    let len = text
+        .bytes()
+        .take_while(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-' | b'.'))
+        .count();
+    text[..len].trim_end_matches('.').len()
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Destination {
     pub session: String,

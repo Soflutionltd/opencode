@@ -261,7 +261,7 @@ fn advance_confirm(attempt: u64, mut queued: Vec<Queued>) -> DeepLinkConfirm {
 
 /// A message may have been written by a different build. Only session addresses
 /// are portable; never dispatch other app actions from Markdown.
-const SESSION_SCHEMES: &[&str] = &["opencode-rune", "opencode", "rune", "soflution-opencode-live"];
+use opencode_kit::message_link::SCHEMES as SESSION_SCHEMES;
 
 pub(crate) fn message_session(url: &str) -> Option<&str> {
     message_link::parts(url, SESSION_SCHEMES).map(|(session, _)| session)

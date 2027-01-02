@@ -52,7 +52,7 @@ pub(crate) static SESSION_REFS: Slot<refs::Lookups> = Slot::new();
 
 /// Pure wire helpers that stay in `main.wasm` without exposing `dyn MentionsHost` entrypoints.
 pub mod wire {
-    pub use opencode_feature_mentions::wire::session_id_ok;
+    pub use opencode_feature_mentions::wire::reference_ok;
 }
 
 /// Session chip resolution (synchronous, no `dyn MentionsHost`) and split-gated chip context menu.

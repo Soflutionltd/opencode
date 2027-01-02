@@ -13,7 +13,16 @@ pub use opencode_kit::path::{absolute, encode_path};
 
 /// `parseSessionMention`: an id the server turns back into a session.
 pub fn session_id_ok(id: &str) -> bool {
-    id.strip_prefix("ses_").is_some_and(|rest| !rest.is_empty() && rest.chars().all(|c| c.is_ascii_alphanumeric()))
+    id.strip_prefix("ses_").is_some_and(valid_component)
+}
+
+fn valid_component(id: &str) -> bool {
+    !id.is_empty() && id.len() <= 252 && !id.contains("..") && opencode_kit::message_link::id_length(id) == id.len()
+}
+
+pub fn reference_ok(value: &str) -> bool {
+    let (sid, mid) = value.split_once("?message=").map_or((value, None), |(s, m)| (s, Some(m)));
+    session_id_ok(sid) && mid.is_none_or(|m| m.strip_prefix("msg_").is_some_and(valid_component))
 }
 
 /// `getFilename`: the last segment, ignoring trailing separators.
@@ -121,7 +130,7 @@ fn wire_resolved_inner(
         let shown = &text[range.clone()];
         let (kind, value) = id.split_once(':').unwrap_or(("", id));
         let content = match kind {
-            "session" if session_id_ok(value) => format!("@session:{value}"),
+            "session" if reference_ok(value) => format!("@session:{value}"),
             _ => shown.to_owned(),
         };
         let start = utf16(&out.text);

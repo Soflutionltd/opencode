@@ -410,8 +410,9 @@ impl session_view::TimelineHost for App {
         true
     }
     fn reply_link_menu(&mut self, url: &str, press: rune::PointerPress, tx: &mut Tx) -> bool {
-        if let Some(id) = crate::deep_links::message_session(url) {
-            self.open_session_chip_menu(id, press, tx);
+        if let Some((id, message)) = opencode_kit::message_link::parts(url, opencode_kit::message_link::SCHEMES) {
+            let target = message.map_or_else(|| id.to_owned(), |mid| format!("{id}?message={mid}"));
+            self.open_session_chip_menu(&target, press, tx);
             return true;
         }
         crate::files::reply::menu(self, url, press, tx)
