@@ -6,6 +6,7 @@ use std::cell::RefCell;
 use std::marker::PhantomData;
 use std::rc::Rc;
 
+use opencode_kit::model;
 use opencode_ui::palette::Pal;
 use rune::{El, KeyEvent, Tx, row};
 use rune_theme_opencode::icons as ic;
@@ -99,10 +100,11 @@ fn edit_button_face(
             .a11y_hidden()
             .live_opacity(words_opacity),
     );
+    let fixed = model::inbox_from_agent(&r.id);
     let edit_btn = row()
         .key("edit")
         .transition(rune::Transition::none())
-        .role("button")
+        .role(if fixed { "group" } else { "button" })
         .label(label)
         .shrink()
         .min_w(0.0)
@@ -114,7 +116,7 @@ fn edit_button_face(
     // at rest, neither (the arrow) while it is open in the composer.
     if r.pending {
         edit_btn.cursor(rune::Cursor::Progress)
-    } else if editing {
+    } else if editing || fixed {
         edit_btn
     } else {
         edit_btn.hover(p.hover).cursor(rune::Cursor::Text)
@@ -194,20 +196,22 @@ fn queue_row_inner(
     ops: &dyn QueueRowOps,
 ) -> El {
     let prep = prepare_queue_row(session, r, ids.len(), &st);
-    let edit_btn = ops.wire_edit(
-        edit_button_face(
-            p,
-            r,
-            prep.dim,
-            &prep.counts,
-            prep.label.clone(),
-            st.index,
-            st.editing,
-            prep.reveal.words(),
-        ),
-        session.to_owned(),
-        r.id.clone(),
+    let fixed = model::inbox_from_agent(&r.id);
+    let words = edit_button_face(
+        p,
+        r,
+        prep.dim,
+        &prep.counts,
+        prep.label.clone(),
+        st.index,
+        st.editing,
+        prep.reveal.words(),
     );
+    let edit_btn = if fixed {
+        words
+    } else {
+        ops.wire_edit(words, session.to_owned(), r.id.clone())
+    };
 
     let full_slot = build_full_slot(p, r, &st, &prep);
     let handle_el = ops.handle(
@@ -236,7 +240,7 @@ fn queue_row_inner(
                 },
             )
         });
-        let edit = (!st.editing).then(|| {
+        let edit = (!st.editing && !fixed).then(|| {
             ops.wire_edit(
                 action_button_face(p, "modify", opencode_i18n::t!("common.edit"), &EDIT)
                     .child(marker(format!("modify-{}", st.index))),

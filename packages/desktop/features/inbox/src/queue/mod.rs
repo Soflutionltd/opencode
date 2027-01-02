@@ -385,6 +385,7 @@ pub fn withdraw(host: &mut dyn QueueHost, session: &str, id: &str, tx: &mut Tx) 
 
 /// Withdraws a prompt that waits, queued or steering, into the composer.
 pub fn undo_queued(host: &mut dyn QueueHost, session: &str, id: &str) {
+    if model::inbox_from_agent(id) { return; }
     let Some(item) = host.inboxes().get(session).and_then(|i| i.items.iter().find(|i| i.id == id)).cloned() else { return };
     #[cfg(target_arch = "wasm32")]
     rewrite_bridge::cancel_for_session(host, session, Some(&item.id));

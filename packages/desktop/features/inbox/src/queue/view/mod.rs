@@ -128,7 +128,10 @@ pub fn pending_label(item: &InboxItem) -> String {
 /// Extracts text, optional quote/note preview, remaining quote count, and file attachment count
 /// for a queued prompt (`queuedPromptRows`, `packages/app/src/session/composer/queue-machine.ts:855-898`).
 pub(crate) fn row_label(item: &InboxItem) -> RowLabel {
-    let text = collapse_ws(&item.text);
+    let mut text = collapse_ws(&item.text);
+    if model::inbox_from_agent(&item.id) {
+        text = format!("{} · {text}", opencode_i18n::t!("rune.queue.fromAgent"));
+    }
     let comments = model::user_comments(&item.id);
     let quotes: Vec<&PromptComment> = comments
         .iter()

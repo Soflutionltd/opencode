@@ -259,6 +259,7 @@
   "rune.notice.backgroundShell": "Shell en arrière-plan",
   "rune.openIn.failed": "Impossible d’ouvrir",
   "rune.queue.changeFailed": "Impossible de modifier la file d’attente",
+  "rune.queue.fromAgent": "D’une autre conversation",
   "rune.queue.label": "Invites en file d’attente",
   "rune.review.change.failed": "Impossible de traiter cette modification",
   "rune.review.change.keep": "Garder cette modification : l’ajouter au prochain commit",

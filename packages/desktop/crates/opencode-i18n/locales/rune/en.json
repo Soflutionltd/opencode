@@ -551,6 +551,7 @@
   "rune.question.next": "Next question",
   "rune.question.previous": "Previous question",
   "rune.queue.changeFailed": "Couldn't change the queue",
+  "rune.queue.fromAgent": "From another conversation",
   "rune.queue.label": "Queued prompts",
   "rune.queue.restoreFailed": "Couldn't put it back in the queue",
   "rune.rename.auto": "Auto",

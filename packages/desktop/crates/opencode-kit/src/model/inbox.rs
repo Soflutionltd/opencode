@@ -138,6 +138,17 @@ pub fn inbox_payload(id: &str) -> Option<Value> {
     inbox_payload_store().lock().unwrap_or_else(std::sync::PoisonError::into_inner).get(id).cloned()
 }
 
+/// Whether the agent of another conversation wrote inbox item `id` (`metadata.sessionOrigin`).
+/// The service keeps that mark when the item is rewritten, so words the user adds to it would
+/// reach the model as the agent's: such an item is never opened in the composer.
+pub fn inbox_from_agent(id: &str) -> bool {
+    if INBOX_PAYLOAD_COUNT.load(Ordering::Acquire) == 0 {
+        return false;
+    }
+    let store = inbox_payload_store().lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    store.get(id).is_some_and(|payload| payload["metadata"]["sessionOrigin"]["sessionID"].is_string())
+}
+
 /// Drops the raw admission payload once a queued/steered prompt is delivered to the transcript:
 /// delivered `Message::User` reuses the inbox item's id, so `retain_user_messages` would otherwise
 /// pin its raw JSON (including inline base64 attachments) for the transcript's entire lifetime.

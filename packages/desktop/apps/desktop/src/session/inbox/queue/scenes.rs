@@ -25,6 +25,21 @@ rune_register::register!(crate::scenes::SCENE_LIST: crate::scenes::Scene = [
     // `queue-question-morph` answers the question at 1.5 s and asks again at 2.5 s.
     ("queue", |s| scene(s, 1, false)),
     ("queue-3", |s| scene(s, 3, false)),
+    // A note from the agent of another conversation, after the user's own message.
+    ("queue-agent", |s| {
+        scene(s, 1, false);
+        let note = serde_json::json!({
+            "id": "msg_zzagent", "type": "user", "delivery": "queue",
+            "payload": {
+                "text": "I am changing the same files: commit only yours.",
+                "metadata": { "sessionOrigin": { "sessionID": "ses_other" } },
+            },
+        });
+        let item = opencode_kit::model::parse_inbox_item(&note);
+        if let (crate::Route::Session { id, .. }, Some(item)) = ((*s.route).clone(), item) {
+            s.inboxes.entry(id).or_default().upsert(item);
+        }
+    }),
     // SCALE's queue sizes (harness/scale `queued_prompts`): a long queue over the composer.
     ("queue-5", |s| scene(s, 5, false)),
     ("queue-25", |s| scene(s, 25, false)),

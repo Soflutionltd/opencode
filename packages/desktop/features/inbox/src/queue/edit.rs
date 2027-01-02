@@ -95,7 +95,7 @@ pub fn edit_queued(host: &mut dyn QueueHost, session: &str, id: &str) -> bool {
 
 #[inline(never)]
 pub(super) fn edit_queued_impl(host: &mut dyn QueueHost, session: &str, id: &str) -> bool {
-    if super::core_ops::is_acting(host, session, id) {
+    if super::core_ops::is_acting(host, session, id) || model::inbox_from_agent(id) {
         return false;
     }
     if host.has_pending_draft_blobs(session) {
@@ -170,10 +170,10 @@ pub(super) fn edit_queued_impl(host: &mut dyn QueueHost, session: &str, id: &str
     host.queue_ops().get(session).and_then(|q| q.editing()) == Some(id)
 }
 
-/// Mod+Up: the first queued prompt goes into the composer.
+/// Mod+Up: the user's first queued prompt goes into the composer.
 fn edit_first_queued(host: &mut dyn QueueHost) -> bool {
     let Some(id) = host.active_session_id().map(str::to_owned) else { return false };
-    let Some(first) = rows(host, &id).into_iter().next() else { return false };
+    let Some(first) = rows(host, &id).into_iter().find(|row| !model::inbox_from_agent(&row.id)) else { return false };
     if edit_queued(host, &id, &first.id) { return true; }
     #[cfg(target_arch = "wasm32")]
     { super::rewrite_bridge::has_pending_edit(&id, &first.id) }

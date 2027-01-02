@@ -1,7 +1,7 @@
 //! What can still be done with a message that waits for the current action: take it back into the
 //! composer to change it, or remove it.
 
-use opencode_kit::model::Delivery;
+use opencode_kit::model::{Delivery, inbox_from_agent};
 use opencode_ui::palette::Pal;
 use rune::{El, Icon, icon, row};
 use rune_theme_opencode::icons as ic;
@@ -54,7 +54,7 @@ pub fn actions<H: QueueHost + 'static>(host: &H, p: &Pal, session: &str, id: &st
             .h(20.0)
             .gap(4.0)
             .center_y()
-            .child(
+            .children((!inbox_from_agent(id)).then(|| {
                 action(
                     format!("pending-edit-{id}"),
                     opencode_i18n::t!("common.edit"),
@@ -62,8 +62,8 @@ pub fn actions<H: QueueHost + 'static>(host: &H, p: &Pal, session: &str, id: &st
                 )
                 .on_press(move |s: &mut H| {
                     super::undo_queued(s, &edit_in, &edit);
-                }),
-            )
+                })
+            }))
             .child(
                 action(
                     format!("pending-remove-{id}"),
