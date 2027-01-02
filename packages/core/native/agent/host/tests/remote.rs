@@ -2379,7 +2379,11 @@ async fn what_is_left_to_decide_waits_until_it_is_answered() {
     assert_eq!(status, StatusCode::OK);
     let all = points().await;
     let aside = all.as_array().unwrap().iter();
-    assert_eq!(aside.filter(|own| own["later"] == true).count(), 1);
+    let aside = aside.filter(|own| own["later"] == true).collect::<Vec<_>>();
+    assert_eq!(aside.len(), 1);
+    // Until the next morning.
+    let wait = aside[0]["until"].as_i64().unwrap() - arccode_server::conversation::now();
+    assert!((7 * 3_600_000..=33 * 3_600_000).contains(&wait), "{wait}");
 
     // The answer is a message of the user, and the agent is told what still waits.
     fixture.log.lock().unwrap().clear();

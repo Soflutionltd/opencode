@@ -115,7 +115,7 @@ pub(super) fn draft_region(s: &App, p: &Pal, panel_sz: (f32, f32)) -> El {
 pub(super) fn automations_region(s: &App, p: &Pal, panel_sz: [f32; 2]) -> El {
     // Three pages share the route.
     if super::arc::todo::shown(s) {
-        return super::arc::todo::page(s, p);
+        return super::arc::todo::page(s, p, panel_sz[0]);
     }
     if super::arc::binders::shown(s) {
         return super::arc::binders::page(s, p, panel_sz[0]);

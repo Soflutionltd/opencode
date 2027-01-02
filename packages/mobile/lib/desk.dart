@@ -104,11 +104,16 @@ class Point {
       context = own['context'] as String? ?? '',
       options = List<String>.from(own['options'] as List? ?? const <dynamic>[]),
       created = own['created'] as int? ?? 0,
-      later = own['later'] == true;
+      _later = own['later'] == true,
+      until = own['until'] as int?;
   final String id, session, title, question, context;
   final List<String> options;
   final int created;
-  final bool later;
+  final bool _later;
+
+  /// When one put aside comes back.
+  final int? until;
+  bool get later => _later && (until == null || DateTime.now().millisecondsSinceEpoch < until!);
 }
 
 /// What this phone keeps for itself.
@@ -149,7 +154,7 @@ class Desk extends ChangeNotifier {
   Stream<String> get touched => _touched.stream;
 
   StreamSubscription<Json>? _events;
-  Timer? _again, _soon;
+  Timer? _again, _soon, _morning;
   int _failed = 0;
   bool _shown = false, _loading = false, _stale = false, _over = false;
 
@@ -216,7 +221,8 @@ class Desk extends ChangeNotifier {
   }
 
   /// How many things wait for the user.
-  int get asks => conversations.where((own) => own.waiting.isNotEmpty).length + points.length;
+  int get asks =>
+      conversations.where((own) => own.waiting.isNotEmpty).length + points.where((own) => !own.later).length;
 
   void show() {
     if (_shown) return;
@@ -233,6 +239,7 @@ class Desk extends ChangeNotifier {
     _again?.cancel();
     _soon?.cancel();
     _soon = null;
+    _morning?.cancel();
   }
 
   void _connect() {
@@ -280,6 +287,22 @@ class Desk extends ChangeNotifier {
     });
   }
 
+  /// What was put aside comes back by itself while the app is open.
+  void _wake() {
+    _morning?.cancel();
+    final next = [
+      for (final own in points)
+        if (own.later) ?own.until,
+    ].fold<int?>(null, (first, at) => first == null ? at : min(first, at));
+    if (next == null || !_shown) return;
+    final wait = Duration(milliseconds: next - DateTime.now().millisecondsSinceEpoch + 50);
+    _morning = Timer(wait, () {
+      if (_over) return;
+      notifyListeners();
+      _wake();
+    });
+  }
+
   Future<void> refresh() async {
     if (_loading) {
       _stale = true;
@@ -294,6 +317,7 @@ class Desk extends ChangeNotifier {
       _passing = [...all.where((own) => own.passing)];
       projects = [for (final item in own['projects'] as List) Project(item as Json)];
       points = [for (final item in own['points'] as List? ?? const <dynamic>[]) Point(item as Json)];
+      _wake();
       loaded = true;
       mac.learn(own['relay'] as String?);
       if (!_over) notifyListeners();
@@ -459,6 +483,13 @@ class Desk extends ChangeNotifier {
   Future<void> settle(Point point, String? answer) async {
     final path = '/api/experimental/point/${point.id}';
     await (answer == null ? mac.ask('DELETE', path) : mac.ask('POST', '$path/answer', {'text': answer}));
+    await refresh();
+  }
+
+  /// Puts a point aside until the next morning, or brings it back.
+  Future<void> postpone(Point point, bool later) async {
+    await mac.ask('PUT', '/api/experimental/point/${point.id}', {'later': later});
+    if (later) prepared.remove(point.id);
     await refresh();
   }
 

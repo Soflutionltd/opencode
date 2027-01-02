@@ -1,6 +1,6 @@
 //! What waits for the user in every project, by importance: what holds an agent back, what failed, what
-//! they have to decide, then the replies not read yet. Nothing is folded: the first ones only come on top,
-//! and what waits for something else is told apart.
+//! they have to decide, then the replies not read yet. They are lines on one side, and the one to deal
+//! with now is whole on the other.
 //!
 //! The page shares `Route::Automations`, so that history, tabs and shortcuts treat it as any page
 //! without a conversation. `shown` tells which of the two is there.
@@ -13,14 +13,16 @@ use opencode_kit::servers::ServerKey;
 use opencode_ui::style::{DOT, Dot, status_dot};
 use opencode_ui::widgets;
 use rune_kit::ButtonVariant;
+use decide::card::PAGE;
 use std::collections::{HashMap, HashSet};
 use std::time::Duration;
 
 /// How many replies are read at once.
 const MOST: usize = 50;
 const PATIENCE: Duration = Duration::from_secs(15);
-/// How many come first. Agents held back always do, however many they are.
-const FIRST: usize = 5;
+/// Narrower than this, the list goes below what is chosen in it.
+const SPLIT: f32 = 760.0;
+const LIST: f32 = 380.0;
 /// A longer command is read in its conversation before it is allowed.
 const LINES: usize = 6;
 const LONGEST: usize = 600;
@@ -107,22 +109,18 @@ pub(super) fn show(s: &mut App, tx: &mut Tx) {
     tx.instant();
 }
 
-/// A line of the page.
-enum Thing<'a> {
-    Chat(Item<'a>),
-    Decision(&'a decide::Point),
-}
-
-/// All there is, in the order of the page.
+/// The conversations of the page, by what they wait for.
+#[derive(Default)]
 struct Sorted<'a> {
-    first: Vec<Thing<'a>>,
+    held: Vec<Item<'a>>,
+    failed: Vec<Item<'a>>,
     waiting: Vec<Item<'a>>,
-    rest: Vec<Thing<'a>>,
+    read: Vec<Item<'a>>,
 }
 
-impl Sorted<'_> {
-    fn count(&self) -> usize {
-        self.first.len() + self.waiting.len() + self.rest.len()
+impl<'a> Sorted<'a> {
+    fn all(&self) -> impl Iterator<Item = &Item<'a>> {
+        self.held.iter().chain(&self.failed).chain(&self.read).chain(&self.waiting)
     }
 }
 
@@ -151,27 +149,22 @@ fn items<'a>(s: &'a App, input: &'a ViewInput) -> Vec<Item<'a>> {
 }
 
 fn sorted<'a>(s: &'a App, input: &'a ViewInput) -> Sorted<'a> {
-    let (mut held, mut failed, mut read, mut waiting) = (vec![], vec![], vec![], vec![]);
+    let mut all = Sorted::default();
     for item in items(s, input) {
         match item.need {
-            Need::Answer(_) => held.push(item),
-            Need::Broken(_) => failed.push(item),
-            Need::Read if item.session.status == Status::Failed => failed.push(item),
-            Need::Read => read.push(item),
-            Need::Wait(_) => waiting.push(item),
+            Need::Answer(_) => all.held.push(item),
+            Need::Broken(_) => all.failed.push(item),
+            Need::Read if item.session.status == Status::Failed => all.failed.push(item),
+            Need::Read => all.read.push(item),
+            Need::Wait(_) => all.waiting.push(item),
         }
     }
-    // An agent held back for long comes first, and so does an old decision. Elsewhere, what is new does.
-    held.sort_by_key(since);
-    for list in [&mut failed, &mut read, &mut waiting] {
+    // An agent held back for long comes first. Elsewhere, what is new does.
+    all.held.sort_by_key(since);
+    for list in [&mut all.failed, &mut all.read, &mut all.waiting] {
         list.sort_by_key(|item| std::cmp::Reverse(since(item)));
     }
-    let top = held.len().max(FIRST);
-    let decisions = decide::points(s, false).into_iter().map(Thing::Decision);
-    let mut first = held.into_iter().chain(failed).map(Thing::Chat).chain(decisions).collect::<Vec<_>>();
-    let mut rest = first.split_off(top.min(first.len()));
-    rest.extend(read.into_iter().map(Thing::Chat));
-    Sorted { first, waiting, rest }
+    all
 }
 
 fn since(item: &Item) -> i64 {
@@ -188,7 +181,7 @@ pub(super) fn name() -> &'static str {
 /// Its row in the sidebar, with how many lines the page has.
 pub(super) fn entry(s: &App, p: &Pal) -> El {
     let (input, _) = navigation::cached_view(s);
-    let count = sorted(s, &input).count();
+    let count = sorted(s, &input).all().count() + decide::points(s, false).len();
     let open_now = shown(s) && !s.settings_open();
     let name = name();
     let row = sidebar::action_row(p, "arc-todo", &TRAY, name, vec![], open_now).on_press(open);
@@ -242,97 +235,87 @@ fn read(s: &mut App) -> bool {
     false
 }
 
-pub(crate) fn page(s: &App, p: &Pal) -> El {
+/// What was chosen, otherwise an agent held back, then a decision.
+fn current<'i, 'a, 'q>(s: &'q App, all: &'i Sorted<'a>, queue: &decide::card::Queue<'q>) -> (Option<&'i Item<'a>>, Option<&'q decide::Point>) {
+    let chosen = decide::card::chosen(s, PAGE);
+    let chat = chosen.and_then(|id| all.all().find(|item| *item.session.id == *id));
+    let decided = queue.all().any(|own| Some(own.id()) == chosen);
+    let chat = chat.or_else(|| all.held.first().filter(|_| !decided));
+    let point = decide::now(s, queue).filter(|_| chat.is_none());
+    (chat.or_else(|| all.all().next().filter(|_| point.is_none())), point)
+}
+
+/// The decision the page shows, when it is not a conversation.
+pub(super) fn decision(s: &App) -> Option<&decide::Point> {
+    let (input, _) = navigation::cached_view(s);
+    current(s, &sorted(s, &input), &decide::everywhere(s)).1
+}
+
+pub(crate) fn page(s: &App, p: &Pal, width: f32) -> El {
     let (input, _) = navigation::cached_view(s);
     let all = sorted(s, &input);
-    let count = all.count();
-    let Sorted { first, waiting, rest } = all;
-    let list = |rows: Vec<El>| {
-        let rows = rows.into_iter().enumerate().map(|(index, row)| {
-            let line = (index > 0).then(|| rune::hairline(p.border_muted));
-            let key = format!("todo-line-{index}");
-            col().key(key).w_full().children(line).child(row)
-        });
-        col().w_full().radius(10.0).box_shadow(Pal::ring_in(p.border)).clip_corners([10.0; 4]).children(rows)
+    let queue = decide::everywhere(s);
+    let empty = all.all().next().is_none() && queue.all().next().is_none();
+    let page = col().key("todo-page").grow(1.0).shrink().min_h(0.0).w_full();
+    if empty {
+        let empty = col()
+            .key("todo-empty")
+            .w_full()
+            .grow(1.0)
+            .px(24.0)
+            .gap(4.0)
+            .center()
+            .child(text(tr("Nothing is waiting for you", "Rien ne vous attend")).font(TextStyle::new(15.0, 600.0).lh(24.0)).color(p.text))
+            .child(text(tr("Decisions, questions from agents and finished replies arrive here.", "Les décisions à prendre, les questions des agents et les réponses finies arrivent ici.")).font(UI).color(p.muted).wrap());
+        return page.child(empty);
+    }
+    let (chat, point) = current(s, &all, &queue);
+    let on = chat.map(|item| &*item.session.id).or(point.map(|own| own.id()));
+
+    let chats = |items: &[Item]| items.iter().map(|item| line(s, p, item, on == Some(&*item.session.id))).collect::<Vec<_>>();
+    let group = |key: String, name: String, end: Option<El>, rows: Vec<El>| {
+        let name = row().w_full().center_y().child(decide::card::heading(p, name).grow(1.0).shrink()).children(end);
+        (!rows.is_empty()).then(|| col().key(key).w_full().child(name).children(rows))
     };
-    let draw = |thing: &Thing| match thing {
-        Thing::Chat(item) => line(s, p, item),
-        Thing::Decision(own) => decide::line(s, p, &input, own),
-    };
-    let unread = rest.iter().filter_map(|thing| match thing {
-        Thing::Chat(Item { session, need: Need::Read, .. }) if session.status == Status::Unread => {
-            Some((session.server.clone(), session.id.clone()))
-        }
-        _ => None,
-    });
-    let unread: Vec<(ServerKey, SharedStr)> = unread.collect();
-    let only_read = unread.len() == rest.len();
+    let unread = all.read.iter().filter(|item| item.session.status == Status::Unread);
+    let unread: Vec<(ServerKey, SharedStr)> = unread.map(|item| (item.session.server.clone(), item.session.id.clone())).collect();
     let read_all = (!unread.is_empty()).then(|| {
         action(p, "todo-read-all".into(), tr("Mark all as read", "Tout marquer comme lu"))
             .on_press(move |s: &mut App, tx: &mut Tx| seen(s, &unread, tx))
     });
-    // The title of a part: its name, how many it has, and what is said of it.
-    let part = |name: &str, strong: bool, count: usize, about: Option<&'static str>| {
-        let ink = if strong { p.text } else { p.muted };
-        row()
-            .w_full()
-            .pl(14.0)
-            .pr(6.0)
-            .gap(7.0)
-            .center_y()
-            .child(text(name.to_owned()).role("heading").font(UI_MED).color(ink).nowrap())
-            .child(text(count.to_string()).font(UI).color(p.faint))
-            .children(about.map(|own| text(own).font(UI).color(p.faint).truncate_fade().shrink().min_w(0.0)))
-            .child(spacer())
-    };
-    let group = |key: &'static str, title: El, rows: Vec<El>| col().key(key).w_full().gap(8.0).child(title).child(list(rows));
+    let decisions = decide::grouped(s, &queue.fresh).into_iter().enumerate().filter_map(|(at, (name, points))| {
+        let rows = points.iter().map(|own| decide::card::title(s, p, own, PAGE, on == Some(own.id()))).collect();
+        group(format!("todo-project-{at}"), name, None, rows)
+    });
+    let list = col()
+        .key("todo-list-body")
+        .w_full()
+        .px(10.0)
+        .pt(20.0)
+        .pb(18.0)
+        .gap(18.0)
+        .child(text(name()).key("todo-title").role("heading").font(TITLE).color(p.text).px(10.0))
+        .children(group("todo-held".into(), tr("Agents held back", "Agents bloqués").into(), None, chats(&all.held)))
+        .children(group("todo-failed".into(), tr("Failed", "En échec").into(), None, chats(&all.failed)))
+        .children(decisions)
+        .children(decide::card::folds(s, p, &queue, PAGE, on))
+        .children(group("todo-read".into(), tr("To read", "À lire").into(), read_all, chats(&all.read)))
+        .children(group("todo-waiting".into(), tr("Waiting for something else", "En attente d’autre chose").into(), None, chats(&all.waiting)));
 
-    let title = text(tr("To do", "À traiter")).key("todo-title").role("heading").font(TITLE).color(p.text);
-    let few = count <= FIRST;
-    let (beside, over) = if few { (read_all, None) } else { (None, read_all) };
-    let title = row().w_full().center_y().child(title).child(spacer()).children(beside.map(|own| own.mr(6.0)));
-    let mut body = col().key("todo-body").w_full().max_w(760.0).py(26.0).gap(26.0).child(title);
-    let aside = decide::points(s, true);
-    if count == 0 && aside.is_empty() {
-        let empty = col()
-            .key("todo-empty")
-            .w_full()
-            .py(60.0)
-            .gap(4.0)
-            .center()
-            .child(text(tr("Nothing is waiting for you", "Rien ne vous attend")).font(TextStyle::new(15.0, 600.0).lh(24.0)).color(p.text))
-            .child(text(tr("Decisions, questions from agents and finished replies arrive here.", "Les décisions à prendre, les questions des agents et les réponses finies arrivent ici.")).font(UI).color(p.muted));
-        body = body.child(empty);
+    let shown = chat.map(|item| whole(s, p, item)).or(point.map(|own| decide::whole(s, p, own)));
+    let foot = decide::card::foot(s, p, PAGE);
+    let view = || col().w_full().grow(1.0).shrink().min_h(0.0);
+    let scroll = |key: &'static str, body: El| opencode_ui::scroller::scroller(key).build::<App>(p, view(), body);
+    if width < SPLIT {
+        let top = col().w_full().px(20.0).pt(20.0).gap(16.0).children(shown).children(foot);
+        return page.child(scroll("todo-scroll", col().w_full().child(top).child(list)));
     }
-    if few && count > 0 {
-        let rows = first.iter().chain(&rest).map(draw).chain(waiting.iter().map(|item| line(s, p, item)));
-        body = body.child(col().key("todo-few").w_full().child(list(rows.collect())));
-    }
-    if !few {
-        if !first.is_empty() {
-            let title = part(tr("Do first", "À faire en premier"), true, first.len(), None);
-            body = body.child(group("todo-first", title, first.iter().map(draw).collect()));
-        }
-        if !waiting.is_empty() {
-            let about = tr("nothing to do for you", "rien à faire pour vous");
-            let title = part(tr("Waiting for something else", "En attente d’autre chose"), false, waiting.len(), Some(about));
-            body = body.child(group("todo-waiting", title, waiting.iter().map(|item| line(s, p, item)).collect()));
-        }
-        if !rest.is_empty() {
-            let name = match first.is_empty() && only_read {
-                true => tr("Finished, not read yet", "Terminé, pas encore lu"),
-                false => tr("Everything else", "Tout le reste"),
-            };
-            let title = part(name, false, rest.len(), None).children(over);
-            body = body.child(group("todo-rest", title, rest.iter().map(draw).collect()));
-        }
-    }
-    if !aside.is_empty() {
-        let title = part(tr("Later", "Plus tard"), false, aside.len(), None);
-        body = body.child(group("todo-aside", title, aside.into_iter().map(|own| decide::line(s, p, &input, own)).collect()));
-    }
-    let content = row().w_full().px(24.0).justify_center().child(body);
-    col().key("todo-page").grow(1.0).shrink().min_h(0.0).w_full().child(opencode_ui::scroller::scroller("todo-scroll").build::<App>(p, col().w_full().grow(1.0).shrink().min_h(0.0), content))
+    let body = col().key("todo-whole").w_full().max_w(520.0).pt(64.0).pb(24.0).gap(18.0).children(shown).children(foot);
+    let body = row().w_full().px(32.0).justify_center().child(body);
+    let side = col().w(LIST).h_full().min_h(0.0).child(scroll("todo-list", list));
+    let main = col().grow(1.0).shrink().min_w(0.0).h_full().min_h(0.0).child(scroll("todo-scroll", body));
+    let rule = el().w(1.0).h_full().fill(p.border_muted);
+    page.child(row().w_full().grow(1.0).shrink().min_h(0.0).items_stretch().child(side).child(rule).child(main))
 }
 
 fn seen(s: &mut App, keys: &[(ServerKey, SharedStr)], tx: &mut Tx) {
@@ -375,11 +358,9 @@ fn held(s: &App, at: i64) -> String {
     format!("{} {long}", tr("blocked for", "bloqué depuis"))
 }
 
-fn line(s: &App, p: &Pal, item: &Item) -> El {
+fn line(s: &App, p: &Pal, item: &Item, on: bool) -> El {
     let own = item.session;
-    let (server, id) = (own.server.clone(), own.id.clone());
-    let preview = s.kernel.slots.get(&SPACE).replies.get(&*own.id);
-    let error = preview.and_then(|own| own.error.as_deref()).map(session_view::turn_errors::unwrap_error);
+    let id = own.id.to_string();
     let dot = match (&item.need, own.status) {
         (Need::Answer(_), _) => Some(Dot::Attention),
         (Need::Broken(_), _) | (Need::Read, Status::Failed) => Some(Dot::Failed),
@@ -387,61 +368,64 @@ fn line(s: &App, p: &Pal, item: &Item) -> El {
         (Need::Wait(_), _) => None,
     };
     let sign = match dot {
-        Some(dot) => status_dot(p, dot, DOT).mt(6.5),
+        Some(dot) => status_dot(p, dot, DOT),
         // As wide as a dot in the row, so that the titles stay in line.
-        None => icon(&crate::automations::CLOCK, 13.0).color(p.icon_muted).mt(3.5).mx(-3.0),
+        None => icon(&crate::automations::CLOCK, 13.0).color(p.icon_muted).mx(-3.0),
     };
+    decide::card::entry(p, format!("todo-{id}"), &own.title, on)
+        .on_press(move |s: &mut App, tx: &mut Tx| decide::card::go(s, PAGE, &id, tx))
+        .child(sign)
+        .child(text(own.title.to_string()).font(UI).color(p.text).truncate_fade().grow(1.0).shrink().min_w(0.0))
+        .child(text(ago(s, since(item))).font(UI).color(p.faint).nowrap())
+}
+
+/// A conversation, with what it needs.
+fn whole(s: &App, p: &Pal, item: &Item) -> El {
+    let own = item.session;
+    let (server, id) = (own.server.clone(), own.id.clone());
+    let preview = s.kernel.slots.get(&SPACE).replies.get(&*own.id);
+    let words = |words: String, ink: Color| text(words).font(UI).color(ink).w_full().wrap();
     let when = match item.need {
         Need::Answer(_) => held(s, since(item)),
         _ => ago(s, since(item)),
     };
-    let title = row()
-        .grow(1.0)
-        .shrink()
-        .min_w(0.0)
-        .gap(7.0)
-        .child(text(own.title.to_string()).font(UI_MED).color(p.text).truncate_fade().shrink().min_w(0.0))
-        .children(item.project.map(|name| text(name.to_owned()).font(UI).color(p.faint).nowrap()));
-    let words = |words: String, ink: Color| text(words).font(UI).color(ink).w_full().max_lines(2);
-    let mut body = col().grow(1.0).shrink().min_w(0.0).gap(3.0);
-    let when = text(when).font(UI).color(p.faint).nowrap();
-    let heading = row().w_full().gap(12.0).center_y().child(title);
+    let start = decide::origin(s, p, item.project.unwrap_or_default(), &own.title, &own.id);
+    let head = row()
+        .w_full()
+        .h(28.0)
+        .gap(12.0)
+        .center_y()
+        .child(start.grow(1.0).shrink().min_w(0.0))
+        .child(text(when).font(UI).color(p.faint).nowrap());
+    let title = text(own.title.to_string()).role("heading").font(TITLE).color(p.text).w_full().wrap();
+    let body = col().key(format!("todo-whole-{}", own.id)).w_full().gap(8.0).child(head).child(title);
+    let kit = &opencode_ui::palette::kit(p);
+    let open = widgets::button(tr("Open the conversation", "Ouvrir la conversation"), ButtonVariant::Contrast)
+        .on_press({
+            let (server, id) = (server.clone(), id.clone());
+            move |s: &mut App, tx: &mut Tx| s.open_session(&server, &id, tx)
+        })
+        .build(kit)
+        .key("todo-open");
+    let foot = row().pt(8.0).gap(8.0).center_y().child(open);
     match &item.need {
+        Need::Answer(pending) => body.children(request(s, p, own, pending)),
         Need::Read => {
-            let keys = [(server.clone(), id.clone())];
-            let read = action(p, format!("todo-read-{}", own.id), tr("Mark as read", "Marquer comme lu"))
-                .on_press(move |s: &mut App, tx: &mut Tx| seen(s, &keys, tx));
-            // The button takes the place of the time under the pointer; its room is always kept.
-            let end = row()
-                .my(-3.0)
-                .child(read.mr(-8.0).group_opacity(0.0, 1.0))
-                .child(row().pin(None, Some(0.0), Some(0.0), Some(0.0)).center_y().child(when).group_opacity(1.0, 0.0));
-            body = body.child(heading.child(end));
+            let keys = [(server, id)];
+            let read = widgets::button(tr("Mark as read", "Marquer comme lu"), ButtonVariant::Neutral)
+                .on_press(move |s: &mut App, tx: &mut Tx| seen(s, &keys, tx))
+                .build(kit)
+                .key("todo-read-one");
+            let error = preview.and_then(|own| own.error.as_deref()).map(session_view::turn_errors::unwrap_error);
             let told = match error {
                 Some(why) => Some(words(why, p.danger)),
                 None => preview.filter(|own| !own.text.is_empty()).map(|own| words(own.text.clone(), p.muted)),
             };
-            body = body.children(told);
+            body.children(told).child(foot.child(read))
         }
-        Need::Answer(pending) => body = body.child(heading.child(when)).children(request(s, p, own, pending)),
-        Need::Broken(why) => body = body.child(heading.child(when)).child(words(why.clone(), p.danger)),
-        Need::Wait(why) => body = body.child(heading).child(words(why.clone(), p.muted)),
+        Need::Broken(why) => body.child(words(why.clone(), p.danger)).child(foot),
+        Need::Wait(why) => body.child(words(why.clone(), p.muted)).child(foot),
     }
-    row()
-        .key(format!("todo-{}", own.id))
-        .role("button")
-        .label(own.title.to_string())
-        .w_full()
-        .px(14.0)
-        .py(12.0)
-        .gap(11.0)
-        .focus_inset(p)
-        .hover(p.hover)
-        .press(p.pressed)
-        .hover_group()
-        .on_press(move |s: &mut App, tx: &mut Tx| s.open_session(&server, &id, tx))
-        .child(sign)
-        .child(body)
 }
 
 /// The command to allow, when it shows whole. Anything else is decided in its conversation.

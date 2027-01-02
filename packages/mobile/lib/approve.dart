@@ -212,10 +212,16 @@ class _ApproveState extends State<Approve> {
   }
 }
 
-/// Asks for a few words.
-Future<String?> ask(BuildContext context, String title, String action, {String? now}) {
+/// Asks for a few words. With [keep], leaving gives what was written too.
+Future<String?> ask(
+  BuildContext context,
+  String title,
+  String action, {
+  String? now,
+  bool keep = false,
+}) async {
   final text = TextEditingController(text: now);
-  return sheet<String>(
+  final said = await sheet<String>(
     context,
     (context) => SingleChildScrollView(
       padding: const EdgeInsets.fromLTRB(20, 26, 20, 6),
@@ -241,6 +247,9 @@ Future<String?> ask(BuildContext context, String title, String action, {String? 
       ),
     ),
   );
+  if (said != null || !keep) return said;
+  final left = text.text.trim();
+  return left.isEmpty || left == now ? null : left;
 }
 
 /// The card that takes the place of the text field while the agent waits.

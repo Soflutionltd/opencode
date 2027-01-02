@@ -252,11 +252,43 @@ void main() {
     await tester.tap(find.text(option));
     await rest(tester);
     expect(desk.conversation('evening')!.waiting, isEmpty);
-    final point = desk.points.first;
-    await tester.ensureVisible(find.text(point.options.first));
+    final [point, other] = [...desk.points];
+    await tester.ensureVisible(find.text(other.question));
+    await tester.tap(find.text(other.question));
+    await rest(tester);
+    await snap(tester, '9-ask');
+    // Put aside, it waits under its own line and is no longer counted.
+    await tester.tap(icon(CupertinoIcons.ellipsis).last);
+    await rest(tester);
+    await tester.tap(find.text(tr('Ask me again tomorrow', 'Me le redemander demain')));
+    await rest(tester);
+    expect(desk.points.where((own) => own.later).single.id, other.id);
     await tester.tap(find.text(point.options.first));
     await rest(tester);
-    expect((desk.points.length, desk.asks), (1, 2));
+    await tester.tap(find.text(tr('Send my answer', 'Envoyer ma réponse')));
+    await rest(tester);
+    // Nothing else waits there: one put aside does not hold the sheet open.
+    expect(find.byType(Beside), findsNothing);
+    await tester.tap(find.textContaining(tr('put aside', 'à revoir plus tard')));
+    await rest(tester);
+    expect(find.text(other.question), findsOneWidget);
+    await snap(tester, '9-aside');
+    expect((desk.points.length, desk.asks), (1, 1));
+    // What was being written is kept when its sheet is left, and leaves from the list.
+    await tester.tap(find.text(other.question));
+    await rest(tester);
+    await tester.tap(find.text(tr('Another answer…', 'Autre réponse…')));
+    await rest(tester);
+    await tester.enterText(find.byType(CupertinoTextField).last, 'Only the big ones');
+    Navigator.of(tester.element(find.byType(CupertinoTextField).last)).pop();
+    await rest(tester);
+    expect(desk.prepared[other.id], 'Only the big ones');
+    Navigator.of(tester.element(find.byType(Beside))).pop();
+    await rest(tester);
+    await snap(tester, '9-ready');
+    await tester.tap(find.text(tr('Send my answer', 'Envoyer ma réponse')));
+    await rest(tester);
+    expect((desk.points.length, desk.prepared.length), (0, 0));
     await end(tester);
   });
 
@@ -286,7 +318,7 @@ void main() {
     await tester.tap(find.text(second.options.last));
     await rest(tester);
     await snap(tester, '12-points');
-    await tester.tap(find.text(tr('Send together', 'Envoyer ensemble')));
+    await tester.tap(find.text(tr('Send my 2 answers', 'Envoyer mes 2 réponses')));
     await rest(tester);
     expect(desk.pointsOf('cart'), isEmpty);
     expect(find.byType(Beside), findsNothing);
@@ -396,6 +428,13 @@ void main() {
     await rest(tester);
     await snap(tester, 'dark-menu');
     await end(tester);
+  });
+
+  test('a point put aside comes back at its hour', () {
+    final now = DateTime.now().millisecondsSinceEpoch;
+    Point own(int? until) =>
+        Point({'id': 'a', 'sessionID': 'b', 'question': 'c', 'later': true, 'until': ?until});
+    expect([own(null).later, own(now + 60000).later, own(now - 1).later], [true, true, false]);
   });
 
   test('a patch is read with the numbers of its lines', () {

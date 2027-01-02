@@ -16,6 +16,7 @@ use axum::{
     extract::{Path, State},
     http::StatusCode,
 };
+use jiff::{Timestamp, tz::TimeZone};
 use serde::Deserialize;
 use serde_json::{Value, json};
 use std::collections::HashSet;
@@ -27,6 +28,7 @@ const QUESTION: usize = 240;
 const CONTEXT: usize = 600;
 const OPTION: usize = 60;
 const ANSWER: usize = 8_000;
+const MORNING: i8 = 8;
 const ABOUT: &str = r#"Keeps what the user has to decide on their "To do" page, across every conversation, until they answer. A question left at the end of a long reply gets lost; one kept here does not.
 
 Use it every time your reply leaves a real decision open: a proposal that waits for their go-ahead, a choice between solutions, something only they can do. A waiting message may start the next work before they can answer, so a question that is only in the reply is likely to be missed. Also use it when they ask you to put something in their to-do. Add each point in the same turn as the reply that raises it, one entry per decision. Do not add plain suggestions, offers of further help, or what you can decide yourself. When you cannot go on without the answer, use the question tool instead.
@@ -122,6 +124,7 @@ async fn keep(host: &Shared, sid: &str, mid: &str, call: &Call) -> Result<String
             created: now(),
             message: Some(mid.to_owned()),
             later: false,
+            until: None,
         });
     }
     let owner = sid.to_owned();
@@ -219,6 +222,22 @@ pub async fn dismiss(State(host): State<Shared>, Path(key): Path<String>) -> Rep
     Ok(Json(json!({})))
 }
 
+/// The next morning, where this computer is.
+fn tomorrow() -> Result<i64, jiff::Error> {
+    let here = TimeZone::system();
+    let day = Timestamp::now()
+        .to_zoned_datetime(here.clone())
+        .date()
+        .tomorrow()?;
+    // The hour of the clock, also on the day it changes.
+    Ok(day
+        .at(MORNING, 0, 0, 0)
+        .to_zoned_datetime(here)?
+        .timestamp()
+        .as_millisecond())
+}
+
+/// What is put aside comes back the next morning.
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Aside {
@@ -232,10 +251,14 @@ pub async fn put_aside(
 ) -> Reply {
     let placed = find(&host, &key).await?;
     let sid = placed.session.clone();
+    let until = match input.later {
+        true => Some(tomorrow().map_err(|_| unavailable())?),
+        false => None,
+    };
     let changed = host.persist(move |db| {
         let changed = db.change_points(&sid, |points| {
             for own in points.iter_mut().filter(|own| own.id == key) {
-                own.later = input.later;
+                (own.later, own.until) = (input.later, until);
             }
         });
         changed.map_err(|_| unavailable())

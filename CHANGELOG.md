@@ -2,6 +2,12 @@
 
 Release notes for ArcCode, newest first.
 
+## Soflution Desktop and iPhone 0.0.238 (2027-01-02)
+
+- To do asks one thing at a time. Choose an answer, or press its number on the Mac, and the next question comes. One button then sends everything, as a single message for each conversation. The page lists what waits by project, agents held back first, beside the one to deal with now.
+- "Ask me again tomorrow" brings a question back by itself the next morning at 8. Questions older than a week and those put aside are folded behind a line that says how many they are.
+- On the iPhone, pressing a question opens it with its answers, and the others of the same conversation follow.
+
 ## Soflution Desktop and iPhone 0.0.237 (2027-01-02)
 
 - Looking for a tool of a connector takes less of the conversation: the two best results are told in full and the next ones are shortened, still ready to use.

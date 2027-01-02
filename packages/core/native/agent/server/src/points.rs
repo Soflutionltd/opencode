@@ -24,6 +24,9 @@ pub struct Point {
     /// Whether the user put it aside.
     #[serde(default)]
     pub later: bool,
+    /// When it comes back by itself. Those put aside before this was recorded stay aside.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub until: Option<i64>,
 }
 
 /// A point with the conversation it comes from.
@@ -70,14 +73,20 @@ impl Store {
             Ok((row.get(0)?, row.get(1)?, row.get(2)?, points))
         })?;
         let rows = rows.collect::<Result<Vec<(String, String, String, _)>>>()?;
+        let today = now();
         let placed = rows
             .into_iter()
             .flat_map(|(session, title, directory, points)| {
-                points.into_iter().map(move |point| Placed {
-                    session: session.clone(),
-                    title: title.clone(),
-                    directory: directory.clone(),
-                    point,
+                points.into_iter().map(move |mut point| {
+                    if point.until.is_some_and(|until| until <= today) {
+                        (point.later, point.until) = (false, None);
+                    }
+                    Placed {
+                        session: session.clone(),
+                        title: title.clone(),
+                        directory: directory.clone(),
+                        point,
+                    }
                 })
             });
         let mut placed = placed.collect::<Vec<_>>();

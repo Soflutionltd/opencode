@@ -1,7 +1,7 @@
 import 'package:cupertino_ui/cupertino_ui.dart';
 import 'package:flutter/services.dart';
 
-import 'approve.dart';
+import 'beside.dart';
 import 'desk.dart';
 import 'form.dart';
 import 'look.dart';
@@ -22,6 +22,7 @@ class TodoList extends StatefulWidget {
 
 class _TodoListState extends State<TodoList> {
   final _busy = <String>{};
+  final _unfolded = <String>{};
 
   Desk get _desk => widget.desk;
 
@@ -48,6 +49,16 @@ class _TodoListState extends State<TodoList> {
     }
   }
 
+  /// One message for each conversation.
+  Future<void> _send(List<Point> ready) async {
+    for (final session in {for (final own in ready) own.session}) {
+      await _desk.settleAll({
+        for (final own in ready)
+          if (own.session == session) own: _desk.prepared[own.id]!,
+      });
+    }
+  }
+
   @override
   Widget build(BuildContext context) {
     final look = Look.of(context);
@@ -55,8 +66,20 @@ class _TodoListState extends State<TodoList> {
     final unread = _desk.conversations
         .where((own) => own.unread && !own.running && own.waiting.isEmpty)
         .toList();
-    final points = [..._desk.points.where((own) => !own.later), ..._desk.points.where((own) => own.later)];
-    final none = waiting.isEmpty && unread.isEmpty && points.isEmpty;
+    final points = _desk.points.where((own) => !own.later).toList()
+      ..sort((a, b) => a.created.compareTo(b.created));
+    final aside = _desk.points.where((own) => own.later).toList();
+    // Without anything newer, nothing is folded.
+    final fold = points.any((own) => !old(own));
+    final fresh = [...points.where((own) => !fold || !old(own))];
+    final before = [...points.where((own) => fold && old(own))];
+    final projects = <String, List<Point>>{};
+    for (final own in fresh) {
+      final project = _desk.project(_desk.conversation(own.session)?.project ?? '')?.name;
+      projects.putIfAbsent(project ?? tr('To decide', 'À décider'), () => []).add(own);
+    }
+    final ready = [...points, ...aside].where((own) => _desk.prepared.containsKey(own.id)).toList();
+    final none = waiting.isEmpty && unread.isEmpty && _desk.points.isEmpty;
     return ListView(
       padding: widget.padding,
       children: [
@@ -66,8 +89,24 @@ class _TodoListState extends State<TodoList> {
           const Padding(padding: EdgeInsets.only(top: 110), child: CupertinoActivityIndicator()),
         if (_desk.loaded && none) Nothing(tr('Nothing waits for you.', 'Rien ne vous attend.')),
         for (final own in waiting) _asks(look, own),
-        if (points.isNotEmpty) Group(tr('To decide', 'À décider')),
-        for (final own in points) _decide(look, own),
+        for (final MapEntry(key: name, value: own) in projects.entries) ...[
+          Group(name),
+          for (final point in own) _decide(point),
+        ],
+        if (before.isNotEmpty || aside.isNotEmpty) const SizedBox(height: 12),
+        ..._folded(look, 'old', before, tr('older than a week', 'de plus d’une semaine')),
+        ..._folded(look, 'aside', aside, tr('put aside', 'à revoir plus tard')),
+        if (ready.isNotEmpty)
+          Padding(
+            padding: const EdgeInsets.fromLTRB(20, 14, 20, 0),
+            child: Wide(
+              ready.length == 1
+                  ? tr('Send my answer', 'Envoyer ma réponse')
+                  : tr('Send my ${ready.length} answers', 'Envoyer mes ${ready.length} réponses'),
+              _busy.contains('answers') ? null : () => _do('answers', () => _send(ready)),
+              dark: true,
+            ),
+          ),
         if (unread.isNotEmpty) Group(tr('To read', 'À lire')),
         for (final own in unread)
           ChatRow(
@@ -182,59 +221,55 @@ class _TodoListState extends State<TodoList> {
     ]);
   }
 
-  Widget _decide(Look look, Point own) {
-    final soft = TextStyle(fontSize: 15, height: 1.35, color: look.soft);
-    final busy = _busy.contains(own.id);
-    return _card(look, own.id, null, [
-      Text(own.question, style: const TextStyle(fontWeight: FontWeight.w600, height: 1.3)),
-      if (own.context.isNotEmpty)
-        Padding(
-          padding: const EdgeInsets.only(top: 5),
-          child: Text(own.context, style: soft),
-        ),
+  Widget _decide(Point own) => Padding(
+    key: ValueKey(own.id),
+    padding: const EdgeInsets.symmetric(horizontal: 20),
+    child: Asked(
+      own,
+      answer: _desk.prepared[own.id],
+      when: ago(own.created),
+      onTap: () async {
+        await sheet<void>(
+          context,
+          (_) => Beside(
+            desk: _desk,
+            session: own.session,
+            first: own.id,
+            onOpen: () => widget.onOpen(own.session),
+          ),
+        );
+        // What was answered there shows here.
+        if (mounted) setState(() {});
+      },
+    ),
+  );
+
+  /// A line that says how many there are, and the decisions once it is open.
+  List<Widget> _folded(Look look, String key, List<Point> points, String name) {
+    if (points.isEmpty) return const [];
+    final open = _unfolded.contains(key);
+    return [
       Press(
-        onTap: () => widget.onOpen(own.session),
-        child: Padding(
-          padding: const EdgeInsets.symmetric(vertical: 9),
+        onTap: () => setState(() => open ? _unfolded.remove(key) : _unfolded.add(key)),
+        child: Container(
+          constraints: const BoxConstraints(minHeight: 46),
+          padding: const EdgeInsets.symmetric(horizontal: 20),
           child: Row(
             children: [
-              Icon(CupertinoIcons.chat_bubble, size: 16, color: look.soft),
-              const SizedBox(width: 7),
               Expanded(
-                child: Text(
-                  own.title.isEmpty ? tr('Conversation', 'Conversation') : own.title,
-                  maxLines: 1,
-                  overflow: TextOverflow.ellipsis,
-                  style: soft,
-                ),
+                child: Text('${points.length} $name', style: TextStyle(fontSize: 16, color: look.soft)),
               ),
-              Icon(CupertinoIcons.chevron_forward, size: 14, color: look.soft),
+              Icon(
+                open ? CupertinoIcons.chevron_down : CupertinoIcons.chevron_forward,
+                size: 15,
+                color: look.soft,
+              ),
             ],
           ),
         ),
       ),
-      Wrap(
-        spacing: 8,
-        runSpacing: 8,
-        children: [
-          for (final (at, option) in own.options.indexed)
-            Pill(
-              option,
-              on: at == 0,
-              onTap: busy ? null : () => _do(own.id, () => _desk.settle(own, option)),
-            ),
-          Pill(tr('Another answer', 'Autre réponse'), onTap: busy ? null : () => _write(own)),
-          Pill(
-            tr('Remove', 'Retirer'),
-            onTap: busy ? null : () => _do(own.id, () => _desk.settle(own, null)),
-          ),
-        ],
-      ),
-    ]);
-  }
-
-  Future<void> _write(Point own) async {
-    final text = await ask(context, own.question, tr('Send', 'Envoyer'));
-    if (text != null && text.isNotEmpty) await _do(own.id, () => _desk.settle(own, text));
+      if (open)
+        for (final own in points) _decide(own),
+    ];
   }
 }

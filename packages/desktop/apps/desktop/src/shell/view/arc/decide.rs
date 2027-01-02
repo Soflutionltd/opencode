@@ -4,7 +4,6 @@ use super::*;
 use crate::session_menu::SessionMenuHost as _;
 use crate::shell::navigation::model::ViewInput;
 use opencode_kernel::{KernelBuilder, Slot};
-use opencode_ui::style::DOT;
 use opencode_ui::widgets;
 use rune::TextEdit;
 use rune_kit::{ButtonVariant, TextInput};
@@ -13,10 +12,9 @@ use std::collections::{HashMap, HashSet};
 use std::time::Duration;
 
 pub(crate) mod beside;
+pub(crate) mod card;
 
 const PATIENCE: Duration = Duration::from_secs(15);
-/// Up to this many characters, where a question comes from is told beside it.
-const SHORT: usize = 56;
 
 static SPACE: Slot<Space> = Slot::new();
 
@@ -24,7 +22,7 @@ struct Space {
     points: Vec<Point>,
     /// Changes with the points.
     revision: u64,
-    prepared: beside::Prepared,
+    prepared: card::Prepared,
     /// Whether the service may know better.
     stale: bool,
     reading: bool,
@@ -71,6 +69,14 @@ pub(super) struct Point {
     options: Vec<String>,
     created: i64,
     later: bool,
+    /// When one put aside comes back.
+    until: Option<i64>,
+}
+
+impl Point {
+    pub(super) fn id(&self) -> &str {
+        &self.id
+    }
 }
 
 pub(crate) fn register(b: &mut KernelBuilder<App>) {
@@ -114,11 +120,12 @@ fn read(s: &mut App) -> bool {
 }
 
 /// Asks the service for a change of one point.
-fn send(s: &mut App, id: &str, method: &'static str, path: &str, body: Option<Value>, tx: &mut Tx) {
+fn send(s: &mut App, id: &str, method: &'static str, body: Option<Value>, tx: &mut Tx) {
     if !s.kernel.slots.get_mut(&SPACE).sent.insert(id.to_owned()) {
         return;
     }
-    let (id, route) = (id.to_owned(), format!("/api/experimental/point/{id}{path}"));
+    let later = body.as_ref().and_then(|own| own["later"].as_bool());
+    let (id, route) = (id.to_owned(), format!("/api/experimental/point/{id}"));
     s.job_async(move |server| async move {
         let done = server.write(method, &route, body).await;
         Box::new(move |s: &mut App, tx: &mut Tx| {
@@ -126,7 +133,18 @@ fn send(s: &mut App, id: &str, method: &'static str, path: &str, body: Option<Va
             space.sent.remove(&id);
             space.stale = true;
             match done {
-                Ok(_) if method == "PUT" => {}
+                Ok(_) if method == "PUT" => {
+                    let later = later == Some(true);
+                    // When it comes back is read with the points.
+                    for own in space.points.iter_mut().filter(|own| own.id == id) {
+                        (own.later, own.until) = (later, None);
+                    }
+                    if later {
+                        space.prepared.forget(&id);
+                        space.writing.take_if(|(own, _)| *own == id);
+                    }
+                    space.revision += 1;
+                }
                 Ok(_) => space.replace(|own| own.id != id),
                 Err(error) => {
                     let why = crate::errors::said(s, "", &error);
@@ -139,123 +157,79 @@ fn send(s: &mut App, id: &str, method: &'static str, path: &str, body: Option<Va
     tx.instant();
 }
 
-fn answer(s: &mut App, id: &str, words: &str, tx: &mut Tx) {
-    let words = words.trim();
-    if !words.is_empty() {
-        send(s, id, "POST", "/answer", Some(json!({"text":words})), tx);
-    }
-}
-
-fn submit(s: &mut App, tx: &mut Tx) {
-    let writing = s.kernel.slots.get(&SPACE).writing.as_ref();
-    if let Some((id, words)) = writing.map(|(id, edit)| (id.clone(), edit.text.clone())) {
-        answer(s, &id, &words, tx);
-    }
-}
-
 /// Those that wait, or those put aside, the oldest first: nothing is forgotten under what is new.
 pub(super) fn points(s: &App, later: bool) -> Vec<&Point> {
-    let mut points: Vec<&Point> = s.kernel.slots.get(&SPACE).points.iter().filter(|own| own.later == later).collect();
+    let now = s.now_minute_ms();
+    let aside = |own: &Point| own.later && own.until.is_none_or(|until| now < until);
+    let mut points: Vec<&Point> = s.kernel.slots.get(&SPACE).points.iter().filter(|own| aside(own) == later).collect();
     points.sort_by_key(|own| own.created);
     points
 }
 
-/// The project and the conversation it comes from.
-fn place(s: &App, input: &ViewInput, own: &Point) -> String {
+/// The project it comes from.
+fn project(s: &App, input: &ViewInput, own: &Point) -> String {
     let here = crate::servers::runtime::active(s);
     // The sidebar follows a new name at once.
     let known = input.sessions.iter().find(|nav| nav.server == *here && *nav.id == *own.session);
-    let title = known.map_or(own.title.as_str(), |nav| &*nav.title);
     let directory = known.map_or(own.directory.as_str(), |nav| &*nav.directory);
     let project = projects::find(&input.groups, directory).map(|group| group.name.as_str());
     let project = project.or_else(|| known.filter(|nav| nav.project_id.is_some()).map(|nav| &*nav.project_name));
-    let project = project.or_else(|| directory.rsplit('/').next()).unwrap_or_default();
-    if project.is_empty() { title.to_owned() } else { format!("{project} · {title}") }
+    project.or_else(|| directory.rsplit('/').next()).unwrap_or_default().to_owned()
 }
 
-/// A decision with its answers. A press beside them opens its conversation.
-pub(super) fn line(s: &App, p: &Pal, input: &ViewInput, own: &Point) -> El {
-    let kit = &opencode_ui::palette::kit(p);
-    let space = s.kernel.slots.get(&SPACE);
-    let sent = space.sent.contains(&own.id);
-    let place = place(s, input, own);
-    let (server, session) = (crate::servers::runtime::active(s).clone(), own.session.clone());
-    let asked = text(own.question.clone()).font(UI_MED).color(p.text);
-    let from = text(place.clone()).font(UI).color(p.faint).truncate_fade().shrink().min_w(0.0);
-    let when = text(todo::ago(s, own.created)).font(UI).color(p.faint).nowrap();
-    // A long question keeps its lines to itself.
-    let (asked, below) = if own.question.chars().count() > SHORT {
-        (row().child(asked.w_full().wrap()), Some(from.w_full()))
-    } else {
-        (row().gap(7.0).child(asked.nowrap()).child(from), None)
-    };
-    let heading = row().w_full().gap(12.0).child(asked.grow(1.0).shrink().min_w(0.0)).child(when);
-    let mut body = col().grow(1.0).shrink().min_w(0.0).gap(3.0).child(heading).children(below);
-    if !own.context.is_empty() {
-        body = body.child(text(own.context.clone()).font(UI).color(p.muted).w_full().wrap());
+/// By project, the one that waits for the longest first.
+pub(super) fn grouped<'a>(s: &App, points: &[&'a Point]) -> Vec<(String, Vec<&'a Point>)> {
+    let (input, _) = crate::shell::navigation::cached_view(s);
+    let mut groups = Vec::<(String, Vec<&Point>)>::new();
+    for own in points {
+        let name = project(s, &input, own);
+        match groups.iter_mut().find(|(known, _)| *known == name) {
+            Some((_, points)) => points.push(own),
+            None => groups.push((name, vec![own])),
+        }
     }
+    groups
+}
 
-    let quiet = |key: &str, name: &'static str| todo::action(p, format!("decide-{key}-{}", own.id), name).disabled(sent);
-    let mut answers = row().grow(1.0).shrink().min_w(0.0).gap(8.0).flex_wrap().center_y();
-    for (index, option) in own.options.iter().enumerate() {
-        let (id, words) = (own.id.clone(), option.clone());
-        // The first one is what the agent recommends.
-        let variant = if index == 0 { ButtonVariant::Contrast } else { ButtonVariant::Neutral };
-        let button = widgets::button(option.clone(), variant)
-            .disabled(sent)
-            .on_press(move |s: &mut App, tx: &mut Tx| answer(s, &id, &words, tx));
-        answers = answers.child(button.build(kit).key(format!("decide-option-{index}-{}", own.id)));
-    }
-    let writing = space.writing.as_ref().filter(|(id, _)| *id == own.id);
-    if writing.is_none() {
-        let id = own.id.clone();
-        let write = widgets::button(tr("Answer…", "Répondre…"), ButtonVariant::Neutral).disabled(sent).on_press(move |s: &mut App, tx: &mut Tx| {
-            let mut edit = TextEdit::new("");
-            edit.focused = true;
-            s.kernel.slots.get_mut(&SPACE).writing = Some((id.clone(), edit));
-            tx.instant();
-        });
-        answers = answers.child(write.build(kit).key(format!("decide-write-{}", own.id)));
-    }
-    let (id, later) = (own.id.clone(), !own.later);
-    let name = if own.later { tr("Bring back", "Remettre") } else { tr("Later", "Plus tard") };
-    let aside = quiet("later", name).on_press(move |s: &mut App, tx: &mut Tx| send(s, &id, "PUT", "", Some(json!({"later":later})), tx));
-    let id = own.id.clone();
-    let drop = quiet("drop", tr("Give up", "Abandonner")).on_press(move |s: &mut App, tx: &mut Tx| send(s, &id, "DELETE", "", None, tx));
-    if let Some((_, edit)) = writing {
-        let hint = tr("Your answer", "Votre réponse");
-        let field = TextInput::new(edit)
-            .label(hint)
-            .placeholder(hint)
-            .width(None)
-            .large()
-            .selection_style(p.field_selection)
-            .on_edit_opt(|s: &mut App| s.kernel.slots.get_mut(&SPACE).writing.as_mut().map(|(_, edit)| edit))
-            .on_submit(submit)
-            .build(kit)
-            .key(format!("decide-field-{}", own.id))
-            .autofocus();
-        let button = widgets::button(tr("Send", "Envoyer"), ButtonVariant::Contrast)
-            .disabled(sent || edit.text.trim().is_empty())
-            .on_press(submit)
-            .build(kit)
-            .key(format!("decide-send-{}", own.id));
-        body = body.child(row().key("decide-writing").w_full().pt(6.0).gap(8.0).center_y().child(field.grow(1.0).shrink().min_w(0.0)).child(button));
-    }
-    let quiet = row().center_y().child(aside).child(drop);
-    let body = body.child(row().key("decide-answers").w_full().pt(6.0).gap(12.0).center_y().child(answers).child(quiet));
-    let ring = el().key("open").size(DOT, DOT).radius(DOT / 2.0).border(1.5, p.icon_muted).mt(6.5).a11y_hidden();
-    row()
-        .key(format!("decide-{}", own.id))
+/// Those of every project, as the page lists them.
+pub(super) fn everywhere(s: &App) -> card::Queue<'_> {
+    let mut queue = card::Queue::new(s, points(s, false), points(s, true));
+    queue.fresh = grouped(s, &queue.fresh).into_iter().flat_map(|(_, points)| points).collect();
+    queue
+}
+
+pub(super) fn now<'a>(s: &'a App, queue: &card::Queue<'a>) -> Option<&'a Point> {
+    queue.now(s, card::PAGE)
+}
+
+/// The decision chosen on the page, under the conversation it comes from.
+pub(super) fn whole(s: &App, p: &Pal, own: &Point) -> El {
+    let (input, _) = crate::shell::navigation::cached_view(s);
+    let here = crate::servers::runtime::active(s);
+    let known = input.sessions.iter().find(|nav| nav.server == *here && *nav.id == *own.session);
+    let title = known.map_or(own.title.as_str(), |nav| &*nav.title);
+    card::card(s, p, own, card::PAGE, origin(s, p, &project(s, &input, own), title, &own.session))
+}
+
+/// Where something comes from. It opens that conversation.
+pub(super) fn origin(s: &App, p: &Pal, project: &str, title: &str, session: &str) -> El {
+    let (server, session) = (crate::servers::runtime::active(s).clone(), session.to_owned());
+    let name = if project.is_empty() { title.to_owned() } else { format!("{project} / {title}") };
+    let link = row()
+        .key("todo-origin")
         .role("button")
-        .label(format!("{}, {place}", own.question))
-        .w_full()
-        .px(14.0)
-        .py(12.0)
-        .gap(11.0)
-        .focus_inset(p)
+        .label(format!("{}, {name}", tr("Open the conversation", "Ouvrir la conversation")))
+        .h(28.0)
+        .px(6.0)
+        .ml(-6.0)
+        .radius(6.0)
+        .center_y()
+        .shrink()
+        .min_w(0.0)
+        .focus_default(p)
         .hover(p.hover)
+        .press(p.pressed)
         .on_press(move |s: &mut App, tx: &mut Tx| s.open_session(&server, &session, tx))
-        .child(ring)
-        .child(body)
+        .child(text(name).font(UI).color(p.muted).truncate_fade().shrink().min_w(0.0));
+    row().child(link)
 }

@@ -544,6 +544,11 @@ class DemoMac extends Mac {
         return null;
       case (_, [_, 'experimental', 'point', final own, ...]):
         final point = _points.firstWhere((point) => point['id'] == own, orElse: _missing);
+        if (method == 'PUT') {
+          point['later'] = said['later'];
+          _tell(point['sessionID'] as String);
+          return null;
+        }
         _points.remove(point);
         final session = point['sessionID'] as String;
         if (method == 'POST') {
