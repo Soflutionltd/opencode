@@ -173,6 +173,13 @@ pub fn render(db: &Store, row: Message) -> Result<Value, Failure> {
     shape(kind, &mut item)?;
     item["id"] = row.id.into();
     item["type"] = kind.into();
+    // One that waited its turn joined the conversation after the reply before it, and clients order
+    // messages by this time.
+    if matches!(kind, "user" | "synthetic")
+        && item["time"]["created"].as_i64() < Some(row.time_created)
+    {
+        item["time"]["created"] = row.time_created.into();
+    }
     match kind {
         "location-switched" => {
             for pointer in ["/location", "/previous/location"] {

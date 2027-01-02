@@ -58,7 +58,7 @@ pub struct Message {
     pub session_id: String,
     pub r#type: String,
     seq: i64,
-    time_created: i64,
+    pub time_created: i64,
     time_updated: i64,
     pub data: Box<RawValue>,
     #[serde(skip_serializing_if = "Option::is_none")]

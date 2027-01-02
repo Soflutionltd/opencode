@@ -7142,6 +7142,15 @@ async fn a_reply_stays_to_read_when_the_work_goes_on() {
     assert_eq!(now["viewed"], time["idle"]);
     fixture.run(vec![("say", json!("Second reply"))]);
     server.settle("ses_one").await;
+    // The message that waited comes after the reply before it, by its time too.
+    let listed = server.get("session/ses_one/message?order=asc").await;
+    let shown = listed.as_array().unwrap().iter();
+    let shown = shown.filter(|own| matches!(own["type"].as_str(), Some("user" | "assistant")));
+    let shown: Vec<_> = shown
+        .map(|own| (own["time"]["created"].as_i64(), own["type"].as_str()))
+        .collect();
+    assert!(shown.is_sorted_by_key(|own| own.0), "{shown:?}");
+    assert_eq!(shown.len(), 4);
     let now = server.get("session/ses_one").await["time"].clone();
     assert!(now["idle"].as_i64() > now["viewed"].as_i64() && now["busy"].is_null());
 }
