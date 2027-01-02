@@ -1,3 +1,4 @@
+import 'dart:convert';
 import 'dart:io';
 
 import 'package:arccode_mobile/beside.dart';
@@ -437,6 +438,23 @@ void main() {
     expect([own(null).later, own(now + 60000).later, own(now - 1).later], [true, true, false]);
   });
 
+  test('answers that did not leave outlive the app', () async {
+    final shelf = _Shelf();
+    final first = Desk(DemoMac(), () {}, shelf);
+    await first.refresh();
+    final own = first.points.first;
+    first.prepare(own.id, 'Yes');
+    first.dispose();
+    shelf.kept[Desk.answers] = jsonEncode({...jsonDecode(shelf.kept[Desk.answers]!) as Map, 'gone': 'No'});
+    final again = Desk(DemoMac(), () {}, shelf);
+    await again.refresh();
+    await pumpEventQueue();
+    expect(again.prepared, {own.id: 'Yes'});
+    await again.settleAll({own: 'Yes'});
+    expect(jsonDecode(shelf.kept[Desk.answers]!), <String, dynamic>{});
+    again.dispose();
+  });
+
   test('a patch is read with the numbers of its lines', () {
     const patch =
         'diff --git a/x b/x\n--- a/x\n+++ b/x\n@@ -3,2 +3,2 @@\n a\n-b\n+c\n@@ -9 +9,2 @@\n d\n+- e\n\\ No newline';
@@ -478,4 +496,12 @@ void main() {
     expect((await shown('https://g.h')).single.text, 'https://g.h');
     expect(await shown('No link'), isEmpty);
   });
+}
+
+class _Shelf implements Shelf {
+  final kept = <String, String>{};
+  @override
+  Future<String?> read(String name) async => kept[name];
+  @override
+  Future<void> write(String name, String text) async => kept[name] = text;
 }

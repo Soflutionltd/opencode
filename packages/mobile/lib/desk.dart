@@ -140,8 +140,17 @@ class Desk extends ChangeNotifier {
   List<Project> projects = [];
   List<Point> points = [];
 
-  /// The answers chosen and not sent yet, by point. They outlive the page of their conversation.
+  /// The answers chosen and not sent yet, by point. They outlive the page of their conversation
+  /// and the app.
   final prepared = <String, String>{};
+
+  /// Keeps an answer, or takes it back.
+  void prepare(String id, String? text) {
+    text == null ? prepared.remove(id) : prepared[id] = text;
+    _prepared();
+  }
+
+  void _prepared() => unawaited(shelf?.write(answers, jsonEncode(prepared)));
 
   /// The conversations kept at the top of the menu, on this phone.
   final pins = <String>[];
@@ -170,12 +179,19 @@ class Desk extends ChangeNotifier {
 
   Project? project(String id) => projects.where((own) => own.id == id).firstOrNull;
 
-  static const pinned = 'pins', chosen = 'choices';
+  static const pinned = 'pins', chosen = 'choices', answers = 'answers';
 
   Future<void> _recall() async {
     final text = await shelf?.read(pinned);
     final own = await shelf?.read(chosen);
+    final left = await shelf?.read(answers);
     if (_over) return;
+    if (left != null) {
+      for (final MapEntry(key: id, value: text) in (jsonDecode(left) as Json).entries) {
+        prepared.putIfAbsent(id, () => text as String);
+      }
+      _settled();
+    }
     if (text != null) pins.addAll(List<String>.from(jsonDecode(text) as List));
     if (own != null) _choices.addAll(jsonDecode(own) as Json);
     Voice.rate = choice<num>('rate')?.toDouble() ?? 1;
@@ -287,6 +303,15 @@ class Desk extends ChangeNotifier {
     });
   }
 
+  /// Forgets the answers of points that are gone.
+  void _settled() {
+    if (!loaded) return;
+    final known = {for (final own in points) own.id};
+    final before = prepared.length;
+    prepared.removeWhere((id, _) => !known.contains(id));
+    if (prepared.length != before) _prepared();
+  }
+
   /// What was put aside comes back by itself while the app is open.
   void _wake() {
     _morning?.cancel();
@@ -317,8 +342,9 @@ class Desk extends ChangeNotifier {
       _passing = [...all.where((own) => own.passing)];
       projects = [for (final item in own['projects'] as List) Project(item as Json)];
       points = [for (final item in own['points'] as List? ?? const <dynamic>[]) Point(item as Json)];
-      _wake();
       loaded = true;
+      _wake();
+      _settled();
       mac.learn(own['relay'] as String?);
       if (!_over) notifyListeners();
       unawaited(_live());
@@ -489,7 +515,7 @@ class Desk extends ChangeNotifier {
   /// Puts a point aside until the next morning, or brings it back.
   Future<void> postpone(Point point, bool later) async {
     await mac.ask('PUT', '/api/experimental/point/${point.id}', {'later': later});
-    if (later) prepared.remove(point.id);
+    if (later) prepare(point.id, null);
     await refresh();
   }
 
@@ -506,7 +532,9 @@ class Desk extends ChangeNotifier {
         for (final MapEntry(key: point, value: text) in answers.entries) {'id': point.id, 'text': text},
       ],
     });
-    answers.keys.map((own) => own.id).forEach(prepared.remove);
+    for (final own in answers.keys) {
+      prepare(own.id, null);
+    }
     await refresh();
   }
 

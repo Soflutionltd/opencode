@@ -98,6 +98,7 @@ class _ArcCodeState extends State<ArcCode> {
       _safe.delete(key: _slot);
       _safe.delete(key: Desk.chosen);
       _safe.delete(key: Desk.pinned);
+      _safe.delete(key: Desk.answers);
     }
     _pages.currentState?.popUntil((page) => page.isFirst);
     setState(() => _desk = null);

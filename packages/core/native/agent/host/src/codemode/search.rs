@@ -8,7 +8,9 @@ use std::{
     sync::LazyLock,
 };
 
-const LIMIT: usize = 10;
+/// How many answer words. Without any, the tools of a namespace are listed.
+const FOUND: usize = 5;
+const LISTED: usize = 10;
 /// The weight of a word in the name, the namespace, the description, what describes the namespace
 /// and the names of the parameters.
 const WEIGHTS: [f64; 5] = [3.0, 2.0, 1.0, 0.4, 0.3];
@@ -228,7 +230,8 @@ pub fn search(inventory: &Inventory, input: &Value) -> Result<Value, String> {
         .index()
         .rank(items, &allowed.collect::<Vec<_>>(), path);
     let offset = input.offset.unwrap_or_default();
-    let limit = input.limit.map_or(LIMIT, std::num::NonZeroUsize::get);
+    let usual = if path.is_empty() { LISTED } else { FOUND };
+    let limit = input.limit.map_or(usual, std::num::NonZeroUsize::get);
     let shown = ranked.iter().skip(offset).take(limit);
     let shown = shown.enumerate().map(|(at, own)| match at {
         0..WHOLE => show(&items[*own]),

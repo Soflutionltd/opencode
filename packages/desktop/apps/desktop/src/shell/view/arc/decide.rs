@@ -15,6 +15,9 @@ pub(crate) mod beside;
 pub(crate) mod card;
 
 const PATIENCE: Duration = Duration::from_secs(15);
+const STORE: &str = "arc.live";
+/// The answers that did not leave yet, which outlive the app.
+const ANSWERS: &str = "points.answers";
 
 static SPACE: Slot<Space> = Slot::new();
 
@@ -81,7 +84,9 @@ impl Point {
 
 pub(crate) fn register(b: &mut KernelBuilder<App>) {
     b.register_slot(&SPACE);
-    b.schedule(crate::tick::stage::REACT_SHELL, "arc.decide", |s, _, _| read(s));
+    b.schedule(crate::tick::stage::REACT_SHELL, "arc.decide", |s, _, _| {
+        if card::kept(s) { read(s) } else { false }
+    });
 }
 
 /// They may have changed: an agent said so, or the service came back.

@@ -101,11 +101,11 @@ class _BesideState extends State<Beside> {
   /// Keeps an answer and goes to the next question without one.
   void _keep(List<Point> points, Point own, String? text) => setState(() {
     if (text == null) {
-      _answers.remove(own.id);
+      widget.desk.prepare(own.id, null);
       _at = own.id;
       return;
     }
-    _answers[own.id] = text;
+    widget.desk.prepare(own.id, text);
     final at = points.indexOf(own);
     final rest = [...points.skip(at + 1), ...points.take(at)];
     _at = rest.where((next) => !_answers.containsKey(next.id)).firstOrNull?.id ?? own.id;

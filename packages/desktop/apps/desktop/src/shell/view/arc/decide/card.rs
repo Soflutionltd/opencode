@@ -34,6 +34,8 @@ pub(super) struct Prepared {
     at: HashMap<String, String>,
     /// The folds that are open.
     unfolded: HashSet<String>,
+    /// The answers as they are on the disk, once they were read there.
+    saved: Option<HashMap<String, String>>,
     /// The last conversation whose answers left.
     pub(super) left: Option<String>,
 }
@@ -48,6 +50,46 @@ impl Prepared {
         self.answers.remove(id);
         self.at.retain(|_, at| at != id);
     }
+}
+
+/// Keeps on the disk what did not leave, also what is being written. Says whether it was read.
+pub(super) fn kept(s: &mut App) -> bool {
+    let space = s.kernel.slots.untracked(&SPACE);
+    let Some(saved) = &space.prepared.saved else {
+        if !crate::storage::is_loaded(STORE) {
+            return false;
+        }
+        let text = crate::storage::text(STORE, ANSWERS);
+        let saved = text.and_then(|text| serde_json::from_str::<HashMap<String, String>>(&text).ok()).unwrap_or_default();
+        let prepared = &mut s.kernel.slots.get_mut(&SPACE).prepared;
+        for (id, words) in &saved {
+            prepared.answers.entry(id.clone()).or_insert_with(|| words.clone());
+        }
+        prepared.saved = Some(saved);
+        return true;
+    };
+    let writing = space.writing.as_ref().map(|(id, edit)| (id, edit.text.trim())).filter(|(_, words)| !words.is_empty());
+    let same = match writing {
+        None => *saved == space.prepared.answers,
+        Some((id, words)) => {
+            let others = space.prepared.answers.iter().filter(|(own, _)| *own != id);
+            saved.get(id).is_some_and(|own| own == words)
+                && others.clone().count() + 1 == saved.len()
+                && others.clone().all(|(own, words)| saved.get(own) == Some(words))
+        }
+    };
+    if same {
+        return true;
+    }
+    let mut answers = space.prepared.answers.clone();
+    answers.extend(writing.map(|(id, words)| (id.clone(), words.to_owned())));
+    if answers.is_empty() {
+        crate::storage::delete(STORE, ANSWERS);
+    } else {
+        crate::storage::set_json(STORE, ANSWERS, &json!(answers));
+    }
+    s.kernel.slots.get_mut(&SPACE).prepared.saved = Some(answers);
+    true
 }
 
 /// The points of a place, in the order they are gone through.

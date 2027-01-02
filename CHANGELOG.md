@@ -2,6 +2,11 @@
 
 Release notes for ArcCode, newest first.
 
+## Soflution Desktop and iPhone 0.0.240 (2027-01-02)
+
+- To do: answers you chose but did not send yet are still there after the app is closed, on the Mac and the iPhone.
+- Looking for a tool of a connector gives the five best results instead of ten, and says how many are left. Listing the tools of a connector is unchanged.
+
 ## Soflution Desktop and iPhone 0.0.239 (2027-01-02)
 
 - Desktop: copy a link to a conversation or a delivered message, paste it as a named reference, or type @ to find recent conversations. Follow a message reference to its original position.
