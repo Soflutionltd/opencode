@@ -128,6 +128,9 @@ pub fn parse_message(m: &Value) -> Option<Message> {
     Some(match m["type"].as_str()? {
         "user" => {
             inbox::forget_inbox_payload(&id);
+            if inbox::is_agent_note(&m["metadata"]) {
+                return None;
+            }
             super::attachment::record_user_files(&id, &m["files"]);
             let text = s(&m["text"]);
             // The mentions' offsets count from the user's own words (`request.ts`), which quotes

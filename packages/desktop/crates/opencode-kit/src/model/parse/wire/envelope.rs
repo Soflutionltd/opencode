@@ -215,7 +215,7 @@ fn visit_env_map<'de, A: MapAccess<'de>>(
                         .map_err(de::Error::custom)?,
                     None => WireUserMetadata::default(),
                 };
-                Some(hydrate_user_message(
+                (!meta.agent_note).then(|| hydrate_user_message(
                     id.unwrap_or_default(),
                     text.unwrap_or_default(),
                     &time,

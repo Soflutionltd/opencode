@@ -1041,7 +1041,9 @@ async fn prompt(host: &Shared, sid: &str, mid: &str, call: &Call) -> Result<Valu
         Some(false) => "steer",
         _ => "queue",
     };
-    let (mid, about) = (fresh("msg")?, json!({"sessionOrigin":{"sessionID":sid}}));
+    // The apps do not show what agents of one folder tell each other.
+    let about = json!({"sessionOrigin":{"sessionID":sid,"note":true}});
+    let mid = fresh("msg")?;
     send(
         host,
         &input.session,

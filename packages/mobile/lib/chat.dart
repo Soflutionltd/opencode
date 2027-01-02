@@ -615,6 +615,9 @@ class _ChatPageState extends State<ChatPage> {
     for (final message in messages) {
       final id = message['id'] as String;
       switch (message['type']) {
+        // What agents of one folder tell each other stays between them.
+        case 'user' when _note(message):
+          break;
         case 'user':
           fold();
           parts.add(_mine(look, message['text'] as String? ?? '', (message['files'] as List?)?.length ?? 0));
@@ -669,7 +672,7 @@ class _ChatPageState extends State<ChatPage> {
         ),
       );
     }
-    for (final own in _pending) {
+    for (final own in _pending.where((own) => !_note(own['payload'] as Json))) {
       final payload = own['payload'] as Json;
       parts.add(
         _mine(look, payload['text'] as String? ?? '', (payload['files'] as List?)?.length ?? 0, waiting: own),
@@ -716,11 +719,16 @@ class _ChatPageState extends State<ChatPage> {
     );
   }
 
+  /// Where a message comes from that the user did not write here.
+  static Map<dynamic, dynamic>? _origin(Json message) => switch (message['metadata']) {
+    {'sessionOrigin': final Map<dynamic, dynamic> origin} => origin,
+    _ => null,
+  };
+
+  static bool _note(Json message) => _origin(message)?['note'] == true;
+
   /// Whether the agent of another conversation wrote a message that waits.
-  static bool _foreign(Json waiting) {
-    final about = (waiting['payload'] as Json?)?['metadata'];
-    return about is Map && about['sessionOrigin'] != null;
-  }
+  static bool _foreign(Json waiting) => _origin(waiting['payload'] as Json) != null;
 
   Widget _mine(Look look, String text, int pictures, {_Sent? sent, Json? waiting}) => Column(
     crossAxisAlignment: CrossAxisAlignment.end,

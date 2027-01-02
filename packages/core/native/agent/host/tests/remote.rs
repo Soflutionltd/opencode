@@ -5516,8 +5516,10 @@ async fn conversations_and_projects_write_to_each_other() {
     let made = server.settle(made["sessionID"].as_str().unwrap()).await;
     assert_eq!(made[0]["text"], "work");
     assert_eq!(made[0]["metadata"]["sessionOrigin"]["sessionID"], "ses_a");
+    assert!(made[0]["metadata"]["sessionOrigin"]["note"].is_null());
     let there = server.settle("ses_b").await;
     assert_eq!(there[0]["text"], "hello");
+    assert_eq!(there[0]["metadata"]["sessionOrigin"]["note"], true);
     let log = fixture.log.lock().unwrap().clone();
     let last = log.last().unwrap().to_string();
     assert!(log.iter().any(|body| {

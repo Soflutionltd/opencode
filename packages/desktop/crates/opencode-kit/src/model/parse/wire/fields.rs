@@ -403,6 +403,8 @@ pub(super) struct WireUserMetadata<'de> {
     pub(super) display_text: Option<String>,
     pub(super) comments: Option<Vec<crate::quote::PromptComment>>,
     pub(super) attachments: Option<Vec<WireMetaAttachment<'de>>>,
+    /// A note between agents (`inbox::is_agent_note`), which the timeline leaves out.
+    pub(super) agent_note: bool,
 }
 
 map_visitor!('de, WireUserMetadata<'de>, WireUserMetadata::default(), |map| {
@@ -412,6 +414,7 @@ map_visitor!('de, WireUserMetadata<'de>, WireUserMetadata::default(), |map| {
             "displayText" => out.display_text = map.next_value::<Atom<'de>>()?.into_string(),
             "comments" => out.comments = map.next_value::<WireCommentSeq>()?.0,
             "attachments" => out.attachments = map.next_value::<WireMetaAttachmentSeq<'de>>()?.0,
+            "sessionOrigin" => out.agent_note = map.next_value::<serde_json::Value>()?["note"] == true,
             _ => {
                 map.next_value::<IgnoredAny>()?;
             }

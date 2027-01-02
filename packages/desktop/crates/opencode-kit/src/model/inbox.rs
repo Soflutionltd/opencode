@@ -61,15 +61,24 @@ fn raw_inbox_item_id(v: &Value) -> Option<&str> {
     (item["type"] == "user").then(|| id.as_str()).flatten().filter(|s| !s.is_empty())
 }
 
+/// Whether `metadata` marks what the agent of another conversation of the folder told this one's.
+/// Agents coordinate out of sight: neither the queue nor the timeline shows these notes.
+pub(super) fn is_agent_note(metadata: &Value) -> bool {
+    metadata["sessionOrigin"]["note"] == true
+}
+
 /// One user item, from the inbox list (`{id, type, payload, delivery}`) or a
 /// `session.inbox.enqueued` event (`{inboxID, item: {type, payload, delivery}}`). Synthetic,
-/// compaction and move items are None.
+/// compaction and move items are None, and so are the notes of other agents.
 pub fn parse_inbox_item(v: &Value) -> Option<InboxItem> {
     let (id, item) = if v["item"].is_object() { (&v["inboxID"], &v["item"]) } else { (&v["id"], v) };
     if item["type"] != "user" {
         return None;
     }
     let payload = &item["payload"];
+    if is_agent_note(&payload["metadata"]) {
+        return None;
+    }
     let mut text = payload["metadata"]["displayText"].as_str().filter(|t| !t.is_empty()).map_or_else(|| s(&payload["text"]), str::to_owned);
     // With a presentation (`readPromptPresentation`) it reads as typed, its quotes and the files
     // it names by path showing as cards, even when it holds no words of its own.
