@@ -33,6 +33,9 @@ pub(super) struct Gathered {
 
 /// The clause and the name of the server a tool belongs to.
 fn server(name: &str) -> Option<(String, std::sync::Arc<str>)> {
+    if servers::engine(name).is_some() {
+        return None;
+    }
     if let Some(own) = servers::find(name) {
         return Some((own.id, own.title));
     }

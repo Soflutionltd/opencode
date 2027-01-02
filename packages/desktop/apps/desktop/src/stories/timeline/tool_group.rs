@@ -543,6 +543,7 @@ fn codemode_flattened_scene(s: &mut App) {
                         "status": "completed",
                         "input": { "tab": 905677, "selector": "form.usertext.cloneable", "timeout": 10000 }
                     },
+                    { "tool": "opencode.session.history", "status": "completed", "input": { "query": "frame" } },
                     { "tool": "Bun", "status": "completed", "input": { "method": "file", "path": "src/app.ts" } },
                     { "tool": "Bun", "status": "completed", "input": { "method": "file", "path": "src/app.ts" } },
                     { "tool": "Bun", "status": "completed", "input": { "method": "file", "path": "src/app.ts" } },

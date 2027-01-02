@@ -25,6 +25,13 @@ rune_register::register!(crate::scenes::SCENE_LIST: crate::scenes::Scene = [
     // `queue-question-morph` answers the question at 1.5 s and asks again at 2.5 s.
     ("queue", |s| scene(s, 1, false)),
     ("queue-3", |s| scene(s, 3, false)),
+    // A model picked for the open conversation, before any new message.
+    ("model-picked", |s| {
+        use crate::pickers::{Kind, PickerHost as _};
+        crate::stories::scenes::open_settled(s);
+        s.open_picker(Kind::Model);
+        s.choose_picker("openai:gpt-5");
+    }),
     // What the agent of another conversation asks, after the user's own message. What it only
     // tells this agent is not shown.
     ("queue-agent", |s| {

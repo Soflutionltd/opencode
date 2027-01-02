@@ -307,6 +307,8 @@ pub enum Write {
     /// `packages/client/src/solid/data.ts:1948-1972`): switches to the selected composer `model`
     /// first when present, then submits `{ "id": id }`.
     Compact { session: String, id: String, model: Option<ModelRef> },
+    /// Runs the session as `agent` and with `model` from now on, as soon as they are picked.
+    Choose { session: String, agent: Option<String>, model: Option<ModelRef> },
     /// Rebuilds every location from its config (`POST /api/location/reload`, Desktop's `/reload`).
     Reload,
     /// Resolves `directory` (`/api/location`, registering its project on the server), reloads
@@ -378,7 +380,7 @@ impl Write {
             | Self::Deliver { session, .. } | Self::Shell { session, .. }
             | Self::Rename { session, .. } | Self::View { session, .. }
             | Self::Metadata { session, .. } | Self::Background { session, .. }
-            | Self::Compact { session, .. }
+            | Self::Compact { session, .. } | Self::Choose { session, .. }
             | Self::RevertStage { session, .. } | Self::SendFromRevert { session, .. }
             | Self::Fork { session, .. } | Self::StartInNewWorktree { session, .. }
             | Self::Interrupt(session) | Self::Delete(session) | Self::Archive(session)

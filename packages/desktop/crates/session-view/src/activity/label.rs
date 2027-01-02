@@ -264,6 +264,10 @@ impl<'s> Counts<'s> {
         if !g.any {
             return false;
         }
+        let worked = g.has_edit || g.has_explore || g.runs > 0 || g.model_calls > 0;
+        if !worked && !g.tools.is_empty() && g.tools.iter().all(|tool| crate::turns::servers::engine(tool).is_some()) {
+            return false;
+        }
         let modes = [(g.has_edit, Self::FLAG_EDIT), (g.has_explore, Self::FLAG_EXPLORE), (g.runs > 0, Self::FLAG_RUN), (g.model_calls > 0, Self::FLAG_TOOL)];
         for (_, bit) in modes.into_iter().filter(|&(on, _)| on) {
             self.set_flag(bit);
@@ -277,7 +281,7 @@ impl<'s> Counts<'s> {
         for (n, by) in [(&mut self.web_searches, g.web_searches), (&mut self.pages, g.pages), (&mut self.skills, g.skills)] {
             bump(n, by);
         }
-        for tool in &g.tools {
+        for tool in g.tools.iter().filter(|tool| crate::turns::servers::engine(tool).is_none()) {
             self.set_flag(Self::FLAG_TOOL);
             if self.use_server(tool) {
                 continue;
@@ -384,6 +388,11 @@ pub fn activity_with_work<'s>(steps: &[Step<'s>], work: &[Event], script_steps: 
                 // `packages/session-ui/src/timeline/facts.ts:313-323`, `opencode#67428`).
                 fallback_scripts.push(t.id);
             }
+            continue;
+        }
+        // What ArcCode does through its own tools is a command like another, and never a service.
+        if crate::turns::servers::engine(t.name).is_some() {
+            fallback_scripts.push(t.id);
             continue;
         }
         non_fallback_calls = true;

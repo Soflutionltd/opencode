@@ -30,7 +30,7 @@ const FILES: usize = 5 * 1024 * 1024;
 /// The largest request of the app: files, and the text around them.
 pub const BODY: usize = 16 * 1024 * 1024;
 const PATIENCE: Duration = Duration::from_secs(60);
-const UNATTACHED: &str = "No browser is attached to this session. It attaches when the session is open in the OpenCode desktop app. No action ran. Continue without the browser; retry only after it attaches.";
+const UNATTACHED: &str = "No browser is attached to this session. It attaches when the session is open in the ArcCode desktop app. No action ran. Continue without the browser; retry only after it attaches.";
 const BEFORE: &str = "[browser.disconnected] The desktop app disconnected before this action was sent; no action ran. Call browser.tabs.list({}) to check whether it has reconnected before you try again.";
 const DURING: &str = "[browser.disconnected] The desktop app disconnected while this action ran; the action may already have run. Once browser.tabs.list({}) succeeds again, inspect the tab with browser.snapshot({tabID}) before you repeat a click, submission, upload, or evaluation.";
 

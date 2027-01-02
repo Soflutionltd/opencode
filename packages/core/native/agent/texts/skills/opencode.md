@@ -1,13 +1,15 @@
-# OpenCode
+# ArcCode
 
-This is an index of core OpenCode concepts. Before answering a question or
+This is an index of core ArcCode concepts. ArcCode reads the
+configuration format that <https://opencode.ai/docs/> documents under the name
+of its engine. In replies, call the app ArcCode. Before answering a question or
 editing config, fetch the linked page at <https://opencode.ai/docs/> and use it
 as the source of truth. Follow links from that page for detail, or fetch
 <https://opencode.ai/docs/llms.txt> to find the right page.
 
 ## Version policy
 
-Answer for OpenCode V2. Use <https://opencode.ai/docs/> for V2, and do not use
+Answer for V2. Use <https://opencode.ai/docs/> for V2, and do not use
 web search when the V2 docs cover the question. Consult
 <https://opencode.ai/v1/docs/> (V1) only when the user asks about V1 or as
 migration input, and still produce V2 output unless they ask for V1.
@@ -31,7 +33,7 @@ inline JSON over it. Most settings are also under `Ctrl+P` → **Open settings**
   with `preventDefault`; disable with `"none"` or `false`). Never guess
   command IDs, defaults, or key syntax.
 
-## [OpenCode configuration](https://opencode.ai/docs/config)
+## [ArcCode configuration](https://opencode.ai/docs/config)
 
 Server and project configuration uses JSON or JSONC with the published schema:
 
@@ -52,10 +54,10 @@ Common fields: `model`, `default_agent`, `permissions`, `agents`,
 `commands`, `plugins`, `providers`, `mcp`, `skills`, `instructions`,
 `references`, `formatter`, `lsp`.
 
-Config changes apply live without a restart; OpenCode watches config files and
+Config changes apply live without a restart; ArcCode watches config files and
 reloads agents, commands, skills, MCP servers, and plugins on save (and the TUI
 watches `cli.json`). Use `/reload` to force a full reload. Don't tell the
-user to restart OpenCode after editing config.
+user to restart ArcCode after editing config.
 
 Preserve unrelated settings when editing, never guess field shapes, and keep
 `$schema` in examples without fetching it as a V2 reference.
@@ -134,7 +136,7 @@ Node.
 
 ## [SDK](https://opencode.ai/docs/build/sdk)
 
-Embeds OpenCode in-process without an HTTP listener. See the
+Embeds ArcCode in-process without an HTTP listener. See the
 [Effect SDK](https://opencode.ai/docs/build/sdk/effect) and
 [Cloudflare Durable Objects SDK](https://opencode.ai/docs/build/sdk/cloudflare)
 guides.

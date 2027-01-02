@@ -190,7 +190,7 @@ static MARK2: Icon = Icon {
     view: 32.0,
     body: r#"<path d="M11.5 27.3Q13 19.3 23.9 15.8L21.2 22.2Q16.8 23.1 11.5 27.3" fill="currentColor"/>"#,
 };
-fn mark(p: &Pal) -> El {
+pub(crate) fn mark(p: &Pal) -> El {
     let tint = |hex| rune::color::hex(hex).unwrap_or(p.accent);
     el().size(22.0, 22.0)
         .a11y_hidden()

@@ -7,8 +7,11 @@ Release notes for ArcCode, newest first.
 - Settings › Connectors: open a service to see what it does, what its accounts are, how often agents used it and each of its tools. Choose for every tool whether it always runs, always asks or is blocked, whatever the mode of the conversation.
 - Extensions: open an installed skill to see when agents use it, whether it holds programs, and to read each of its files.
 - Settings › Permissions: add "App management", which macOS asks for when an agent installs or updates an app. The guide says where to answer all of these at once.
+- What ArcCode does through its own tools no longer shows as a service it uses: the line of a reply only names real services, such as MemoryPilot. Its own skill, the instructions of the agents and the connection screen now say ArcCode.
+- An automation whose program needs a tool set to "Always ask" is refused when it is made, instead of failing at every run. A tool you block is refused even when an agent was about to use it.
 - Arc: remove "Chats from the previous Arc" from the bottom of the sidebar, with the old screen it opened. "Earlier chats" only shows when there are some.
 - A message you send while an agent works gets a full answer first, even when it asks nothing, and then the work goes on. Summing up a long conversation no longer makes the agent forget to answer it.
+- Changing the model, the effort or the agent of a conversation shows at once in the chat, before your next message, instead of under it. Work under way goes on with the new model from its next step.
 - Agents that work in the same folder still tell each other what they change, but these notes no longer show in your conversations. What another project asks says where it comes from while it waits, and no longer opens in the message box as if you had written it.
 
 ## Soflution Desktop and iPhone 0.0.234 (2027-01-01)

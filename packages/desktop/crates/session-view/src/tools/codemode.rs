@@ -72,8 +72,7 @@ pub fn namespace_chip(p: &Pal, name: &str) -> El {
         format!("ns-{name}"),
         whisper_tint(p),
         p.border,
-        // The tools of the app itself go by the name the user knows.
-        text(if name == "rune" { "ArcCode".to_owned() } else { name.to_owned() })
+        text(name.to_owned())
             .font(UI.lh(crate::activity::BADGE_H))
             .color(p.text),
     )
@@ -176,7 +175,7 @@ fn format_script_counts(sc: &opencode_kit::model::ExecuteScriptCounts) -> Option
             sc.edits
         ));
     }
-    for ns in &sc.namespaces {
+    for ns in sc.namespaces.iter().filter(|ns| !crate::turns::servers::is_engine(ns)) {
         parts.push(crate::turns::servers::title(ns).map_or_else(|| ns.to_string(), |own| own.to_string()));
     }
     if parts.is_empty() {
@@ -224,7 +223,9 @@ pub(crate) fn mcp_min_width(
     )
     .0;
     let pad = 2.0 * BADGE_PX;
-    let chip_w = if let Some(own) = crate::turns::servers::find(tool_name) {
+    let chip_w = if let Some(tool) = crate::turns::servers::engine(tool_name) {
+        rune::text::measure(tool, &[], CHIP_FONT, None).0 + pad + 6.0
+    } else if let Some(own) = crate::turns::servers::find(tool_name) {
         let method = own.tool.map_or(0.0, |tool| rune::text::measure(tool, &[], CHIP_FONT, None).0 + pad + 6.0);
         rune::text::measure(&own.title, &[], UI, None).0 + crate::turns::servers::MARK_WIDTH + method + 6.0
     } else if split_tool_namespace(tool_name).is_some() {
@@ -293,7 +294,9 @@ fn mcp_trigger_button_face(p: &Pal, c: &Call, d: Display, expandable: bool, titl
         .child(title);
     let hub = crate::turns::is_hub_tool(c.name);
     let own = crate::turns::servers::find(c.name);
-    if let Some(own) = &own {
+    if let Some(tool) = crate::turns::servers::engine(c.name) {
+        words = words.child(called_chip(p, tool));
+    } else if let Some(own) = &own {
         words = words.child(row().gap(4.0).center_y().child(crate::turns::servers::mark(p, &own.id))
             .child(text(own.title.to_string()).font(UI).color(p.text)));
         if let Some(tool) = own.tool {
@@ -657,7 +660,7 @@ fn codemode_search_tool_inner(s: &dyn ops::CodemodeOps, p: &Pal, cx: Ctx<'_>, c:
     let repeat = repeat_badge(p, c.summary().repeat_count());
     let code_act = s.source_execute_code_action(p, cx.session, c);
     let sum = c.summary();
-    let left = if let Some(ns) = sum.namespace() {
+    let left = if let Some(ns) = sum.namespace().filter(|ns| !crate::turns::servers::is_engine(ns)) {
         let marker = "__OPENCODE_LOADED_TOOLS__";
         let template = opencode_i18n::t!("ui.timeline.codemode.loadedTools", name = marker);
         let (before, after) = template.split_once(marker).unwrap_or(("Loaded", "tools"));

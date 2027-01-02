@@ -580,7 +580,7 @@ impl App {
                 };
                 let reply = format!("msg_zzzzreply{send_no:04}");
                 let at = *self.clock;
-                self.serve_choice(&id, &prompt, at);
+                self.serve_choice(&id, prompt.agent.as_deref(), prompt.model.as_ref(), at);
                 for e in self.fixture_run.fixture["reply"].as_array().cloned().unwrap_or_default() {
                     let mut d = e["data"].clone();
                     d["sessionID"] = id.clone().into();

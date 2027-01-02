@@ -14,6 +14,8 @@ use crate::palette::Pal;
 pub(crate) const MARK: f32 = 14.0;
 /// Beside a clause of a group.
 pub(crate) const MARK_WIDTH: f32 = MARK + 4.0;
+/// What the tools of ArcCode itself start with. They are the app at work, not a service it uses.
+const ENGINE: [&str; 4] = ["opencode", "rune", "automation", "connections"];
 /// What the clause of a server starts with.
 const CLAUSE: &str = "mcp-";
 
@@ -62,16 +64,25 @@ impl Shown {
     }
 
     fn name(&self) -> Arc<str> {
-        match &*self.key {
-            _ if self.is_hub() => HUB_TITLE.into(),
-            // The tools of the app itself go by the name the user knows.
-            "rune" => "ArcCode".into(),
-            _ => self.title.clone(),
-        }
+        if self.is_hub() { HUB_TITLE.into() } else { self.title.clone() }
     }
 }
 
+/// A tool of ArcCode itself by its own name, without what it starts with.
+pub(crate) fn engine(name: &str) -> Option<&str> {
+    let (own, tool) = split_tool_namespace(name).or_else(|| name.split_once('_').filter(|(own, _)| matches!(*own, "rune" | "opencode")))?;
+    (ENGINE.contains(&own) && !tool.is_empty()).then_some(tool)
+}
+
+/// Whether `key` is what the tools of ArcCode itself start with.
+pub(crate) fn is_engine(key: &str) -> bool {
+    ENGINE.contains(&key)
+}
+
 pub(crate) fn find(name: &str) -> Option<Found<'_>> {
+    if engine(name).is_some() {
+        return None;
+    }
     let hub = || format!("tool-{HUB_TITLE}");
     if is_hub_tool(name) {
         return Some(Found { id: hub(), title: HUB_TITLE.into(), tool: None });
@@ -88,6 +99,7 @@ pub(crate) fn find(name: &str) -> Option<Found<'_>> {
 pub(crate) fn owns(name: &str) -> bool {
     let known = |own: &Shown| own.tool(name).is_some();
     is_hub_tool(name)
+        || engine(name).is_some()
         || split_tool_namespace(name).is_some()
         || SHOWN.read().unwrap_or_else(PoisonError::into_inner).iter().any(known)
 }

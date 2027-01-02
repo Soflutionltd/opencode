@@ -49,7 +49,7 @@ const SAMPLE: usize = 10;
 const ENTRIES: usize = 20_000;
 const LIMIT: u64 = 4 * 1024 * 1024;
 
-const ABOUT: &str = "Use this skill for any question about OpenCode itself, including how OpenCode works, using or configuring it, migrating from V1 to V2, troubleshooting it, developing plugins or integrations, using the OpenCode SDK, clients, server, or API, and contributing to the OpenCode codebase. Also use it for OpenCode agents, commands, skills, tools, permissions, MCP servers, providers, models, themes, keybinds, formatters, the CLI, TUI, desktop app, and web app.";
+const ABOUT: &str = "Use this skill for any question about ArcCode itself, including how ArcCode works, using or configuring it, migrating from V1 to V2, troubleshooting it, developing plugins or integrations, using the ArcCode SDK, clients, server, or API, and contributing to the ArcCode codebase. Also use it for ArcCode agents, commands, skills, tools, permissions, MCP servers, providers, models, themes, keybinds, formatters, the CLI, TUI, desktop app, and web app.";
 const BROWSER: &str = "Use the in-app browser: open and read pages, click and fill forms, take screenshots, check console and network logs, and profile performance and memory. Load it before your first browser tool call.";
 const REPORT: &str = "Use when the user wants to report an opencode issue or bug. Collect standard diagnostics, add user-specific reproduction context, and publish the issue with GitHub CLI.";
 
@@ -390,7 +390,7 @@ fn built_in(plugins: &[String]) -> [Skill; 3] {
     [
         skill(
             "opencode",
-            "OpenCode",
+            "ArcCode",
             ABOUT,
             include_str!("../../texts/skills/opencode.md").into(),
         ),

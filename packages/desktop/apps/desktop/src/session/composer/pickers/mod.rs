@@ -91,6 +91,7 @@ impl PickerHost for App {
     }
     fn picker_changed(&mut self, scope: &str) {
         saved::save(self, scope);
+        self.apply_pick(scope);
         crate::go_limit::on_model_changed(self, scope);
         if self.picker_scope() == scope {
             crate::attachments::stage_incompatible_audio(self);
@@ -562,6 +563,37 @@ impl App {
         Some(held)
     }
 
+    /// Switches the open session `scope` to what was just picked in it, so that the conversation
+    /// shows the change before the next prompt. A pick that could not go stays held, and that
+    /// prompt carries it. So does one made while a revert is staged, which the prompt commits
+    /// first: the change would be taken back with the messages.
+    pub(crate) fn apply_pick(&mut self, scope: &str) {
+        if self.picker_draft() || self.picker_scope() != scope || self.picker_reverted() {
+            return;
+        }
+        let (agent, model) = self.picked_choice();
+        if agent.is_none() && model.is_none() {
+            return;
+        }
+        if matches!(*self.source, crate::Source::Fixture) {
+            let at = *self.clock;
+            self.serve_choice(scope, agent.as_deref(), model.as_ref(), at);
+        } else {
+            let choose = opencode_kit::client::Write::Choose {
+                session: scope.to_owned(),
+                agent: agent.clone(),
+                model: model.clone(),
+            };
+            if !matches!(self.write_quiet(choose), Ok(true)) {
+                return;
+            }
+        }
+        self.track_pick_commit(scope, agent.as_deref(), model.as_ref());
+        if let Some(model) = model {
+            self.composer_ext.pickers.note_switched(scope, model);
+        }
+    }
+
     /// Notes the pick prompt `id` goes out with. A queued prompt is left out: it only records a
     /// choice, without switching the running session, so its pick stays held.
     pub(crate) fn note_pick(&mut self, id: &str, prompt: &Prompt) {
@@ -637,13 +669,13 @@ impl App {
         landed
     }
 
-    /// The fixture's server: a prompt that switches the session says so in its stream, before
-    /// its reply, as a live server does.
-    pub fn serve_choice(&mut self, session: &str, prompt: &opencode_kit::client::Prompt, at: f64) {
-        if let Some(agent) = &prompt.agent {
+    /// The fixture's server: a pick that switches the session says so in its stream, as a live
+    /// server does.
+    pub fn serve_choice(&mut self, session: &str, agent: Option<&str>, model: Option<&ModelRef>, at: f64) {
+        if let Some(agent) = agent {
             self.schedule(at, "session.agent.selected", serde_json::json!({ "sessionID": session, "agent": agent }));
         }
-        if let Some(m) = &prompt.model {
+        if let Some(m) = model {
             let model = serde_json::json!({ "id": m.id, "providerID": m.provider, "variant": m.variant });
             self.schedule(at, "session.model.selected", serde_json::json!({ "sessionID": session, "model": model }));
         }

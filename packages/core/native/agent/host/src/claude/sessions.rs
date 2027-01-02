@@ -53,7 +53,7 @@ const UNREACHED: [&str; 11] = [
     "EHOSTUNREACH",
 ];
 const RESUME: &str = "The connection to the model was lost and is back. Answer the message before this one, or continue exactly where you stopped.";
-const RUNTIME: &str = "<runtime_info>You are running in OpenCode through the Claude Code harness. Mention this only when asked.</runtime_info>";
+const RUNTIME: &str = "<runtime_info>You are running in ArcCode through the Claude Code harness. Mention this only when asked.</runtime_info>";
 /// Claude Code tells the model these itself.
 const OWN: [&str; 2] = ["core/date", "core/environment"];
 
@@ -214,7 +214,7 @@ pub async fn infer(
             let agent = host.setup.agents.find(&step.agent);
             let role = agent.as_ref().and_then(|agent| agent.system.as_deref());
             if let Some(role) = role.filter(|role| !role.is_empty()) {
-                parts.push(format!("# Agent role (from OpenCode)\n{role}"));
+                parts.push(format!("# Agent role (from ArcCode)\n{role}"));
             }
             let told = step.sources.iter();
             let told = told.filter(|(key, _)| !OWN.contains(&&**key));

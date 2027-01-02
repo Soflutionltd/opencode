@@ -55,6 +55,7 @@ fn pick_model(s: &mut App, scope: String, key: &str, provider: String, id: Strin
     s.composer_ext.pickers.prefs.picked(key);
     s.composer_ext.pickers.pick(scope.clone(), selection, draft);
     crate::pickers::saved::save(s, &scope);
+    s.apply_pick(&scope);
 }
 
 /// Resolves the start directory for a new session on the currently checked-out server before

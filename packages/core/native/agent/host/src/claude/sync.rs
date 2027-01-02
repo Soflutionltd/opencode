@@ -578,7 +578,7 @@ pub fn missed(messages: &[Message]) -> Vec<Value> {
     let end = end.map_or(0, |group| group.end);
     let mut blocks = Vec::new();
     if end > 0 {
-        blocks.push(block("<conversation-checkpoint>\nThe following is conversation history from OpenCode that you have not seen. Treat it as prior conversation, not a new request. Continue with the user messages after this checkpoint."));
+        blocks.push(block("<conversation-checkpoint>\nThe following is conversation history from ArcCode that you have not seen. Treat it as prior conversation, not a new request. Continue with the user messages after this checkpoint."));
         blocks.extend(content(&messages[..end]));
         blocks.push(block("</conversation-checkpoint>"));
     }

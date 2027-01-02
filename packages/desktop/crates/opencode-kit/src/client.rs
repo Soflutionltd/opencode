@@ -570,10 +570,15 @@ impl Server {
         if prompt.delivery == Some(Delivery::Queue) {
             return Ok(());
         }
-        if let Some(agent) = &prompt.agent {
+        self.choose(session, prompt.agent.as_deref(), prompt.model.as_ref()).await
+    }
+
+    /// Switches the session's agent, then its model.
+    pub(crate) async fn choose(&self, session: &str, agent: Option<&str>, model: Option<&model::ModelRef>) -> Result<(), WireError> {
+        if let Some(agent) = agent {
             self.switch_agent(session, agent).await?;
         }
-        if let Some(m) = &prompt.model {
+        if let Some(m) = model {
             self.switch_model(session, m).await?;
         }
         Ok(())

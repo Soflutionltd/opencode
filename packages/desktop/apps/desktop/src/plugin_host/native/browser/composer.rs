@@ -63,6 +63,7 @@ fn commit_picker(s: &mut App, scope: String, sel: crate::pickers::Selection) {
     let draft = s.picker_draft();
     s.composer_ext.pickers.pick(scope.clone(), sel, draft);
     crate::pickers::saved::save(s, &scope);
+    s.apply_pick(&scope);
     crate::plugin_host::bump_scope(crate::plugin_host::SurfaceScope::Composer);
 }
 
