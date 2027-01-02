@@ -5928,6 +5928,10 @@ async fn history_link_tracks_the_matching_message_across_reload() {
         message_link::id_length("job_123-4.v2."),
         "job_123-4.v2".len()
     );
+    let token = "@session:ses_a_b?message=msg_job_1.";
+    let (session_end, end) = message_link::reference_ends(token, 9);
+    assert_eq!(&token[9..session_end], "ses_a_b");
+    assert_eq!(&token[session_end..end], "?message=msg_job_1");
     assert_eq!(dest.message.as_deref(), hit["messageID"].as_str());
     assert_eq!(
         dest,

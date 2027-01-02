@@ -359,15 +359,9 @@ pub fn session_tokens(text: &str) -> Vec<(Range<usize>, &str)> {
     while let Some(i) = text[from..].find("@session:ses_") {
         let start = from + i;
         let id_start = start + "@session:".len();
-        let len = crate::message_link::id_length(&text[id_start + 4..]);
-        let id_end = id_start + 4 + len;
-        let mut end = id_end;
-        if let Some(tail) = text[id_end..].strip_prefix("?message=msg_") {
-            let size = crate::message_link::id_length(tail);
-            if size > 0 { end += "?message=msg_".len() + size; }
-        }
+        let (id_end, end) = crate::message_link::reference_ends(text, id_start);
         let boundary = text[..start].chars().next_back().is_none_or(|c| !c.is_alphanumeric() && !matches!(c, '_' | '@' | '/'));
-        if len > 0 && boundary {
+        if id_end > id_start + 4 && boundary {
             out.push((start..end, &text[id_start..id_end]));
         }
         from = end.max(start + 1);

@@ -27,6 +27,19 @@ pub fn id_length(text: &str) -> usize {
     text[..len].trim_end_matches('.').len()
 }
 
+/// Byte offsets after the session id and after its optional message suffix.
+pub fn reference_ends(text: &str, start: usize) -> (usize, usize) {
+    let id_end = start + 4 + id_length(&text[start + 4..]);
+    let suffix = "?message=msg_";
+    let length = text[id_end..].strip_prefix(suffix).map_or(0, id_length);
+    let end = if length == 0 {
+        id_end
+    } else {
+        id_end + suffix.len() + length
+    };
+    (id_end, end)
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Destination {
     pub session: String,
