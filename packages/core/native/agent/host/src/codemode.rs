@@ -96,7 +96,11 @@ impl Item {
             own if own == "{}" => String::new(),
             own => own,
         };
-        let output = schema::typescript(&self.output);
+        // What the fields of a long reply mean shows in the reply itself.
+        let output = match schema::typescript(&self.output) {
+            own if own.len() > 600 => schema::compact(&self.output),
+            own => own,
+        };
         format!("{}({input}): Promise<{output}>", expression(&self.path))
     }
 }

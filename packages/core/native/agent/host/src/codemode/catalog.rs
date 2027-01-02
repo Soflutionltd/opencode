@@ -434,6 +434,40 @@ mod tests {
     }
 
     #[test]
+    fn the_next_results_are_shortened_and_still_callable() {
+        let mut inventory = many(1);
+        let note = "What this field is for, in many words. ".repeat(40);
+        for item in &mut inventory.items {
+            item.input = json!({"type":"object","required":["id"],"properties":{
+                "id":{"type":"string","description":note},"draft":{"type":"boolean"}}});
+        }
+        let listed = json!({"namespace":"service-000"});
+        let listed = super::super::search::search(&inventory, &listed).unwrap();
+        let told = |at: usize| {
+            listed["items"][at]["signature"]
+                .as_str()
+                .unwrap()
+                .to_owned()
+        };
+        assert!(told(1).contains("in many words") && !told(2).contains("in many words"));
+        assert!(told(2).contains("id: string") && told(2).contains("draft?: boolean"));
+        let path = listed["items"][2]["path"].as_str().unwrap();
+        assert!(
+            listed["items"][2]["description"]
+                .as_str()
+                .unwrap()
+                .contains("search(")
+        );
+        let whole = super::super::search::search(&inventory, &json!({"query":path})).unwrap();
+        assert!(
+            whole["items"][0]["signature"]
+                .as_str()
+                .unwrap()
+                .contains("in many words")
+        );
+    }
+
+    #[test]
     fn a_namespace_left_out_is_not_told_as_gone() {
         let (before, after) = (build(&many(400)), build(&many(401)));
         let text = update(&before, &after).unwrap();

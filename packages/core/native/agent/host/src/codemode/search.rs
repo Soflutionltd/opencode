@@ -172,6 +172,33 @@ fn show(item: &Item) -> Value {
     json!({"path":path,"description":description,"signature":item.signature()})
 }
 
+/// How many of the best results are told in full, and from what size the next ones are shortened.
+const WHOLE: usize = 2;
+const LONG: usize = 900;
+const GIST: usize = 240;
+
+/// A less likely result. Its types stay complete, so that it can be called as it is.
+fn brief(item: &Item) -> Value {
+    let whole = show(item);
+    let length = |key: &str| whole[key].as_str().map_or(0, |text| text.chars().count());
+    if length("description") + length("signature") <= LONG {
+        return whole;
+    }
+    let path = expression(&item.path);
+    let mut gist = item.description.chars().take(GIST).collect::<String>();
+    if gist.len() < item.description.len() {
+        gist.push('…');
+    }
+    let more = format!("(shortened, in full with search({}))", json!(path));
+    let input = match super::schema::compact(&item.input) {
+        own if own == "{}" => String::new(),
+        own => own,
+    };
+    let output = super::schema::compact(&item.output);
+    let signature = format!("{path}({input}): Promise<{output}>");
+    json!({"path":path,"description":format!("{gist} {more}").trim_start(),"signature":signature})
+}
+
 fn within(path: &str, namespace: &str) -> bool {
     path.strip_prefix(namespace)
         .is_some_and(|rest| rest.is_empty() || rest.starts_with('.'))
@@ -203,7 +230,11 @@ pub fn search(inventory: &Inventory, input: &Value) -> Result<Value, String> {
     let offset = input.offset.unwrap_or_default();
     let limit = input.limit.map_or(LIMIT, std::num::NonZeroUsize::get);
     let shown = ranked.iter().skip(offset).take(limit);
-    let shown = shown.map(|at| show(&items[*at])).collect::<Vec<_>>();
+    let shown = shown.enumerate().map(|(at, own)| match at {
+        0..WHOLE => show(&items[*own]),
+        _ => brief(&items[*own]),
+    });
+    let shown = shown.collect::<Vec<_>>();
     let end = offset.saturating_add(shown.len());
     let remaining = ranked.len().saturating_sub(end);
     let next = (remaining > 0).then(|| json!({"offset":end}));

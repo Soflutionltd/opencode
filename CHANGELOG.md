@@ -2,6 +2,10 @@
 
 Release notes for ArcCode, newest first.
 
+## Soflution Desktop and iPhone 0.0.237 (2027-01-02)
+
+- Looking for a tool of a connector takes less of the conversation: the two best results are told in full and the next ones are shortened, still ready to use.
+
 ## Soflution Desktop and iPhone 0.0.236 (2027-01-02)
 
 - With your one-time approval, an agent can read the specific chat you name outside a project, including a closed chat on the same account.
