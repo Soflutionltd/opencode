@@ -123,8 +123,7 @@ pub async fn plan(host: &Shared, sid: &str, code: &str) -> Result<Plan, Unready>
     for path in &plan.paths {
         let id = name(&plan.kit(), &plan.inventory, path);
         let id = id.ok_or_else(|| Unready::Missing(path.clone()))?;
-        let about = plan.offer.origin(&id);
-        let about = about.map_or(json!({}), |name| json!({"arcMcp":name}));
+        let about = plan.offer.about(host.mcp.as_deref(), &id);
         actions.push((action(&id).to_owned(), about));
     }
     if fetch {

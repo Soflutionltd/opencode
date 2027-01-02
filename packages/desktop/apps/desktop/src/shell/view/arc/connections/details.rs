@@ -362,7 +362,7 @@ fn group(p: &Pal, key: &str, title: &str, tools: &[&Tool], shown: Option<&str>) 
         .child(text(title.to_owned()).role("heading").level(2).font(UI_MED).color(p.text))
         .child(text(tools.len().to_string()).font(UI).color(p.muted))
         .child(spacer())
-        .child(row().pr(16.0).child(picker(p, key, title, tools)));
+        .child(row().pr(16.0).child(picker(p, &format!("all-{key}"), title, tools)));
     let rows = tools.iter().map(|own| tool(p, own, shown == Some(&*own.name))).collect();
     Some(col().w_full().gap(8.0).child(head).child(settings::catalog(p, &format!("connector-tools-{key}"), rows)))
 }

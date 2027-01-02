@@ -235,6 +235,7 @@ fn transcript(step: &Step, end: usize, room: u64) -> Option<Vec<Value>> {
     if let Some(known) = &step.checkpoint {
         let mut bare = known.clone();
         bare.recent.clear();
+        bare.unanswered = false;
         lead.push(json!({"role":"user","content":bare.text()}));
         if !known.recent.is_empty() {
             exchanges.push(std::array::from_fn(|level| match level {

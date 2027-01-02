@@ -327,10 +327,13 @@ mod tests {
     fn a_summary_does_not_hide_a_message_that_waits_for_its_answer() {
         let thought = json!([{"type":"reasoning","text":"hm"}]);
         let reply = json!([{"type":"text","text":"Yes."}]);
-        for (content, steered, waits) in [
-            (&thought, true, true),
-            (&reply, true, false),
-            (&thought, false, false),
+        let mine = json!({"steered":true});
+        let note = json!({"steered":true,"sessionOrigin":{"sessionID":"ses_2"}});
+        for (content, metadata, waits) in [
+            (&thought, &mine, true),
+            (&reply, &mine, false),
+            (&thought, &json!({}), false),
+            (&thought, &note, false),
         ] {
             let profile = tempfile::tempdir().unwrap();
             let path = profile.path().join("interactive.sqlite");
@@ -338,7 +341,7 @@ mod tests {
             let model = json!({"id":"model","providerID":"local"});
             store.create_native("ses_1", "", &model).unwrap();
             let time = json!({"created":1});
-            let asked = json!({"text":"a remark","metadata":{"steered":steered},"time":time});
+            let asked = json!({"text":"a remark","metadata":metadata,"time":time});
             let sum = json!({"status":"completed","summary":"sum","metadata":{"keepID":"msg_a"},"time":time});
             for (seq, mid, kind, row) in [
                 (2, "msg_a", "user", asked),
@@ -354,7 +357,11 @@ mod tests {
             }
             let step = store.native_history("ses_1", None).unwrap();
             let told = step.messages[0]["content"].as_str().unwrap();
-            assert_eq!(told.contains("have not answered it yet"), waits, "{told}");
+            assert_eq!(
+                told.contains("before anything else, answer"),
+                waits,
+                "{told}"
+            );
         }
     }
 

@@ -1232,6 +1232,12 @@ async fn what_the_user_decides_about_a_tool_wins_over_the_mode() {
         assert!(asked["metadata"]["arcReview"].is_null(), "{asked}");
         assert_eq!(heard(sid).await, "heard");
     }
+    // Nobody is there to answer in an automation, which is refused before it is made.
+    let code = "await tools.desk.echo({text:'hello'})";
+    let made = json!({"sessionID":"ses_full","name":"x","trigger":{"type":"cron","cron":"0 9 * * mon"},
+        "action":{"type":"code","code":code}});
+    let status = server.send("POST", "experimental/automation", made).await;
+    assert_eq!(status, StatusCode::FORBIDDEN);
 
     choose(json!("block")).await;
     run("ses_blocked").await;

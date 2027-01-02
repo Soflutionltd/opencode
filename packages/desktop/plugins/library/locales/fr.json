@@ -325,5 +325,7 @@
   "skill.license": "Licence",
   "skill.unreadable": "Ce fichier n’est pas du texte, ou il est trop long pour s’afficher ici.",
   "skill.none": "Ce skill n’a aucun fichier à montrer.",
-  "skill.gone": "Ce skill n’est plus installé."
+  "skill.gone": "Ce skill n’est plus installé.",
+  "skill.more": "Tous les fichiers n’ont pas été vérifiés",
+  "skill.more.about": "Ce skill contient trop de fichiers, ou des paquets faits par d’autres."
 }

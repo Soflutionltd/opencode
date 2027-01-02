@@ -6,7 +6,7 @@
 const mcp = {};
 
 const MAX_TEXT_BYTES = 32 * 1024;
-const UNSUPPORTED = "The browser isn't available on this platform yet in OpenCode";
+const UNSUPPORTED = "The browser isn't available on this platform yet in ArcCode";
 const encoder = new TextEncoder();
 const encoderBuffer = new Uint8Array(MAX_TEXT_BYTES);
 
@@ -158,7 +158,7 @@ mcp.create = function (ctx, Browser, Layout) {
         if (eng.state === "starting") {
             throw new Error("Browser engine is still starting; try again in a moment");
         }
-        throw new Error("Browser engine isn't installed yet in OpenCode");
+        throw new Error("Browser engine isn't installed yet in ArcCode");
     }
 
     // Answer once the page says where it went (it changed address and stopped loading, was refused

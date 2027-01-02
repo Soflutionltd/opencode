@@ -574,6 +574,7 @@ async fn own_extensions_have_folders_and_figures() {
     fs::write(hub.join("agents/skills/sql/SKILL.md"), text).unwrap();
     fs::create_dir(hub.join("agents/skills/sql/scripts")).unwrap();
     fs::write(hub.join("agents/skills/sql/scripts/run.py"), "print(1)").unwrap();
+    fs::write(hub.join("agents/skills/sql/scripts/Old.PY"), "").unwrap();
     fs::write(home.join("outside.txt"), "private").unwrap();
     let way = hub.join("agents/skills/sql/way.txt");
     std::os::unix::fs::symlink(home.join("outside.txt"), way).unwrap();
@@ -663,6 +664,7 @@ async fn own_extensions_have_folders_and_figures() {
     let wanted = [
         ("SKILL.md", false),
         ("way.txt", false),
+        ("scripts/Old.PY", true),
         ("scripts/run.py", true),
     ];
     assert_eq!(files.collect::<Vec<_>>(), wanted);

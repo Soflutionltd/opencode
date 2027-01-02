@@ -13,7 +13,7 @@ exports.create = (model, base) => {
         return ui.col({ w: "full", gap: 9 }, [words(title, 14, { weight: "semibold", role: "heading" }), ...children]);
     }
 
-    function overview(row, files) {
+    function overview(row, files, more) {
         const item = row.item;
         const counted = read("/figures", { days: 30 });
         const known = counted.json == null ? [] : counted.json.extensions || [];
@@ -33,7 +33,7 @@ exports.create = (model, base) => {
             section(t("skill.safety"), [frame([
                 programs.length > 0
                     ? check(t("check.scripts", { count: programs.length }), t("check.scripts.about"), ui.button({ text: t("skill.read"), variant: "outline", size: "small", shrink: false, onPress: open }))
-                    : check(t("check.noScripts"), t("check.noScripts.about")),
+                    : more ? check(t("skill.more"), t("skill.more.about")) : check(t("check.noScripts"), t("check.noScripts.about")),
                 ...(row.origin === "library" ? [ui.divider({ mx: 16 }), check(t("check.version"), t("check.version.about"))] : []),
             ])]),
             ui.row({ w: "full", gap: 12, wrap: true }, [
@@ -111,7 +111,7 @@ exports.create = (model, base) => {
                 ui.button({ text: t("skill.try"), variant: "contrast", shrink: false, disabled: !row.on || row.blocked === true, onPress: () => model.attempt(row, title) }),
             ]),
             ui.row({ w: "full" }, [ui.tabs({ items: tabs.map(([id, label]) => ({ id, label })), value: part, onChange: (event) => show({ part: event.value }) })]),
-            ui.col({ key: `part-${part}`, w: "full" }, [files == null ? waiting(held, model.refresh) : part === "files" ? pages(asked, files, width) : overview(row, files)]),
+            ui.col({ key: `part-${part}`, w: "full" }, [files == null ? waiting(held, model.refresh) : part === "files" ? pages(asked, files, width) : overview(row, files, held.json.more === true)]),
         ]);
     }
 

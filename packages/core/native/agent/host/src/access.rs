@@ -526,6 +526,11 @@ impl Access {
         // What the user decided about a tool of a connector, which its call carries.
         let decided = metadata[super::mcp::CHOICE].as_str();
         let decided = decided.filter(|_| metadata["arcMcp"].is_string());
+        if decided == Some("block") {
+            // It was offered before the user blocked it.
+            let verdict = Verdict::Deny(format!("The user blocked {action} in the settings."));
+            return Ok((verdict, action.into(), "global".into()));
+        }
         let always = decided == Some("allow") && !forced;
         let asks = self.granted.as_ref().filter(|_| base == Effect::Ask);
         if let Some(granted) = asks.filter(|_| !always) {

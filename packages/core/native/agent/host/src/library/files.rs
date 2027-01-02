@@ -19,8 +19,35 @@ const ENTRIES: usize = 4_000;
 const TEXT: u64 = 256 * 1024;
 /// Made by programs when they run, or kept by tools.
 const LEFT: [&str; 4] = [".git", "__pycache__", "node_modules", ".DS_Store"];
-const PROGRAMS: [&str; 14] = [
-    "bash", "bat", "cjs", "command", "js", "mjs", "php", "pl", "ps1", "py", "rb", "sh", "ts", "zsh",
+const PROGRAMS: [&str; 24] = [
+    "applescript",
+    "bash",
+    "bat",
+    "cjs",
+    "cmd",
+    "command",
+    "exe",
+    "fish",
+    "go",
+    "jar",
+    "js",
+    "lua",
+    "mjs",
+    "php",
+    "pl",
+    "ps1",
+    "py",
+    "rb",
+    "rs",
+    "scpt",
+    "sh",
+    "swift",
+    "ts",
+    "zsh",
+];
+/// Some copies make every file executable.
+const WORDS: [&str; 12] = [
+    "csv", "gif", "html", "jpeg", "jpg", "json", "md", "mdx", "png", "svg", "txt", "yaml",
 ];
 
 #[derive(Deserialize)]
@@ -34,18 +61,21 @@ pub struct Asked {
     file: Option<String>,
 }
 
-fn list(folder: &Path) -> Vec<Value> {
+/// Its files, and whether some were left out.
+fn list(folder: &Path) -> (Vec<Value>, bool) {
+    let mut more = false;
     let (mut found, mut folders, mut seen) = (Vec::new(), vec![folder.to_owned()], 0);
     while let Some(own) = folders.pop() {
         for entry in fs::read_dir(own).into_iter().flatten().flatten() {
             seen += 1;
             if found.len() == MOST || seen > ENTRIES {
-                return found;
+                return (found, true);
             }
             let (path, Ok(kind)) = (entry.path(), entry.file_type()) else {
                 continue;
             };
             if LEFT.iter().any(|name| entry.file_name() == *name) {
+                more |= entry.file_name() == "node_modules";
                 continue;
             }
             if kind.is_dir() {
@@ -55,13 +85,14 @@ fn list(folder: &Path) -> Vec<Value> {
             let (Ok(name), Ok(info)) = (path.strip_prefix(folder), fs::metadata(&path)) else {
                 continue;
             };
-            let end = path.extension().and_then(|own| own.to_str());
-            let program = end.is_some_and(|own| PROGRAMS.contains(&own))
-                || (end.is_none() && info.permissions().mode() & 0o111 != 0);
+            let end = path.extension().unwrap_or_default().to_string_lossy();
+            let end = end.to_ascii_lowercase();
+            let program = PROGRAMS.contains(&&*end)
+                || (info.permissions().mode() & 0o111 != 0 && !WORDS.contains(&&*end));
             found.push(json!({"name":name.to_string_lossy(),"bytes":info.len(),"program":program}));
         }
     }
-    found
+    (found, more)
 }
 
 /// A file as text, or nothing when it is not one or is too long to be shown.
@@ -110,12 +141,12 @@ pub async fn show(State(main): State<Shared>, Query(asked): Query<Asked>) -> Rep
                 Ok(json!({"files":[{"name":alone,"bytes":bytes,"program":false}]}))
             }
             None => {
-                let mut files = list(folder);
+                let (mut files, more) = list(folder);
                 files.sort_by_cached_key(|own| {
                     let name = own["name"].as_str().unwrap_or_default().to_owned();
                     (name != MANIFEST, name.contains('/'), name.to_lowercase())
                 });
-                Ok(json!({"files":files}))
+                Ok(json!({"files":files,"more":more}))
             }
         }
     };

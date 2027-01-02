@@ -1369,10 +1369,18 @@ impl Offer {
         items
     }
 
-    /// The server and the tool behind a name, as the access settings write them.
-    pub fn origin(&self, name: &str) -> Option<String> {
-        let (server, tool) = self.find(name)?;
-        Some(format!("{server}.{tool}"))
+    /// What the access settings read about a call to it, before there is one.
+    pub fn about(&self, servers: Option<&Servers>, name: &str) -> Value {
+        let Some((server, tool)) = self.find(name) else {
+            return json!({});
+        };
+        let mut about = json!({"arcMcp":format!("{server}.{tool}")});
+        let entry = servers.and_then(|servers| servers.find(server));
+        let link = entry.as_ref().and_then(|entry| entry.link.as_ref());
+        if let Some(choice) = link.and_then(|link| link.choices.get(tool)) {
+            about[CHOICE] = json!(choice);
+        }
+        about
     }
 
     fn find(&self, name: &str) -> Option<(&str, &str)> {

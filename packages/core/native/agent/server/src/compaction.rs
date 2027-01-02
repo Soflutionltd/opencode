@@ -12,7 +12,7 @@ use serde_json::{Value, json};
 
 const OUTPUT: usize = 1_250;
 
-const UNANSWERED: &str = "\n\nThe user wrote the last message above while you were working, and you have not answered it yet. Before anything else, answer all of it in text, even when it is a remark that asks nothing. Then go on with the work that was under way until it is finished, unless the message changes it or asks you to stop.";
+const UNANSWERED: &str = "\n\nThe user wrote the last message above while you were working. Unless your answer to it already follows, before anything else, answer all of it in text, even when it is a remark that asks nothing. Then go on with the work that was under way until it is finished, unless the message changes it or asks you to stop.";
 
 /// The latest summary of a conversation.
 #[derive(Clone)]
@@ -168,7 +168,13 @@ pub(super) fn checkpoint(db: &Connection, sid: &str, row: &Row) -> Result<Checkp
     };
     let after = kept.iter().rev();
     let mut after = after.take_while(|row| row.kind != "assistant" || !replied(row));
-    let unanswered = after.any(|row| row.kind == "user" && row.data["metadata"]["steered"] == true);
+    let unanswered = after.any(|row| {
+        let metadata = &row.data["metadata"];
+        // What another agent wrote is not the user's, and is never answered as such.
+        row.kind == "user"
+            && metadata["steered"] == true
+            && super::peers::origin(metadata).is_none()
+    });
     let kept = kept.iter().map(said).filter(|text| !text.is_empty());
     // Older summaries hold the text itself.
     let saved = [&row.data["recent"], &row.data["metadata"]["recent"]];
