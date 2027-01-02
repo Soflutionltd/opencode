@@ -635,6 +635,7 @@ mod tests {
             checkpoint: Some(Checkpoint {
                 summary: "known".into(),
                 recent: "kept".into(),
+                unanswered: false,
             }),
             ..Step::default()
         };

@@ -324,6 +324,41 @@ mod tests {
     }
 
     #[test]
+    fn a_summary_does_not_hide_a_message_that_waits_for_its_answer() {
+        let thought = json!([{"type":"reasoning","text":"hm"}]);
+        let reply = json!([{"type":"text","text":"Yes."}]);
+        for (content, steered, waits) in [
+            (&thought, true, true),
+            (&reply, true, false),
+            (&thought, false, false),
+        ] {
+            let profile = tempfile::tempdir().unwrap();
+            let path = profile.path().join("interactive.sqlite");
+            let mut store = Store::interactive(&path, profile.path(), profile.path()).unwrap();
+            let model = json!({"id":"model","providerID":"local"});
+            store.create_native("ses_1", "", &model).unwrap();
+            let time = json!({"created":1});
+            let asked = json!({"text":"a remark","metadata":{"steered":steered},"time":time});
+            let sum = json!({"status":"completed","summary":"sum","metadata":{"keepID":"msg_a"},"time":time});
+            for (seq, mid, kind, row) in [
+                (2, "msg_a", "user", asked),
+                (
+                    3,
+                    "msg_b",
+                    "assistant",
+                    json!({"content":content,"time":time}),
+                ),
+                (4, "msg_c", "compaction", sum),
+            ] {
+                message(&store.0, "ses_1", mid, kind, seq, 1, row).unwrap();
+            }
+            let step = store.native_history("ses_1", None).unwrap();
+            let told = step.messages[0]["content"].as_str().unwrap();
+            assert_eq!(told.contains("have not answered it yet"), waits, "{told}");
+        }
+    }
+
+    #[test]
     fn a_copied_summary_keeps_its_own_messages() {
         let profile = tempfile::tempdir().unwrap();
         let path = profile.path().join("interactive.sqlite");

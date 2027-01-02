@@ -5,6 +5,7 @@ Release notes for ArcCode, newest first.
 ## Soflution Desktop and iPhone 0.0.235 (2027-01-02)
 
 - Arc: remove "Chats from the previous Arc" from the bottom of the sidebar, with the old screen it opened. "Earlier chats" only shows when there are some.
+- A message you send while an agent works gets a full answer first, even when it asks nothing, and then the work goes on. Summing up a long conversation no longer makes the agent forget to answer it.
 
 ## Soflution Desktop and iPhone 0.0.234 (2027-01-01)
 

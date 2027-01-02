@@ -12,12 +12,16 @@ use serde_json::{Value, json};
 
 const OUTPUT: usize = 1_250;
 
+const UNANSWERED: &str = "\n\nThe user wrote the last message above while you were working, and you have not answered it yet. Before anything else, answer all of it in text, even when it is a remark that asks nothing. Then go on with the work that was under way until it is finished, unless the message changes it or asks you to stop.";
+
 /// The latest summary of a conversation.
 #[derive(Clone)]
 pub struct Checkpoint {
     pub summary: String,
     /// The messages kept beside it, as text.
     pub recent: String,
+    /// A message that came during the work was not answered before the summary.
+    pub unanswered: bool,
 }
 
 impl Checkpoint {
@@ -29,7 +33,11 @@ impl Checkpoint {
         if !self.recent.is_empty() {
             text += &format!("\n<recent-context>\n{}\n</recent-context>\n", self.recent);
         }
-        text + "</conversation-checkpoint>"
+        text += "</conversation-checkpoint>";
+        if self.unanswered {
+            text += UNANSWERED;
+        }
+        text
     }
 }
 
@@ -151,6 +159,16 @@ pub(super) fn checkpoint(db: &Connection, sid: &str, row: &Row) -> Result<Checkp
         Some(from) => rows(db, sid, from, row.seq)?,
         None => vec![],
     };
+    let replied = |row: &Row| {
+        let mut parts = row.data["content"].as_array().into_iter().flatten();
+        parts.any(|part| {
+            let text = part["text"].as_str().unwrap_or_default();
+            part["type"] == "text" && !text.trim().is_empty()
+        })
+    };
+    let after = kept.iter().rev();
+    let mut after = after.take_while(|row| row.kind != "assistant" || !replied(row));
+    let unanswered = after.any(|row| row.kind == "user" && row.data["metadata"]["steered"] == true);
     let kept = kept.iter().map(said).filter(|text| !text.is_empty());
     // Older summaries hold the text itself.
     let saved = [&row.data["recent"], &row.data["metadata"]["recent"]];
@@ -159,6 +177,7 @@ pub(super) fn checkpoint(db: &Connection, sid: &str, row: &Row) -> Result<Checkp
     Ok(Checkpoint {
         summary: row.data["summary"].as_str().unwrap_or_default().into(),
         recent: kept.collect::<Vec<_>>().join("\n\n"),
+        unanswered,
     })
 }
 
