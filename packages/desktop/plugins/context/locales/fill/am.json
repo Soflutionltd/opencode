@@ -44,7 +44,6 @@
   "chart.mode.totalTitle": "ድምር እድገት",
   "error.previewUnavailable": "ለዚህ ንጥል ቅድመ እይታ አይገኝም።",
   "error.toolsUnavailable": "የመሳሪያ ትርጓሜዎች የሚገኙት የክፍለ ጊዜው የሥራ ቦታ ሲጫን ብቻ ነው።",
-  "error.upgradeServer": "የአውድ ዝርዝር አዲስ የOpenCode አገልጋይ ይፈልጋል። አገልጋይዎን ያሻሽሉ እና እንደገና ይሞክሩ።",
   "error.verbatimUnavailable": "ለዚህ ንጥል ቃል በቃል ጽሑፍ በአገልጋዩ አልተመለሰም።",
   "export.note.mediaOmitted": "ማህደረ ትውስታን ለማስተካከል የውስጥ ሚዲያ ተትቷል",
   "export.note.truncated": "በ12 MB ተቆርጧል",
@@ -150,5 +149,6 @@
   "tab.refreshFailed": "ማደስ አልተሳካም: {{error}}",
   "usage.contextUsed": "ጥቅም ላይ የዋለ አውድ",
   "warning.drift": "ከአቅራቢው አጠቃላይ መጠየቂያ ጋር እንዲዛመድ ዝርዝሩ በ{{pct}}% ቀንሷል (በሞዴሎች መካከል ያለ የቶከናይዘር ልዩነት)።",
-  "warning.mismatch": "ግምቶች ከሞዴሉ ጠቅላላ በ{{pct}}% ይበልጣሉ። ያልተመጣጠኑ ቆጠራዎች እየታዩ ነው።"
+  "warning.mismatch": "ግምቶች ከሞዴሉ ጠቅላላ በ{{pct}}% ይበልጣሉ። ያልተመጣጠኑ ቆጠራዎች እየታዩ ነው።",
+  "error.unavailable": "ጥያቄው አልተሳካም።"
 }

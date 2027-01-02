@@ -44,7 +44,6 @@
   "chart.mode.totalTitle": "Kümülatif artış",
   "error.previewUnavailable": "Bu öğe için önizleme kullanılamıyor.",
   "error.toolsUnavailable": "Araç tanımları yalnızca oturum çalışma alanı bağlıyken kullanılabilir.",
-  "error.upgradeServer": "Bağlam dökümü daha yeni bir OpenCode sunucusu gerektirir. Sunucunuzu güncelleyip tekrar deneyin.",
   "error.verbatimUnavailable": "Sunucu bu öğe için birebir metin döndürmedi.",
   "export.note.mediaOmitted": "belleğe sığması için satır içi medya atlandı",
   "export.note.truncated": "12 MB sınırında kesildi",
@@ -150,5 +149,6 @@
   "tab.refreshFailed": "Yenileme başarısız: {{error}}",
   "usage.contextUsed": "Kullanılan bağlam",
   "warning.drift": "Döküm, sağlayıcı istem toplamıyla eşleşmesi için %{{pct}} oranında küçültüldü (modeller arası tokenizer sapması).",
-  "warning.mismatch": "Tahminler model toplamını %{{pct}} aşıyor. Ölçeklenmemiş sayılar gösteriliyor."
+  "warning.mismatch": "Tahminler model toplamını %{{pct}} aşıyor. Ölçeklenmemiş sayılar gösteriliyor.",
+  "error.unavailable": "İstek başarısız oldu."
 }

@@ -44,7 +44,6 @@
   "chart.mode.totalTitle": "Cumulatieve groei",
   "error.previewUnavailable": "Voorbeeld niet beschikbaar voor dit item.",
   "error.toolsUnavailable": "Tooldefinities zijn alleen beschikbaar terwijl de sessiewerkruimte is gekoppeld.",
-  "error.upgradeServer": "Contextoverzicht vereist een nieuwere OpenCode-server. Werk je server bij en probeer opnieuw.",
   "error.verbatimUnavailable": "Letterlijke tekst niet geretourneerd door de server voor dit item.",
   "export.note.mediaOmitted": "inline media weggelaten om in het geheugen te passen",
   "export.note.truncated": "afgekapt op 12 MB",
@@ -150,5 +149,6 @@
   "tab.refreshFailed": "Vernieuwen mislukt: {{error}}",
   "usage.contextUsed": "Gebruikte context",
   "warning.drift": "Overzicht is met {{pct}}% omlaag geschaald om overeen te komen met het prompttotaal van de aanbieder (tokenizer-afwijking tussen modellen).",
-  "warning.mismatch": "Schattingen overschrijden het modeltotaal met {{pct}}%. Ongeschaalde aantallen worden getoond."
+  "warning.mismatch": "Schattingen overschrijden het modeltotaal met {{pct}}%. Ongeschaalde aantallen worden getoond.",
+  "error.unavailable": "Verzoek mislukt."
 }

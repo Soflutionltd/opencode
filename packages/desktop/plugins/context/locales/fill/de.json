@@ -44,7 +44,6 @@
   "chart.mode.totalTitle": "Kumulatives Wachstum",
   "error.previewUnavailable": "Vorschau für dieses Element nicht verfügbar.",
   "error.toolsUnavailable": "Tool-Definitionen sind nur verfügbar, solange der Sitzungs-Arbeitsbereich eingebunden ist.",
-  "error.upgradeServer": "Die Kontextaufschlüsselung erfordert einen neueren OpenCode-Server. Aktualisiere deinen Server und versuche es erneut.",
   "error.verbatimUnavailable": "Wörtlicher Text wurde vom Server für dieses Element nicht zurückgegeben.",
   "export.note.mediaOmitted": "Inline-Medien aus Speichergründen ausgelassen",
   "export.note.truncated": "bei 12 MB gekürzt",
@@ -150,5 +149,6 @@
   "tab.refreshFailed": "Aktualisierung fehlgeschlagen: {{error}}",
   "usage.contextUsed": "Genutzter Kontext",
   "warning.drift": "Aufschlüsselung um {{pct}} % herunterskaliert, um der Prompt-Gesamtzahl des Anbieters zu entsprechen (Tokenizer-Drift zwischen Modellen).",
-  "warning.mismatch": "Schätzungen überschreiten die Modell-Gesamtzahl um {{pct}} %. Zeige unskalierte Werte."
+  "warning.mismatch": "Schätzungen überschreiten die Modell-Gesamtzahl um {{pct}} %. Zeige unskalierte Werte.",
+  "error.unavailable": "Anfrage fehlgeschlagen."
 }

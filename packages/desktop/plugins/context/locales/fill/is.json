@@ -44,7 +44,6 @@
   "chart.mode.totalTitle": "Uppsafnaður vöxtur",
   "error.previewUnavailable": "Forskoðun er ekki tiltæk fyrir þetta atriði.",
   "error.toolsUnavailable": "Skilgreiningar verkfæra eru aðeins tiltækar á meðan vinnusvæði lotunnar er tengt.",
-  "error.upgradeServer": "Sundurliðun samhengis krefst nýrri OpenCode-þjóns. Uppfærðu þjóninn og reyndu aftur.",
   "error.verbatimUnavailable": "Orðréttur texti barst ekki frá þjóninum fyrir þetta atriði.",
   "export.note.mediaOmitted": "innfelldum miðlum sleppt til að spara minni",
   "export.note.truncated": "stytt við 12 MB",
@@ -150,5 +149,6 @@
   "tab.refreshFailed": "Endurnýjun mistókst: {{error}}",
   "usage.contextUsed": "Notað samhengi",
   "warning.drift": "Sundurliðun minnkuð um {{pct}}% til að passa við samtölu kvaðningar hjá þjónustuveitu (frávik í táknun milli líkana).",
-  "warning.mismatch": "Áætlun fer fram úr samtölu líkans um {{pct}}%. Sýni ókvarðaðar tölur."
+  "warning.mismatch": "Áætlun fer fram úr samtölu líkans um {{pct}}%. Sýni ókvarðaðar tölur.",
+  "error.unavailable": "Beiðni mistókst."
 }

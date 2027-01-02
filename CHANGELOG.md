@@ -8,6 +8,7 @@ Release notes for ArcCode, newest first.
 - Extensions: open an installed skill to see when agents use it, whether it holds programs, and to read each of its files.
 - Settings › Permissions: add "App management", which macOS asks for when an agent installs or updates an app. The guide says where to answer all of these at once.
 - What ArcCode does through its own tools no longer shows as a service it uses: the line of a reply only names real services, such as MemoryPilot. Its own skill, the instructions of the agents and the connection screen now say ArcCode.
+- Context: the panel shows again what takes the room in a conversation, instead of asking for a newer server: messages, commands, files, images, summaries, instructions and tools, step by step. "Raw" lists what the model is sent. Both are worked out on your computer, without calling a model.
 - An automation whose program needs a tool set to "Always ask" is refused when it is made, instead of failing at every run. A tool you block is refused even when an agent was about to use it.
 - Arc: remove "Chats from the previous Arc" from the bottom of the sidebar, with the old screen it opened. "Earlier chats" only shows when there are some.
 - A message you send while an agent works gets a full answer first, even when it asks nothing, and then the work goes on. Summing up a long conversation no longer makes the agent forget to answer it.

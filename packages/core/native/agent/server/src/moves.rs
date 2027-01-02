@@ -32,7 +32,7 @@ pub(super) fn due(db: &Connection, sid: &str, idle: bool) -> Result<Option<(Stri
 }
 
 /// What the model is told about a move.
-pub(super) fn told(message: &Value) -> String {
+pub fn told(message: &Value) -> String {
     let directory = message["location"]["directory"].as_str();
     let directory = directory.unwrap_or_default();
     format!("The working directory has been changed to {directory}.")

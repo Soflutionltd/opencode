@@ -46,7 +46,6 @@
   "chart.mode.totalTitle": "Kaupiamasis augimas",
   "error.previewUnavailable": "Šio elemento peržiūra nepasiekiama.",
   "error.toolsUnavailable": "Įrankių apibrėžtys pasiekiamos tik tada, kai prijungta seanso darbo sritis.",
-  "error.upgradeServer": "Konteksto išskaidymui reikalingas naujesnis OpenCode serveris. Atnaujinkite serverį ir bandykite dar kartą.",
   "error.verbatimUnavailable": "Serveris negrąžino pažodinio šio elemento teksto.",
   "export.note.mediaOmitted": "įterptoji medija praleista, kad tilptų į atmintį",
   "export.note.truncated": "sutrumpinta ties 12 MB",
@@ -162,5 +161,6 @@
   "tab.refreshFailed": "Atnaujinti nepavyko: {{error}}",
   "usage.contextUsed": "Panaudota konteksto",
   "warning.drift": "Išskaidymas sumažintas {{pct}}%, kad atitiktų bendrą teikėjo raginimo kiekį (skirtingų modelių žetonizatoriaus nuokrypis).",
-  "warning.mismatch": "Įverčiai viršija bendrą modelio kiekį {{pct}}%. Rodomi nemasteliuoti skaičiai."
+  "warning.mismatch": "Įverčiai viršija bendrą modelio kiekį {{pct}}%. Rodomi nemasteliuoti skaičiai.",
+  "error.unavailable": "Užklausa nepavyko."
 }

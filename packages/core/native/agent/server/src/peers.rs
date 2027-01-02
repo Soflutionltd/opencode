@@ -74,7 +74,7 @@ pub fn origin(metadata: &Value) -> Option<Origin<'_>> {
 }
 
 /// What the model is told before a message the user did not write.
-pub(super) fn notice(metadata: &Value) -> Option<String> {
+pub fn notice(metadata: &Value) -> Option<String> {
     let Origin { session, project } = origin(metadata)?;
     Some(match project {
         Some((name, Kind::Reply)) => format!(

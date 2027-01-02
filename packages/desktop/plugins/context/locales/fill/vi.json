@@ -44,7 +44,6 @@
   "chart.mode.totalTitle": "Tăng trưởng tích lũy",
   "error.previewUnavailable": "Không có bản xem trước cho mục này.",
   "error.toolsUnavailable": "Định nghĩa công cụ chỉ khả dụng khi không gian làm việc của phiên được gắn kết.",
-  "error.upgradeServer": "Phân tích ngữ cảnh yêu cầu máy chủ OpenCode mới hơn. Hãy nâng cấp máy chủ và thử lại.",
   "error.verbatimUnavailable": "Máy chủ không trả về văn bản nguyên văn cho mục này.",
   "export.note.mediaOmitted": "đã lược bỏ phương tiện nội tuyến để vừa bộ nhớ",
   "export.note.truncated": "đã cắt bớt ở 12 MB",
@@ -150,5 +149,6 @@
   "tab.refreshFailed": "Làm mới thất bại: {{error}}",
   "usage.contextUsed": "Ngữ cảnh đã dùng",
   "warning.drift": "Bảng phân tích đã được giảm tỷ lệ {{pct}}% để khớp tổng lời nhắc của nhà cung cấp (sai lệch bộ tách token giữa các mô hình).",
-  "warning.mismatch": "Ước tính vượt tổng của mô hình {{pct}}%. Đang hiển thị số lượng chưa điều chỉnh tỷ lệ."
+  "warning.mismatch": "Ước tính vượt tổng của mô hình {{pct}}%. Đang hiển thị số lượng chưa điều chỉnh tỷ lệ.",
+  "error.unavailable": "Yêu cầu thất bại."
 }

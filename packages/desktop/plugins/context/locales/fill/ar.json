@@ -52,7 +52,6 @@
   "chart.mode.totalTitle": "النمو التراكمي",
   "error.previewUnavailable": "المعاينة غير متاحة لهذا العنصر.",
   "error.toolsUnavailable": "تتوفر تعريفات الأدوات فقط أثناء تحميل مساحة عمل الجلسة.",
-  "error.upgradeServer": "يتطلب تفصيل السياق إصداراً أحدث من خادم OpenCode. قم بترقية الخادم وأعد المحاولة.",
   "error.verbatimUnavailable": "لم يُرجع الخادم النص الحرفي لهذا العنصر.",
   "export.note.mediaOmitted": "تم حذف الوسائط المضمنة لتناسب الذاكرة",
   "export.note.truncated": "تم الاقتطاع عند 12 MB",
@@ -198,5 +197,6 @@
   "tab.refreshFailed": "فشل التحديث: ⁨{{error}}⁩",
   "usage.contextUsed": "السياق المستخدم",
   "warning.drift": "تم تقليص التفصيل بنسبة ⁨{{pct}}⁩% لمطابقة إجمالي موجه الموفر (تباين أداة التقسيم بين النماذج).",
-  "warning.mismatch": "تتجاوز التقديرات إجمالي النموذج بنسبة ⁨{{pct}}⁩%. يتم عرض الأعداد غير المعدلة."
+  "warning.mismatch": "تتجاوز التقديرات إجمالي النموذج بنسبة ⁨{{pct}}⁩%. يتم عرض الأعداد غير المعدلة.",
+  "error.unavailable": "فشل الطلب."
 }

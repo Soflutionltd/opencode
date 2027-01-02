@@ -91,6 +91,7 @@ mod variants;
 mod vcs;
 mod watches;
 mod websearch;
+mod weight;
 mod workspace;
 mod worktrees;
 
@@ -804,6 +805,14 @@ fn routes(host: &Shared) -> Router<Shared> {
                 axum::routing::put(aside::environment),
             )
             .route("/api/session/{session}/context", get(aside::context))
+            .route(
+                "/api/experimental/session/{session}/context/usage",
+                get(weight::usage),
+            )
+            .route(
+                "/api/experimental/session/{session}/context/raw",
+                get(weight::raw),
+            )
             .route("/api/session/{session}/synthetic", post(aside::synthetic))
             .route(
                 "/api/session/{session}/generate",

@@ -44,7 +44,6 @@
   "chart.mode.totalTitle": "累計成長",
   "error.previewUnavailable": "此項目無法預覽。",
   "error.toolsUnavailable": "工具定義僅在工作階段工作區已掛載時可用。",
-  "error.upgradeServer": "上下文明細需要較新版本的 OpenCode 伺服器。請升級您的伺服器後重試。",
   "error.verbatimUnavailable": "伺服器未傳回此項目的原始文字。",
   "export.note.mediaOmitted": "已省略內嵌媒體以符合記憶體限制",
   "export.note.truncated": "已於 12 MB 處截斷",
@@ -150,5 +149,6 @@
   "tab.refreshFailed": "重新整理失敗：{{error}}",
   "usage.contextUsed": "已使用上下文",
   "warning.drift": "明細已等比例縮小 {{pct}}% 以符合提供者提示總計（跨模型分詞器偏移）。",
-  "warning.mismatch": "估計值超過模型總計 {{pct}}%。目前顯示未縮放的計數。"
+  "warning.mismatch": "估計值超過模型總計 {{pct}}%。目前顯示未縮放的計數。",
+  "error.unavailable": "請求失敗。"
 }

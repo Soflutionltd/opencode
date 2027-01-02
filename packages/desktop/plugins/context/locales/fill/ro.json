@@ -46,7 +46,6 @@
   "chart.mode.totalTitle": "Creștere cumulativă",
   "error.previewUnavailable": "Previzualizarea nu este disponibilă pentru acest element.",
   "error.toolsUnavailable": "Definițiile uneltelor sunt disponibile doar cât timp spațiul de lucru al sesiunii este montat.",
-  "error.upgradeServer": "Defalcarea contextului necesită un server OpenCode mai nou. Actualizează serverul și reîncearcă.",
   "error.verbatimUnavailable": "Textul exact nu a fost returnat de server pentru acest element.",
   "export.note.mediaOmitted": "media inline omise pentru a încăpea în memorie",
   "export.note.truncated": "trunchiat la 12 MB",
@@ -162,5 +161,6 @@
   "tab.refreshFailed": "Reîmprospătarea a eșuat: {{error}}",
   "usage.contextUsed": "Context utilizat",
   "warning.drift": "Defalcare scalată în jos cu {{pct}}% pentru a corespunde totalului promptului furnizorului (derivă de tokenizator între modele).",
-  "warning.mismatch": "Estimările depășesc totalul modelului cu {{pct}}%. Se afișează valorile nescalate."
+  "warning.mismatch": "Estimările depășesc totalul modelului cu {{pct}}%. Se afișează valorile nescalate.",
+  "error.unavailable": "Cererea a eșuat."
 }

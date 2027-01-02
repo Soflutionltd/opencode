@@ -44,7 +44,6 @@
   "chart.mode.totalTitle": "Kumulatiivinen kasvu",
   "error.previewUnavailable": "Esikatselu ei ole käytettävissä tälle kohteelle.",
   "error.toolsUnavailable": "Työkalumääritykset ovat käytettävissä vain, kun istunnon työtila on liitetty.",
-  "error.upgradeServer": "Kontekstin erittely vaatii uudemman OpenCode-palvelimen. Päivitä palvelin ja yritä uudelleen.",
   "error.verbatimUnavailable": "Palvelin ei palauttanut sanatarkkaa tekstiä tälle kohteelle.",
   "export.note.mediaOmitted": "sisällytetty media jätettiin pois muistin säästämiseksi",
   "export.note.truncated": "katkaistu 12 MB kohdalla",
@@ -150,5 +149,6 @@
   "tab.refreshFailed": "Päivitys epäonnistui: {{error}}",
   "usage.contextUsed": "Kontekstia käytetty",
   "warning.drift": "Erittely skaalattiin alas {{pct}} % vastaamaan palveluntarjoajan kehotteen kokonaismäärää (mallien välinen tokenisoijapoikkeama).",
-  "warning.mismatch": "Arviot ylittävät mallin kokonaismäärän {{pct}} %. Näytetään skaalaamattomat määrät."
+  "warning.mismatch": "Arviot ylittävät mallin kokonaismäärän {{pct}} %. Näytetään skaalaamattomat määrät.",
+  "error.unavailable": "Pyyntö epäonnistui."
 }

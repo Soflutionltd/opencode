@@ -44,7 +44,6 @@
   "chart.mode.totalTitle": "累计增长",
   "error.previewUnavailable": "此项无法预览。",
   "error.toolsUnavailable": "仅在挂载会话工作区时可用工具定义。",
-  "error.upgradeServer": "上下文明细需要更新版本的 OpenCode 服务器。请升级服务器后重试。",
   "error.verbatimUnavailable": "服务器未返回此项的原始文本。",
   "export.note.mediaOmitted": "为适应内存已省略内联媒体",
   "export.note.truncated": "已在 12 MB 处截断",
@@ -150,5 +149,6 @@
   "tab.refreshFailed": "刷新失败：{{error}}",
   "usage.contextUsed": "已用上下文",
   "warning.drift": "明细已按比例缩小 {{pct}}% 以匹配提供商提示词总数（跨模型分词器偏差）。",
-  "warning.mismatch": "估算值超出模型总数 {{pct}}%。正在显示未缩放的计数。"
+  "warning.mismatch": "估算值超出模型总数 {{pct}}%。正在显示未缩放的计数。",
+  "error.unavailable": "请求失败。"
 }

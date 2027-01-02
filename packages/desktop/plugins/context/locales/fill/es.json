@@ -46,7 +46,6 @@
   "chart.mode.totalTitle": "Crecimiento acumulado",
   "error.previewUnavailable": "Vista previa no disponible para este elemento.",
   "error.toolsUnavailable": "Las definiciones de herramientas solo están disponibles mientras el espacio de trabajo de la sesión está montado.",
-  "error.upgradeServer": "El desglose de contexto requiere un servidor OpenCode más reciente. Actualiza tu servidor y vuelve a intentarlo.",
   "error.verbatimUnavailable": "El servidor no devolvió texto literal para este elemento.",
   "export.note.mediaOmitted": "multimedia integrada omitida para ajustar a la memoria",
   "export.note.truncated": "truncado a 12 MB",
@@ -162,5 +161,6 @@
   "tab.refreshFailed": "Error al actualizar: {{error}}",
   "usage.contextUsed": "Contexto usado",
   "warning.drift": "Desglose reducido un {{pct}}% para coincidir con el total del prompt del proveedor (desviación del tokenizador entre modelos).",
-  "warning.mismatch": "Las estimaciones superan el total del modelo en un {{pct}}%. Se muestran recuentos sin escalar."
+  "warning.mismatch": "Las estimaciones superan el total del modelo en un {{pct}}%. Se muestran recuentos sin escalar.",
+  "error.unavailable": "La solicitud falló."
 }

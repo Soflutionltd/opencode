@@ -44,7 +44,6 @@
   "chart.mode.totalTitle": "累積推移",
   "error.previewUnavailable": "この項目のプレビューは利用できません。",
   "error.toolsUnavailable": "ツール定義はセッションのワークスペースがマウントされている間のみ利用可能です。",
-  "error.upgradeServer": "コンテキストの内訳には新しい OpenCode サーバーが必要です。サーバーをアップグレードして再試行してください。",
   "error.verbatimUnavailable": "この項目の原文テキストはサーバーから返されませんでした。",
   "export.note.mediaOmitted": "メモリに収めるためインラインメディアを省略",
   "export.note.truncated": "12 MB で切り詰め",
@@ -150,5 +149,6 @@
   "tab.refreshFailed": "更新に失敗しました: {{error}}",
   "usage.contextUsed": "コンテキスト使用量",
   "warning.drift": "プロバイダーのプロンプト合計に合わせるため、内訳を {{pct}}% 縮小しました（モデル間のトークナイザー差異）。",
-  "warning.mismatch": "推定値がモデルの合計を {{pct}}% 上回っています。未スケーリングのカウントを表示しています。"
+  "warning.mismatch": "推定値がモデルの合計を {{pct}}% 上回っています。未スケーリングのカウントを表示しています。",
+  "error.unavailable": "リクエストに失敗しました。"
 }

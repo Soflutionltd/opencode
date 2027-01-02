@@ -248,7 +248,7 @@ fn speaker(db: &Connection, sid: &str) -> Result<(String, Value)> {
 }
 
 /// Every text of a tool result. Clients draw them apart, such as an output and its exit code.
-fn result_text(part: &Value) -> String {
+pub fn result_text(part: &Value) -> String {
     let state = &part["state"];
     let content = state["content"].as_array();
     if state["status"] == "error" && content.is_none_or(Vec::is_empty) {
@@ -484,7 +484,7 @@ fn steered(payload: &str) -> Result<String> {
 }
 
 /// Without it, a model may take the message for all there is to do and forget its work.
-const STEERED: &str = "The next message came while you were working. Before anything else, answer all of it in text, in the same reply, even when it is a remark that asks nothing: a note on your progress is not an answer. Then go on with the work that was under way until it is finished, unless the message changes it or asks you to stop.";
+pub const STEERED: &str = "The next message came while you were working. Before anything else, answer all of it in text, in the same reply, even when it is a remark that asks nothing: a note on your progress is not an answer. Then go on with the work that was under way until it is finished, unless the message changes it or asks you to stop.";
 
 /// What a run at rest takes next. Notices come with the prompt that follows them, instead of costing
 /// a model call each.

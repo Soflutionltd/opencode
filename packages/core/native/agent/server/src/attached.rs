@@ -294,6 +294,32 @@ fn first(sizes: &[(usize, usize)]) -> usize {
 }
 
 impl Store {
+    fn bytes(&self, item: &Value) -> Result<usize> {
+        let bytes = self
+            .0
+            .prepare_cached("SELECT bytes FROM blob_v2 WHERE hash=? LIMIT 1")?
+            .query_row([hash_of(item)], |row| row.get::<_, i64>(0))
+            .optional()?;
+        Ok(usize::try_from(bytes.unwrap_or_default()).unwrap_or_default())
+    }
+
+    /// Writes the size of each file of the messages they are numbered by, and which are left out.
+    pub(super) fn weigh(&self, found: Vec<(usize, &mut Value)>) -> Result<()> {
+        let mut sizes = Vec::with_capacity(found.len());
+        for (index, item) in &found {
+            sizes.push((*index, self.bytes(item)?));
+        }
+        let encoded = sizes
+            .iter()
+            .map(|(index, bytes)| (*index, bytes.div_ceil(3) * 4));
+        let first = first(&encoded.collect::<Vec<_>>());
+        for (index, (_, item)) in found.into_iter().enumerate() {
+            item["bytes"] = json!(sizes[index].1);
+            item["left"] = json!(index < first);
+        }
+        Ok(())
+    }
+
     /// Reads the media the model is given, or says in their place why it is not.
     pub(super) fn load(&self, messages: &mut [Value]) -> Result<()> {
         let mut found = Vec::new();
@@ -302,17 +328,11 @@ impl Store {
             let media = media.into_iter().flatten();
             found.extend(media.map(|item| (index, item)));
         }
-        let mut sizes = Vec::with_capacity(found.len());
-        for (index, item) in &found {
-            let bytes = self
-                .0
-                .prepare_cached("SELECT bytes FROM blob_v2 WHERE hash=? LIMIT 1")?
-                .query_row([hash_of(item)], |row| row.get::<_, i64>(0))
-                .optional()?;
-            let bytes = usize::try_from(bytes.unwrap_or_default()).unwrap_or_default();
-            sizes.push((*index, bytes.div_ceil(3) * 4));
-        }
-        let first = first(&sizes);
+        let sizes = found.iter().map(|(index, item)| {
+            let bytes = self.bytes(item)?;
+            Ok((*index, bytes.div_ceil(3) * 4))
+        });
+        let first = first(&sizes.collect::<Result<Vec<_>>>()?);
         for (index, (_, item)) in found.into_iter().enumerate() {
             let named = named(item);
             if index < first {

@@ -44,7 +44,6 @@
   "chart.mode.totalTitle": "Halmozott növekedés",
   "error.previewUnavailable": "Ehhez az elemhez nem érhető el előnézet.",
   "error.toolsUnavailable": "Az eszközdefiníciók csak a munkamenet munkaterületének csatolása közben érhetők el.",
-  "error.upgradeServer": "A kontextusbontáshoz újabb OpenCode-szerver szükséges. Frissítsd a szervert, és próbáld újra.",
   "error.verbatimUnavailable": "A szerver nem adott vissza szó szerinti szöveget ehhez az elemhez.",
   "export.note.mediaOmitted": "beágyazott média kihagyva a memóriakorlát miatt",
   "export.note.truncated": "csonkolva 12 MB-nál",
@@ -150,5 +149,6 @@
   "tab.refreshFailed": "Frissítés sikertelen: {{error}}",
   "usage.contextUsed": "Felhasznált kontextus",
   "warning.drift": "A bontás {{pct}}%-kal lefelé lett skálázva, hogy megfeleljen a szolgáltatói prompt összesítésének (modellek közötti tokenizáló-eltérés).",
-  "warning.mismatch": "A becslések {{pct}}%-kal meghaladják a modell összesítését. Skálázatlan értékek megjelenítése."
+  "warning.mismatch": "A becslések {{pct}}%-kal meghaladják a modell összesítését. Skálázatlan értékek megjelenítése.",
+  "error.unavailable": "A kérés sikertelen volt."
 }

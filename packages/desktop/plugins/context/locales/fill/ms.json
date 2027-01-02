@@ -44,7 +44,6 @@
   "chart.mode.totalTitle": "Pertumbuhan terkumpul",
   "error.previewUnavailable": "Pratonton tidak tersedia untuk item ini.",
   "error.toolsUnavailable": "Takrifan alat hanya tersedia semasa ruang kerja sesi dipasang.",
-  "error.upgradeServer": "Pecahan konteks memerlukan pelayan OpenCode yang lebih baharu. Naik taraf pelayan anda dan cuba semula.",
   "error.verbatimUnavailable": "Teks verbatim tidak dikembalikan oleh pelayan untuk item ini.",
   "export.note.mediaOmitted": "media sebaris ditinggalkan agar muat memori",
   "export.note.truncated": "dipotong pada 12 MB",
@@ -150,5 +149,6 @@
   "tab.refreshFailed": "Segar semula gagal: {{error}}",
   "usage.contextUsed": "Konteks digunakan",
   "warning.drift": "Pecahan diskalakan turun {{pct}}% untuk memadankan jumlah gesaan penyedia (hanyutan penoken rentas model).",
-  "warning.mismatch": "Anggaran melebihi jumlah model sebanyak {{pct}}%. Memaparkan kiraan tidak diskalakan."
+  "warning.mismatch": "Anggaran melebihi jumlah model sebanyak {{pct}}%. Memaparkan kiraan tidak diskalakan.",
+  "error.unavailable": "Permintaan gagal."
 }

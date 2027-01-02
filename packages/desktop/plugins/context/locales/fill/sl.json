@@ -48,7 +48,6 @@
   "chart.mode.totalTitle": "Kumulativna rast",
   "error.previewUnavailable": "Predogled za ta element ni na voljo.",
   "error.toolsUnavailable": "Definicije orodij so na voljo le, ko je priklopljen delovni prostor seje.",
-  "error.upgradeServer": "Razčlenitev konteksta zahteva novejši strežnik OpenCode. Nadgradite strežnik in poskusite znova.",
   "error.verbatimUnavailable": "Strežnik za ta element ni vrnil dobesednega besedila.",
   "export.note.mediaOmitted": "vdelani mediji izpuščeni zaradi omejitve pomnilnika",
   "export.note.truncated": "skrajšano pri 12 MB",
@@ -174,5 +173,6 @@
   "tab.refreshFailed": "Osveževanje ni uspelo: {{error}}",
   "usage.contextUsed": "Uporabljen kontekst",
   "warning.drift": "Razčlenitev je pomanjšana za {{pct}}%, da se ujema s skupnim pozivom ponudnika (odstopanje žetonizatorja med modeli).",
-  "warning.mismatch": "Ocene presegajo skupno število modela za {{pct}}%. Prikazana so nepomanjšana števila."
+  "warning.mismatch": "Ocene presegajo skupno število modela za {{pct}}%. Prikazana so nepomanjšana števila.",
+  "error.unavailable": "Zahteva ni uspela."
 }

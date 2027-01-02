@@ -82,7 +82,7 @@ impl Settings {
     }
 
     /// The largest request that leaves room for the reply.
-    fn ceiling(&self, window: u64) -> u64 {
+    pub fn ceiling(&self, window: u64) -> u64 {
         let room = self.buffer.map(|buffer| match buffer {
             Buffer::Tokens(tokens) => tokens,
             Buffer::Percent(share) => (window as f64 * share / 100.0).round() as u64,

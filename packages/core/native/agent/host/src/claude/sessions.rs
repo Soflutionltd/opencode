@@ -55,7 +55,7 @@ const UNREACHED: [&str; 11] = [
 const RESUME: &str = "The connection to the model was lost and is back. Answer the message before this one, or continue exactly where you stopped.";
 const RUNTIME: &str = "<runtime_info>You are running in ArcCode through the Claude Code harness. Mention this only when asked.</runtime_info>";
 /// Claude Code tells the model these itself.
-const OWN: [&str; 2] = ["core/date", "core/environment"];
+pub const OWN: [&str; 2] = ["core/date", "core/environment"];
 
 #[derive(Default)]
 pub struct Session {

@@ -44,7 +44,6 @@
   "chart.mode.totalTitle": "누적 증가량",
   "error.previewUnavailable": "이 항목은 미리 보기를 사용할 수 없습니다.",
   "error.toolsUnavailable": "도구 정의는 세션 워크스페이스가 마운트된 동안에만 사용할 수 있습니다.",
-  "error.upgradeServer": "컨텍스트 분석에는 최신 OpenCode 서버가 필요합니다. 서버를 업그레이드한 후 다시 시도하세요.",
   "error.verbatimUnavailable": "이 항목에 대해 서버가 원문 텍스트를 반환하지 않았습니다.",
   "export.note.mediaOmitted": "메모리 제한으로 인라인 미디어 생략됨",
   "export.note.truncated": "12 MB에서 잘림",
@@ -150,5 +149,6 @@
   "tab.refreshFailed": "새로 고침 실패: {{error}}",
   "usage.contextUsed": "사용된 컨텍스트",
   "warning.drift": "프로바이더 프롬프트 총계와 일치하도록 분석이 {{pct}}% 축소되었습니다(모델 간 토크나이저 편차).",
-  "warning.mismatch": "추정치가 모델 총계를 {{pct}}% 초과합니다. 조정되지 않은 수치를 표시합니다."
+  "warning.mismatch": "추정치가 모델 총계를 {{pct}}% 초과합니다. 조정되지 않은 수치를 표시합니다.",
+  "error.unavailable": "요청에 실패했습니다."
 }

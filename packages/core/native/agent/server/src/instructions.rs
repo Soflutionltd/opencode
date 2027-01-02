@@ -318,6 +318,21 @@ pub(super) fn baseline(
     Ok(texts)
 }
 
+/// The same by name, without what the sources say now.
+pub(super) fn told(
+    db: &Connection,
+    sid: &str,
+    render: fn(&str, Option<&Value>, Option<&Value>) -> Option<String>,
+) -> Result<Vec<(Cow<'static, str>, String)>> {
+    let values = stored(db, sid, "initial_values")?.unwrap_or_default();
+    let mut texts = Vec::new();
+    for (key, hash) in values {
+        let text = render(&key, None, Some(&blob(db, &hash)?));
+        texts.extend(text.map(|text| (key.into(), text)));
+    }
+    Ok(texts)
+}
+
 /// Paths of the instruction files the model was given after a read and still has.
 pub(super) fn added(db: &Connection, sid: &str) -> Result<Vec<String>> {
     db.prepare_cached("SELECT path.value FROM session_message, json_each(session_message.data,'$.metadata.instruction.paths') AS path WHERE session_id=? AND seq>=? AND session_message.type='synthetic'")?

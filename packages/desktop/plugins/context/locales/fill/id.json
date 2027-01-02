@@ -44,7 +44,6 @@
   "chart.mode.totalTitle": "Pertumbuhan kumulatif",
   "error.previewUnavailable": "Pratinjau tidak tersedia untuk item ini.",
   "error.toolsUnavailable": "Definisi alat hanya tersedia saat ruang kerja sesi terpasang.",
-  "error.upgradeServer": "Rincian konteks memerlukan server OpenCode yang lebih baru. Perbarui server Anda dan coba lagi.",
   "error.verbatimUnavailable": "Teks verbatim tidak dikembalikan oleh server untuk item ini.",
   "export.note.mediaOmitted": "media sebaris dihilangkan agar muat di memori",
   "export.note.truncated": "terpotong pada 12 MB",
@@ -150,5 +149,6 @@
   "tab.refreshFailed": "Gagal menyegarkan: {{error}}",
   "usage.contextUsed": "Konteks digunakan",
   "warning.drift": "Rincian diperkecil skalanya {{pct}}% agar sesuai dengan total prompt penyedia (penyimpangan tokenizer lintas model).",
-  "warning.mismatch": "Perkiraan melebihi total model sebesar {{pct}}%. Menampilkan jumlah tanpa skala."
+  "warning.mismatch": "Perkiraan melebihi total model sebesar {{pct}}%. Menampilkan jumlah tanpa skala.",
+  "error.unavailable": "Permintaan gagal."
 }

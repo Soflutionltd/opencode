@@ -46,7 +46,6 @@
   "chart.mode.totalTitle": "Kumulatīvais pieaugums",
   "error.previewUnavailable": "Šim vienumam priekšskatījums nav pieejams.",
   "error.toolsUnavailable": "Rīku definīcijas ir pieejamas tikai tad, kad sesijas darba vieta ir pievienota.",
-  "error.upgradeServer": "Konteksta sadalījumam nepieciešams jaunāks OpenCode serveris. Atjauniniet serveri un mēģiniet vēlreiz.",
   "error.verbatimUnavailable": "Serveris šim vienumam neatgrieza burtisku tekstu.",
   "export.note.mediaOmitted": "iekļautie mediji izlaisti, lai ietilptu atmiņā",
   "export.note.truncated": "saīsināts līdz 12 MB",
@@ -162,5 +161,6 @@
   "tab.refreshFailed": "Atsvaidzināšana neizdevās: {{error}}",
   "usage.contextUsed": "Izmantotais konteksts",
   "warning.drift": "Sadalījums samazināts par {{pct}}%, lai atbilstu pakalpojumu sniedzēja uzvednes kopsummai (starp-modeļu žetonizētāja novirze).",
-  "warning.mismatch": "Aplēses pārsniedz modeļa kopsummu par {{pct}}%. Tiek rādīti nemērogoti skaitļi."
+  "warning.mismatch": "Aplēses pārsniedz modeļa kopsummu par {{pct}}%. Tiek rādīti nemērogoti skaitļi.",
+  "error.unavailable": "Pieprasījums neizdevās."
 }

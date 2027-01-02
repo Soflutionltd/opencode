@@ -44,7 +44,6 @@
   "chart.mode.totalTitle": "Umumiy oʻsish",
   "error.previewUnavailable": "Bu element uchun oldindan koʻrish mavjud emas.",
   "error.toolsUnavailable": "Vosita taʼriflari faqat sessiya ish maydoni ulangan paytda mavjud.",
-  "error.upgradeServer": "Kontekst tafsiloti uchun yangiroq OpenCode serveri kerak. Serverni yangilang va qayta urining.",
   "error.verbatimUnavailable": "Server bu element uchun aynan matnni qaytarmadi.",
   "export.note.mediaOmitted": "xotiraga sigʻishi uchun ichki media oʻtkazib yuborildi",
   "export.note.truncated": "12 MB da qisqartirildi",
@@ -150,5 +149,6 @@
   "tab.refreshFailed": "Yangilab boʻlmadi: {{error}}",
   "usage.contextUsed": "Ishlatilgan kontekst",
   "warning.drift": "Tafsilot provayder prompt jami bilan moslashish uchun {{pct}}% ga kichraytirildi (modellararo tokenizator farqi).",
-  "warning.mismatch": "Hisob-kitoblar model jamidan {{pct}}% ga oshdi. Masshtablanmagan qiymatlar koʻrsatilmoqda."
+  "warning.mismatch": "Hisob-kitoblar model jamidan {{pct}}% ga oshdi. Masshtablanmagan qiymatlar koʻrsatilmoqda.",
+  "error.unavailable": "Soʻrov amalga oshmadi."
 }

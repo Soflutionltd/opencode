@@ -7115,6 +7115,103 @@ async fn the_coordinator_shares_the_work_and_keeps_the_list() {
 }
 
 #[tokio::test]
+async fn what_takes_the_room_is_told_by_kind() {
+    let mut fixture = scripted_project().await;
+    fixture.config["interactive"]["permissions"] =
+        json!([{"action":"*","resource":"*","effect":"allow"}]);
+    std::fs::write(fixture.project.join("AGENTS.md"), "Be kind.").unwrap();
+    std::fs::write(fixture.project.join("long.txt"), "word ".repeat(400)).unwrap();
+    let server = Server::open(&fixture.home, &fixture.config);
+    let path = "experimental/session/ses_one/context/usage";
+    let (status, _) = server.send("GET", path, json!(null)).await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+
+    // One that has not begun shows what it would be told.
+    server.post("session", json!({"id":"ses_one"})).await;
+    let usage = server.get(path).await;
+    let of = |usage: &Value, id: &str| {
+        let mut buckets = usage["buckets"].as_array().unwrap().iter();
+        buckets.find(|own| own["id"] == id).cloned()
+    };
+    assert_eq!(usage["prompt"]["source"], "live");
+    assert!(of(&usage, "baseline").is_some() && of(&usage, "cm_catalog").is_some());
+    let rules = of(&usage, "agents_local").unwrap();
+    assert!(
+        rules["items"][0]["label"]
+            .as_str()
+            .unwrap()
+            .ends_with("AGENTS.md")
+    );
+    assert_eq!(usage["window"]["measured"], 0);
+
+    fixture.run(vec![("read", json!({"path":"long.txt"}))]);
+    let image = format!("data:image/png;base64,{PIXEL}");
+    let asked = json!({"text":"Look at this","files":[{"uri":image,"name":"pasted.png","mime":"image/png"}]});
+    server.post("session/ses_one/prompt", asked).await;
+    let said = server.settle("ses_one").await;
+    assert_eq!(
+        said.as_array()
+            .unwrap()
+            .iter()
+            .filter(|own| own["type"] == "assistant")
+            .count(),
+        2
+    );
+    let usage = server.get(path).await;
+    assert_eq!(usage["steps"].as_array().unwrap().len(), 2);
+    assert_eq!(usage["window"]["measured"], 1);
+    assert_eq!(usage["media"]["count"], 1);
+    assert_eq!(
+        of(&usage, "media").unwrap()["items"][0]["label"],
+        "pasted.png"
+    );
+    let files = of(&usage, "files").unwrap();
+    assert_eq!(files["items"][0]["label"], "long.txt");
+    assert!(files["tokens"].as_u64().unwrap() > 500);
+    assert_eq!(
+        of(&usage, "chat").unwrap()["items"][0]["label"],
+        "Look at this"
+    );
+    let sum = usage["buckets"].as_array().unwrap().iter();
+    let sum = sum.map(|own| own["tokens"].as_u64().unwrap()).sum::<u64>();
+    assert_eq!(usage["estimatedTotal"], sum);
+    assert!(usage["prompt"]["tools"][0]["text"].is_null());
+    let whole = server.get(&format!("{path}?includeText=true")).await;
+    assert!(whole["prompt"]["tools"][0]["text"].is_string());
+    for top in ["0", "51"] {
+        let (status, _) = server
+            .send("GET", &format!("{path}?topItems={top}"), json!(null))
+            .await;
+        assert_eq!(status, StatusCode::BAD_REQUEST);
+    }
+
+    let raw = server
+        .get("experimental/session/ses_one/context/raw?includePrompt=true")
+        .await;
+    let parts = raw["parts"].as_array().unwrap();
+    assert!(parts[0]["slot"] == "system" && parts[0]["text"].is_string());
+    let titles = parts.iter().filter(|own| own["slot"] == "messages");
+    let titles = titles
+        .map(|own| own["title"].as_str().unwrap())
+        .collect::<Vec<_>>();
+    assert_eq!(
+        titles,
+        ["Look at this", "pasted.png", "long.txt", "long.txt", "done"]
+    );
+
+    // Once it is summed up, only the summary and what follows count.
+    fixture.run(vec![("say", json!(SUMMARY))]);
+    server.post("session/ses_one/compact", json!({})).await;
+    server.settle("ses_one").await;
+    let usage = server.get(path).await;
+    assert_eq!(
+        (&usage["compacted"], &usage["compactionCount"]),
+        (&json!(true), &json!(1))
+    );
+    assert!(of(&usage, "compaction").is_some() && of(&usage, "media").is_none());
+}
+
+#[tokio::test]
 async fn the_next_message_follows_each_background_reply_without_reusing_an_old_plan() {
     let fixture = scripted_project().await;
     let server = Server::open(&fixture.home, &fixture.config);

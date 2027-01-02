@@ -168,7 +168,7 @@
   "export.note.mediaOmitted": "inline media omitted to fit memory",
   "export.note.truncated": "truncated at 12 MB",
   "export.success.withNotes": "{{filename}} ({{notes}})",
-  "error.upgradeServer": "Context breakdown requires a newer OpenCode server. Upgrade your server and retry.",
+  "error.unavailable": "ArcCode could not work out the breakdown. Try again in a moment.",
   "error.previewUnavailable": "Preview unavailable for this item.",
   "error.verbatimUnavailable": "Verbatim text not returned by server for this item.",
   "error.toolsUnavailable": "Tool definitions are only available while the session workspace is mounted.",

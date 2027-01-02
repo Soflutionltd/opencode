@@ -44,7 +44,6 @@
   "chart.mode.totalTitle": "Kumulativ tillväxt",
   "error.previewUnavailable": "Förhandsgranskning är inte tillgänglig för detta objekt.",
   "error.toolsUnavailable": "Verktygsdefinitioner är endast tillgängliga medan sessionens arbetsyta är monterad.",
-  "error.upgradeServer": "Kontextuppdelning kräver en nyare OpenCode-server. Uppgradera servern och försök igen.",
   "error.verbatimUnavailable": "Ordagrann text returnerades inte av servern för detta objekt.",
   "export.note.mediaOmitted": "inbäddad media utelämnades för att rymmas i minnet",
   "export.note.truncated": "avkortad vid 12 MB",
@@ -150,5 +149,6 @@
   "tab.refreshFailed": "Uppdatering misslyckades: {{error}}",
   "usage.contextUsed": "Använd kontext",
   "warning.drift": "Uppdelningen har skalats ned med {{pct}}% för att matcha leverantörens totala prompt (tokenizer-avvikelse mellan modeller).",
-  "warning.mismatch": "Uppskattningar överskrider modellens total med {{pct}}%. Visar oskalade antal."
+  "warning.mismatch": "Uppskattningar överskrider modellens total med {{pct}}%. Visar oskalade antal.",
+  "error.unavailable": "Begäran misslyckades."
 }

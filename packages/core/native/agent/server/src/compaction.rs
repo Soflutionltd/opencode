@@ -55,7 +55,7 @@ pub enum Outcome {
     },
 }
 
-pub(super) struct Row {
+pub struct Row {
     pub seq: i64,
     pub id: String,
     pub kind: String,

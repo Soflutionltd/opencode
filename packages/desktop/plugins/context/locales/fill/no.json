@@ -44,7 +44,6 @@
   "chart.mode.totalTitle": "Kumulativ vekst",
   "error.previewUnavailable": "Forhåndsvisning er ikke tilgjengelig for dette elementet.",
   "error.toolsUnavailable": "Verktøydefinisjoner er bare tilgjengelige mens sesjonens arbeidsområde er montert.",
-  "error.upgradeServer": "Kontekstoversikt krever en nyere OpenCode-server. Oppgrader serveren og prøv igjen.",
   "error.verbatimUnavailable": "Ordrett tekst ble ikke returnert av serveren for dette elementet.",
   "export.note.mediaOmitted": "innebygde medier utelatt for å få plass i minnet",
   "export.note.truncated": "avkortet ved 12 MB",
@@ -150,5 +149,6 @@
   "tab.refreshFailed": "Oppdatering mislyktes: {{error}}",
   "usage.contextUsed": "Brukt kontekst",
   "warning.drift": "Oversikten er skalert ned {{pct}}% for å samsvare med leverandørens prompttotal (tokeniseringsavvik mellom modeller).",
-  "warning.mismatch": "Estimatene overskrider modellens total med {{pct}}%. Viser uskalerte tall."
+  "warning.mismatch": "Estimatene overskrider modellens total med {{pct}}%. Viser uskalerte tall.",
+  "error.unavailable": "Forespørselen mislyktes."
 }

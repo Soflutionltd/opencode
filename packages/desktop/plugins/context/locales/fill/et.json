@@ -44,7 +44,6 @@
   "chart.mode.totalTitle": "Kumulatiivne kasv",
   "error.previewUnavailable": "Selle üksuse eelvaade pole saadaval.",
   "error.toolsUnavailable": "Tööriistade definitsioonid on saadaval ainult siis, kui seansi tööruum on ühendatud.",
-  "error.upgradeServer": "Konteksti jaotus nõuab uuemat OpenCode serverit. Uuenda serverit ja proovi uuesti.",
   "error.verbatimUnavailable": "Server ei tagastanud selle üksuse sõnasõnalist teksti.",
   "export.note.mediaOmitted": "tekstisisene meedia jäeti mälu säästmiseks välja",
   "export.note.truncated": "kärbitud 12 MB juures",
@@ -150,5 +149,6 @@
   "tab.refreshFailed": "Värskendamine ebaõnnestus: {{error}}",
   "usage.contextUsed": "Konteksti kasutatud",
   "warning.drift": "Jaotust vähendati {{pct}}%, et see vastaks pakkuja viiba kogusummale (mudelitevaheline tokenisaatori nihe).",
-  "warning.mismatch": "Hinnangud ületavad mudeli kogusummat {{pct}}% võrra. Kuvatakse skaleerimata arvud."
+  "warning.mismatch": "Hinnangud ületavad mudeli kogusummat {{pct}}% võrra. Kuvatakse skaleerimata arvud.",
+  "error.unavailable": "Päring ebaõnnestus."
 }

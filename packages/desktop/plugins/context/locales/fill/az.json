@@ -44,7 +44,6 @@
   "chart.mode.totalTitle": "Kumulyativ artım",
   "error.previewUnavailable": "Bu element üçün önizləmə əlçatan deyil.",
   "error.toolsUnavailable": "Alət tərifləri yalnız sessiya iş sahəsi qoşulu olduqda əlçatandır.",
-  "error.upgradeServer": "Kontekst bölgüsü daha yeni OpenCode serveri tələb edir. Serverinizi yeniləyin və yenidən cəhd edin.",
   "error.verbatimUnavailable": "Server tərəfindən bu element üçün eynilə mətn qaytarılmadı.",
   "export.note.mediaOmitted": "yaddaşa sığması üçün daxili media buraxıldı",
   "export.note.truncated": "12 MB-da kəsildi",
@@ -150,5 +149,6 @@
   "tab.refreshFailed": "Yeniləmə uğursuz oldu: {{error}}",
   "usage.contextUsed": "İstifadə olunan kontekst",
   "warning.drift": "Provayderin ümumi sorğusuna uyğunlaşdırmaq üçün bölgü {{pct}}% azaldıldı (modellərarası tokenayzer fərqi).",
-  "warning.mismatch": "Təxminlər model cəmini {{pct}}% üstələyir. Miqyaslanmamış saylar göstərilir."
+  "warning.mismatch": "Təxminlər model cəmini {{pct}}% üstələyir. Miqyaslanmamış saylar göstərilir.",
+  "error.unavailable": "Sorğu uğursuz oldu."
 }

@@ -30,7 +30,7 @@ macro_rules! text {
 const NAMES: [&str; 2] = ["AGENTS.md", "CLAUDE.md"];
 /// A file this large is not guidance. It is skipped instead of crowding out the conversation.
 const MAX_BYTES: u64 = Instructions::LIMIT as u64;
-const FILES: &str = "core/instructions";
+pub const FILES: &str = "core/instructions";
 const DATE: &str = "core/date";
 const ENVIRONMENT: &str = "core/environment";
 const AGENT: &str = "core/agent";
@@ -323,7 +323,23 @@ fn show<'a>(files: impl IntoIterator<Item = &'a Value>) -> String {
     files.collect::<Vec<_>>().join("\n\n")
 }
 
-fn render(key: &str, before: Option<&Value>, after: Option<&Value>) -> Option<String> {
+/// Where a source goes among those told before the conversation.
+pub fn place(key: &str) -> usize {
+    const ORDER: [&str; 8] = [
+        codemode::catalog::KEY,
+        mcp::KEY,
+        skills::KEY,
+        FILES,
+        DATE,
+        ENVIRONMENT,
+        TEMPORARY,
+        hinted::KEY,
+    ];
+    let known = ORDER.iter().position(|own| *own == key);
+    known.unwrap_or(ORDER.len() + usize::from(key == AGENT))
+}
+
+pub fn render(key: &str, before: Option<&Value>, after: Option<&Value>) -> Option<String> {
     if key == codemode::catalog::KEY {
         return codemode::catalog::render(before, after);
     }

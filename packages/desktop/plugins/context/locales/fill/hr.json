@@ -46,7 +46,6 @@
   "chart.mode.totalTitle": "Kumulativni rast",
   "error.previewUnavailable": "Pregled nije dostupan za ovu stavku.",
   "error.toolsUnavailable": "Definicije alata dostupne su samo dok je radni prostor sesije montiran.",
-  "error.upgradeServer": "Analiza konteksta zahtijeva noviji OpenCode poslužitelj. Nadogradite poslužitelj i pokušajte ponovno.",
   "error.verbatimUnavailable": "Poslužitelj nije vratio doslovni tekst za ovu stavku.",
   "export.note.mediaOmitted": "ugrađeni mediji izostavljeni radi memorije",
   "export.note.truncated": "skraćeno na 12 MB",
@@ -162,5 +161,6 @@
   "tab.refreshFailed": "Osvježavanje nije uspjelo: {{error}}",
   "usage.contextUsed": "Iskorišteni kontekst",
   "warning.drift": "Analiza je smanjena za {{pct}}% kako bi odgovarala ukupnom broju uputa pružatelja (odstupanje tokenizatora među modelima).",
-  "warning.mismatch": "Procjene premašuju ukupni broj modela za {{pct}}%. Prikazuju se neskalirani brojevi."
+  "warning.mismatch": "Procjene premašuju ukupni broj modela za {{pct}}%. Prikazuju se neskalirani brojevi.",
+  "error.unavailable": "Zahtjev nije uspio."
 }

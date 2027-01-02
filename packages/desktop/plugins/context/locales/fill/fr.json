@@ -46,7 +46,7 @@
   "chart.mode.totalTitle": "Croissance cumulée",
   "error.previewUnavailable": "Aperçu indisponible pour cet élément.",
   "error.toolsUnavailable": "Les définitions d'outils ne sont disponibles que lorsque l'espace de travail de la session est monté.",
-  "error.upgradeServer": "La répartition du contexte nécessite un serveur OpenCode plus récent. Mettez à jour votre serveur et réessayez.",
+  "error.unavailable": "ArcCode n’a pas pu calculer la répartition. Réessayez dans un instant.",
   "error.verbatimUnavailable": "Texte brut non renvoyé par le serveur pour cet élément.",
   "export.note.mediaOmitted": "médias intégrés omis pour économiser la mémoire",
   "export.note.truncated": "tronqué à 12 MB",

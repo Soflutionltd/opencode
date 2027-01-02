@@ -3,13 +3,13 @@
 //   - GET /api/experimental/session/:id/context/raw?includePrompt=true
 //   - GET /api/session/:id/message/:mid (lazy single-part text & on-demand media)
 //
-// Pure HTTP client: when an older server returns 404/501, shows an upgrade prompt.
+// Pure HTTP client: when the service cannot answer, says so and offers to retry.
 
-const UPGRADE_SERVER_ERR = "error.upgradeServer";
+const UNAVAILABLE_ERR = "error.unavailable";
 const ERR_PREVIEW_UNAVAILABLE = "error.previewUnavailable";
 const ERR_VERBATIM_UNAVAILABLE = "error.verbatimUnavailable";
 const ERR_TOOLS_UNAVAILABLE = "error.toolsUnavailable";
-const ERROR_KEYS = new Set([UPGRADE_SERVER_ERR, ERR_PREVIEW_UNAVAILABLE, ERR_VERBATIM_UNAVAILABLE, ERR_TOOLS_UNAVAILABLE]);
+const ERROR_KEYS = new Set([UNAVAILABLE_ERR, ERR_PREVIEW_UNAVAILABLE, ERR_VERBATIM_UNAVAILABLE, ERR_TOOLS_UNAVAILABLE]);
 const CATS = ["compaction", "codemode", "files", "shell", "agents", "media", "skills", "agents_global", "agents_local", "mcp", "cm_catalog", "baseline", "reasoning", "chat", "notices"];
 const CAT_SET = new Set(CATS);
 const MAX_TEXT = 120000;
@@ -554,7 +554,7 @@ function flushUsageFetch(sid) {
                     commit({ kind: "ready", key, srv, _snap: snap, _snapKey: sKey }, unchanged && !hadError);
                 }
             } else {
-                commit({ kind: "error", key, reason: UPGRADE_SERVER_ERR, prev }, false);
+                commit({ kind: "error", key, reason: UNAVAILABLE_ERR, prev }, false);
             }
         } catch (e) {
             commit({ kind: "error", key, reason: String(e), prev }, false);
@@ -641,13 +641,13 @@ function load(env, dbStates, sid, session) {
         return snap;
     }
     if (sid && st && st.kind === "loading") return cachedEmptySnapshot(sid, "loading", null, session, env.Models);
-    if (sid && st && st.kind === "error") return cachedEmptySnapshot(sid, "error", st.reason || UPGRADE_SERVER_ERR, session, env.Models);
+    if (sid && st && st.kind === "error") return cachedEmptySnapshot(sid, "error", st.reason || UNAVAILABLE_ERR, session, env.Models);
     return cachedEmptySnapshot(sid, "empty", null, session, env.Models);
 }
 
 function refreshError(dbStates, sid) {
     const st = sid ? dbStates[sid] : null;
-    return st && st.kind === "error" ? (st.reason || UPGRADE_SERVER_ERR) : null;
+    return st && st.kind === "error" ? (st.reason || UNAVAILABLE_ERR) : null;
 }
 
 function retry(dbStates, sid) {
@@ -697,7 +697,7 @@ async function fetchRawIndex(env, sid) {
             messageCount: msgIds.size || msgParts, totalChars, totalEstTok, items,
         };
     }
-    return { ok: false, error: UPGRADE_SERVER_ERR };
+    return { ok: false, error: UNAVAILABLE_ERR };
 }
 
 function createMediaCollector() {
@@ -797,7 +797,7 @@ async function fetchItemText(env, sid, item, throughSeq) {
         const sys = srv && srv.prompt && Array.isArray(srv.prompt.system) ? srv.prompt.system : [];
         const hit = findPromptEntry(sys, ref, item) || sys[0];
         if (hit && hit.text) return { ok: true, meta: `live server \u00b7 ${hit.source || "system[0]"}`, ...truncateText(hit.text) };
-        return { ok: false, error: UPGRADE_SERVER_ERR };
+        return { ok: false, error: UNAVAILABLE_ERR };
     }
     if (ref.kind === "instruction" && !ref.messageID) {
         const srv = await getUsageWithText(env, sid, throughSeq);
@@ -855,7 +855,7 @@ async function fetchItemText(env, sid, item, throughSeq) {
         }
     }
 
-    return { ok: false, error: UPGRADE_SERVER_ERR };
+    return { ok: false, error: UNAVAILABLE_ERR };
 }
 
 module.exports = { load, refreshError, retry, fetchItemText, fetchRawIndex, fmtTok, fmtBytes, fmtPct, bucketLabel, formatError, formatBody, formatMeta, itemLabel };

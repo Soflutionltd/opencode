@@ -168,7 +168,6 @@
   "export.note.mediaOmitted": "ur ddan ara yifuyla n multimedia yellan deg uḍris akken ad yenqes useqdec n tkatut",
   "export.note.truncated": "yettwagzem ɣer 12 MB",
   "export.success.withNotes": "{{filename}} ({{notes}})",
-  "error.upgradeServer": "Talqayt n usatal tesra lqem amaynut ugar n uqeddac OpenCode. Leqqem aqeddac-ik, sakin ɛreḍ tikkelt-nniḍen.",
   "error.previewUnavailable": "Taskant ur telli ara i uferdis-a.",
   "error.verbatimUnavailable": "Aqeddac ur d-yerri ara aḍris n uferdis-a akken yella.",
   "error.toolsUnavailable": "Tibadutin n yifecka llant kan mi ara tili tallunt n umahil n tɣimit tettwarkeb.",
@@ -179,5 +178,6 @@
   "ledger.item.baseHarnessPrompt": "Aneftaɣ agejdan n harness",
   "ledger.item.modelSystemPrompt": "Aneftaɣ n unagraw n tmudemt ({{model}})",
   "ledger.item.agentPrompt": "Aneftaɣ n umeggi: {{agent}}",
-  "ledger.item.modelIdentity": "Tamagit n tmudemt"
+  "ledger.item.modelIdentity": "Tamagit n tmudemt",
+  "error.unavailable": "Asuter ur yeddi ara."
 }

@@ -46,7 +46,6 @@
   "chart.mode.totalTitle": "Kumulativní růst",
   "error.previewUnavailable": "Náhled pro tuto položku není k dispozici.",
   "error.toolsUnavailable": "Definice nástrojů jsou k dispozici pouze tehdy, když je připojen pracovní prostor relace.",
-  "error.upgradeServer": "Rozpis kontextu vyžaduje novější server OpenCode. Aktualizujte server a zkuste to znovu.",
   "error.verbatimUnavailable": "Server pro tuto položku nevrátil doslovný text.",
   "export.note.mediaOmitted": "vložená média vynechána kvůli paměti",
   "export.note.truncated": "zkráceno na 12 MB",
@@ -162,5 +161,6 @@
   "tab.refreshFailed": "Obnovení se nezdařilo: {{error}}",
   "usage.contextUsed": "Využitý kontext",
   "warning.drift": "Rozpis zmenšen o {{pct}} %, aby odpovídal celkovému promptu poskytovatele (odchylka tokenizéru mezi modely).",
-  "warning.mismatch": "Odhady přesahují celkový počet modelu o {{pct}} %. Zobrazují se neupravené počty."
+  "warning.mismatch": "Odhady přesahují celkový počet modelu o {{pct}} %. Zobrazují se neupravené počty.",
+  "error.unavailable": "Požadavek se nezdařil."
 }

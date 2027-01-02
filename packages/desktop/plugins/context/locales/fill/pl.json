@@ -48,7 +48,6 @@
   "chart.mode.totalTitle": "Wzrost skumulowany",
   "error.previewUnavailable": "Podgląd niedostępny dla tego elementu.",
   "error.toolsUnavailable": "Definicje narzędzi są dostępne tylko wtedy, gdy obszar roboczy sesji jest zamontowany.",
-  "error.upgradeServer": "Podział kontekstu wymaga nowszego serwera OpenCode. Zaktualizuj serwer i spróbuj ponownie.",
   "error.verbatimUnavailable": "Serwer nie zwrócił dosłownego tekstu dla tego elementu.",
   "export.note.mediaOmitted": "pominięto media wbudowane, aby zmieścić się w pamięci",
   "export.note.truncated": "przycięto do 12 MB",
@@ -174,5 +173,6 @@
   "tab.refreshFailed": "Odświeżanie nie powiodło się: {{error}}",
   "usage.contextUsed": "Użyty kontekst",
   "warning.drift": "Podział przeskalowano w dół o {{pct}}%, aby odpowiadał sumie promptu dostawcy (dryf tokenizera między modelami).",
-  "warning.mismatch": "Szacunki przekraczają sumę modelu o {{pct}}%. Wyświetlanie nieprzeskalowanych wartości."
+  "warning.mismatch": "Szacunki przekraczają sumę modelu o {{pct}}%. Wyświetlanie nieprzeskalowanych wartości.",
+  "error.unavailable": "Żądanie nie powiodło się."
 }

@@ -44,7 +44,6 @@
   "chart.mode.totalTitle": "Rritja kumulative",
   "error.previewUnavailable": "Parapamja nuk është e disponueshme për këtë artikull.",
   "error.toolsUnavailable": "Përkufizimet e mjeteve janë të disponueshme vetëm kur hapësira e punës së sesionit është e montuar.",
-  "error.upgradeServer": "Zbërthimi i kontekstit kërkon një server më të ri OpenCode. Përditësoni serverin dhe riprovoni.",
   "error.verbatimUnavailable": "Teksti fjalë për fjalë nuk u kthye nga serveri për këtë artikull.",
   "export.note.mediaOmitted": "mediat e integruara u hoqën për t'iu përshtatur memories",
   "export.note.truncated": "u shkurtua në 12 MB",
@@ -150,5 +149,6 @@
   "tab.refreshFailed": "Rifreskimi dështoi: {{error}}",
   "usage.contextUsed": "Konteksti i përdorur",
   "warning.drift": "Zbërthimi u zvogëlua me {{pct}}% për t'u përputhur me totalin e kërkesës së ofruesit (devijim i tokenizuesit ndërmjet modeleve).",
-  "warning.mismatch": "Vlerësimet e tejkalojnë totalin e modelit me {{pct}}%. Po shfaqen numërimet e pashkallëzuara."
+  "warning.mismatch": "Vlerësimet e tejkalojnë totalin e modelit me {{pct}}%. Po shfaqen numërimet e pashkallëzuara.",
+  "error.unavailable": "Kërkesa dështoi."
 }

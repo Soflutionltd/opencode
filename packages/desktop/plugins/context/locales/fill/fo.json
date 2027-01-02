@@ -44,7 +44,6 @@
   "chart.mode.totalTitle": "Samlaður vøkstur",
   "error.previewUnavailable": "Undansýning er ikki tøk fyri henda lutin.",
   "error.toolsUnavailable": "Amboðsallýsingar eru bert tøkar, meðan arbeiðsøkið hjá setuni er íbundið.",
-  "error.upgradeServer": "Býtið av samanhanginum krevur ein nýggjari OpenCode-ambætara. Dagfør ambætaran og royn aftur.",
   "error.verbatimUnavailable": "Orðarættur tekstur varð ikki sendur aftur frá ambætaranum fyri henda lutin.",
   "export.note.mediaOmitted": "innbygdur miðil útilatin fyri at spara minni",
   "export.note.truncated": "avskorið við 12 MB",
@@ -150,5 +149,6 @@
   "tab.refreshFailed": "Dagføring miseydnaðist: {{error}}",
   "usage.contextUsed": "Nýttur samanhangur",
   "warning.drift": "Býtið er skalert niður {{pct}}% fyri at samsvara við samlaðu boðini hjá veitaranum (merkjarfrávik millum fyrimyndir).",
-  "warning.mismatch": "Metta talið fer yvir samlaða talið hjá fyrimyndini við {{pct}}%. Vísir óskalerað tøl."
+  "warning.mismatch": "Metta talið fer yvir samlaða talið hjá fyrimyndini við {{pct}}%. Vísir óskalerað tøl.",
+  "error.unavailable": "Fyrispurningur miseydnaðist."
 }

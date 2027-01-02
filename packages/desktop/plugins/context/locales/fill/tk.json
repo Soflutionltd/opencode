@@ -44,7 +44,6 @@
   "chart.mode.totalTitle": "Jemi ösüş",
   "error.previewUnavailable": "Bu element üçin öňünden syn elýeterli däl.",
   "error.toolsUnavailable": "Gural kesgitlemeleri diňe sessiýanyň iş ýeri birikdirilende elýeterlidir.",
-  "error.upgradeServer": "Kontekst bölünişigi üçin has täze OpenCode serweri gerek. Serweriňizi täzeläň we täzeden synanyşyň.",
   "error.verbatimUnavailable": "Bu element üçin göni tekst serwer tarapyndan gaýtarylmady.",
   "export.note.mediaOmitted": "ýada sygmak üçin içki media goýberildi",
   "export.note.truncated": "12 MB-de kesildi",
@@ -150,5 +149,6 @@
   "tab.refreshFailed": "Täzelenmek şowsuz boldy: {{error}}",
   "usage.contextUsed": "Ulanylan kontekst",
   "warning.drift": "Bölünişik üpjün edijiniň jemi görkezmesine laýyk gelmek üçin {{pct}}% kiçeldildi (modellarara tokenizator süýşmesi).",
-  "warning.mismatch": "Çaklamalar modeliň jeminden {{pct}}% geçýär. Kiçeldilmedik sanlar görkezilýär."
+  "warning.mismatch": "Çaklamalar modeliň jeminden {{pct}}% geçýär. Kiçeldilmedik sanlar görkezilýär.",
+  "error.unavailable": "Sorag şowsuz boldy."
 }

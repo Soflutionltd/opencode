@@ -30,6 +30,7 @@ pub mod places;
 pub mod plans;
 pub mod points;
 pub mod pulls;
+pub mod reading;
 mod recovery;
 pub mod remarks;
 pub mod resume;

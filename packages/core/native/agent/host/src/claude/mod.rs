@@ -8,7 +8,7 @@ mod sync;
 
 pub use models::Launch;
 pub use process::find as program;
-pub use sessions::{connected, infer};
+pub use sessions::{OWN, connected, infer};
 
 use super::{Failure, Host, Shared, generate::Endpoint, unavailable};
 use models::Listed;

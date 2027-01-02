@@ -46,7 +46,6 @@
   "chart.mode.totalTitle": "Creixement acumulat",
   "error.previewUnavailable": "La previsualització no està disponible per a aquest element.",
   "error.toolsUnavailable": "Les definicions d'eines només estan disponibles mentre l'espai de treball de la sessió estigui muntat.",
-  "error.upgradeServer": "El desglossament del context requereix un servidor OpenCode més recent. Actualitzeu el servidor i reintenteu-ho.",
   "error.verbatimUnavailable": "El servidor no ha retornat el text literal per a aquest element.",
   "export.note.mediaOmitted": "contingut multimèdia inserit omès per ajustar-se a la memòria",
   "export.note.truncated": "truncat a 12 MB",
@@ -162,5 +161,6 @@
   "tab.refreshFailed": "Error en actualitzar: {{error}}",
   "usage.contextUsed": "Context utilitzat",
   "warning.drift": "El desglossament s'ha reduït un {{pct}}% per coincidir amb el total del prompt del proveïdor (deriva del tokenitzador entre models).",
-  "warning.mismatch": "Les estimacions superen el total del model en un {{pct}}%. Es mostren els recomptes sense escalar."
+  "warning.mismatch": "Les estimacions superen el total del model en un {{pct}}%. Es mostren els recomptes sense escalar.",
+  "error.unavailable": "La sol·licitud ha fallat."
 }
