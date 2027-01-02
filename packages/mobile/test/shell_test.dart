@@ -270,10 +270,16 @@ void main() {
     await tester.tap(find.byType(Left));
     await rest(tester);
     final [first, second] = desk.pointsOf('cart');
+    final asked = [first.question, second.question];
     await tester.tap(find.text(first.options.first));
     await rest(tester);
     // Kept when the sheet is closed.
     Navigator.of(tester.element(find.byType(Beside))).pop();
+    await rest(tester);
+    // And when another conversation is read meanwhile.
+    await tester.tap(icon(CupertinoIcons.chevron_back));
+    await rest(tester);
+    await tester.tap(find.text(desk.conversation('cart')!.title).hitTestable().first);
     await rest(tester);
     await tester.tap(find.byType(Left));
     await rest(tester);
@@ -284,6 +290,9 @@ void main() {
     await rest(tester);
     expect(desk.pointsOf('cart'), isEmpty);
     expect(find.byType(Beside), findsNothing);
+    final sent = tester.widgetList<EditableText>(find.byType(EditableText)).map((own) => own.controller.text);
+    final said = sent.firstWhere((text) => asked.every(text.contains));
+    expect(said.indexOf(asked.first), lessThan(said.indexOf(asked.last)));
     expect(find.byType(Left), findsNothing);
     await snap(tester, '12-sent');
     await end(tester);

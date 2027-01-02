@@ -58,9 +58,6 @@ class _ChatPageState extends State<ChatPage> {
   final _draft = Draft();
   bool _expandedMissions = false;
   final _more = GlobalKey();
-
-  /// Answers to what this conversation left to decide, until they are sent.
-  final _ready = <String, String>{};
   final _open = <String>{};
   final _sent = <_Sent>[];
   late final StreamSubscription<String> _touched;
@@ -446,12 +443,8 @@ class _ChatPageState extends State<ChatPage> {
                         if (own != null && count > 0) ...[
                           Left(
                             count,
-                            () => unawaited(
-                              sheet<void>(
-                                context,
-                                (_) => Beside(desk: _desk, session: own.id, ready: _ready),
-                              ),
-                            ),
+                            () =>
+                                unawaited(sheet<void>(context, (_) => Beside(desk: _desk, session: own.id))),
                           ),
                           const SizedBox(width: 8),
                         ],

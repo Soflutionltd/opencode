@@ -129,9 +129,13 @@ async fn keep(host: &Shared, sid: &str, mid: &str, call: &Call) -> Result<String
     let kept = host.persist(move |db| {
         let kept = db.change_points(&owner, |points| {
             points.retain(|own| !done.contains(&own.id));
-            for new in added {
-                // Raised again, it is the same point as it stands now.
-                points.retain(|own| plain(&own.question) != plain(&new.question));
+            for mut new in added {
+                // Raised again, it is the same point as it stands now: an answer being prepared
+                // for it still finds it.
+                let same = |own: &Point| plain(&own.question) == plain(&new.question);
+                if let Some(at) = points.iter().position(same) {
+                    new.id = points.remove(at).id;
+                }
                 points.push(new);
             }
             let fits = points.len() <= MOST;
@@ -303,12 +307,18 @@ async fn say(host: Shared, answers: Vec<(String, String)>) -> Reply {
     }
     let sid = session.ok_or_else(invalid)?;
     let host = host.owner(&sid).await?;
+    // A phone that loses its network here must not take the points away without their answers.
+    let sent = tokio::spawn(deliver(host, sid, points, said.join("\n\n")));
+    sent.await.map_err(|_| unavailable())?
+}
+
+async fn deliver(host: Shared, sid: String, points: Vec<Point>, text: String) -> Reply {
     // Taken first: two clients that answer at once must not both be heard.
     if !take(&host, &sid, &points).await? {
         let text = "This point was already answered.";
         return Err(failure(StatusCode::CONFLICT, "ConflictError", text));
     }
-    let payload = json!({"text":said.join("\n\n")});
+    let payload = json!({"text":text});
     let sent = interactive::say(host.clone(), sid.clone(), payload).await;
     if sent.is_err() {
         let owner = sid.clone();

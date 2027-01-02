@@ -2398,6 +2398,12 @@ async fn what_is_left_to_decide_waits_until_it_is_answered() {
     let (status, _) = server.send("POST", &path, json!({"text":"Go"})).await;
     assert_eq!(status, StatusCode::NOT_FOUND);
 
+    // Raised again, it is still the same point.
+    fixture.run(vec![add("which ICON?"), add("Which icon?")]);
+    server.prompt("ses_left", "go").await;
+    server.settle("ses_left").await;
+    assert_eq!(find(&points().await, "Which icon?"), which);
+
     // Several are answered with one message, all or none.
     fixture.run(vec![add("Dark?"), add("Sound?")]);
     server.prompt("ses_left", "go").await;

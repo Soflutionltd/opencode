@@ -288,6 +288,8 @@ fn point(s: &App, p: &Pal, own: &Point, whole: bool) -> El {
             let mut edit = TextEdit::new(before.as_str());
             edit.focused = true;
             s.composer.focused = false;
+            // What is being written for another point stays with it.
+            keep_written(s, tx);
             s.kernel.slots.get_mut(&SPACE).writing = Some((id.clone(), edit));
             tx.instant();
         });
@@ -325,7 +327,14 @@ fn point(s: &App, p: &Pal, own: &Point, whole: bool) -> El {
     }
     let (id, later) = (own.id.clone(), !own.later);
     let name = if own.later { tr("Bring back", "Remettre") } else { tr("Later", "Plus tard") };
-    foot = foot.child(quiet("later", name).on_press(move |s: &mut App, tx: &mut Tx| send(s, &id, "PUT", "", Some(json!({"later":later})), tx)));
+    foot = foot.child(quiet("later", name).on_press(move |s: &mut App, tx: &mut Tx| {
+        if later {
+            let space = s.kernel.slots.get_mut(&SPACE);
+            space.prepared.answers.remove(&id);
+            space.writing.take_if(|(own, _)| *own == id);
+        }
+        send(s, &id, "PUT", "", Some(json!({"later":later})), tx);
+    }));
     let id = own.id.clone();
     foot = foot.child(quiet("drop", tr("Give up", "Abandonner")).on_press(move |s: &mut App, tx: &mut Tx| send(s, &id, "DELETE", "", None, tx)));
     body.child(foot)
@@ -366,11 +375,18 @@ fn foot(s: &App, p: &Pal, session: &str) -> Option<El> {
     Some(col().key("arc-points-foot").w_full().child(rune::hairline(p.border_muted)).child(line))
 }
 
-/// In the order they were raised.
+/// In the order they were raised. What is being written counts as it stands.
 fn ready(space: &Space, session: &str) -> Vec<(String, String)> {
     let mut points = space.points.iter().filter(|own| own.session == session).collect::<Vec<_>>();
     points.sort_by_key(|own| own.created);
-    let answers = points.into_iter().filter_map(|own| Some((own.id.clone(), space.prepared.answers.get(&own.id)?.clone())));
+    let writing = |id: &str| {
+        let text = space.writing.as_ref().filter(|(own, _)| own == id).map(|(_, edit)| edit.text.trim());
+        text.filter(|text| !text.is_empty()).map(str::to_owned)
+    };
+    let answers = points.into_iter().filter_map(|own| {
+        let text = writing(&own.id).or_else(|| space.prepared.answers.get(&own.id).cloned())?;
+        Some((own.id.clone(), text))
+    });
     answers.collect()
 }
 

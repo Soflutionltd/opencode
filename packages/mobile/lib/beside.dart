@@ -42,12 +42,9 @@ class Left extends StatelessWidget {
 /// What the open conversation left to decide. Answers are chosen one by one, then leave together,
 /// so that the agent goes on only once.
 class Beside extends StatefulWidget {
-  const Beside({super.key, required this.desk, required this.session, required this.ready});
+  const Beside({super.key, required this.desk, required this.session});
   final Desk desk;
   final String session;
-
-  /// The answers chosen and not sent yet, by point. They outlive this sheet.
-  final Map<String, String> ready;
   @override
   State<Beside> createState() => _BesideState();
 }
@@ -75,7 +72,9 @@ class _BesideState extends State<Beside> {
     } finally {
       if (mounted) {
         setState(() => _busy = false);
-        if (widget.desk.pointsOf(widget.session).isEmpty) Navigator.of(context).pop();
+        // Not the page below, when the sheet was closed meanwhile.
+        final shown = ModalRoute.of(context)?.isCurrent ?? false;
+        if (shown && widget.desk.pointsOf(widget.session).isEmpty) Navigator.of(context).pop();
       }
     }
   }
@@ -86,10 +85,12 @@ class _BesideState extends State<Beside> {
     builder: (context, _) {
       final look = Look.of(context);
       final points = widget.desk.pointsOf(widget.session);
+      // In the order they were raised, which one reply gives by itself.
+      final raised = [...points.indexed]
+        ..sort((a, b) => a.$2.created != b.$2.created ? a.$2.created.compareTo(b.$2.created) : a.$1 - b.$1);
       final ready = {
-        // In the order they were raised.
-        for (final own in points.reversed)
-          if (widget.ready[own.id] case final String text) own: text,
+        for (final (_, own) in raised)
+          if (widget.desk.prepared[own.id] case final String text) own: text,
       };
       final said = ready.length == 1
           ? tr('1 answer ready', '1 réponse prête')
@@ -139,10 +140,11 @@ class _BesideState extends State<Beside> {
   );
 
   Widget _point(Look look, Point own) {
-    final chosen = widget.ready[own.id];
+    final answers = widget.desk.prepared;
+    final chosen = answers[own.id];
     final written = chosen != null && !own.options.contains(chosen) ? chosen : null;
     void keep(String? text) => setState(() {
-      text == null ? widget.ready.remove(own.id) : widget.ready[own.id] = text;
+      text == null ? answers.remove(own.id) : answers[own.id] = text;
     });
     return Padding(
       key: ValueKey(own.id),

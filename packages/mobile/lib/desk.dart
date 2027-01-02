@@ -103,9 +103,11 @@ class Point {
       question = own['question'] as String,
       context = own['context'] as String? ?? '',
       options = List<String>.from(own['options'] as List? ?? const <dynamic>[]),
+      created = own['created'] as int? ?? 0,
       later = own['later'] == true;
   final String id, session, title, question, context;
   final List<String> options;
+  final int created;
   final bool later;
 }
 
@@ -132,6 +134,9 @@ class Desk extends ChangeNotifier {
   List<Conversation> _passing = [];
   List<Project> projects = [];
   List<Point> points = [];
+
+  /// The answers chosen and not sent yet, by point. They outlive the page of their conversation.
+  final prepared = <String, String>{};
 
   /// The conversations kept at the top of the menu, on this phone.
   final pins = <String>[];
@@ -470,6 +475,7 @@ class Desk extends ChangeNotifier {
         for (final MapEntry(key: point, value: text) in answers.entries) {'id': point.id, 'text': text},
       ],
     });
+    answers.keys.map((own) => own.id).forEach(prepared.remove);
     await refresh();
   }
 
