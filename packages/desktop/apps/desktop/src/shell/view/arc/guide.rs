@@ -32,6 +32,11 @@ fn articles() -> [Vec<&'static str>; 10] {
                 "Describe the result you want. To start with a review, ask for a diagnosis without changes.",
                 "Précisez le résultat attendu. Pour une première lecture, demandez un diagnostic sans modification.",
             ),
+            tr("Permissions of this computer", "Autorisations de cet ordinateur"),
+            tr(
+                "The system asks you the first time ArcCode needs the screen, the microphone, your folders or your other apps. Answer all of it at once in Settings › Permissions.",
+                "Le système vous demande votre accord la première fois qu’ArcCode a besoin de l’écran, du micro, de vos dossiers ou de vos autres apps. Réglez tout en une fois dans Réglages › Autorisations.",
+            ),
         ],
         vec![
             tr("Getting started", "Premiers pas"),
@@ -401,6 +406,17 @@ fn render(s: &App, cx: &mut Cx<App>) -> Vec<El> {
                 ),
             )
             .child(text(pair[1]).font(UI).color(p.text).w_full().wrap());
+    }
+    if system::LISTED && matches!(reader.topic, 0 | 3) {
+        let allow = widgets::button(tr("Open the permissions", "Ouvrir les autorisations"), ButtonVariant::Neutral)
+            .on_press(|s: &mut App, tx: &mut Tx| {
+                close(s, tx);
+                s.open_settings();
+                crate::settings::pages::open_page(s, Page::Access, tx);
+            })
+            .build(kit)
+            .key("guide-system");
+        body = body.child(row().pt(4.0).child(allow));
     }
     let next = if reader.topic == 3 { 4 } else { 3 };
     body = body.child(

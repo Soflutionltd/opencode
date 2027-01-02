@@ -67,6 +67,7 @@ mod mac {
             (Access::Microphone, mic),
             (Access::Folders, folders),
             (Access::Automation, Granted::Unknown),
+            (Access::Apps, Granted::Unknown),
         ]
     }
 
@@ -110,6 +111,7 @@ mod mac {
                 }
             }
             Access::Automation => open_pane("Privacy_Automation"),
+            Access::Apps => open_pane("Privacy_AppBundles"),
         }
     }
 

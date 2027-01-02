@@ -19,6 +19,8 @@ pub enum Access {
     Microphone,
     Folders,
     Automation,
+    /// Changing other apps, which updating one needs.
+    Apps,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -45,6 +47,7 @@ impl Access {
             Access::Microphone => "access-microphone",
             Access::Folders => "access-folders",
             Access::Automation => "access-automation",
+            Access::Apps => "access-apps",
         }
     }
 
@@ -55,6 +58,7 @@ impl Access {
             Access::Microphone => t!("rune.arc.system.microphone"),
             Access::Folders => t!("rune.arc.system.folders"),
             Access::Automation => t!("rune.arc.system.automation"),
+            Access::Apps => t!("rune.arc.system.apps"),
         }
     }
 
@@ -67,6 +71,7 @@ impl Access {
             Access::Microphone => t!("rune.arc.system.microphoneAbout"),
             Access::Folders => t!("rune.arc.system.foldersAbout"),
             Access::Automation => t!("rune.arc.system.automationAbout"),
+            Access::Apps => t!("rune.arc.system.appsAbout"),
         }
     }
 }

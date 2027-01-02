@@ -84,6 +84,8 @@
   "rune.arc.system.foldersAbout": "Work on projects kept in these folders",
   "rune.arc.system.automation": "Automation",
   "rune.arc.system.automationAbout": "Your computer asks for each app separately. See or withdraw what you granted.",
+  "rune.arc.system.apps": "App management",
+  "rune.arc.system.appsAbout": "Install or update the apps of your projects on this Mac. Turn ArcCode on in the list so that it is never stopped halfway.",
   "rune.arc.system.computer": "This computer",
   "rune.arc.macApps": "Use Mac apps",
   "rune.arc.macApps.allow": "Let agents use apps",

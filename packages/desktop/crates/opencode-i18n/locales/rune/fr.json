@@ -84,6 +84,8 @@
   "rune.arc.system.foldersAbout": "Travailler sur les projets rangés dans ces dossiers",
   "rune.arc.system.automation": "Automatisation",
   "rune.arc.system.automationAbout": "Votre ordinateur demande app par app. Consultez ou retirez ce que vous avez accordé.",
+  "rune.arc.system.apps": "Gestion des apps",
+  "rune.arc.system.appsAbout": "Installer ou mettre à jour les apps de vos projets sur ce Mac. Activez ArcCode dans la liste pour qu’il ne soit jamais arrêté en route.",
   "rune.arc.system.computer": "Cet ordinateur",
   "rune.arc.macApps": "Utiliser les apps du Mac",
   "rune.arc.macApps.allow": "Autoriser l’agent à utiliser des apps",
