@@ -672,12 +672,21 @@ impl App {
     /// The fixture's server: a pick that switches the session says so in its stream, as a live
     /// server does.
     pub fn serve_choice(&mut self, session: &str, agent: Option<&str>, model: Option<&ModelRef>, at: f64) {
+        let was = self.session_untracked(session);
+        let was_agent = was.map(|own| own.agent.as_str().to_owned());
+        let was_model = was.and_then(|own| own.model.as_deref().cloned());
+        let named = |m: &ModelRef| serde_json::json!({ "id": m.id, "providerID": m.provider, "variant": m.variant });
+        let count = self.kernel.slots.get_mut(&crate::app::FIXTURE_SENDS);
+        *count += 1;
+        let event = format!("evt_zzzzpick{count:04}");
         if let Some(agent) = agent {
-            self.schedule(at, "session.agent.selected", serde_json::json!({ "sessionID": session, "agent": agent }));
+            let data = serde_json::json!({ "eventID": format!("{event}a"), "sessionID": session, "agent": agent, "previous": was_agent });
+            self.schedule(at, "session.agent.selected", data);
         }
-        if let Some(m) = model {
-            let model = serde_json::json!({ "id": m.id, "providerID": m.provider, "variant": m.variant });
-            self.schedule(at, "session.model.selected", serde_json::json!({ "sessionID": session, "model": model }));
+        if let Some(model) = model {
+            let previous = was_model.as_ref().map(named);
+            let data = serde_json::json!({ "eventID": format!("{event}m"), "sessionID": session, "model": named(model), "previous": previous });
+            self.schedule(at, "session.model.selected", data);
         }
     }
 
