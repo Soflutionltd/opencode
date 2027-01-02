@@ -132,13 +132,8 @@ pub async fn find(directory: &Path, folders: &Path) -> Found {
         canonical: directory.clone(),
         vcs: None,
     };
-    if let Some(group) = ["scratch", "scratch-code"]
-        .into_iter()
-        .find(|group| directory.parent() == Some(&folders.join(group)))
-        && let Some(name) = directory.file_name().and_then(|name| name.to_str())
-        && uuid(name)
-    {
-        return plain(format!("{group}-{name}"));
+    if let Some(id) = scratch_id(&directory, folders) {
+        return plain(id);
     }
     if directory.parent() == Some(&folders.join(FOLDER))
         && let Some(name) = directory.file_name().and_then(|name| name.to_str())
@@ -160,6 +155,14 @@ pub async fn find(directory: &Path, folders: &Path) -> Found {
         }
     }
     plain(folder_id(&directory))
+}
+
+pub(super) fn scratch_id(directory: &Path, folders: &Path) -> Option<String> {
+    let group = ["scratch", "scratch-code"]
+        .into_iter()
+        .find(|group| directory.parent() == Some(&folders.join(group)))?;
+    let name = directory.file_name()?.to_str()?;
+    uuid(name).then(|| format!("{group}-{name}"))
 }
 
 pub(super) fn uuid(name: &str) -> bool {

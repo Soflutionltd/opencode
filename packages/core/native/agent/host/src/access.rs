@@ -52,14 +52,32 @@ impl Control {
     }
 }
 
+#[derive(PartialEq)]
+pub enum HistoryAccount<'a> {
+    Direct(&'a str),
+    Internal(&'a Folder),
+}
+
 impl Settings {
-    pub fn history_account(&self, directory: &Folder) -> Option<&str> {
-        let routes = self.control.as_ref()?.direct.as_ref()?;
+    pub fn history_account(
+        &self,
+        directory: &Folder,
+        personal_chat: bool,
+    ) -> Option<HistoryAccount<'_>> {
+        let control = self.control.as_ref()?;
+        // The internal launcher owns one profile. Never infer a client binding from it.
+        if personal_chat && control.internal && control.direct.is_none() {
+            return Some(HistoryAccount::Internal(&control.folder));
+        }
+        let routes = control.direct.as_ref()?;
         let mut accounts = routes
             .iter()
             .filter_map(|route| route.account_at(directory));
         let only = accounts.next()?;
-        accounts.next().is_none().then_some(only)
+        accounts
+            .next()
+            .is_none()
+            .then_some(HistoryAccount::Direct(only))
     }
     /// Where the choices of the user are, when ArcCode manages them.
     pub fn control(&self) -> Option<&Folder> {

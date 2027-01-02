@@ -65,7 +65,7 @@ fn all() -> Vec<Tool> {
     let offset = json!({"type":"integer","minimum":0,"maximum":100000});
     let page = json!({"type":"integer","minimum":1,"maximum":20});
     let external = full(
-        "Only if the user explicitly requests a different project: exact authorized project root. Requires one-time confirmation.",
+        "Only on explicit request: exact authorized project root. For a projectless chat use its exact folder with sessionID (search or read only). Requires one-time confirmation.",
     );
     let next = json!({"anyOf":[{"type":"integer"},{"type":"null"}]});
     let history_output = shape(
@@ -748,28 +748,47 @@ async fn history(host: &Shared, sid: &str, mid: &str, call: &Call) -> Result<Val
     if let Some(path) = input.project.as_deref() {
         let denied = "External history requires an active trusted root, matching account, default workspace and permission in both projects.";
         let target = Path::new(path);
-        let Some(account) = host.access.history_account(&host.feed.directory) else {
+        let service = main(host).await?;
+        let scratch_id = |folder: &Path| {
+            service
+                .places
+                .open
+                .as_ref()
+                .and_then(|opener| super::identity::scratch_id(folder, &opener.folders))
+        };
+        let scratch = scratch_id(target);
+        let personal = scratch.is_some()
+            && scratch_id(&host.feed.directory).as_deref() == Some(host.project.as_str());
+        let Some(account) = host.access.history_account(&host.feed.directory, personal) else {
             return refused(denied);
         };
         if !from.row["workspace_id"].is_null()
             || !target.is_absolute()
             || target == host.feed.directory
             || target.canonicalize().ok().as_deref() != Some(target)
-            || host.access.history_account(target) != Some(account)
+            || host.access.history_account(target, personal).as_ref() != Some(&account)
         {
             return refused(denied);
         }
-        let Some(other) = main(host).await?.opened(Some(target)) else {
-            return refused(denied);
+        let opened = service.opened(Some(target));
+        let (project, selected) = if let Some(project) = scratch {
+            let Some(id) = input
+                .session
+                .as_ref()
+                .filter(|id| id.starts_with("ses_") && mode != Mode::List)
+            else {
+                return refused("Choose one conversation to read outside a project.");
+            };
+            (project, Some(id.clone()))
+        } else {
+            let Some(other) = opened.as_ref() else {
+                return refused(denied);
+            };
+            if other.project.starts_with("scratch-") || other.project == "global" {
+                return refused(denied);
+            }
+            (other.project.clone(), None)
         };
-        if other.feed.directory != target
-            || other.access.history_account(target) != Some(account)
-            || !other.access.remembers(target).await
-            || other.project.starts_with("scratch-")
-            || other.project == "global"
-        {
-            return refused(denied);
-        }
         let places = [path.to_owned()];
         let external = Wanted {
             action: "history_external",
@@ -778,17 +797,28 @@ async fn history(host: &Shared, sid: &str, mid: &str, call: &Call) -> Result<Val
             metadata: &call.input,
         };
         approve(host, sid, mid, call, &external).await?;
-        let project = other.project.clone();
+        let expected = project.clone();
         let directory = path.to_owned();
-        let anchor = other
+        let anchor = service
             .read(move |db| {
-                db.history_root(&project, &directory)
+                db.history_root(&project, &directory, selected.as_deref())
                     .map_err(|_| unavailable())
             })
             .await?;
         let Some(anchor) = anchor else {
             return refused("No accessible history root in the requested project.");
         };
+        let other = match opened {
+            Some(other) => other,
+            None => service.at(Some(target)).await?,
+        };
+        if other.project != expected
+            || other.feed.directory != target
+            || other.access.history_account(target, personal) != Some(account)
+            || !other.access.remembers(target).await
+        {
+            return refused(denied);
+        }
         let target_access = super::access::access(&other, &anchor).await?;
         if !target_access.allows(&Wanted {
             action: "session_history",
