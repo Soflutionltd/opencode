@@ -1176,6 +1176,96 @@ async fn an_account_keeps_its_secret_and_its_project_and_rests() {
 
 #[cfg(target_os = "macos")]
 #[tokio::test]
+async fn what_the_user_decides_about_a_tool_wins_over_the_mode() {
+    let mut fixture = fixture(json!({"GREETING":"a"}), "legacy").await;
+    let control = fixture.home.join("control");
+    fs::create_dir(&control).unwrap();
+    let settings = &mut fixture.config["interactive"];
+    settings["mcp"] = json!({});
+    settings["control"] = json!({"folder":control,"internal":true});
+    settings["open"] = json!(true);
+    let script = fixture.project.join("server.sh");
+    let program =
+        json!({"type":"local","command":["/bin/sh",script],"codemode":false,"protocol":"legacy"});
+    let book = json!({"accounts":[{"id":"shop","connector":"desk","label":"Shop","everywhere":true,"server":program}]});
+    fs::write(control.join("connections.json"), book.to_string()).unwrap();
+    let server = Server::open(&fixture.home, &fixture.config);
+    server.status("connected").await;
+    let route = "experimental/connectors/desk";
+    let choose = async |choice: Value| {
+        let body = json!({"tools":{"echo":choice}});
+        assert_eq!(server.send("PATCH", route, body).await, StatusCode::OK);
+        let shown = server.get(route).await;
+        assert_eq!(shown["tools"][1]["choice"], choice, "{shown}");
+        shown
+    };
+    let run = async |sid: &str| {
+        let call = ("desk_echo", json!({"text":"hello"}));
+        fixture.script.lock().unwrap().push_back(call);
+        server.ask(sid).await;
+    };
+    let heard = async |sid: &str| {
+        let messages = server.settle(sid).await;
+        state(&messages, 1)["content"][0]["text"].clone()
+    };
+
+    let shown = choose(json!("allow")).await;
+    let own = &shown["tools"][1];
+    assert_eq!(
+        (&own["name"], &own["reads"]),
+        (&json!("echo"), &json!(false))
+    );
+    assert_eq!(own["fields"][0]["name"], "text");
+    run("ses_allowed").await;
+    assert_eq!(heard("ses_allowed").await, "heard");
+
+    // Even full access asks about it, and an answer is only for this time.
+    choose(json!("ask")).await;
+    fs::create_dir_all(control.join("approvals")).unwrap();
+    let full = json!({"revision":1,"mode":"full","rules":["ask","ask","ask","ask"]});
+    for sid in ["ses_full", "ses_again"] {
+        let file = control.join(format!("approvals/{sid}.json"));
+        fs::write(file, full.to_string()).unwrap();
+        run(sid).await;
+        let asked = server.decide(sid, "always").await;
+        assert_eq!(asked["metadata"]["required"], true, "{asked}");
+        assert!(asked["metadata"]["arcReview"].is_null(), "{asked}");
+        assert_eq!(heard(sid).await, "heard");
+    }
+
+    choose(json!("block")).await;
+    run("ses_blocked").await;
+    server.settle("ses_blocked").await;
+    let offered = || {
+        let log = fixture.log.lock().unwrap();
+        log.last().unwrap()["tools"].to_string()
+    };
+    assert!(!offered().contains("desk_echo"), "{}", offered());
+    // Left to the mode again, which asks.
+    choose(Value::Null).await;
+    run("ses_mode").await;
+    server.decide("ses_mode", "once").await;
+    assert!(offered().contains("desk_echo"));
+    assert_eq!(heard("ses_mode").await, "heard");
+
+    let used = server.get(&format!("{route}/used")).await;
+    assert_eq!((&used["calls"], &used["tool"]), (&json!(5), &json!("echo")));
+    let gone = server.send(
+        "PATCH",
+        "experimental/connectors/other",
+        json!({"tools":{}}),
+    );
+    assert_eq!(gone.await, StatusCode::BAD_REQUEST);
+    // Who connects the service again decides again.
+    choose(json!("allow")).await;
+    let gone = server.send("DELETE", "experimental/connections/shop", json!({}));
+    assert_eq!(gone.await, StatusCode::OK);
+    let book = fs::read_to_string(control.join("connections.json")).unwrap();
+    assert!(!book.contains("echo"), "{book}");
+}
+
+#[cfg(target_os = "macos")]
+#[tokio::test]
 async fn an_agent_connects_an_account_and_stays_within_its_client() {
     let mut fixture = fixture(json!({}), "legacy").await;
     let control = fixture.home.join("control");

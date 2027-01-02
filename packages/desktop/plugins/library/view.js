@@ -331,6 +331,7 @@ exports.create = (model) => {
 
     const base = { t, words, quiet, line, picture, heading, waiting, themes: THEMES };
     const own = require("./mine.js").create(model, base);
+    const skill = require("./skill.js").create(model, { ...base, trouble: own.trouble });
     const look = require("./look.js").create(model, base);
     const figures = require("./figures.js").create(model, base, look);
     const pages = {
@@ -384,6 +385,9 @@ exports.create = (model) => {
             drawn.Version();
             const open = state.open[state.open.length - 1];
             const shown = () => {
+                if (open != null && open.own != null) {
+                    return skill.page(open.own, width);
+                }
                 if (open != null) {
                     return detail(open, width);
                 }

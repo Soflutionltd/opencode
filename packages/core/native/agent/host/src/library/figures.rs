@@ -60,6 +60,8 @@ struct Figures {
     /// Calls that went well since the last failure.
     since: u64,
     reasons: HashMap<String, Reason>,
+    /// How often each of its tools was called.
+    tools: HashMap<String, u64>,
 }
 
 /// One call as it is counted.
@@ -196,6 +198,7 @@ impl Counted {
         let own = self.all.entry((seen.of, seen.name.to_owned())).or_default();
         own.calls += 1;
         own.failures += failed;
+        *own.tools.entry(seen.tool.to_owned()).or_default() += 1;
         own.last = own.last.max(seen.at);
         own.took.extend(seen.took.filter(|took| *took >= 0));
         let Some(error) = seen.error else {
@@ -411,6 +414,36 @@ pub async fn public(host: &Shared, from: Timestamp, to: Timestamp) -> Result<Vec
             "calls":own.0,"failures":own.1,"reasons":own.2})
     });
     Ok(sums.collect())
+}
+
+/// How the servers of a connector did lately, and its tool that serves most. `every` has the names of
+/// all the servers, which tells them apart.
+pub async fn uses(host: &Shared, own: &[String], every: &[String]) -> Result<Value, Failure> {
+    let now = Timestamp::now();
+    let from = now.as_millisecond() - 30 * 24 * 60 * 60 * 1000;
+    let start = Timestamp::from_millisecond(from).map_err(|_| unavailable())?;
+    let mut counted = Counted::new(start, now, TimeZone::system());
+    let mut after = Some(0);
+    while let Some(at) = after {
+        let read = host.read(move |db| db.calls(from, None, at).map_err(|_| unavailable()));
+        let (calls, next) = read.await?;
+        for call in &calls {
+            count(&mut counted, call, every, None, false);
+        }
+        after = next;
+    }
+    let (mut calls, mut failures, mut tools) = (0, 0, BTreeMap::new());
+    for ((_, name), figures) in &counted.all {
+        if !own.contains(name) {
+            continue;
+        }
+        (calls, failures) = (calls + figures.calls, failures + figures.failures);
+        for (tool, count) in &figures.tools {
+            *tools.entry(tool).or_insert(0) += count;
+        }
+    }
+    let most = tools.into_iter().max_by_key(|(_, count)| *count);
+    Ok(json!({"calls":calls,"failures":failures,"tool":most.map(|(tool, _)| tool)}))
 }
 
 pub async fn show(State(main): State<Shared>, Query(asked): Query<Asked>) -> Reply {

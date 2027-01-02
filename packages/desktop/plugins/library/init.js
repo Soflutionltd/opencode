@@ -50,6 +50,9 @@ module.exports = plugin.defineWindow((ctx) => {
         reading: false,
         // The item whose page shows, over the list it was opened from.
         open: [],
+        // What shows of an installed skill.
+        part: "overview",
+        file: null,
         shown: PAGE,
         text: "",
         busy: new Set(),
@@ -424,6 +427,9 @@ module.exports = plugin.defineWindow((ctx) => {
         refresh: () => changed.Fire(),
         close: () => Dialog.Close(),
         open: (item) => show({ open: [...state.open, { kind: item.kind, id: item.id }] }),
+        // One of the user's own skills, as it is on this computer.
+        look: (row) => show({ open: [{ own: { key: row.key, scope: row.scope || null, origin: row.origin } }], part: "overview", file: null }),
+        attempt: (row, title) => Layout.NewDraft(folder() || "", I18n.T("skill.prompt", { name: title })),
         back: () => show({ open: state.open.slice(0, -1) }),
     };
 

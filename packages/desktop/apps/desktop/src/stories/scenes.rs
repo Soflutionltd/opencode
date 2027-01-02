@@ -52,7 +52,8 @@ fn connections(s: &mut App, dialog: &str) {
     crate::settings::pages::show_page(s, crate::settings::pages::Page::Connections);
     let account = |id: &str, service: &str, label: &str, more: serde_json::Value| {
         let mut own = json!({ "id": id, "connector": service.to_lowercase(), "title": service, "label": label,
-            "scope": "everywhere", "status": "connected", "tools": 24, "reads": 9, "signs": true });
+            "scope": "everywhere", "status": "connected", "tools": 24, "reads": 9, "signs": true,
+            "address": "https://mcp.example.com/mcp", "added": 1_796_000_000 });
         if let (Some(own), Some(more)) = (own.as_object_mut(), more.as_object()) {
             own.extend(more.clone());
         }
@@ -69,6 +70,22 @@ fn connections(s: &mut App, dialog: &str) {
     ]);
     let clients = json!([{ "name": "Martin Studio", "folders": ["/clients/martin"] }, { "name": "North Agency", "folders": ["/clients/north"] }]);
     crate::view::arc::connections::seed(s, accounts, clients, dialog);
+    if !matches!(dialog, "page" | "rights") {
+        return;
+    }
+    let tool = |name: &str, about: &str, reads: bool, choice: Option<&str>| {
+        json!({ "name": name, "about": about, "reads": reads, "choice": choice, "fields": [
+            { "name": "project_id", "kind": "string", "needed": true, "about": "The project to work on" },
+            { "name": "query", "kind": "string", "needed": true }] })
+    };
+    let found = json!({ "known": { "about": "Reads and changes your databases: tables, data, migrations and logs.", "official": true, "repository": "example/server" }, "tools": [
+        tool("list_projects", "Lists your projects with their name, region and state.", true, Some("allow")),
+        tool("list_tables", "Gives the tables of a database with their columns.", true, Some("allow")),
+        tool("execute_sql", "Runs a query on the database. It can read, change or erase rows.", false, None),
+        tool("apply_migration", "Applies a change of tables or columns.", false, Some("ask")),
+        tool("delete_branch", "Deletes a development branch and its data.", false, Some("block"))] });
+    let used = json!({ "calls": 148, "failures": 2, "tool": "execute_sql" });
+    crate::view::arc::connections::seed_details(s, "supabase", dialog == "rights", found, used);
 }
 
 /// Arc with some of the fixture's sessions as its chats, filed in three projects.
@@ -260,6 +277,8 @@ const ORDER: &[&str] = &[
     "settings-connections",
     "settings-connections-add",
     "settings-connections-edit",
+    "settings-connections-page",
+    "settings-connections-rights",
     "settings-sidebar-closed",
     "question",
     "question-composer",
@@ -471,6 +490,10 @@ rune_register::register!(SCENE_LIST: Scene = [
     ("settings-connections-add", |s| connections(s, "add")),
     #[cfg(feature = "stories")]
     ("settings-connections-edit", |s| connections(s, "edit")),
+    #[cfg(feature = "stories")]
+    ("settings-connections-page", |s| connections(s, "page")),
+    #[cfg(feature = "stories")]
+    ("settings-connections-rights", |s| connections(s, "rights")),
     // The storybook (⌘⇧D)'s stories are scenes too, under their paths ("Timeline/Send"):
     // `--playground PATH [--variant NAME]` opens one with its motion playing (`stories/mod.rs`).
     ("sidebar-closed", |s| { open_side_tabs(s); *s.sidebar_open = false; }),

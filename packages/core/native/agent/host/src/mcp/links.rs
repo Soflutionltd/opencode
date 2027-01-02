@@ -3,7 +3,7 @@
 use super::{Config, Desk, Launch, Protocol, Refused, Settings, offered, shield::Shield};
 use crate::cage;
 use arccode_settings::store;
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 use std::{
     collections::{BTreeMap, HashMap},
@@ -26,6 +26,19 @@ const KEY: &str = "memory/KEY";
 const OWN: &str = "memory";
 const IDLE: f64 = 10.0;
 
+/// What the user decided about a tool, whatever the conversation accepts. Without it, the mode of the
+/// conversation decides.
+#[derive(Deserialize, Serialize, Clone, Copy, PartialEq, Debug)]
+#[serde(rename_all = "lowercase")]
+pub enum Choice {
+    Allow,
+    Ask,
+    /// Agents do not see it.
+    Block,
+}
+
+pub type Choices = BTreeMap<String, Choice>;
+
 #[derive(Deserialize, Default)]
 #[serde(deny_unknown_fields)]
 pub(super) struct Book {
@@ -33,6 +46,9 @@ pub(super) struct Book {
     pub accounts: Vec<Account>,
     #[serde(default)]
     pub clients: Vec<Client>,
+    /// What agents may do with the tools of a connector, whichever account they use.
+    #[serde(default)]
+    pub tools: BTreeMap<String, Choices>,
     /// Whether the memory of ArcCode itself is offered.
     #[serde(default)]
     memory: bool,
@@ -90,6 +106,7 @@ pub struct Link {
     about: String,
     pub only: Vec<String>,
     pub read_only: bool,
+    pub choices: Choices,
     pub fixed: Map<String, Value>,
     pub idle: Option<Duration>,
     pub shield: Shield,
@@ -113,7 +130,10 @@ impl Link {
 
     pub fn offers(&self, tool: &Value) -> bool {
         let named = self.only.is_empty() || self.only.iter().any(|own| tool["name"] == **own);
-        named && (!self.read_only || reads(tool))
+        let blocked = tool["name"]
+            .as_str()
+            .and_then(|name| self.choices.get(name));
+        named && blocked != Some(&Choice::Block) && (!self.read_only || reads(tool))
     }
 
     /// What a call is sent, or why it goes to something else than this account is for.
@@ -442,6 +462,7 @@ fn remember(
         connector: MEMORY.into(),
         only: vec![],
         read_only: false,
+        choices: Choices::new(),
         fixed: Map::new(),
         idle: Some(Duration::from_secs(600)),
         // It is a part of ArcCode, and its notes are where nothing else may look.
@@ -501,8 +522,11 @@ impl Settings {
                 self.links.insert(MEMORY.into(), link);
             }
         });
-        let chosen = book.and_then(|book| select(book, &places));
-        let chosen = match chosen {
+        let chosen = book.and_then(|mut book| {
+            let tools = std::mem::take(&mut book.tools);
+            Ok((select(book, &places)?, tools))
+        });
+        let (chosen, tools) = match chosen {
             Ok(chosen) => chosen,
             Err(reason) => {
                 eprintln!("ArcCode could not read its connections: {reason}");
@@ -513,6 +537,7 @@ impl Settings {
             let idle = Duration::try_from_secs_f64(account.idle.unwrap_or(IDLE) * 60.0);
             let link = Link {
                 place: folder.join(FOLDER).join(&account.id),
+                choices: tools.get(&account.connector).cloned().unwrap_or_default(),
                 id: account.id,
                 connector: account.connector,
                 label: account.label,
@@ -656,6 +681,7 @@ mod tests {
             about: String::new(),
             only: vec![],
             read_only: false,
+            choices: Choices::new(),
             fixed: fixed.as_object().unwrap().clone(),
             idle: None,
             shield: Shield::default(),

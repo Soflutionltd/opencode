@@ -572,6 +572,11 @@ async fn own_extensions_have_folders_and_figures() {
     fs::create_dir_all(hub.join("agents/skills/sql")).unwrap();
     let text = "---\nname: sql\ndescription: Writes SQL\n---\nBody";
     fs::write(hub.join("agents/skills/sql/SKILL.md"), text).unwrap();
+    fs::create_dir(hub.join("agents/skills/sql/scripts")).unwrap();
+    fs::write(hub.join("agents/skills/sql/scripts/run.py"), "print(1)").unwrap();
+    fs::write(home.join("outside.txt"), "private").unwrap();
+    let way = hub.join("agents/skills/sql/way.txt");
+    std::os::unix::fs::symlink(home.join("outside.txt"), way).unwrap();
     let agents = json!({"items":[{"name":"sql","type":"skill","path":"skills/sql"},
         {"name":"legal","type":"plugin","path":"plugins/legal"}]});
     fs::write(hub.join("agents/catalog.json"), agents.to_string()).unwrap();
@@ -651,6 +656,22 @@ async fn own_extensions_have_folders_and_figures() {
         (&json!("Writes SQL"), &json!("data"))
     );
     assert_eq!(row(&found, "plugins", "legal")["folder"], "security");
+    // Its files can be read, and nothing beside them.
+    let files = service.get("/installed/files?key=sql").await;
+    let files = files["files"].as_array().unwrap().iter();
+    let files = files.map(|own| (own["name"].as_str().unwrap(), own["program"] == true));
+    let wanted = [
+        ("SKILL.md", false),
+        ("way.txt", false),
+        ("scripts/run.py", true),
+    ];
+    assert_eq!(files.collect::<Vec<_>>(), wanted);
+    let read = service.get("/installed/files?key=sql&file=scripts/run.py");
+    assert_eq!(read.await["text"], "print(1)");
+    for wrong in ["way.txt", "../../catalog.json", "/etc/hosts", "none"] {
+        let path = format!("/installed/files?key=sql&file={wrong}");
+        assert_eq!(service.ask("GET", &path, None).await.0, 404, "{wrong}");
+    }
 
     let change = async |body: Value| service.ask("POST", "/folders", Some(body)).await;
     let (status, made) = change(json!({"action":"make","name":"Clients"})).await;

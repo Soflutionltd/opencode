@@ -523,7 +523,12 @@ impl Access {
         } else if forced {
             base = Effect::Ask;
         }
-        if let Some(granted) = self.granted.as_ref().filter(|_| base == Effect::Ask) {
+        // What the user decided about a tool of a connector, which its call carries.
+        let decided = metadata[super::mcp::CHOICE].as_str();
+        let decided = decided.filter(|_| metadata["arcMcp"].is_string());
+        let always = decided == Some("allow") && !forced;
+        let asks = self.granted.as_ref().filter(|_| base == Effect::Ask);
+        if let Some(granted) = asks.filter(|_| !always) {
             // What an administrator wants confirmed cannot be granted beforehand.
             if forced || self.weigh(action, resources, saved, granted)? != Effect::Allow {
                 return Ok((nobody(action), action.into(), "engine".into()));
@@ -594,6 +599,25 @@ impl Access {
             metadata,
             granted: self.granted.is_some(),
         });
+        let closed = matches!(outcome, "deny" | "reject");
+        if decided == Some("ask") && !closed {
+            if self.granted.is_some() {
+                return Ok((nobody(action), target, "global".into()));
+            }
+            // Nothing to save, and no window answers it by itself.
+            about["required"] = json!(true);
+            let message = Some(format!("{target} (global)"));
+            let verdict = Verdict::Ask {
+                save: vec![],
+                metadata: about,
+                message,
+            };
+            return Ok((verdict, target, "global".into()));
+        }
+        let outcome = match always && !required && !closed {
+            true => "allow",
+            false => outcome,
+        };
         let effect = match outcome {
             "deny" | "reject" => "deny",
             "allow" => "allow",

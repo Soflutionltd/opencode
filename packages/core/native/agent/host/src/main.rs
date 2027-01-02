@@ -597,6 +597,10 @@ fn routes(host: &Shared) -> Router<Shared> {
                     .patch(library::installed::switch)
                     .delete(library::installed::remove),
             )
+            .route(
+                "/api/experimental/library/installed/files",
+                get(library::files::show),
+            )
             .route("/api/mcp", get(mcp::list))
             .route("/api/experimental/mcp-looks", get(mcp::known::list))
             .route(
@@ -614,6 +618,14 @@ fn routes(host: &Shared) -> Router<Shared> {
             .route(
                 "/api/experimental/connections/{account}/sign-in",
                 post(mcp::accounts::sign_in),
+            )
+            .route(
+                "/api/experimental/connectors/{connector}",
+                get(mcp::details::show).patch(mcp::details::choose),
+            )
+            .route(
+                "/api/experimental/connectors/{connector}/used",
+                get(mcp::details::used),
             )
             .route(mcp::hosted::PATH, get(mcp::hosted::connect))
             .route(

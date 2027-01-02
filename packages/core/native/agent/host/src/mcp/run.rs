@@ -18,6 +18,8 @@ use serde_json::{Value, json};
 use std::sync::Arc;
 
 const LIST: &str = "opencode_list_mcp_resources";
+/// Where a call says what the user decided about its tool.
+pub const CHOICE: &str = "arcChoice";
 const READ: &str = "opencode_read_mcp_resource";
 
 /// Offered when a server has resources.
@@ -167,6 +169,9 @@ async fn run(
     let mut about = json!({"input":input,"arcMcp":format!("{server}.{tool}")});
     if let Some(link) = link {
         about["account"] = json!(link.label);
+        if let Some(choice) = link.choices.get(tool) {
+            about[CHOICE] = json!(choice);
+        }
     }
     let every = ["*".to_owned()];
     let wanted = Wanted {

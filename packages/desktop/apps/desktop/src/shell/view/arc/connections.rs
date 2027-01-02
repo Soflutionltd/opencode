@@ -10,6 +10,7 @@ use serde_json::{Value, json};
 use std::collections::HashMap;
 use std::time::Duration;
 
+mod details;
 mod form;
 
 const PATIENCE: Duration = Duration::from_secs(20);
@@ -36,6 +37,8 @@ struct State {
     clients: Vec<Client>,
     marks: HashMap<String, [rune::Pixels; 2]>,
     form: Option<form::Form>,
+    /// The connector whose page shows.
+    open: Option<details::Open>,
 }
 
 /// An account, as the service tells it.
@@ -60,6 +63,11 @@ struct Account {
     signs: bool,
     keys: Vec<String>,
     icon: Option<String>,
+    about: String,
+    address: Option<String>,
+    program: Option<String>,
+    /// When it was added, in seconds.
+    added: Option<u64>,
 }
 
 #[derive(Deserialize, Clone)]
@@ -89,6 +97,12 @@ pub(crate) fn seed(s: &mut App, accounts: Value, clients: Value, dialog: &str) {
     form::seed(s, dialog);
 }
 
+/// What a story shows of one connector.
+#[cfg(feature = "stories")]
+pub(crate) fn seed_details(s: &mut App, connector: &str, rights: bool, found: Value, used: Value) {
+    details::seed(s, connector, rights, found, used);
+}
+
 pub(crate) fn stamp(s: &App) -> u64 {
     s.kernel.slots.version(&STATE)
 }
@@ -98,6 +112,7 @@ pub(crate) fn refresh(s: &mut App) {
     if state.shown && !state.stale {
         s.kernel.slots.get_mut(&STATE).stale = true;
     }
+    details::refresh(s);
 }
 
 /// The pictures of the services, drawn once.
@@ -116,6 +131,13 @@ fn settle(s: &mut App) -> bool {
     if state.shown != shown {
         let state = s.kernel.slots.get_mut(&STATE);
         (state.shown, state.stale) = (shown, shown);
+        if !shown {
+            // The page starts from its list the next time.
+            state.open = None;
+        }
+    }
+    if offered(s) && s.persists() {
+        details::settle(s);
     }
     let state = s.kernel.slots.untracked(&STATE);
     if !state.shown || !state.stale || state.reading || !offered(s) || !s.persists() {
@@ -205,8 +227,8 @@ fn place(own: &Account) -> String {
     }
 }
 
-fn mark(s: &App, p: &Pal, own: &Account) -> El {
-    let tile = el().size(MARK, MARK).radius(7.0).a11y_hidden();
+fn mark(s: &App, p: &Pal, own: &Account, side: f32) -> El {
+    let tile = el().size(side, side).radius(side / 4.0).a11y_hidden();
     match s.kernel.slots.get(&STATE).marks.get(&own.connector) {
         Some(drawn) => tile.pixels_fit(&drawn[usize::from(p.dark)], rune::SurfaceFit::Fit),
         None => {
@@ -249,8 +271,8 @@ fn manage(s: &mut App, own: Account, anchor: String, tx: &mut Tx) {
     });
 }
 
-/// An account: under the name of its service, or on a line of its own.
-fn account(s: &App, p: &Pal, own: &Account, alone: bool) -> El {
+/// An account: under the name of its service, or on a line of its own. `here` is the page of its connector.
+fn account(s: &App, p: &Pal, own: &Account, alone: bool, here: bool) -> El {
     let kit = &opencode_ui::palette::kit(p);
     let title = if alone { own.title.clone() } else { own.label.clone() };
     let mut about = Vec::new();
@@ -274,14 +296,26 @@ fn account(s: &App, p: &Pal, own: &Account, alone: bool) -> El {
         "failed" => Some(own.error.clone().unwrap_or_else(|| tr("The service does not answer.", "Le service ne répond pas.").to_owned())),
         _ => None,
     };
+    let connector = own.connector.clone();
     let words = col()
         .grow(1.0)
         .shrink()
         .min_w(0.0)
         .gap(2.0)
-        .child(text(title).key("title").font(UI_MED).color(p.text).truncate())
+        .child(text(title.clone()).key("title").font(UI_MED).color(p.text).truncate())
         .child(text(about.join(" · ")).font(UI).color(p.muted).truncate())
         .children(trouble.map(|words| text(words).font(UI).color(if own.status == "failed" { p.danger } else { p.text }).w_full().max_lines(2).wrap()));
+    let lead = match (here, alone) {
+        (true, _) => None,
+        (_, true) => Some(mark(s, p, own, MARK)),
+        _ => Some(el().size(MARK, 1.0)),
+    };
+    let face = row().grow(1.0).shrink().min_w(0.0).gap(12.0).center_y().children(lead).child(words);
+    let face = match here {
+        true => face,
+        false => pressed(p, face.key("open"), title, connector),
+    };
+    let fine = (here && own.status == "connected").then(|| text(tr("Connected", "Connecté")).font(UI).color(p.success));
     let asked = own.clone();
     let sign = (own.status == "needs_auth").then(|| {
         let words = if own.signs { tr("Sign in", "Se connecter") } else { tr("Change the key", "Changer la clé") };
@@ -308,40 +342,51 @@ fn account(s: &App, p: &Pal, own: &Account, alone: bool) -> El {
         .press(p.pressed)
         .child(icon(&ic::OUTLINE_DOTS, 16.0).color(p.icon_muted))
         .menu_button(anchor, move |s: &mut App, tx: &mut Tx| manage(s, one.clone(), at.clone(), tx));
-    let lead = if alone { mark(s, p, own) } else { el().size(MARK, 1.0) };
     row()
         .key(format!("connection-{}", own.id))
         .w_full()
         .py(if alone { 12.0 } else { 8.0 })
         .gap(12.0)
         .center_y()
-        .child(lead)
-        .child(words)
+        .child(face)
+        .children(fine)
         .children(sign)
         .child(more)
+}
+
+/// What opens the page of a connector.
+fn pressed(p: &Pal, face: El, title: String, connector: String) -> El {
+    face.role("button")
+        .label(title)
+        .radius(6.0)
+        .focus_default(p)
+        .on_press(move |s: &mut App, tx: &mut Tx| details::open(s, connector.clone(), tx))
 }
 
 /// A service with its accounts, in the order the service gives them.
 fn service(s: &App, p: &Pal, accounts: &[&Account]) -> Option<El> {
     let first = accounts.first()?;
     if accounts.len() == 1 {
-        return Some(account(s, p, first, true));
+        return Some(account(s, p, first, true, false));
     }
     let count = format!("{} {}", accounts.len(), tr("accounts", "comptes"));
-    let head = row()
+    let head = pressed(p, row().key("open"), first.title.clone(), first.connector.clone())
         .w_full()
         .pt(4.0)
         .pb(2.0)
         .gap(12.0)
         .center_y()
-        .child(mark(s, p, first))
+        .child(mark(s, p, first, MARK))
         .child(text(first.title.clone()).font(UI_MED).color(p.text))
         .child(text(count).font(UI).color(p.muted));
-    let rows = accounts.iter().map(|own| account(s, p, own, false));
+    let rows = accounts.iter().map(|own| account(s, p, own, false, false));
     Some(col().key(format!("service-{}", first.connector)).w_full().py(8.0).child(head).children(rows))
 }
 
 pub(crate) fn page(s: &App, p: &Pal) -> El {
+    if let Some(open) = details::page(s, p) {
+        return open;
+    }
     let state = s.kernel.slots.get(&STATE);
     let add = widgets::button(tr("Add", "Ajouter"), ButtonVariant::Contrast)
         .on_press(|s: &mut App, tx: &mut Tx| form::find(s, tx))
@@ -388,7 +433,7 @@ pub(crate) fn page(s: &App, p: &Pal) -> El {
     }
     // What needs the user comes first, and only once.
     let troubled = |own: &Account| matches!(&*own.status, "needs_auth" | "failed");
-    let broken = services.iter().flatten().filter(|own| troubled(own)).map(|own| account(s, p, own, true)).collect::<Vec<_>>();
+    let broken = services.iter().flatten().filter(|own| troubled(own)).map(|own| account(s, p, own, true, false)).collect::<Vec<_>>();
     for list in &mut services {
         list.retain(|own| !troubled(own));
     }

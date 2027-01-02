@@ -57,7 +57,7 @@ const PROGRAMS: [&str; 6] = [
 ];
 
 /// One change of the list at a time.
-static TURN: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+pub(super) static TURN: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 
 struct Tool {
     name: &'static str,
@@ -256,7 +256,7 @@ fn read<T: DeserializeOwned>(call: &Call) -> Result<T, Halt> {
     T::deserialize(given).map_err(|_| Halt::Refused("Invalid tool input".into()))
 }
 
-fn wrong(reason: impl Into<String>) -> Halt {
+pub(super) fn wrong(reason: impl Into<String>) -> Halt {
     Halt::Refused(reason.into())
 }
 
@@ -372,20 +372,20 @@ fn changeable<'a>(book: &'a Book, id: &str, caller: &Caller) -> Result<&'a links
 }
 
 /// Where the list is, when ArcCode manages it.
-fn control(host: &Shared) -> Result<PathBuf, Halt> {
+pub(super) fn control(host: &Shared) -> Result<PathBuf, Halt> {
     let folder = host.access.control();
     let folder = folder.ok_or_else(|| wrong("Accounts are not managed here."))?;
     Ok(folder.to_owned())
 }
 
-async fn apart<T: Send + 'static>(
+pub(super) async fn apart<T: Send + 'static>(
     work: impl FnOnce() -> Result<T, Halt> + Send + 'static,
 ) -> Result<T, Halt> {
     let done = tokio::task::spawn_blocking(work).await;
     done.map_err(|_| unavailable())?
 }
 
-async fn book(folder: PathBuf) -> Result<Book, Halt> {
+pub(super) async fn book(folder: PathBuf) -> Result<Book, Halt> {
     apart(move || {
         links::read(&folder)
             .map_err(|reason| wrong(format!("The list of accounts cannot be read: {reason}")))
@@ -394,7 +394,7 @@ async fn book(folder: PathBuf) -> Result<Book, Halt> {
 }
 
 /// Changes the list as it is now. What ArcCode does not know in it stays as it was written.
-fn rewrite(
+pub(super) fn rewrite(
     folder: &Path,
     change: impl FnOnce(&mut Map<String, Value>) -> Result<(), Halt>,
 ) -> Result<(), Halt> {
@@ -842,7 +842,7 @@ fn told(
 }
 
 /// Opens the folders again with the list as it is now.
-async fn renew(main: &Shared) {
+pub(super) async fn renew(main: &Shared) {
     if main.renew_all(None).await.is_err() {
         eprintln!("ArcCode could not read every folder again after an account changed");
     }
@@ -1050,7 +1050,15 @@ async fn remove(
             let mut named = Vec::new();
             rewrite(&folder, |text| {
                 named = secrets(&row(text, &key)?["server"], &key);
-                rows(text, "accounts")?.retain(|own| own["id"] != *key);
+                let connector = row(text, &key)?["connector"].take();
+                let rows = rows(text, "accounts")?;
+                rows.retain(|own| own["id"] != *key);
+                // What was allowed to a service is not for who connects it again later.
+                if !rows.iter().any(|own| own["connector"] == connector)
+                    && let Some(tools) = text.get_mut("tools").and_then(Value::as_object_mut)
+                {
+                    tools.remove(connector.as_str().unwrap_or_default());
+                }
                 Ok(())
             })?;
             Ok(named)
@@ -1073,7 +1081,7 @@ async fn remove(
 }
 
 /// Runs to its end even when who asked goes away, which would leave a change halfway.
-async fn whole<T: Send + 'static>(
+pub(super) async fn whole<T: Send + 'static>(
     work: impl Future<Output = Result<T, Halt>> + Send + 'static,
 ) -> Result<T, Halt> {
     tokio::spawn(work).await.map_err(|_| unavailable())?
@@ -1210,19 +1218,25 @@ async fn shown(main: &Shared, caller: Option<&Caller>) -> Result<Vec<Value>, Hal
                 row["address"] = json!(url.split(['?', '#']).next());
             }
         }
-        let file = folder.join(links::FOLDER).join(&own.id).join(offered::FILE);
-        let kept = apart(move || {
+        let place = folder.join(links::FOLDER).join(&own.id);
+        let file = place.join(offered::FILE);
+        let (kept, added) = apart(move || {
+            let made = fs::metadata(&place).and_then(|own| own.created()).ok();
+            let made = made.and_then(|own| own.duration_since(std::time::UNIX_EPOCH).ok());
+            let made = made.map(|own| own.as_secs());
             let text = fs::read(file).ok();
             let kept = text.and_then(|text| serde_json::from_slice::<Kept>(&text).ok());
-            Ok(kept.map(|own| {
+            let kept = kept.map(|own| {
                 let reads = own.tools.iter().filter(|own| links::reads(own));
                 (own.tools.len(), reads.count())
-            }))
+            });
+            Ok((kept, made))
         })
         .await?;
         let (tools, reads) = kept.unwrap_or_default();
         row["tools"] = json!(tools);
         row["reads"] = json!(reads);
+        row["added"] = json!(added);
         let end = format!("_connection_{}", own.id);
         let account = saved.iter().rfind(|own| own.integration.ends_with(&end));
         row["signedInAs"] =
@@ -1334,7 +1348,9 @@ pub async fn nested(host: &Shared, sid: &str, mid: &str, call: &Call) -> Result<
                 wanted.is_empty() || name.to_lowercase().contains(&wanted)
             });
             for own in &mut all {
-                own.as_object_mut().map(|own| own.remove("signs"));
+                for name in ["signs", "added"] {
+                    own.as_object_mut().map(|own| own.remove(name));
+                }
             }
             Ok(json!({"accounts":all,"clients":clients(&main, &caller).await?}))
         }
@@ -1348,7 +1364,7 @@ async fn one(main: &Shared, id: &str) -> Result<Value, Halt> {
     Ok(own.ok_or_else(unavailable)?)
 }
 
-fn answer(done: Result<Value, Halt>) -> Reply {
+pub(super) fn answer(done: Result<Value, Halt>) -> Reply {
     match done {
         Ok(data) => Ok(Json(json!({"data":data}))),
         Err(Halt::Ended(failure)) => Err(failure),

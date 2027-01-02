@@ -23,6 +23,7 @@ use std::{
 };
 
 pub mod figures;
+pub mod files;
 pub mod folders;
 mod hub;
 pub mod installed;
@@ -377,23 +378,18 @@ fn package(command: &[String]) -> Option<&str> {
     Some(&own[..end.map_or(own.len(), |(at, _)| at)])
 }
 
-/// The name and the picture of a server that is set, when the copy of the catalog has it. Nothing is
-/// downloaded for that.
-pub async fn shown(
-    host: &Shared,
-    name: &str,
-    url: Option<&str>,
-    command: &[String],
-) -> Option<(Option<String>, Option<String>)> {
-    let shelf = match host.library.held() {
-        Some(shelf) => shelf,
-        None => {
-            let file = host.library.folder.join(CATALOG);
-            let read =
-                tokio::task::spawn_blocking(move || Shelf::new(unpack(&fs::read(file).ok()?)?));
-            Arc::new(read.await.ok()??)
-        }
-    };
+/// The copy of the catalog, when there is one. Nothing is downloaded for that.
+async fn copy(host: &Shared) -> Option<Arc<Shelf>> {
+    if let Some(shelf) = host.library.held() {
+        return Some(shelf);
+    }
+    let file = host.library.folder.join(CATALOG);
+    let read = tokio::task::spawn_blocking(move || Shelf::new(unpack(&fs::read(file).ok()?)?));
+    Some(Arc::new(read.await.ok()??))
+}
+
+/// The items of the catalog for a server that is set, those of who makes the service first.
+fn alike<'a>(shelf: &'a Shelf, url: Option<&str>, command: &[String]) -> Vec<&'a Item> {
     let same = |item: &&Item| {
         let own = item.server.as_ref().filter(|_| item.kind == Kind::Mcp);
         own.is_some_and(|own| match url {
@@ -407,13 +403,32 @@ pub async fn shown(
             }
         })
     };
+    let mut same = shelf.catalog.items.iter().filter(same).collect::<Vec<_>>();
+    same.sort_by_key(|item| !item.official);
+    same
+}
+
+/// Who makes a server that is set and where its code is, when the copy of the catalog has it.
+pub async fn known(host: &Shared, url: Option<&str>, command: &[String]) -> Option<Value> {
+    let shelf = copy(host).await?;
+    let item = *alike(&shelf, url, command).first()?;
+    let repository = shelf.repository(item).map(|own| &own.name);
+    Some(json!({"about":item.about,"official":item.official,"repository":repository}))
+}
+
+/// The name and the picture of a server that is set, when the copy of the catalog has it.
+pub async fn shown(
+    host: &Shared,
+    name: &str,
+    url: Option<&str>,
+    command: &[String],
+) -> Option<(Option<String>, Option<String>)> {
+    let shelf = copy(host).await?;
     let icon = |item: &Item| {
         let own = shelf.repository(item).map(|own| &own.icon);
         item.icon.as_ref().or(own).cloned()
     };
-    let mut same = shelf.catalog.items.iter().filter(same).collect::<Vec<_>>();
-    same.sort_by_key(|item| !item.official);
-    match same.first() {
+    match alike(&shelf, url, command).first() {
         Some(item) => Some((Some(item.name.clone()), icon(item))),
         // Only the name is alike: the picture may be right, but the name is the one of the user.
         None => installed::called(&shelf, name).map(|item| (None, icon(item))),

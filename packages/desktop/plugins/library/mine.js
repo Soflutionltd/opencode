@@ -93,14 +93,14 @@ exports.create = (model, base) => {
         };
         return ui.row({ key: `mine-${kind}-${row.scope || row.origin}-${row.key}`, w: "full", gap: 12, px: 14, py: 10, align: "center", minW: 0, hoverGroup: true }, [
             picture(item, 34),
-            ui.col({ grow: 1, shrink: true, minW: 0, gap: 2 }, [
+            ui.col({ grow: 1, shrink: true, minW: 0, gap: 2, ...(kind === "skill" ? { key: "look", role: "button", label: title(row), focusable: true, cursor: "pointer", onPress: () => model.look(row) } : {}) }, [
                 ui.row({ gap: 7, align: "center", minW: 0 }, [
                     words(title(row), 13, { weight: "semibold", ...line }),
                     ...(origin == null ? [] : [ui.badge({ text: origin, variant: "subtle" })]),
                 ]),
                 ...(about === "" ? [] : [quiet(about, line)]),
             ]),
-            ...(wide ? [ui.row({ w: 128, shrink: false }, [quiet(own == null || own.calls === 0 ? "" : t(kind === "skill" ? "calls.skill" : "calls", { count: I18n.Number(own.calls) }), { tabular: true, ...line })])] : []),
+            ...(wide ? [ui.row({ w: 128, shrink: false }, [quiet(own == null || own.calls === 0 ? "" : t(kind === "skill" ? "calls.skill" : "calls", { count: own.calls < 1000 ? own.calls : I18n.Number(own.calls) }), { tabular: true, ...line })])] : []),
             ui.row({ w: wide ? 190 : 110, shrink: false, minW: 0 }, [told(row, wrong, own)]),
             ...(wrong != null && wrong.sign ? [ui.button({ text: t("signIn"), variant: "primary", shrink: false, onPress: () => model.signIn(row.live, title(row)) })] : []),
             ...(row.update ? [ui.button({ text: t("update"), variant: "primary", shrink: false, loading: busy || state.busy.has(row.item.id), onPress: () => task.spawn(model.update, row.item, row.scope) })] : []),
@@ -182,5 +182,5 @@ exports.create = (model, base) => {
         ]);
     }
 
-    return { block, shelf, heading };
+    return { block, shelf, heading, trouble };
 };
