@@ -759,7 +759,7 @@ if [ "$BUNDLE_ID" = com.soflution.opencode.live ]; then
         cargo build --locked --profile dist --target "$target_triple" --target-dir "$cli_dir/target-cli" \
         -p opencode-cli --bin opencode-native --no-default-features --features arccode,script)
       cp "$cli_dir/target-cli/$target_triple/dist/opencode-native" "$APP/Contents/MacOS/arccode"
-      strip -S "$APP/Contents/MacOS/arccode"
+      strip "$APP/Contents/MacOS/arccode" 2>&1 | grep -v 'will invalidate the code signature' >&2 || true
       codesign --force --sign - "$APP/Contents/MacOS/arccode"
       mkdir -p "$APP/Contents/Resources/licenses"
       cp -R "$opentui/licenses" "$APP/Contents/Resources/licenses/opentui"

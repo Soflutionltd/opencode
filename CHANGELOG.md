@@ -17,6 +17,7 @@ Release notes for ArcCode, newest first.
 - A message that waited its turn stays below the reply it followed when a conversation is opened again, instead of moving above it.
 - To do, beside the conversation: a tab of the side panel keeps what its replies left you to decide, with a count in the header even when the panel is closed and a reminder under the reply that asked. Choose or write your answers one by one, then send them together as one message. "See the reply" goes back to where the question was asked. On the iPhone, the count is at the top of the conversation and opens the same list.
 - A side panel opens at the width it asks for, such as the simulator, until you drag its edge.
+- The app takes about 24 MB less on the Mac.
 - Agents that work in the same folder still tell each other what they change, but these notes no longer show in your conversations. What another project asks says where it comes from while it waits, and no longer opens in the message box as if you had written it.
 
 ## Soflution Desktop and iPhone 0.0.234 (2027-01-01)
