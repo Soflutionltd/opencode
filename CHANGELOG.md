@@ -13,6 +13,7 @@ Release notes for ArcCode, newest first.
 - Arc: remove "Chats from the previous Arc" from the bottom of the sidebar, with the old screen it opened. "Earlier chats" only shows when there are some.
 - A message you send while an agent works gets a full answer first, even when it asks nothing, and then the work goes on. Summing up a long conversation no longer makes the agent forget to answer it.
 - Changing the model, the effort or the agent of a conversation shows at once in the chat, before your next message, instead of under it. Work under way goes on with the new model from its next step.
+- A conversation that goes on with a waiting message right after a reply keeps its blue dot beside the sign that it works, on the Mac and the iPhone, so a reply you have not read is not missed. Opening the conversation, pressing its row or writing in it clears the dot.
 - Agents that work in the same folder still tell each other what they change, but these notes no longer show in your conversations. What another project asks says where it comes from while it waits, and no longer opens in the message box as if you had written it.
 
 ## Soflution Desktop and iPhone 0.0.234 (2027-01-01)

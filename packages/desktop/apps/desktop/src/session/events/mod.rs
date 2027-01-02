@@ -442,10 +442,10 @@ impl App {
         if let Some(idx) = self.session_index(sid) {
             let busy = opencode_kit::model::OptTimestamp::some(started);
             let info = &rune::Tracked::untracked(&self.sessions)[idx];
-            if info.busy != busy || info.idle.is_some() || info.outcome_str().is_some() {
+            if info.busy != busy || info.outcome_str().is_some() {
                 self.write_session_meta_at(idx, |s| {
                     s.busy = busy;
-                    s.idle = opencode_kit::model::OptTimestamp::NONE;
+                    // `idle` stays: a reply nobody saw is still one to read.
                     s.set_outcome(None);
                 });
                 changed = true;

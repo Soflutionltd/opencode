@@ -688,7 +688,7 @@ pub async fn overview(
                 "chat":project.starts_with("scratch-") && !project.starts_with("scratch-code-"),
                 "passing":project.starts_with(PASSING),"model":own["model"],
                 "directory":own["location"]["directory"],"updated":time["updated"],"idle":time["idle"],
-                "running":running.contains(sid),"unread":unread && !running.contains(sid),
+                "running":running.contains(sid),"unread":unread,
                 "revert":own["revert"]["messageID"],"waiting":asked.remove(sid).unwrap_or_default(),"preview":preview.flatten()}));
         }
         let projects = db.projects(false).map_err(|_| unavailable())?;

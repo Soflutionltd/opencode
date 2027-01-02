@@ -153,7 +153,10 @@ pub(super) fn marks(p: &Pal, own: &NavSession) -> Vec<El> {
         Status::Question | Status::Approval => Some(Dot::Attention),
         Status::Unread => Some(Dot::Unread),
         Status::Failed => Some(Dot::Failed),
-        Status::Working => return vec![el().size(8.0, 8.0).radius(2.0).fill(p.text)],
+        Status::Working => {
+            let unseen = own.unseen.then(|| status_dot(p, Dot::Unread, DOT));
+            return unseen.into_iter().chain([el().size(8.0, 8.0).radius(2.0).fill(p.text)]).collect();
+        }
         Status::Idle => None,
     };
     dot.map(|dot| status_dot(p, dot, DOT)).into_iter().collect()
@@ -198,6 +201,7 @@ fn line(s: &App, p: &Pal, own: &NavSession, project: bool, hidden: bool) -> El {
                 navigation::hide::unhide(s, &server, &id);
             }
             s.close_settings();
+            crate::session_viewed::pressed(s, &server, &id);
             s.open(&id, tx);
         });
     let line = if hidden { line } else { binders::chat_source(s, line, own) };

@@ -1001,8 +1001,9 @@ impl Store {
         }
         let started = event(&tx, sid, "session.execution.started", at, &json!({}))?;
         recovery::claim(&tx, sid, at)?;
+        // When it last answered stays, so that a reply nobody saw is still one to read.
         tx.execute(
-            "UPDATE session_v2 SET time_busy=?1,time_idle=NULL,idle_outcome=NULL WHERE id=?2",
+            "UPDATE session_v2 SET time_busy=?1,idle_outcome=NULL WHERE id=?2",
             params![at, sid],
         )?;
         tx.commit()?;

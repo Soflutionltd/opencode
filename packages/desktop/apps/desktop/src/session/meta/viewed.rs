@@ -34,6 +34,9 @@ const VIEWED_RETRY_WAKE_KEY: rune::WakeKey = rune::WakeKey::new(0x7669_6577_5f72
 /// [`VIEWED_RETRY_WAKE_KEY`], populated lazily only while a retry backoff is active.
 static RETRY_WAKE: Slot<Cell<RetryWake>> = Slot::new();
 
+/// How long a reply waits to be taken as read on screen, in milliseconds.
+const GAP_MS: i64 = 400;
+
 thread_local! {
     /// Per server and root session, shared by every window (they all run on the UI thread), so a
     /// failed report retries whichever window is looking.
@@ -123,6 +126,31 @@ pub fn mark(s: &mut App, id: &str) {
     crate::windows::peer::touch(s);
     if matches!(*s.source, Source::Live { .. }) && s.fixture_run.stage.is_none() {
         dispatch(s, &root, Event::View { idle });
+    }
+}
+
+/// Whether it went on with something else right after its reply, or is about to. Being on screen is
+/// then not enough to have read that reply: the dot stays until the user comes to the conversation,
+/// writes in it, or the work ends.
+fn goes_on(s: &App, info: &SessionInfo) -> bool {
+    let queued = || {
+        let inbox = rune::Tracked::untracked(&s.inboxes).get(info.id.as_str());
+        inbox.is_some_and(|inbox| inbox.queued().next().is_some())
+    };
+    rune::Tracked::untracked(&s.running).contains(info.id.as_str())
+        || (info.outcome_str() == Some("succeeded") && (queued() || just_ended(s, info)))
+}
+
+/// What follows a reply starts a moment after it, and is told apart from it.
+fn just_ended(s: &App, info: &SessionInfo) -> bool {
+    let since = info.idle.get().map(|idle| s.now_ms.saturating_sub(idle));
+    since.is_some_and(|since| (0..GAP_MS).contains(&since))
+}
+
+/// The user pressed a conversation's row: when it is already open, that reads it.
+pub(crate) fn pressed(s: &mut App, server: &ServerKey, id: &str) {
+    if s.route.is_session(id) && server == crate::servers::runtime::active(s) {
+        mark(s, id);
     }
 }
 
@@ -294,11 +322,20 @@ pub fn poll(s: &mut App, tx: &mut Tx) -> bool {
         };
         let needs_step = !s.kernel.slots.untracked(&VIEWING).matches(session, focused, ready, same_peer_key);
         let unread = match session {
-            Some((_, id)) if focused => s.session(s.root_of(id)).is_some_and(SessionInfo::unread),
+            Some((_, id)) if focused => {
+                let root = s.root_of(id);
+                s.session(root).is_some_and(|info| info.unread() && !goes_on(s, info))
+            }
             _ => false,
         };
         (session.is_some(), needs_step, unread)
     };
+    if focused
+        && let Route::Session { id, .. } = &*s.route
+        && s.session(s.root_of(id)).is_some_and(|info| info.unread() && just_ended(s, info))
+    {
+        tx.wake_after(Duration::from_millis(GAP_MS as u64));
+    }
     let pending = s.kernel.slots.untracked(&VIEWING).has_pending();
     if !needs_step && !unread && !pending {
         return false;

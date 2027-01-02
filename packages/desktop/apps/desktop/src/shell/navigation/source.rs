@@ -414,6 +414,11 @@ fn collect_server<'a>(
             Status::Idle
         };
 
+        let unseen = st == Status::Working
+            && in_sessions
+            && parent.is_none()
+            && !crate::session_menu::preferences::muted(snap.server, &info.id)
+            && (info.unread() || crate::session_menu::unread::manual(s, snap.server, &info.id));
         let request_since = matches!(st, Status::Approval | Status::Question).then_some(info.updated);
         // Running sorts by when the run started (`time.busy`), so a row keeps its place until it
         // stops and starts again. Never `updated`: that moves with every change and would reorder.
@@ -449,6 +454,7 @@ fn collect_server<'a>(
                 && c.nav.detached == detached
                 && c.nav.running_children == running_children
                 && c.nav.status == st
+                && c.nav.unseen == unseen
                 && c.nav.request_since == request_since
                 && c.nav.run_since == run_since
                 && c.nav.activity == activity
@@ -465,7 +471,7 @@ fn collect_server<'a>(
                 id: c.nav.id.clone(), parent_id: parent.map(|_| info.parent.clone()).unwrap_or_default(), title: info.title.clone(),
                 directory: c.nav.directory.share(), project_id: c.nav.project_id.clone(),
                 project_name: Rc::clone(&c.nav.project_name), branch, detached, worktree: c.nav.worktree.clone(),
-                running_children, status: st, request_since, run_since, activity, archived, hidden, hidden_at,
+                running_children, status: st, unseen, request_since, run_since, activity, archived, hidden, hidden_at,
             });
             c.nav = Rc::clone(&updated);
             sessions.push(updated);
@@ -516,7 +522,7 @@ fn collect_server<'a>(
             title: info.title.clone(),
             directory: info.directory.share(),
             project_id, project_name, branch: branch_str.map(Rc::from), detached, worktree,
-            running_children, status: st, request_since, run_since, activity, archived, hidden, hidden_at,
+            running_children, status: st, unseen, request_since, run_since, activity, archived, hidden, hidden_at,
         });
         sc.by_id.insert(
             info.id.clone(),

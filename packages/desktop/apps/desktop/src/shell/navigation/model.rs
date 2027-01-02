@@ -134,6 +134,8 @@ pub struct NavSession {
     pub worktree: Option<Rc<str>>,
     pub running_children: usize,
     pub status: Status,
+    /// It works again, and the user has not seen its last reply.
+    pub unseen: bool,
     pub request_since: Option<i64>,
     pub run_since: Option<i64>,
     pub activity: i64,
@@ -159,6 +161,7 @@ impl Clone for NavSession {
             worktree: self.worktree.clone(),
             running_children: self.running_children,
             status: self.status,
+            unseen: self.unseen,
             request_since: self.request_since,
             run_since: self.run_since,
             activity: self.activity,

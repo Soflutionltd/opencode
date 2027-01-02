@@ -7115,6 +7115,38 @@ async fn the_coordinator_shares_the_work_and_keeps_the_list() {
 }
 
 #[tokio::test]
+async fn a_reply_stays_to_read_when_the_work_goes_on() {
+    let fixture = scripted_project().await;
+    let server = Server::open(&fixture.home, &fixture.config);
+    fixture.run(vec![("late", json!(null))]);
+    server.prompt("ses_one", "first").await;
+    let queued = json!({"text":"second","delivery":"queue"});
+    server.post("session/ses_one/prompt", queued).await;
+    fixture.run(vec![("say", json!("First reply")), ("late", json!(null))]);
+    let time = async || server.get("session/ses_one").await["time"].clone();
+    let time = tokio::time::timeout(Duration::from_secs(10), async {
+        loop {
+            let now = time().await;
+            if now["idle"].is_i64() && now["busy"].is_i64() {
+                return now;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    });
+    // It works on the second message, and still says when it answered the first.
+    let time = time.await.unwrap();
+    assert!(time["busy"].as_i64() >= time["idle"].as_i64() && time["viewed"].is_null());
+    let seen = json!({"idle":time["idle"]});
+    server.post("session/ses_one/view", seen).await;
+    let now = server.get("session/ses_one").await["time"].clone();
+    assert_eq!(now["viewed"], time["idle"]);
+    fixture.run(vec![("say", json!("Second reply"))]);
+    server.settle("ses_one").await;
+    let now = server.get("session/ses_one").await["time"].clone();
+    assert!(now["idle"].as_i64() > now["viewed"].as_i64() && now["busy"].is_null());
+}
+
+#[tokio::test]
 async fn what_takes_the_room_is_told_by_kind() {
     let mut fixture = scripted_project().await;
     fixture.config["interactive"]["permissions"] =

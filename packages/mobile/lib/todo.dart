@@ -52,7 +52,9 @@ class _TodoListState extends State<TodoList> {
   Widget build(BuildContext context) {
     final look = Look.of(context);
     final waiting = _desk.conversations.where((own) => own.waiting.isNotEmpty).toList();
-    final unread = _desk.conversations.where((own) => own.unread && own.waiting.isEmpty).toList();
+    final unread = _desk.conversations
+        .where((own) => own.unread && !own.running && own.waiting.isEmpty)
+        .toList();
     final points = [..._desk.points.where((own) => !own.later), ..._desk.points.where((own) => own.later)];
     final none = waiting.isEmpty && unread.isEmpty && points.isEmpty;
     return ListView(

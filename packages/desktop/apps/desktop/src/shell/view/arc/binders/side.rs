@@ -140,6 +140,8 @@ fn shelf(s: &App, p: &Pal, own: &Shelf, selected: bool, line: &impl Fn(&NavSessi
     // What a folded project hides still shows that it calls for the user.
     let calling = |status: Status| own.chats.iter().find(|chat| chat.status == status).copied();
     let mark = [Status::Question, Status::Approval, Status::Failed, Status::Unread, Status::Working].into_iter().find_map(calling);
+    let unseen = own.chats.iter().find(|chat| chat.unseen).copied();
+    let mark = mark.filter(|chat| chat.status != Status::Working).or(unseen).or(mark);
     let end = match mark.filter(|_| !unfolded) {
         Some(chat) => spaces::marks(p, chat),
         None => vec![text(own.chats.len().to_string()).font(UI_SMALL).color(p.faint)],

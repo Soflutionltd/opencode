@@ -5,6 +5,7 @@ use opencode_feature_settings::new_navigation::RowAction;
 use opencode_i18n::t;
 use opencode_ui::focus::FocusExt;
 use opencode_ui::palette::Pal;
+use opencode_ui::style::{DOT, Dot, status_dot};
 use opencode_ui::virtual_key::{format_u64, with_prefixed_key, with_stack_key_parts};
 use rune::{Color, El, GrowthSpec, Tx, col, el, icon, row, text};
 use rune_theme_opencode::icons as ic;
@@ -293,7 +294,7 @@ fn render_session_row(
             (rune::Tracked::id(&s.appearance_state.icons), rune::Tracked::version(&s.appearance_state.icons)),
             (&*info.key, &*info.uid, info.server.as_str(), info.id.as_str(), info.parent_id.as_deref(), &*info.title),
             (&*info.directory, info.project_id.as_deref(), &*info.project_name, project_key),
-            (info.running_children, info.status, info.activity, info.archived, info.hidden),
+            (info.running_children, info.status, info.unseen, info.activity, info.archived, info.hidden),
             (sr.status, sr.depth, sr.subagents, sr.pinned, selected, sr.archived, sr.hidden_until_reply, ArchiveAction::for_row(sr)),
             (drag_offset.to_bits(), drag_lifted, away),
             (pos, size, under_project, under_server, marked, muted, has_draft, multi_selected, heard),
@@ -330,12 +331,14 @@ fn render_session_row(
             };
             // A draft takes the status column when there's no mark, as side tabs' rows do.
             let draft_beside = has_draft && mark.is_some();
+            // Working again does not hide a reply still to read.
+            let unseen = info.unseen && sr.status == Status::Working;
             // Time alone on row: with nothing in the status column the age takes it, right-aligned
             // to its end and as wide as it reads, so the title stops before whichever is there.
             let age_label = folder.map(|name| name.chars().take(12).collect()).or_else(|| age.map(AgeBucket::format));
             let slot_age = design.slot_age(age_label.as_deref(), mark.is_some() || has_draft);
             let slot_w = slot_age.map_or(16.0, |a| slot_age_width(a).max(16.0));
-            let trail = slot_w + if draft_beside { 22.0 } else { 0.0 };
+            let trail = slot_w + if draft_beside { 22.0 } else { 0.0 } + if unseen { DOT + 6.0 } else { 0.0 };
             let always_show_actions = act_count > 0 && (marked || hover_none);
             let hover_actions = act_count > 0 && !always_show_actions;
             // On touch (`hover_none`), inline actions stay visible; keep the status mark beside them
@@ -397,6 +400,7 @@ fn render_session_row(
                         .gap(6.0)
                         .center_y()
                         .children((draft_beside && !keep_status).then(|| el().key("nav-row-draft").size(16.0, 16.0).center().child(crate::view::sidebar::pins::draft_mark(p))))
+                        .children(unseen.then(|| status_dot(p, Dot::Unread, DOT).key("nav-row-unseen")))
                         .child(match slot_age {
                             Some(a) => slot_age_el(a, 16.0, meta).key("nav-row-status"),
                             None => el().key("nav-row-status").size(16.0, 16.0).center().children(match mark {
@@ -456,6 +460,7 @@ fn render_session_row(
                     if archive_action == ArchiveAction::ShowAgain {
                         super::hide::unhide(s, &srv_open, &id_open);
                     }
+                    crate::session_viewed::pressed(s, &srv_open, &id_open);
                     use crate::session_menu::SessionMenuHost as _;
                     s.open_session(&srv_open, &id_open, tx);
                 })

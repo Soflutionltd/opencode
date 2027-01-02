@@ -267,18 +267,37 @@ class Sign extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    if (!waiting && running) return const Working();
+    if (!waiting && running) {
+      if (!unread) return const Working();
+      // Working again does not hide a reply still to read.
+      return const Stack(
+        clipBehavior: Clip.none,
+        children: [
+          Working(),
+          Positioned(top: -5, right: -6, child: _Dot(Look.blue, 7)),
+        ],
+      );
+    }
     final color = waiting
         ? Look.yellow
         : unread
         ? Look.blue
         : Colors.transparent;
-    return Container(
-      width: 9,
-      height: 9,
-      decoration: BoxDecoration(color: color, shape: BoxShape.circle),
-    );
+    return _Dot(color, 9);
   }
+}
+
+class _Dot extends StatelessWidget {
+  const _Dot(this.color, this.size);
+  final Color color;
+  final double size;
+
+  @override
+  Widget build(BuildContext context) => Container(
+    width: size,
+    height: size,
+    decoration: BoxDecoration(color: color, shape: BoxShape.circle),
+  );
 }
 
 class Working extends StatefulWidget {
