@@ -274,19 +274,12 @@ pub(crate) fn chats(s: &App, p: &Pal) -> El {
         .child(heading("Chats"))
         .children(recent.into_iter().map(|own| line(s, p, own, false, false)));
     rows = rows.child(binders::loose(s, p, list));
-    let (open, heading) = fold(s, p, "arc-earlier", tr("Earlier chats", "Anciens chats"), &EARLIER_CHATS);
-    rows = rows.child(heading);
-    if open {
-        let legacy = tr("Chats from the previous Arc", "Chats de l’ancien Arc");
-        rows = rows
-            .children(earlier.into_iter().map(|own| line(s, p, own, false, false)))
-            .child(
-                button(p, "arc-legacy", legacy)
-                    .w_full()
-                    .padding(8.0)
-                    .child(text(legacy).font(UI_SMALL).color(p.muted))
-                    .on_press(chat::open),
-            );
+    if !earlier.is_empty() {
+        let (open, heading) = fold(s, p, "arc-earlier", tr("Earlier chats", "Anciens chats"), &EARLIER_CHATS);
+        rows = rows.child(heading);
+        if open {
+            rows = rows.children(earlier.into_iter().map(|own| line(s, p, own, false, false)));
+        }
     }
     if !hidden.is_empty() {
         let label = opencode_i18n::t!("rune.navigation.section.hidden");

@@ -2,6 +2,10 @@
 
 Release notes for ArcCode, newest first.
 
+## Soflution Desktop and iPhone 0.0.235 (2027-01-02)
+
+- Arc: remove "Chats from the previous Arc" from the bottom of the sidebar, with the old screen it opened. "Earlier chats" only shows when there are some.
+
 ## Soflution Desktop and iPhone 0.0.234 (2027-01-01)
 
 - Suggest the next message as soon as a reply ends, even when the cursor is not in the message box or ArcCode is not the window in front.
