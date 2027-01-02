@@ -213,8 +213,8 @@ class _ApproveState extends State<Approve> {
 }
 
 /// Asks for a few words.
-Future<String?> ask(BuildContext context, String title, String action) {
-  final text = TextEditingController();
+Future<String?> ask(BuildContext context, String title, String action, {String? now}) {
+  final text = TextEditingController(text: now);
   return sheet<String>(
     context,
     (context) => SingleChildScrollView(

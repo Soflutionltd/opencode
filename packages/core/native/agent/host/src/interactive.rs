@@ -1949,7 +1949,7 @@ pub async fn perform(
             return super::question::execute(host, sid, mid, call).await;
         }
         if call.name == super::points::NAME {
-            return super::points::execute(host, sid, call).await;
+            return super::points::execute(host, sid, mid, call).await;
         }
         if call.name == super::remarks::NAME && agent == super::remarks::AGENT {
             return super::remarks::execute(host, sid, call).await;

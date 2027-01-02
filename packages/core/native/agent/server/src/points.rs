@@ -18,6 +18,9 @@ pub struct Point {
     #[serde(default)]
     pub options: Vec<String>,
     pub created: i64,
+    /// The reply that raised it. Those kept before this was recorded have none.
+    #[serde(rename = "messageID", default, skip_serializing_if = "Option::is_none")]
+    pub message: Option<String>,
     /// Whether the user put it aside.
     #[serde(default)]
     pub later: bool,

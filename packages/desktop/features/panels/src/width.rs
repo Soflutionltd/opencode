@@ -320,6 +320,19 @@ pub fn side_wide(host: &dyn PanelsHost) -> bool {
     all_panels(host).iter().any(|p| p.is_wide(host))
 }
 
+/// What the tab shown in the side pane asks for, until the divider is dragged
+/// ([`crate::PanelRegistration::default_width`]).
+fn preferred_side_width(host: &dyn PanelsHost) -> Option<f32> {
+    let sid = host.panel_session_id()?;
+    let tabs = &host.side().sessions.get(sid)?.tab_state.tabs;
+    let active = session_pane_tab(tabs, SessionPane::Side).filter(|k| host.side_tab_on_active_server(k))?;
+    if shown_new_tab(host, sid, SessionPane::Side, Some(active)).is_some() {
+        return None;
+    }
+    let (plugin, _) = active.split_once(':')?;
+    crate::state::find_panel(host, plugin)?.default_width
+}
+
 /// The chat panel's width beside an open side region (`resizedWidth`).
 pub fn chat_width(host: &dyn PanelsHost, zoomed_w: f32) -> f32 {
     let avail = session_row_available(host, zoomed_w);
@@ -331,6 +344,9 @@ pub fn chat_width(host: &dyn PanelsHost, zoomed_w: f32) -> f32 {
         return (avail - COMPACT_SIDE_W).max(SESSION_MIN_W).min(avail);
     }
     let (width, resized) = stored_session_width(host);
+    if !resized && let Some(pane) = preferred_side_width(host) {
+        return clamp_session_width(avail - pane, avail, false, true);
+    }
     clamp_session_width(width, avail, side_wide(host), resized)
 }
 

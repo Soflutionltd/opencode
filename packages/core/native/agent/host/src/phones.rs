@@ -459,6 +459,7 @@ fn offered(method: &Method, path: &str) -> bool {
                     "guard" | "project" | "btw"
                 ]
                 | ["experimental", "phone", "project", _, "copy"]
+                | ["experimental", "point"]
                 | ["experimental", "point", _, "answer"]
         ),
         Method::DELETE => matches!(

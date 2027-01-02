@@ -9,8 +9,10 @@ use opencode_ui::widgets;
 use rune::TextEdit;
 use rune_kit::{ButtonVariant, TextInput};
 use serde_json::{Value, json};
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::time::Duration;
+
+pub(crate) mod beside;
 
 const PATIENCE: Duration = Duration::from_secs(15);
 /// Up to this many characters, where a question comes from is told beside it.
@@ -20,6 +22,9 @@ static SPACE: Slot<Space> = Slot::new();
 
 struct Space {
     points: Vec<Point>,
+    /// Changes with the points.
+    revision: u64,
+    prepared: beside::Prepared,
     /// Whether the service may know better.
     stale: bool,
     reading: bool,
@@ -30,7 +35,23 @@ struct Space {
 
 impl Default for Space {
     fn default() -> Self {
-        Self { points: vec![], stale: true, reading: false, writing: None, sent: HashSet::new() }
+        Self { points: vec![], revision: 0, prepared: Default::default(), stale: true, reading: false, writing: None, sent: HashSet::new() }
+    }
+}
+
+impl Space {
+    /// Keeps the points that `keep` keeps.
+    fn replace(&mut self, keep: impl Fn(&Point) -> bool) {
+        self.points.retain(keep);
+        self.settle();
+    }
+
+    /// Forgets what was prepared for points that are gone.
+    fn settle(&mut self) {
+        self.revision += 1;
+        self.sent.retain(|id| self.points.iter().any(|own| own.id == *id));
+        self.writing.take_if(|(id, _)| !self.points.iter().any(|own| own.id == *id));
+        self.prepared.keep(&self.points);
     }
 }
 
@@ -40,6 +61,9 @@ pub(super) struct Point {
     id: String,
     #[serde(rename = "sessionID")]
     session: String,
+    /// The reply that raised it, when it is known.
+    #[serde(rename = "messageID", default)]
+    message: Option<String>,
     title: String,
     directory: String,
     question: String,
@@ -81,11 +105,8 @@ fn read(s: &mut App) -> bool {
             space.reading = false;
             // Without an answer, what was known stays until the service comes back.
             let Some(points) = reply.ok().and_then(|own| serde_json::from_value::<Vec<Point>>(own["data"].clone()).ok()) else { return };
-            space.sent.retain(|id| points.iter().any(|own| own.id == *id));
-            if space.writing.as_ref().is_some_and(|(id, _)| !points.iter().any(|own| own.id == *id)) {
-                space.writing = None;
-            }
             space.points = points;
+            space.settle();
             tx.instant();
         }) as crate::jobs::Apply
     });
@@ -106,10 +127,7 @@ fn send(s: &mut App, id: &str, method: &'static str, path: &str, body: Option<Va
             space.stale = true;
             match done {
                 Ok(_) if method == "PUT" => {}
-                Ok(_) => {
-                    space.points.retain(|own| own.id != id);
-                    space.writing.take_if(|(own, _)| *own == id);
-                }
+                Ok(_) => space.replace(|own| own.id != id),
                 Err(error) => {
                     let why = crate::errors::said(s, "", &error);
                     crate::status_toast::fail(s, tr("This could not be done", "Cela n’a pas pu être fait"), why);

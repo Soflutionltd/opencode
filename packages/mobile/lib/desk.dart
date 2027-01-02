@@ -457,6 +457,22 @@ class Desk extends ChangeNotifier {
     await refresh();
   }
 
+  /// What a conversation left to decide, the newest first and what is kept for later last.
+  List<Point> pointsOf(String session) {
+    final own = points.where((own) => own.session == session);
+    return [...own.where((own) => !own.later), ...own.where((own) => own.later)];
+  }
+
+  /// Answers several points of one conversation with a single message.
+  Future<void> settleAll(Map<Point, String> answers) async {
+    await mac.ask('POST', '/api/experimental/point', {
+      'answers': [
+        for (final MapEntry(key: point, value: text) in answers.entries) {'id': point.id, 'text': text},
+      ],
+    });
+    await refresh();
+  }
+
   Future<String> start(String id, String directory, Json? model) async {
     final said = await mac.ask('POST', '/api/session', {
       'id': id,

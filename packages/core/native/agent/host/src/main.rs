@@ -729,7 +729,10 @@ fn routes(host: &Shared) -> Router<Shared> {
                 "/api/experimental/binder/{binder}",
                 axum::routing::patch(binders::edit).delete(binders::remove),
             )
-            .route("/api/experimental/point", get(points::list))
+            .route(
+                "/api/experimental/point",
+                get(points::list).post(points::answers),
+            )
             .route(
                 "/api/experimental/point/{point}",
                 axum::routing::put(points::put_aside).delete(points::dismiss),

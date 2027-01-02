@@ -206,6 +206,7 @@ pub(crate) fn version(s: &App) -> u64 {
         plugins.overlay.popover_open("details", "main"),
         cat_stamp,
         crate::keymap::overrides::version(),
+        crate::view::arc::decide::beside::stamp(s),
     )
         .hash(&mut h);
     if details_on {
@@ -240,6 +241,9 @@ pub(super) fn header_actions(
     ordered.extend(ctx_el.map(|el| (CONTEXT_ORDER, el)));
     ordered.extend(det_el.map(|el| (DETAILS_ORDER, el)));
     ordered.extend(plugin_els);
+    // Last, beside what opens the panel.
+    let points = (info.parent.is_none() && scope.is_empty()).then(|| crate::view::arc::decide::beside::count(s, p, &info.id));
+    ordered.extend(points.flatten().map(|el| (i64::MAX, el)));
     ordered.sort_by_key(|(order, _)| *order);
     ordered.into_iter().map(|(_, el)| el).collect()
 }

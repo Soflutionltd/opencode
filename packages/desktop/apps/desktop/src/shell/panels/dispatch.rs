@@ -9,6 +9,7 @@ use rune::{El, Tx};
 use session_view::palette::Pal;
 
 use crate::App;
+use crate::view::arc::decide::beside;
 #[cfg(target_os = "macos")]
 use crate::view::arc::simulator;
 
@@ -31,10 +32,16 @@ pub(super) fn providers(app: &App) -> Vec<PanelRegistration> {
     }
     #[cfg(target_os = "macos")]
     out.push(simulator::registration());
+    if crate::view::arc::enabled() {
+        out.push(beside::registration());
+    }
     out
 }
 
 pub(super) fn list(app: &App, ctx: &PanelSessionCtx<'_>) -> Vec<PanelTabDesc> {
+    if ctx.plugin == beside::PLUGIN {
+        return beside::list(app, ctx);
+    }
     #[cfg(target_os = "macos")]
     if ctx.plugin == simulator::PLUGIN {
         return simulator::list(ctx);
@@ -52,6 +59,9 @@ pub(super) fn list(app: &App, ctx: &PanelSessionCtx<'_>) -> Vec<PanelTabDesc> {
 }
 
 pub(super) fn render(app: &App, p: &Pal, ctx: &PanelViewCtx<'_>) -> El {
+    if ctx.plugin == beside::PLUGIN {
+        return beside::render(app, p, ctx);
+    }
     #[cfg(target_os = "macos")]
     if ctx.plugin == simulator::PLUGIN {
         return simulator::render(app, p, ctx);
@@ -69,6 +79,9 @@ pub(super) fn render(app: &App, p: &Pal, ctx: &PanelViewCtx<'_>) -> El {
 }
 
 pub(super) fn wide(app: &App, plugin: &str) -> bool {
+    if plugin == beside::PLUGIN {
+        return false;
+    }
     #[cfg(target_os = "macos")]
     if plugin == simulator::PLUGIN {
         return false;
@@ -86,6 +99,9 @@ pub(super) fn wide(app: &App, plugin: &str) -> bool {
 }
 
 pub(super) fn launchers(app: &App, ctx: &PanelSessionCtx<'_>) -> Vec<PanelLauncherDesc> {
+    if ctx.plugin == beside::PLUGIN {
+        return beside::launchers(app, ctx);
+    }
     #[cfg(target_os = "macos")]
     if ctx.plugin == simulator::PLUGIN {
         return simulator::launchers(ctx);
@@ -98,6 +114,9 @@ pub(super) fn launchers(app: &App, ctx: &PanelSessionCtx<'_>) -> Vec<PanelLaunch
 }
 
 pub(super) fn closed(app: &mut App, plugin: &str, session: &str, tab: &str, tx: &mut Tx) {
+    if plugin == beside::PLUGIN {
+        return;
+    }
     #[cfg(target_os = "macos")]
     if plugin == simulator::PLUGIN {
         return simulator::closed(app, session);
@@ -121,6 +140,9 @@ pub(super) fn closed(app: &mut App, plugin: &str, session: &str, tab: &str, tx: 
 }
 
 pub(super) fn closed_info(app: &App, plugin: &str, session: &str, tab: &PanelTabDesc) -> ClosedTabInfo {
+    if plugin == beside::PLUGIN {
+        return ClosedTabInfo::Deny;
+    }
     #[cfg(target_os = "macos")]
     if plugin == simulator::PLUGIN {
         return ClosedTabInfo::Deny;
@@ -145,6 +167,9 @@ pub(super) fn restore(
     data: Option<&str>,
     tx: &mut Tx,
 ) -> bool {
+    if plugin == beside::PLUGIN {
+        return false;
+    }
     #[cfg(target_os = "macos")]
     if plugin == simulator::PLUGIN {
         return false;
@@ -157,6 +182,9 @@ pub(super) fn restore(
 }
 
 pub(super) fn home_pane(app: &App, plugin: &str) -> Option<SessionPane> {
+    if plugin == beside::PLUGIN {
+        return Some(SessionPane::Side);
+    }
     #[cfg(target_os = "macos")]
     if plugin == simulator::PLUGIN {
         return Some(SessionPane::Side);
@@ -175,7 +203,7 @@ pub(super) fn home_pane(app: &App, plugin: &str) -> Option<SessionPane> {
 
 /// Changes with what the panels drawn here show.
 pub(super) fn version(app: &App) -> u64 {
-    let own = crate::surfaces::mcp_apps::panel_version(app).rotate_left(29);
+    let own = crate::surfaces::mcp_apps::panel_version(app).rotate_left(29) ^ beside::version(app).rotate_left(13);
     #[cfg(target_os = "macos")]
     let own = own ^ simulator::version(app).rotate_left(41);
     own
@@ -183,6 +211,9 @@ pub(super) fn version(app: &App) -> u64 {
 
 /// Drawn here: no plugin runs for it.
 pub(crate) fn native(plugin: &str) -> bool {
+    if plugin == beside::PLUGIN {
+        return true;
+    }
     #[cfg(target_os = "macos")]
     if plugin == simulator::PLUGIN {
         return true;

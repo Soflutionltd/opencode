@@ -2398,6 +2398,32 @@ async fn what_is_left_to_decide_waits_until_it_is_answered() {
     let (status, _) = server.send("POST", &path, json!({"text":"Go"})).await;
     assert_eq!(status, StatusCode::NOT_FOUND);
 
+    // Several are answered with one message, all or none.
+    fixture.run(vec![add("Dark?"), add("Sound?")]);
+    server.prompt("ses_left", "go").await;
+    server.settle("ses_left").await;
+    let all = points().await;
+    let (dark, sound) = (find(&all, "Dark?"), find(&all, "Sound?"));
+    let listed = server.get("session/ses_left/message?order=asc").await;
+    let raised = all.as_array().unwrap().iter();
+    let raised = raised.map(|own| own["messageID"].as_str().unwrap());
+    let of = |id: &str| {
+        let mut all = listed.as_array().unwrap().iter();
+        all.any(|own| own["id"] == id && own["type"] == "assistant")
+    };
+    assert!(raised.into_iter().all(of), "{all}");
+    let both = |last: &str| json!({"answers":[{"id":dark,"text":"Yes"},{"id":last,"text":"No"}]});
+    let all = "experimental/point";
+    assert_eq!(server.send("POST", all, both(&dark)).await.0, 400);
+    assert_eq!(server.send("POST", all, both("pnt_gone")).await.0, 404);
+    assert_eq!(points().await.as_array().unwrap().len(), 3);
+    let (status, sent) = server.send("POST", all, both(&sound)).await;
+    assert_eq!(status, StatusCode::OK, "{sent}");
+    let messages = server.settle("ses_left").await;
+    let said = r"> Dark?\n\nYes\n\n> Sound?\n\nNo";
+    assert!(messages.to_string().contains(said), "{messages}");
+    assert_eq!(points().await.as_array().unwrap().len(), 1);
+
     // The agent takes away what was settled in the conversation.
     fixture.run(vec![("to_decide", json!({"done":[which]}))]);
     server.prompt("ses_left", "keep the icon").await;

@@ -210,6 +210,14 @@ class DemoMac extends Mac {
         ),
         'options': [tr('Yes', 'Oui'), tr('Later', 'Plus tard')],
       },
+      {
+        'id': 'pnt_demo_2',
+        'sessionID': 'cart',
+        'title': tr('Faster cart page', 'Page panier plus rapide'),
+        'question': tr('Keep the old pictures?', 'Garder les anciennes images ?'),
+        'context': tr('They take 40 MB and nothing uses them.', 'Elles prennent 40 Mo et ne servent plus.'),
+        'options': [tr('Remove them', 'Les supprimer'), tr('Keep them', 'Les garder')],
+      },
     ];
   }
 
@@ -518,6 +526,21 @@ class DemoMac extends Mac {
         _inbox.remove(id);
         _asked.remove(id);
         _tell(id);
+        return null;
+      case ('POST', [_, 'experimental', 'point']):
+        final answers = (said['answers'] as List).cast<Json>();
+        final points = [
+          for (final own in answers)
+            _points.firstWhere((point) => point['id'] == own['id'], orElse: _missing),
+        ];
+        _points.removeWhere(points.contains);
+        final session = points.first['sessionID'] as String;
+        final text = [
+          for (final (at, own) in answers.indexed) '> ${points[at]['question']}\n\n${own['text']}',
+        ];
+        _messages[session]!.add(_user(text.join('\n\n')));
+        _reply(session, tr('Understood, I take care of it.', 'Entendu, je m’en occupe.'));
+        _tell(session);
         return null;
       case (_, [_, 'experimental', 'point', final own, ...]):
         final point = _points.firstWhere((point) => point['id'] == own, orElse: _missing);

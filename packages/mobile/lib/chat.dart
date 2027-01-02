@@ -6,6 +6,7 @@ import 'package:material_ui/material_ui.dart';
 import 'package:flutter/services.dart';
 
 import 'approve.dart';
+import 'beside.dart';
 import 'composer.dart';
 import 'desk.dart';
 import 'form.dart';
@@ -57,6 +58,9 @@ class _ChatPageState extends State<ChatPage> {
   final _draft = Draft();
   bool _expandedMissions = false;
   final _more = GlobalKey();
+
+  /// Answers to what this conversation left to decide, until they are sent.
+  final _ready = <String, String>{};
   final _open = <String>{};
   final _sent = <_Sent>[];
   late final StreamSubscription<String> _touched;
@@ -416,6 +420,8 @@ class _ChatPageState extends State<ChatPage> {
     final asked = _asked;
     final project = _desk.project(own?.project ?? '')?.name;
     final title = own?.title ?? '';
+    final points = own == null ? const <Point>[] : _desk.pointsOf(own.id);
+    final count = points.where((point) => !point.later).length;
     return Scaffold(
       body: SafeArea(
         bottom: false,
@@ -434,11 +440,28 @@ class _ChatPageState extends State<ChatPage> {
                   : Round(CupertinoIcons.line_horizontal_3, tr('Menu', 'Menu'), widget.menu),
               after: widget.passing
                   ? null
-                  : Round(
-                      CupertinoIcons.ellipsis,
-                      tr('More', 'Plus'),
-                      own == null ? null : _arrange,
-                      key: _more,
+                  : Row(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        if (own != null && count > 0) ...[
+                          Left(
+                            count,
+                            () => unawaited(
+                              sheet<void>(
+                                context,
+                                (_) => Beside(desk: _desk, session: own.id, ready: _ready),
+                              ),
+                            ),
+                          ),
+                          const SizedBox(width: 8),
+                        ],
+                        Round(
+                          CupertinoIcons.ellipsis,
+                          tr('More', 'Plus'),
+                          own == null ? null : _arrange,
+                          key: _more,
+                        ),
+                      ],
                     ),
             ),
             Expanded(child: _talk(own, asked)),

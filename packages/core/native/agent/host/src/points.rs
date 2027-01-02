@@ -18,6 +18,7 @@ use axum::{
 };
 use serde::Deserialize;
 use serde_json::{Value, json};
+use std::collections::HashSet;
 
 pub const NAME: &str = "to_decide";
 /// More than this in one conversation would hide what matters.
@@ -28,7 +29,7 @@ const OPTION: usize = 60;
 const ANSWER: usize = 8_000;
 const ABOUT: &str = r#"Keeps what the user has to decide on their "To do" page, across every conversation, until they answer. A question left at the end of a long reply gets lost; one kept here does not.
 
-Use it whenever your reply leaves a real decision open: a proposal that waits for their go-ahead, a choice between solutions, something only they can do. Also use it when they ask you to put something in their to-do. Add each point in the same turn as the reply that raises it, one entry per decision. Do not add plain suggestions, offers of further help, or what you can decide yourself. When you cannot go on without the answer, use the question tool instead.
+Use it every time your reply leaves a real decision open: a proposal that waits for their go-ahead, a choice between solutions, something only they can do. A waiting message may start the next work before they can answer, so a question that is only in the reply is likely to be missed. Also use it when they ask you to put something in their to-do. Add each point in the same turn as the reply that raises it, one entry per decision. Do not add plain suggestions, offers of further help, or what you can decide yourself. When you cannot go on without the answer, use the question tool instead.
 
 The answer comes later, as a message that quotes the question. Check that the situation is still the same before you act on it. When the user settles a point in the conversation, or it no longer matters, remove it with `done`.
 
@@ -85,8 +86,8 @@ struct Input {
 }
 
 /// The recorded state of a call. An error ends the execution.
-pub async fn execute(host: &Shared, sid: &str, call: &Call) -> Result<Value, Failure> {
-    match keep(host, sid, call).await {
+pub async fn execute(host: &Shared, sid: &str, mid: &str, call: &Call) -> Result<Value, Failure> {
+    match keep(host, sid, mid, call).await {
         Ok(text) => Ok(
             json!({"status":"completed","input":call.input,"content":[{"type":"text","text":text}]}),
         ),
@@ -95,7 +96,7 @@ pub async fn execute(host: &Shared, sid: &str, call: &Call) -> Result<Value, Fai
     }
 }
 
-async fn keep(host: &Shared, sid: &str, call: &Call) -> Result<String, Halt> {
+async fn keep(host: &Shared, sid: &str, mid: &str, call: &Call) -> Result<String, Halt> {
     let refused = |reason: String| Err(Halt::Refused(reason));
     let input = match Input::deserialize(&call.input) {
         Ok(input) => input,
@@ -119,6 +120,7 @@ async fn keep(host: &Shared, sid: &str, call: &Call) -> Result<String, Halt> {
             context: cut(&own.context, CONTEXT),
             options: options.filter(|text| !text.is_empty()).take(4).collect(),
             created: now(),
+            message: Some(mid.to_owned()),
             later: false,
         });
     }
@@ -169,28 +171,37 @@ pub fn reminder(points: &[Point]) -> Option<String> {
 }
 
 pub async fn list(State(host): State<Shared>) -> Reply {
-    let all = host.read(|db| db.all_points().map_err(|_| unavailable()));
-    Ok(Json(json!({"data":all.await?})))
+    Ok(Json(json!({"data":all(&host).await?})))
+}
+
+async fn all(host: &Shared) -> Result<Vec<Placed>, Failure> {
+    host.read(|db| db.all_points().map_err(|_| unavailable()))
+        .await
+}
+
+fn gone() -> Failure {
+    let text = "This point is no longer waiting.";
+    failure(StatusCode::NOT_FOUND, "PointNotFoundError", text)
 }
 
 async fn find(host: &Shared, key: &str) -> Result<Placed, Failure> {
-    let key = key.to_owned();
-    let all = host.read(|db| db.all_points().map_err(|_| unavailable()));
-    let found = all.await?.into_iter().find(|own| own.point.id == key);
-    found.ok_or_else(|| {
-        let text = "This point is no longer waiting.";
-        failure(StatusCode::NOT_FOUND, "PointNotFoundError", text)
-    })
+    let found = all(host).await?.into_iter().find(|own| own.point.id == key);
+    found.ok_or_else(gone)
 }
 
-/// Takes one away. Whether it was still there.
-async fn take(host: &Shared, placed: &Placed) -> Result<bool, Failure> {
-    let (sid, key) = (placed.session.clone(), placed.point.id.clone());
+/// Takes them away, all or none. Whether they were all still there.
+async fn take(host: &Shared, session: &str, points: &[Point]) -> Result<bool, Failure> {
+    let sid = session.to_owned();
+    let keys = points.iter().map(|own| own.id.clone()).collect::<Vec<_>>();
     let taken = host.persist(move |db| {
         let taken = db.change_points(&sid, |points| {
-            let before = points.len();
-            points.retain(|own| own.id != key);
-            points.len() != before
+            let there = keys
+                .iter()
+                .all(|key| points.iter().any(|own| own.id == *key));
+            if there {
+                points.retain(|own| !keys.contains(&own.id));
+            }
+            there
         });
         taken.map_err(|_| unavailable())
     });
@@ -199,7 +210,7 @@ async fn take(host: &Shared, placed: &Placed) -> Result<bool, Failure> {
 
 pub async fn dismiss(State(host): State<Shared>, Path(key): Path<String>) -> Reply {
     let placed = find(&host, &key).await?;
-    take(&host, &placed).await?;
+    take(&host, &placed.session, std::slice::from_ref(&placed.point)).await?;
     told(&host, &placed.session);
     Ok(Json(json!({})))
 }
@@ -236,34 +247,77 @@ pub struct Answer {
     text: String,
 }
 
-/// Sends the answer to the conversation that asked, which goes on with it.
 pub async fn answer(
     State(host): State<Shared>,
     Path(key): Path<String>,
     Json(input): Json<Answer>,
 ) -> Reply {
-    let said = input.text.trim().to_owned();
-    if said.is_empty() || said.chars().count() > ANSWER {
+    say(host, vec![(key, input.text)]).await
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct One {
+    id: String,
+    text: String,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Answers {
+    answers: Vec<One>,
+}
+
+/// Answers several points of one conversation with a single message.
+pub async fn answers(State(host): State<Shared>, Json(input): Json<Answers>) -> Reply {
+    let answers = input.answers.into_iter().map(|own| (own.id, own.text));
+    say(host, answers.collect()).await
+}
+
+/// Sends the answers to the conversation that asked, which goes on with them.
+async fn say(host: Shared, answers: Vec<(String, String)>) -> Reply {
+    let keys = answers.iter().map(|(key, _)| key).collect::<HashSet<_>>();
+    let fits = |text: &str| !text.trim().is_empty() && text.trim().chars().count() <= ANSWER;
+    if answers.is_empty()
+        || answers.len() > MOST
+        || keys.len() != answers.len()
+        || !answers.iter().all(|(_, text)| fits(text))
+    {
         return Err(invalid());
     }
     host.live()?;
-    let placed = find(&host, &key).await?;
-    let host = host.owner(&placed.session).await?;
+    let mut waiting = all(&host).await?;
+    let (mut points, mut said, mut session) = (vec![], vec![], None);
+    for (key, text) in &answers {
+        let at = waiting.iter().position(|own| own.point.id == *key);
+        let Placed {
+            session: sid,
+            point,
+            ..
+        } = waiting.swap_remove(at.ok_or_else(gone)?);
+        if session.get_or_insert_with(|| sid.clone()) != &sid {
+            return Err(invalid());
+        }
+        said.push(format!("> {}\n\n{}", point.question, text.trim()));
+        points.push(point);
+    }
+    let sid = session.ok_or_else(invalid)?;
+    let host = host.owner(&sid).await?;
     // Taken first: two clients that answer at once must not both be heard.
-    if !take(&host, &placed).await? {
+    if !take(&host, &sid, &points).await? {
         let text = "This point was already answered.";
         return Err(failure(StatusCode::CONFLICT, "ConflictError", text));
     }
-    let payload = json!({"text":format!("> {}\n\n{said}", placed.point.question)});
-    let sent = interactive::say(host.clone(), placed.session.clone(), payload).await;
+    let payload = json!({"text":said.join("\n\n")});
+    let sent = interactive::say(host.clone(), sid.clone(), payload).await;
     if sent.is_err() {
-        let (sid, point) = (placed.session.clone(), placed.point.clone());
+        let owner = sid.clone();
         let back = host.persist(move |db| {
-            db.change_points(&sid, |points| points.push(point))
+            db.change_points(&owner, |kept| kept.extend(points))
                 .map_err(|_| unavailable())
         });
         back.await?;
     }
-    told(&host, &placed.session);
+    told(&host, &sid);
     Ok(Json(json!({"data":sent?})))
 }

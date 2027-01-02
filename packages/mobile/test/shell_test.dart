@@ -1,5 +1,6 @@
 import 'dart:io';
 
+import 'package:arccode_mobile/beside.dart';
 import 'package:arccode_mobile/demo.dart';
 import 'package:arccode_mobile/desk.dart';
 import 'package:arccode_mobile/home.dart';
@@ -242,7 +243,7 @@ void main() {
 
   testWidgets('what waits is answered from the list', (tester) async {
     await start(tester);
-    expect(desk.asks, 3);
+    expect(desk.asks, 4);
     await tester.tap(icon(CupertinoIcons.tray));
     await rest(tester);
     await snap(tester, '9-todo');
@@ -251,11 +252,40 @@ void main() {
     await tester.tap(find.text(option));
     await rest(tester);
     expect(desk.conversation('evening')!.waiting, isEmpty);
-    final point = desk.points.single;
+    final point = desk.points.first;
     await tester.ensureVisible(find.text(point.options.first));
     await tester.tap(find.text(point.options.first));
     await rest(tester);
-    expect((desk.points.length, desk.asks), (0, 1));
+    expect((desk.points.length, desk.asks), (1, 2));
+    await end(tester);
+  });
+
+  testWidgets('a conversation shows what it left to decide and sends the answers together', (tester) async {
+    await start(tester);
+    await tester.tap(icon(CupertinoIcons.chevron_left_slash_chevron_right));
+    await rest(tester);
+    await tester.tap(find.text(desk.conversation('cart')!.title).hitTestable().first);
+    await rest(tester);
+    await snap(tester, '12-count');
+    await tester.tap(find.byType(Left));
+    await rest(tester);
+    final [first, second] = desk.pointsOf('cart');
+    await tester.tap(find.text(first.options.first));
+    await rest(tester);
+    // Kept when the sheet is closed.
+    Navigator.of(tester.element(find.byType(Beside))).pop();
+    await rest(tester);
+    await tester.tap(find.byType(Left));
+    await rest(tester);
+    await tester.tap(find.text(second.options.last));
+    await rest(tester);
+    await snap(tester, '12-points');
+    await tester.tap(find.text(tr('Send together', 'Envoyer ensemble')));
+    await rest(tester);
+    expect(desk.pointsOf('cart'), isEmpty);
+    expect(find.byType(Beside), findsNothing);
+    expect(find.byType(Left), findsNothing);
+    await snap(tester, '12-sent');
     await end(tester);
   });
 
