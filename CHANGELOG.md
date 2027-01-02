@@ -2,6 +2,10 @@
 
 Release notes for ArcCode, newest first.
 
+## Soflution Desktop and iPhone 0.0.236 (2027-01-02)
+
+- With your one-time approval, an agent can read the specific chat you name outside a project, including a closed chat on the same account.
+
 ## Soflution Desktop and iPhone 0.0.235 (2027-01-02)
 
 - Settings › Connectors: open a service to see what it does, what its accounts are, how often agents used it and each of its tools. Choose for every tool whether it always runs, always asks or is blocked, whatever the mode of the conversation.

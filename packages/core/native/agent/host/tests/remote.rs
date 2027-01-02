@@ -5748,6 +5748,56 @@ async fn the_user_has_a_task_handed_to_a_conversation_of_another_project() {
 mod message_link;
 
 #[tokio::test]
+async fn history_between_personal_chats_needs_approval_each_time() {
+    let mut fixture = scripted_project().await;
+    let settings = fixture.home.join("access");
+    std::fs::create_dir(&settings).unwrap();
+    fixture.config["foldersDir"] = json!(fixture.home);
+    fixture.config["interactive"]["open"] = json!(true);
+    fixture.config["interactive"]["control"] = json!({"folder":settings,"internal":true});
+    let server = Server::open(&fixture.home, &fixture.config);
+    let source = fixture
+        .home
+        .join("scratch/12345678-0000-4000-8000-000000000001");
+    let reader = fixture
+        .home
+        .join("scratch-code/12345678-0000-4000-8000-000000000002");
+    for (id, folder) in [("ses_source", &source), ("ses_reader", &reader)] {
+        std::fs::create_dir_all(folder).unwrap();
+        let body = json!({"id":id,"location":{"directory":folder}});
+        assert!(server.post("session", body).await.status().is_success());
+    }
+    server.prompt("ses_source", "amber lighthouse").await;
+    let before = server.settle("ses_source").await;
+    drop(server);
+    let server = Server::open(&fixture.home, &fixture.config);
+    let code = format!(
+        "return await tools.opencode.session.messages({{sessionID:'ses_source',project:{}}})",
+        json!(source)
+    );
+    let mut previous = 0;
+    for _ in 0..2 {
+        fixture.run(vec![("execute", json!({"code":code}))]);
+        server.prompt("ses_reader", "Read the selected chat").await;
+        let approval = tokio::select! {
+            request = server.answer("ses_reader", json!({"decision":"once"})) => request,
+            log = server.settle("ses_reader") => panic!("expected a history permission: {log}"),
+        };
+        assert_eq!(approval["action"], "history_external");
+        let log = server.settle("ses_reader").await;
+        let messages = log.as_array().unwrap();
+        assert!(
+            messages[previous..]
+                .iter()
+                .any(|message| message.to_string().contains("amber lighthouse")),
+            "{log}"
+        );
+        previous = messages.len();
+    }
+    assert_eq!(server.settle("ses_source").await, before);
+}
+
+#[tokio::test]
 async fn history_read_is_on_demand_and_never_activates_the_source() {
     let mut fixture = scripted_project().await;
     let folder = fixture.home.join("access");

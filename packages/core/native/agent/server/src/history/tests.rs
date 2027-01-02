@@ -41,6 +41,28 @@ fn run(db: &Store, input: Value, mode: Mode) -> Value {
 }
 
 #[test]
+fn scratch_history_requires_the_exact_eligible_chat() {
+    let db = fixture();
+    db.0.execute_batch("INSERT INTO project(id,worktree,time_created,time_updated,sandboxes) VALUES ('scratch-test','/p',0,0,'[]'); UPDATE session_v2 SET project_id='scratch-test' WHERE project_id='p';").unwrap();
+    let root = |id| db.history_root("scratch-test", "/p", id).unwrap();
+    assert_eq!(root(None), None);
+    for id in ["ses_project", "ses_folder", "ses_workspace", "ses_missing"] {
+        assert_eq!(root(Some(id)), None);
+    }
+    assert_eq!(root(Some("ses_source")).as_deref(), Some("ses_source"));
+    let request = Request {
+        session: Some("ses_source".into()),
+        ..Request::default()
+    };
+    let listing = db.history_list("ses_source", "/p", &request).unwrap();
+    assert_eq!(listing["sessions"].as_array().unwrap().len(), 1);
+    assert_eq!(listing["sessions"][0]["sessionID"], "ses_source");
+    db.0.execute_batch("UPDATE session_v2 SET metadata='{\"locked\":true}' WHERE id='ses_source'")
+        .unwrap();
+    assert_eq!(root(Some("ses_source")), None);
+}
+
+#[test]
 fn vague_request_retrieves_the_review_and_its_source_across_compaction() {
     let db = fixture();
     for i in 0..130 {

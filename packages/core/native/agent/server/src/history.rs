@@ -141,8 +141,16 @@ pub struct Batch {
 
 impl Store {
     /// Only the root of an already authorized external project in its default workspace.
-    pub fn history_root(&self, project: &str, folder: &str) -> Result<Option<String>> {
-        self.0.query_row("SELECT id FROM session_v2 WHERE project_id=? AND directory=? AND workspace_id IS NULL AND parent_id IS NULL AND revert IS NULL AND coalesce(permission,'[]') IN ('[]','null') AND coalesce(json_extract(metadata,'$.projectInbox'),0)=0 AND coalesce(json_extract(metadata,'$.locked'),0)=0 ORDER BY id LIMIT 1",[project,folder],|row|row.get(0)).optional()
+    pub fn history_root(
+        &self,
+        project: &str,
+        folder: &str,
+        session: Option<&str>,
+    ) -> Result<Option<String>> {
+        if project.starts_with("scratch-") && session.is_none() {
+            return Ok(None);
+        }
+        self.0.query_row("SELECT id FROM session_v2 WHERE project_id=?1 AND directory=?2 AND (?3 IS NULL OR id=?3) AND workspace_id IS NULL AND parent_id IS NULL AND revert IS NULL AND coalesce(agent,'') <> 'arccode-passing' AND coalesce(permission,'[]') IN ('[]','null') AND coalesce(json_extract(metadata,'$.projectInbox'),0)=0 AND coalesce(json_extract(metadata,'$.locked'),0)=0 ORDER BY id LIMIT 1",params![project,folder,session],|row|row.get(0)).optional()
     }
     pub fn history_list(&self, owner: &str, folder: &str, r: &Request) -> Result<Value> {
         let limit = r.limit.unwrap_or(20).min(50);
